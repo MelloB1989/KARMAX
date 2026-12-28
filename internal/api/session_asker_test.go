@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -183,5 +185,40 @@ func TestNoSessionSeesOrUndoesAMark(t *testing.T) {
 	}
 	if w, _ := do(t, srv, "POST", "/api/memory/marks/undo", fullTok, undo); w.Code != http.StatusNotFound {
 		t.Errorf("the operator: %d %s, want no such mark", w.Code, w.Body)
+	}
+}
+
+// The operator's own list and search hold their rules about people; a
+// session's token, or a worker's, whoever it answers, is given none.
+func TestTheOperatorsListHoldsTheirRules(t *testing.T) {
+	const rule = "Never promise Omar Haddad a discount."
+	loom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","rank":"fused","memories":[{"path":"facts/people/omar-haddad/rules.md","content":"` + rule + `","score":0.9,"updated_at":1}]}`))
+	}))
+	t.Cleanup(loom.Close)
+	srv := newSessionTokenServer(t, fullTok)
+	srv.SetWorkerToken(workerTok)
+	t.Cleanup(srv.mem.StopAll)
+	srv.mem.UseGitLoom(memory.GitLoomConfig{APIKey: "k", BaseURL: loom.URL, Namespace: "ns", PrimaryLocal: srv.defaultNamespace()})
+	omar := memory.ChatSource("whatsapp", "", "15550001111@s.whatsapp.net", "15550001111@s.whatsapp.net", "m1", time.Now())
+	holds := func(query, cred string) bool {
+		w, _ := do(t, srv, "GET", "/api/memory/entries?limit=25"+query, cred, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%q: %d %s", query, w.Code, w.Body)
+		}
+		return strings.Contains(w.Body.String(), rule)
+	}
+	for _, query := range []string{"", "&q=discount"} {
+		if !holds(query, fullTok) {
+			t.Errorf("%q: the operator is not shown their rule", query)
+		}
+	}
+	for _, shared := range []string{sessionTok, workerTok} {
+		for _, cred := range []string{shared, sessiontoken.ForSource(shared, omar)} {
+			if holds("&q=discount", cred) {
+				t.Errorf("a session is shown a rule")
+			}
+		}
 	}
 }

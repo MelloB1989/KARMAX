@@ -55,7 +55,8 @@ func memoryMergePlanCmd() *cobra.Command {
 func printMergePlan(w io.Writer, p memmerge.Plan) {
 	fmt.Fprintf(w, "%d entries, %d of them comparable\n", p.Entries, p.Comparable)
 	fmt.Fprintf(w, "%d groups of near-duplicates; at most %d entries would go\n", len(p.Groups), p.WouldGo)
-	fmt.Fprintln(w, "A run also reads each note in full and asks the model, and merges fewer.")
+	fmt.Fprintf(w, "The notes were read in full; by the listing, which cuts long texts short, there were %d groups.\n", p.Listed)
+	fmt.Fprintln(w, "A run also asks the model, and merges fewer.")
 	for i, g := range p.Groups[:min(10, len(p.Groups))] {
 		fmt.Fprintf(w, "\n%d. %d entries\n", i+1, len(g.Paths))
 		for _, path := range g.Paths {

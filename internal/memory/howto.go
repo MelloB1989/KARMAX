@@ -799,6 +799,14 @@ func (g *gitloomBackend) putHowto(ctx context.Context, e MemoryEntry, path strin
 // inTiers keeps the results in the tiers asked for. A queued how-to has no
 // path yet and is known by its tag.
 func (o SearchOpts) inTiers(rs []SearchResult) []SearchResult {
+	if len(o.Paths) > 0 {
+		rs = slices.DeleteFunc(slices.Clone(rs), func(r SearchResult) bool {
+			return !slices.ContainsFunc(o.Paths, func(p string) bool {
+				p = strings.Trim(p, "/")
+				return r.Entry.ID == p || strings.HasPrefix(r.Entry.ID, p+"/")
+			})
+		})
+	}
 	if len(o.Tiers) == 0 {
 		return rs
 	}
@@ -842,6 +850,7 @@ func (m *Manager) HowtoNote(ctx context.Context, task string, who Asker) string 
 	if err != nil || text == "" || len(splitFacts(text)) != 1 && !who.Operator {
 		return ""
 	}
+	whole := text
 	text = plainHowto(text)
 	if !m.fits(ctx, task, text, top.Score, teller.Operator) {
 		return ""
@@ -856,6 +865,7 @@ func (m *Manager) HowtoNote(ctx context.Context, task string, who Asker) string 
 			fmt.Sprintf("\n\nIt has %d steps and is too long to show here, and none of them may be missed: "+
 				"read all of it first, with `karmax memory howtos show %s`.", len(h.Steps), top.Entry.ID)
 	}
+	m.shown(ctx, []MemoryEntry{{ID: top.Entry.ID, Content: whole}})
 	return before + text + after
 }
 

@@ -15,3 +15,6 @@ import (
 func detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
+
+// pidExists reports whether pid is a process of this user's.
+func pidExists(pid int) bool { return pid > 0 && syscall.Kill(pid, 0) == nil }

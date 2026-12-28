@@ -59,13 +59,14 @@ func (k *loopKit) whose(ctx context.Context) context.Context {
 // ofTurn is ctx for a question a run puts, which notes for the run what it is
 // shown: what the run writes down or leaves for later may repeat any of it.
 func (k *loopKit) ofTurn(ctx context.Context) context.Context {
-	if memory.TurnFrom(ctx) != nil {
+	t := memory.TurnFrom(ctx)
+	switch {
+	case t == nil && k.shown == nil:
+		return memory.InTurn(ctx, new(memory.Turn))
+	case k.shown == nil:
 		return ctx
 	}
-	if k.shown == nil {
-		return memory.InTurn(ctx, new(memory.Turn))
-	}
-	return memory.InTurn(ctx, k.shown)
+	return memory.InTurn(ctx, memory.JoinTurns(k.shown, t)) // a turn that is not the run's is told as well
 }
 
 type writingKey struct{}
@@ -161,14 +162,15 @@ func (rt *KarmaxRuntime) tellLoopActed(loop, key, conversation string, unsure bo
 // warm answers a loop's classification or summary from a warm session. What it
 // reads may be any chat's, so with KARMAX_PEOPLE on it is a session without a
 // tool, and one for each circle: a run about a chat uses that chat's, and a run
-// about nobody's message the loop's own, whose result is the operator's.
+// about nobody's message the loop's own, whose result is the operator's. With
+// KARMAX_MEMORY_SCOPES=on it is one for each of them too (sessionFor).
 func (k *loopKit) warm(ctx context.Context, key, kind, prompt string) (string, error) {
 	ctx = k.whose(memory.WithSource(k.ofTurn(ctx), k.source()))
 	if k.rt.circles != nil {
 		turn, err := k.rt.circles.cut(ctx, key, kind, prompt)
 		return turn.Text, err
 	}
-	turn, err := k.rt.harness.Send(ctx, key, kind, prompt)
+	turn, err := k.rt.harness.Send(ctx, k.rt.sessionFor(ctx, key), kind, prompt)
 	return turn.Text, err
 }
 
@@ -231,6 +233,7 @@ func (k *loopKit) waited() (r waitedRun, ok bool) {
 		return r, false
 	}
 	_ = json.Unmarshal([]byte(raw), &r) // unreadable: it is nobody's
+	r.Source = r.Source.Resumed()
 	return r, true
 }
 
@@ -240,7 +243,7 @@ func (k *loopKit) whoWaits() string {
 		return ""
 	}
 	ctx := k.whose(context.Background())
-	raw, _ := json.Marshal(waitedRun{Circle: circle.Stored(ctx), Source: k.source().AfterTurn(ctx)})
+	raw, _ := json.Marshal(waitedRun{Circle: circle.Stored(ctx), Source: k.source().AfterTurn(ctx).Recorded()})
 	return string(raw)
 }
 

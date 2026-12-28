@@ -114,7 +114,8 @@ type job struct {
 func (h *memoryHost) jobs() (out []job) {
 	folds := work.ModeFromEnv() == work.On
 	compares, merge := memory.ReconcileFromEnv()
-	notes := folds && (compares || memory.OutboxFromEnv() || memory.ScopesFromEnv() != memory.ScopesOff)
+	scopes := h.rt.scopes()
+	notes := folds && (compares || memory.OutboxFromEnv() || scopes != memory.ScopesOff && scopes != memory.ScopesCount)
 	captures := chatmemory.CaptureFromEnv()
 	if h.waits && (folds || captures) {
 		h.log.Warn("sessions and finished work are not read into memory yet, because " + circleLoginEnv + " is not set; nothing is lost, they are read later")

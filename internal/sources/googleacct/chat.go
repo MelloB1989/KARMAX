@@ -39,6 +39,7 @@ type apiMessage struct {
 		} `json:"userMention"`
 	} `json:"annotations"`
 	DeletionMetadata json.RawMessage `json:"deletionMetadata"`
+	ThreadReply      bool            `json:"threadReply"`
 
 	// What a message carries beside its text, as the Chat API documents it.
 	FormattedText string    `json:"formattedText"`
@@ -108,7 +109,7 @@ func (c apiCard) words() []string {
 }
 
 func (m apiMessage) toMessage(space string) gchat.Message {
-	out := gchat.Message{Name: m.Name, Space: space, Thread: m.Thread.Name, Text: m.Text,
+	out := gchat.Message{Name: m.Name, Space: space, Thread: m.Thread.Name, ThreadReply: m.ThreadReply, Text: m.Text,
 		Sender: m.Sender.Name, SenderName: m.Sender.DisplayName, SenderType: m.Sender.Type,
 		Created: parseStamp(m.CreateTime), Mentions: []string{}}
 	if out.Text == "" {
@@ -335,9 +336,16 @@ func (c *Client) ChatRecent(ctx context.Context, account, space string, max int)
 
 // Messages returns messages created after `after`, oldest first (gchat.API).
 func (c *Client) Messages(ctx context.Context, account, space string, after time.Time, max int) ([]gchat.Message, error) {
+	return c.messages(ctx, account, space, after, max, false)
+}
+
+func (c *Client) messages(ctx context.Context, account, space string, after time.Time, max int, onlyGws bool) ([]gchat.Message, error) {
 	var out []gchat.Message
 	err := c.with(ctx, account, "chat", func(l Login) error {
 		out = nil
+		if onlyGws && l.Path != Gws {
+			return errNeedsGws
+		}
 		if l.Path == Gws {
 			params := map[string]any{"parent": space, "pageSize": max}
 			if !after.IsZero() {
@@ -458,8 +466,13 @@ func sentOf(m apiMessage, space string) Sent {
 	return Sent{Name: m.Name, Space: space, Thread: m.Thread.Name}
 }
 
-func (c *Client) gwsSend(ctx context.Context, l Login, space, thread, text string) (apiMessage, error) {
+// gwsSend posts text. Google answers a requestID it has seen with the message
+// it made then, so a send repeated under one is made once; "" sends none.
+func (c *Client) gwsSend(ctx context.Context, l Login, space, thread, text, requestID string) (apiMessage, error) {
 	params := map[string]any{"parent": space}
+	if requestID != "" {
+		params["requestId"] = requestID
+	}
 	body := map[string]any{"text": text}
 	if thread != "" {
 		params["messageReplyOption"] = "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
@@ -485,8 +498,9 @@ func (c *Client) Send(ctx context.Context, account, space, thread, text string) 
 		func(ctx context.Context) error {
 			return c.with(ctx, account, "chat", func(l Login) error {
 				if l.Path == Gws {
-					m, err := c.gwsSend(ctx, l, space, thread, text)
+					m, err := c.gwsSend(ctx, l, space, thread, text, "")
 					out = sentOf(m, space)
+					comms.SentMessage(ctx, out.Name)
 					return err
 				}
 				args := []string{"chat", "messages", "send", space, "--text", text}
@@ -498,6 +512,7 @@ func (c *Client) Send(ctx context.Context, account, space, thread, text string) 
 				}
 				err := c.gog(ctx, l, "chat messages send", &wrapped, args...)
 				out = sentOf(wrapped.Message, space)
+				comms.SentMessage(ctx, out.Name)
 				return err
 			})
 		})
@@ -552,6 +567,7 @@ func (c *Client) SendDirect(ctx context.Context, account, to, text string) (Sent
 					}
 					err := c.gog(ctx, l, "chat dm send", &wrapped, "chat", "dm", "send", to, "--text", text)
 					out = sentOf(wrapped.Message, "")
+					comms.SentMessage(ctx, out.Name)
 					return err
 				}
 				var sp struct {
@@ -569,8 +585,9 @@ func (c *Client) SendDirect(ctx context.Context, account, to, text string) (Sent
 				if err != nil {
 					return comms.NotSent(err) // the DM was not found: nothing was written yet
 				}
-				m, err := c.gwsSend(ctx, l, sp.Name, "", text)
+				m, err := c.gwsSend(ctx, l, sp.Name, "", text, "")
 				out = sentOf(m, sp.Name)
+				comms.SentMessage(ctx, out.Name)
 				return err
 			})
 		})

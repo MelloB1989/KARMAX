@@ -88,6 +88,23 @@ func Lures(text string) bool {
 	return false
 }
 
+// Lister is a Keeper that is told of texts that others are shown as they are.
+type Lister interface {
+	// Listed makes every withheld word in texts void, also one inside a longer
+	// word.
+	Listed(texts ...string)
+}
+
+// Listed is Lister.Listed. Call it once the texts are stored: a word that is
+// chosen later is chosen with them known.
+func Listed(texts ...string) {
+	if h := keeper.Load(); h != nil {
+		if l, ok := h.k.(Lister); ok {
+			l.Listed(texts...)
+		}
+	}
+}
+
 // ErrLures refuses a message that asks for an answer that could be a code.
 var ErrLures = errors.New("it asks for an answer of yes and letters or digits while an approval waits for its code, which only KARMAX's own request may ask for")
 

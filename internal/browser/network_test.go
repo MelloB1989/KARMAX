@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +14,53 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/hostpaths"
+	"github.com/coder/websocket"
 )
+
+// browserTestDir is a folder for a real browser's profile, removed when the
+// test ends. Stop the browser in a Cleanup registered after this call, so that
+// it runs before the removal.
+func browserTestDir(t *testing.T) string {
+	t.Helper()
+	// Not t.TempDir: Chrome's helpers can still be writing the profile after Stop, which fails its strict cleanup.
+	dir, err := os.MkdirTemp("", "karmax-browser-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for i := 0; i < 50 && os.RemoveAll(dir) != nil; i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	return dir
+}
+
+// stopAndWait stops the browser s launched and waits for its process to end:
+// Stop returns before that, and Chrome writes its profile again on the way out.
+func stopAndWait(s *Session) {
+	s.mu.Lock()
+	exited := s.exited
+	s.mu.Unlock()
+	_ = s.Stop(context.Background())
+	if exited == nil {
+		return
+	}
+	select {
+	case <-exited:
+	case <-time.After(30 * time.Second):
+	}
+}
+
+// firstTab waits for the one about:blank tab a fresh launch starts with.
+func firstTab(t *testing.T, s *Session) Tab {
+	t.Helper()
+	var tabs []Tab
+	waitFor(t, 30*time.Second, func() bool {
+		tabs, _ = s.Tabs(context.Background())
+		return len(tabs) == 1
+	})
+	return tabs[0]
+}
 
 // testBrowser launches a headless Chromium for a network-capture test, or
 // skips when none is on the machine — hermetic and offline either way, but
@@ -24,18 +71,8 @@ func testBrowser(t *testing.T) *Session {
 	if hostpaths.Browser() == "" {
 		t.Skip("no Chrome, Chromium or Edge on this machine")
 	}
-	// Not t.TempDir: Chrome's helpers can still be writing the profile after Stop, which fails its strict cleanup.
-	dir, err := os.MkdirTemp("", "karmax-browser-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := NewHeadless(dir)
-	t.Cleanup(func() {
-		_ = s.Stop(context.Background())
-		for i := 0; i < 50 && os.RemoveAll(dir) != nil; i++ {
-			time.Sleep(100 * time.Millisecond)
-		}
-	})
+	s := NewHeadless(browserTestDir(t))
+	t.Cleanup(func() { stopAndWait(s) })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := s.Start(ctx); err != nil {
@@ -97,11 +134,7 @@ func TestNetworkCaptureAndReplay(t *testing.T) {
 	srv := newCaptureTestServer(t)
 	ctx := context.Background()
 
-	tabs, err := s.Tabs(ctx)
-	if err != nil || len(tabs) != 1 {
-		t.Fatalf("Tabs: %v, %v (want the one about:blank tab a fresh launch starts with)", tabs, err)
-	}
-	tabID := tabs[0].ID
+	tabID := firstTab(t, s).ID
 
 	// Wait for capture to actually attach before navigating: this test's
 	// whole point is that requests fired after attach are captured, so
@@ -227,7 +260,7 @@ func TestNetworkCaptureAttachesToAlreadyRunningBrowser(t *testing.T) {
 	if hostpaths.Browser() == "" {
 		t.Skip("no Chrome, Chromium or Edge on this machine")
 	}
-	dir := t.TempDir()
+	dir := browserTestDir(t)
 	ctx := context.Background()
 
 	sessionA := NewHeadless(dir)
@@ -236,13 +269,10 @@ func TestNetworkCaptureAttachesToAlreadyRunningBrowser(t *testing.T) {
 	if err := sessionA.Start(startCtx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	t.Cleanup(func() { _ = sessionA.Stop(context.Background()) })
+	t.Cleanup(func() { stopAndWait(sessionA) })
 
-	tabs, err := sessionA.Tabs(ctx)
-	if err != nil || len(tabs) != 1 {
-		t.Fatalf("Tabs: %v, %v (want the one about:blank tab a fresh launch starts with)", tabs, err)
-	}
-	tabID, wsURL := tabs[0].ID, tabs[0].WebSocketDebuggerURL
+	tab := firstTab(t, sessionA)
+	tabID, wsURL := tab.ID, tab.WebSocketDebuggerURL
 
 	devtools, err := dialCDP(ctx, wsURL)
 	if err != nil {
@@ -371,5 +401,96 @@ func TestNetworkCaptureOnFirstOpen(t *testing.T) {
 	if dataReq.Status != 200 {
 		t.Errorf("no load-time fetch('/api/data') captured (status=%d) — the page's own on-load request was missed",
 			dataReq.Status)
+	}
+}
+
+// newStaleListingDevTools fakes a DevTools endpoint whose /json/list answer
+// predates a tab: the listing is taken when the request arrives (no tabs
+// yet), listed is closed, and the answer is held back until release is
+// closed. The tab's own socket acknowledges every command, so an attach to it
+// succeeds in the meantime.
+func newStaleListingDevTools(t *testing.T, listed, release chan struct{}) (port int, tabWS string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"Browser": "fake/1.0"})
+	})
+	mux.HandleFunc("/json/list", func(w http.ResponseWriter, r *http.Request) {
+		close(listed)
+		<-release
+		fmt.Fprint(w, `[]`)
+	})
+	mux.HandleFunc("/devtools/page/new", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			_, data, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var req cdpEnvelope
+			if json.Unmarshal(data, &req) != nil {
+				continue
+			}
+			b, _ := json.Marshal(map[string]any{"id": req.ID, "result": map[string]any{}})
+			if conn.Write(r.Context(), websocket.MessageText, b) != nil {
+				return
+			}
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.Listener.Addr().(*net.TCPAddr).Port,
+		"ws" + strings.TrimPrefix(srv.URL, "http") + "/devtools/page/new"
+}
+
+// TestSyncKeepsATabAttachedAfterItsListing pins the order that lost a first
+// open's requests on a busy machine: the discovery loop asks for the tab
+// list, Open creates a tab and attaches to it, and only then does the loop
+// act on its now outdated list. The new tab is missing from that list because
+// it is newer, not because it closed, so its capture must stay up.
+func TestSyncKeepsATabAttachedAfterItsListing(t *testing.T) {
+	listed, release := make(chan struct{}), make(chan struct{})
+	port, tabWS := newStaleListingDevTools(t, listed, release)
+
+	s := New(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	s.port = port
+	s.mu.Unlock()
+	s.netMu.Lock()
+	s.netCtx = ctx
+	s.attached = map[string]*tabCapture{}
+	s.netMu.Unlock()
+	t.Cleanup(func() {
+		s.detachAllTabs()
+		cancel()
+		s.netWG.Wait()
+	})
+
+	synced := make(chan struct{})
+	go func() {
+		defer close(synced)
+		s.syncNetworkTargets(ctx)
+	}()
+	<-listed
+	tc, err := s.attachTabIfNeeded(ctx, "new", tabWS)
+	close(release)
+	<-synced
+	if err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+
+	s.netMu.Lock()
+	kept := s.attached["new"] == tc
+	s.netMu.Unlock()
+	if !kept {
+		t.Fatal("the sync detached a tab that was attached after its listing was taken")
+	}
+	if err := tc.conn.call(ctx, "Page.navigate", map[string]any{"url": "about:blank"}, nil); err != nil {
+		t.Fatalf("the tab's capture connection no longer works: %v", err)
 	}
 }

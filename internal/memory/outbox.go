@@ -383,7 +383,7 @@ func (o *outbox) row(namespace, agentID, kind, path string, e MemoryEntry, was [
 			e.TagHashes = append(e.TagHashes, shortHash("tag", t))
 		}
 	}
-	e.Source = e.Source.recorded()
+	e.Source = e.Source.Recorded()
 	entry, err := json.Marshal(e)
 	if err != nil {
 		return r, nil, err
@@ -759,6 +759,8 @@ func foldRows(existing *gitloom.StoredMemory, path string, rows []row, loc *time
 				} else if r.entry.Retag != nil {
 					tags := r.entry.Retag.of(userTags(doc))
 					doc.Tags, doc.UserTags = tags, tags
+				} else if r.entry.Unmerge != nil {
+					r.entry.Unmerge.from(doc)
 				}
 			}
 			continue

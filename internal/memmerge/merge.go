@@ -116,6 +116,11 @@ type mergeResult struct {
 // and returns how many entries were merged away (deleted). Processing one
 // category per tick keeps each run cheap; successive ticks cover the rest.
 func (mg *Merger) Tick(ctx context.Context) (int, error) {
+	if mg.store != nil { // with the switch off too: the copies are the operator's notes
+		if err := mg.store.PruneMergeUndos(time.Now().Add(-keepUndo).UnixMilli()); err != nil {
+			mg.log.Warn("memory-merge: could not drop the undo copies past their time", zap.Error(err))
+		}
+	}
 	if mg.cfg.Sweep != "" {
 		return mg.sweep(ctx)
 	}

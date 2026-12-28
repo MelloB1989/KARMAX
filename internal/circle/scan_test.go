@@ -43,8 +43,9 @@ var insideOnly = map[string]map[string][]string{
 
 // Programs that are run and are no model: each file, and what it runs.
 var otherPrograms = map[string]string{
-	"cmd/karmax/audit_cmd.go": "claude, in the operator's own terminal, not in the daemon",
-	"cmd/karmax/onboard.go":   "wacli", "cmd/karmax/setup_cmd.go": "go version", "cmd/karmax/work_hook_git.go": "git",
+	"internal/circle/memoryfallback.go": "the operator's own memory server of harness.mcp_servers, which the session's CLI started itself before",
+	"cmd/karmax/audit_cmd.go":           "claude, in the operator's own terminal, not in the daemon",
+	"cmd/karmax/onboard.go":             "wacli", "cmd/karmax/setup_cmd.go": "go version", "cmd/karmax/work_hook_git.go": "git",
 	"internal/api/device.go": "tailscale", "internal/api/server.go": "wacli",
 	"internal/browser/browser.go": "the browser", "internal/callarchive/audio.go": "ffmpeg",
 	"internal/comms/whatsapp/replay.go": "wacli", "internal/comms/whatsapp/sent.go": "wacli", "internal/comms/whatsapp/whatsapp.go": "wacli",

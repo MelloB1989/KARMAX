@@ -89,6 +89,11 @@ type HarnessConfig struct {
 	// also starts every server in the operator's own Claude config and its
 	// plugins, which is a set of processes per session that KARMAX never calls.
 	MCPServers map[string]map[string]any `yaml:"mcp_servers"`
+	// MemoryServer names the one of MCPServers that reads KARMAX's own memory
+	// store by itself. With KARMAX_MEMORY_SCOPES on or count KARMAX's memory
+	// server stands in its place, under its name; with count it still answers
+	// when KARMAX does not.
+	MemoryServer string `yaml:"memory_server"`
 	// Plugins are the Claude Code plugins a session loads, and the only ones:
 	// an installed plugin's id (name@marketplace), or a plugin's directory.
 	// A session never loads the operator's own Claude Code user config — its
@@ -241,6 +246,10 @@ type OpsAskConfig struct {
 	Enabled       bool     `yaml:"enabled"`
 	FleetdURL     string   `yaml:"fleetd_url"`
 	CallbackHosts []string `yaml:"callback_hosts"`
+	// PeopleAccount is the signed-in Google account that writes to people in
+	// one-to-one Google Chats (POST /api/people/send). Empty is off. It stands
+	// apart from Enabled, which is the operator's own asks.
+	PeopleAccount string `yaml:"people_account"`
 }
 
 // AllowedCallbackHosts is FleetdURL's host:port and CallbackHosts.

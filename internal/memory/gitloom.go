@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -865,12 +866,16 @@ type SearchOpts struct {
 	Since, Until time.Time
 	// Tags matches any of these; TagsAll requires every one.
 	Tags, TagsAll []string
-	// Tiers keeps to these top directories of the store.
-	Tiers []string
+	// Tiers keeps to these top directories of the store, and Paths to
+	// directories below them.
+	Tiers, Paths []string
+	// TimeField is the time Since and Until bound: "occurred", which "" is
+	// too, "created" or "updated".
+	TimeField string
 }
 
 func (o SearchOpts) filtered() bool {
-	return !o.Since.IsZero() || !o.Until.IsZero() || len(o.Tags) > 0 || len(o.TagsAll) > 0
+	return !o.Since.IsZero() || !o.Until.IsZero() || len(o.Tags) > 0 || len(o.TagsAll) > 0 || len(o.Tiers) > 0 || len(o.Paths) > 0
 }
 
 // within trims results to the tiers and the range; one with no date is kept.
@@ -904,7 +909,7 @@ func (g *gitloomBackend) search(ctx context.Context, query string, topK int, opt
 	ro := &gitloom.RecallOptions{
 		Namespace: g.cfg.Namespace, Limit: topK,
 		Rank: gitloom.RankFused, MaxChars: min(max(topK*charsPerHit, 3000), 24000),
-		Tags: opts.Tags, TagsAll: opts.TagsAll, Tiers: opts.Tiers, Since: opts.Since, Until: opts.Until,
+		Tags: opts.Tags, TagsAll: opts.TagsAll, Tiers: opts.Tiers, Paths: opts.Paths, Since: opts.Since, Until: opts.Until,
 		TZ: g.cfg.Timezone,
 		// Provenance is a git-log walk per memory and was the whole cost of
 		// the call — 3.29s with it, 0.40s without, measured on this namespace.
@@ -913,7 +918,10 @@ func (g *gitloomBackend) search(ctx context.Context, query string, topK int, opt
 		NoProvenance: true,
 	}
 	if !opts.Since.IsZero() || !opts.Until.IsZero() {
-		ro.TimeField = gitloom.TimeOccurred
+		ro.TimeField = cmp.Or(opts.TimeField, gitloom.TimeOccurred)
+	}
+	if strings.TrimSpace(query) == "" {
+		ro.Rank = "" // a listing has nothing to rank
 	}
 	res, err := g.client.Recall(cctx, query, ro)
 	if err == nil {

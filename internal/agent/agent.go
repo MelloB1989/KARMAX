@@ -489,6 +489,7 @@ func (a *Agent) buildModels() (set runSet, err error) {
 		CompactionThreshold:  a.def.CompactionThreshold,
 		CompactionKeepRecent: a.def.CompactionKeepRecent,
 		FallbackModels:       fallbackModels,
+		Scopes:               a.toldBy,
 	}
 
 	mainSession, err := NewMainModelSession(mainCfg, sessionTools, a.store, a.def.ID, a.log)
@@ -1378,12 +1379,13 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// whom the turn answers.
 	// The run is read at each call, since a Start may replace it meanwhile.
 	shown := new(memory.Turn) // of memory, by any of the calls
+	talk := new(turnTalk)
 	run := func() context.Context {
 		ctx := a.runCtx()
 		if in.batch != nil && in.set.ctx != nil {
 			ctx = in.set.ctx // a lane's batch keeps to the run it was taken up in
 		}
-		ctx = memory.InTurn(ctx, shown)
+		ctx = withTurnTalk(memory.InTurn(ctx, shown), talk)
 		if on {
 			return circle.With(ctx, who)
 		}
@@ -1536,7 +1538,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// Screened as heavy work: it goes to a task now rather than
 			// spending a turn's whole budget finding out it does not fit.
 			if s := screeningOf(evt); s.Screened && s.Effort == effortHeavy {
-				if res, ok := a.handOff(run(), req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
+				if res, ok := a.handOff(memory.WithSource(run(), a.memorySource(evt)), req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
 					return a.afterHandOff(run(), in, evt, userPrompt, turnStart, res)
 				}
 			}
@@ -1604,7 +1606,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		defer unCarry()
 		turnCtx = in.work.watch(turnCtx)
 		goOn := func(calls []karmahelper.ToolCallRecord, cause error) (HandoffResult, bool) {
-			return a.goOnAsTask(run(), req, dynamicCtx, calls, cause)
+			return a.goOnAsTask(memory.WithSource(run(), a.memorySource(evt)), req, dynamicCtx, calls, cause)
 		}
 		if req != nil {
 			in.work.canGoOn(func() bool { _, ok := goOn(nil, &unsureError{errTurnCut}); return ok })
@@ -1633,7 +1635,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			}
 			// Or the session gave it to a task before it ended: that one has it.
 			if req != nil && (unfinished(err) || (in.batch != nil && req.TaskID() != "")) {
-				if res, ok := a.handOff(run(), req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
+				if res, ok := a.handOff(memory.WithSource(run(), a.memorySource(evt)), req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
 					return a.afterHandOff(run(), in, evt, userPrompt, turnStart, res)
 				}
 			}
@@ -1649,7 +1651,8 @@ func (a *Agent) handleTurn(in turnInput) error {
 		//
 		// Bounded because a model that keeps asking instead of acting would
 		// otherwise loop; after the last round it continues with what it has.
-		response, toolCalls = a.loadRequestedTools(in.work.watch(a.laneContext(run(), in.batch)), set, response, toolCalls, nil)
+		sameTurn := memory.WithSource(run(), a.memorySource(evt)) // every further call answers whom the first did
+		response, toolCalls = a.loadRequestedTools(in.work.watch(a.laneContext(sameTurn, in.batch)), set, response, toolCalls, nil)
 		if in.work.cut() && stillAsksForTools(toolCalls) {
 			return cutShort(toolCalls, errTurnCut)
 		}
@@ -1665,7 +1668,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 				"1. ACTUALLY DO IT — call the correct tool this turn (comms.send / reminder.add / scheduler.add / claude_code.call / etc.). Delegate to claude_code if it needs the shell, files, or research.\n" +
 				"2. If you literally CANNOT (you're missing information — e.g. you don't have the credentials/file/detail it needs), say so plainly in ONE sentence and ask the one specific thing you need. Never a vague \"standing by\".\n" +
 				"Do not just acknowledge again. Act or state the blocker."
-			rctx, rcancel := context.WithTimeout(in.work.watch(a.laneContext(run(), in.batch)), turnBudget(brain))
+			rctx, rcancel := context.WithTimeout(in.work.watch(a.laneContext(sameTurn, in.batch)), turnBudget(brain))
 			resp2, tc2, err2 := brain.ProcessMessageWithheld(rctx, nudge, nil, nil)
 			rcancel()
 			if err2 != nil && in.work.cut() {
@@ -2158,10 +2161,14 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	if text == "" {
 		return "", nil, fmt.Errorf("empty message")
 	}
+	if memory.TurnFrom(ctx) == nil {
+		ctx = memory.InTurn(ctx, new(memory.Turn))
+	}
 
 	if colleague(ctx) {
 		return a.chatForAnother(ctx, text)
 	}
+	ctx = withTurnTalk(ctx, new(turnTalk))
 
 	if err := a.awaitReady(ctx); err != nil {
 		return "", nil, fmt.Errorf("agent %s is not ready: %w", a.def.ID, err)

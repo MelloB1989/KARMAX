@@ -243,7 +243,9 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 	}
 
 	rt.workStamps(ctx, task.ID) // whose work this is, before the round starts
-	turnCtx, cancel := context.WithTimeout(memory.InTurn(ctx, new(memory.Turn)), 15*time.Minute)
+	shown := new(memory.Turn)
+	shown.StartFrom(task.Source)
+	turnCtx, cancel := context.WithTimeout(memory.InTurn(ctx, shown), 15*time.Minute)
 	defer cancel()
 
 	who, known := rt.howtoAsker(task)
@@ -299,13 +301,17 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 
 	// What was added to the task while the round ran — the rest of the turn
 	// it was taken over from, arriving late — is kept for the next round.
+	told := task.Source
 	if cur, found, _ := rt.store.GetTask(task.ID); found {
+		told = cur.Source
 		if extra, ok := strings.CutPrefix(cur.Progress, task.Progress); ok && strings.TrimSpace(extra) != "" {
 			progress = strings.TrimSpace(progress + "\n\n" + strings.TrimSpace(extra))
 		}
 	}
 
-	update := store.TaskUpdate{Status: status, Progress: progress}
+	// The next round may be in a new session, which has only these words.
+	update := store.TaskUpdate{Status: status, Progress: progress,
+		Source: memory.AddTold(told, memory.WithSource(turnCtx, who.Source()))}
 	if status == store.TaskWorking {
 		// Soon, but not instantly: a task that spins on nothing must not
 		// occupy the runner.

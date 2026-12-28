@@ -10,6 +10,7 @@ import (
 
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -23,6 +24,7 @@ type MainModelSession struct {
 	cfg              MainModelConfig
 	session          *karmahelper.Session
 	history          models.AIChatHistory
+	shown            *memory.Conversations
 	totalTokens      int64
 	store            *store.Store
 	agentID          string
@@ -45,6 +47,9 @@ type MainModelConfig struct {
 	CompactionThreshold  int
 	CompactionKeepRecent int
 	FallbackModels       []karmahelper.FallbackModel
+	// Scopes is how memory is told by who asks, now. With it on, only the
+	// operator's turns share the conversation (apart). Nil is off.
+	Scopes func() memory.Scoping
 }
 
 // NewMainModelSession creates a new MainModelSession, loading any persisted
@@ -101,6 +106,7 @@ func NewMainModelSession(cfg MainModelConfig, agentTools []tools.Tool, s *store.
 		log:              log,
 		compactThreshold: compactThreshold,
 		keepRecent:       keepRecent,
+		shown:            memory.NewConversations(s),
 	}, nil
 }
 
@@ -190,12 +196,21 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 	defer m.mu.Unlock()
 
 	m.refresh() // before the context, which it clears
+	userMessage, leave := m.apart(ctx, userMessage)
+	if leave != nil {
+		defer leave()
+	}
 	// Installed under the lock the whole turn holds, so no other
 	// conversation's context can land between setting it and using it.
 	if dyn, ok := turnContextFrom(ctx); ok && dyn != "" {
 		m.session.SetContext(dyn)
 	}
 
+	ctx = memory.InTurn(ctx, memory.TurnFrom(ctx)) // again: its source may have been set since
+	// A turn apart is no part of the shared conversation.
+	if leave == nil {
+		memory.TurnFrom(ctx).In(m.shown.Of(memory.APISession(m.agentID), "", len(m.session.GetHistory().Messages) > 0))
+	}
 	userMessage = karmahelper.CleanContent(userMessage)
 	m.log.Info("calling main model",
 		zap.Int("message_len", len(userMessage)),
@@ -230,6 +245,10 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 			zap.Int("input_length", len(userMessage)),
 		)
 		return "", toolCalls, fmt.Errorf("main model returned empty response after retries and fallback")
+	}
+
+	if leave != nil {
+		return response, toolCalls, nil // kept, it would be told to everybody
 	}
 
 	// Use actual token counts from the provider when available,
@@ -272,6 +291,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 		m.log.Error("failed to persist assistant message", zap.Error(persistErr))
 	}
 
+	m.shown.Went(memory.APISession(m.agentID))
 	m.totalTokens += int64(userTokens + assistantTokens)
 	m.history = m.session.GetHistory()
 
@@ -375,6 +395,7 @@ func (m *MainModelSession) GetHistory() *models.AIChatHistory {
 func (m *MainModelSession) SetHistory(h models.AIChatHistory) {
 	m.history = h
 	m.session.SetHistory(h)
+	m.shown.Went(memory.APISession(m.agentID)) // a compaction writes every message anew
 }
 
 // ResetTokenCount zeroes the accumulated token count (typically after compaction).

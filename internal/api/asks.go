@@ -32,6 +32,7 @@ func (s *Server) registerAskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/asks", s.auth(s.askAuth(s.handleListAsks)))
 	mux.HandleFunc("GET /api/asks/{id}", s.auth(s.askAuth(s.handleGetAsk)))
 	mux.HandleFunc("POST /api/asks/{id}/decide", s.auth(s.askAuth(s.handleDecideAsk)))
+	s.registerPeopleRoutes(mux)
 }
 
 func (s *Server) askAuth(next http.HandlerFunc) http.HandlerFunc {

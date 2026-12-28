@@ -154,6 +154,19 @@ func (s *Store) replaceChatHistory(agentID string, mark *string, messages []Stor
 	return tx.Commit()
 }
 
+// LastChatMessage is the id of the newest message of an agent's conversation, ""
+// when it is empty.
+func (s *Store) LastChatMessage(agentID string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var id string
+	err := s.queryRow(`SELECT id FROM chat_history WHERE agent_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, agentID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 func (s *Store) GetChatTokenCount(agentID string) (int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

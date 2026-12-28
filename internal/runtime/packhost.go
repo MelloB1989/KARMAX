@@ -60,9 +60,9 @@ func packsOn() bool { return pack.FromEnv() && work.ModeFromEnv() == work.On }
 // memoryRules is how the rule of memory holds in this process. strict has a
 // session read as its asker although KARMAX_MEMORY_SCOPES is not on; uncut
 // refuses everybody but the operator the tools whose answer cannot be cut.
-func memoryRules(peopleOn bool) (strict, uncut bool) {
+func memoryRules(peopleOn bool, scopes memory.Scoping) (strict, uncut bool) {
 	strict = peopleOn
-	return strict, strict || memory.ScopesFromEnv() == memory.ScopesOn
+	return strict, strict || scopes == memory.ScopesOn
 }
 
 // packHandler is what builds packs, nil while they are off.

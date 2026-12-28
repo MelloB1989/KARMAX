@@ -365,6 +365,47 @@ func (p *planned) latest() {
 	}
 }
 
+// onlyOut refuses to apply a plan while KARMAX_MEMORY_PEOPLE_DIRS is not on,
+// unless it only leads out of people's folders. It writes nothing.
+func onlyOut(plan, dsn string) error {
+	const refusal = "--apply needs KARMAX_MEMORY_PEOPLE_DIRS=on, unless every move leads out of a person's folder: nothing was moved"
+	s, err := store.OpenReadOnly(dsn, zap.NewNop())
+	if err != nil {
+		return fmt.Errorf("%s (the plan could not be checked: %w)", refusal, err)
+	}
+	defer s.Close()
+	p, err := readPlan(plan, s)
+	if err != nil {
+		return err
+	}
+	if !p.leadsOut() {
+		return errors.New(refusal)
+	}
+	return nil
+}
+
+// leadsOut reports a plan that moves something, and only out of people's
+// folders: the way back, for when notes are no longer filed there. What a move
+// had put into a person's incidents goes back with the rest.
+func (p planned) leadsOut() bool {
+	out := false
+	for i, to := range p.targets {
+		if to == "" || p.lines[i].held() {
+			continue
+		}
+		l := p.lines[i]
+		_, _, from := memory.PersonOfPath(l.From)
+		if m := incidentRe.FindStringSubmatch(l.From); m != nil && l.To != "" && m[1] == l.Person {
+			from = true
+		}
+		if _, _, in := memory.PersonOfPath(to); in || !from {
+			return false
+		}
+		out = true
+	}
+	return out
+}
+
 // order is the lines as they are to be done: an undo from its last line to its
 // first, as a later move found what an earlier one had brought.
 func (p planned) order() []int {
@@ -601,8 +642,12 @@ func applyPlan(ctx context.Context, p planned, s *store.Store, m mover, undo *un
 		if err != nil {
 			return counts, fmt.Errorf("line %d: %w", n, err)
 		}
-		if l.Was == nil && found.Refused != nil {
-			fmt.Fprintf(w, "line %d: refused: %v\n", n, found.Refused)
+		refused := found.Refused
+		if l.Was != nil {
+			refused = found.Exposed
+		}
+		if refused != nil {
+			fmt.Fprintf(w, "line %d: refused: %v\n", n, refused)
 			counts[moveRefused]++
 			continue
 		}
@@ -656,7 +701,7 @@ func memoryPeopleMoveCmd() *cobra.Command {
 		Long: "Each line of the plan is a JSON object: from (a document's path), section (optional), person (a folder),\n" +
 			"file (profile, personality, rules, facts, decisions, history, or incidents/yyyy/mm/<person>.md).\n" +
 			"A line moves only with \"sure\": true and no \"pending\"; any other is counted and never moved.\n" +
-			"Without --apply nothing is written. With it (only while KARMAX_MEMORY_PEOPLE_DIRS is on), each move goes through the outbox, the new place first;\n" +
+			"Without --apply nothing is written. With it (only while KARMAX_MEMORY_PEOPLE_DIRS is on, or if every move leads out of a person's folder), each move goes through the outbox, the new place first;\n" +
 			"the old place is removed once the store shows the new one, so run it again until all are done.\n" +
 			"A line that would change who may read a note (only a rules.md does) or when it ends is refused.\n" +
 			"What undoes each move is added to the undo file, itself a plan, before the move.",
@@ -677,7 +722,9 @@ func memoryPeopleMoveCmd() *cobra.Command {
 				return err
 			}
 			if apply && memory.PeopleDirsFromEnv() != memory.PeopleDirsOn {
-				return errors.New("--apply needs KARMAX_MEMORY_PEOPLE_DIRS=on: nothing was moved")
+				if err := onlyOut(plan, cfg.DatabaseDSN()); err != nil {
+					return err
+				}
 			}
 			var s *store.Store
 			if apply {

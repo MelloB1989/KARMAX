@@ -1,14 +1,19 @@
 package runtime
 
 import (
+	"context"
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
+	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/identity"
+	sourcegh "github.com/MelloB1989/karmax/internal/sources/github"
 	"github.com/MelloB1989/karmax/internal/store"
+	"go.uber.org/zap"
 )
 
 // OperatorsOwn is every name and login the configuration gives the operator,
@@ -34,6 +39,16 @@ func OperatorsOwn(cfg *config.KarmaxConfig, s *store.Store) (names []string, han
 		add("whatsapp", whatsApp[i])
 	}
 	names = operatorNames(whatsApp)
+	if mail := os.Getenv("KARMAX_GOOGLE_ACCOUNT"); strings.Contains(mail, "@") {
+		add("email", mail)
+	}
+	for _, k := range []string{"KARMAX_GITHUB_SCOPE", "KARMAX_GITHUB_OWN_ONLY"} {
+		for login := range sourcegh.ParseScope(os.Getenv(k)) {
+			if login != "*" {
+				add("github", login)
+			}
+		}
+	}
 	for _, ch := range operatorChatsByChannel(cfg.Comms.Channels, nil) {
 		for _, c := range ch.chats {
 			names = append(names, c)
@@ -49,4 +64,30 @@ func OperatorsOwn(cfg *config.KarmaxConfig, s *store.Store) (names []string, han
 		add("whatsapp", a.ID)
 	}
 	return slices.DeleteFunc(names, func(n string) bool { return strings.TrimSpace(n) == "" }), handles, nil
+}
+
+// LinkedWhatsApp is every id of the WhatsApp accounts KARMAX is linked to, the
+// one it speaks through and those it only listens to, as their bridges tell:
+// the number, and the "@lid". silent names the accounts whose bridge did not.
+func LinkedWhatsApp(ctx context.Context) (ids, silent []string) {
+	return linkedWhatsApp(ctx, hostpaths.WacliAPIURL(), os.Getenv)
+}
+
+func linkedWhatsApp(ctx context.Context, spoken string, getenv func(string) string) (ids, silent []string) {
+	accounts := append([]listenAccount{{Name: "the one KARMAX speaks through", API: spoken}},
+		listenAccounts(getenv, zap.NewNop())...)
+	for _, a := range accounts {
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		got, err := linkedAccount(cctx, a.API)
+		cancel()
+		if err != nil {
+			silent = append(silent, a.Name)
+			continue
+		}
+		ids = append(ids, got...)
+		if !slices.ContainsFunc(got, func(id string) bool { return strings.HasSuffix(strings.ToLower(id), "@lid") }) {
+			silent = append(silent, a.Name+" (its @lid)")
+		}
+	}
+	return ids, silent
 }

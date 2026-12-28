@@ -191,7 +191,7 @@ type pageIndexTool struct{ mem *memory.Manager }
 
 func (t *pageIndexTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "tree_search", StartsNothing: true,
+		Name: "tree_search", StartsNothing: true, NotesReads: true,
 		Description: "Search the page-index tree (the structured/categorized index of memory) for matching nodes and their summaries.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","description":"default 10"}},"required":["query"]}`),
 	}
@@ -199,7 +199,7 @@ func (t *pageIndexTool) Manifest() tools.ToolManifest {
 
 func (t *pageIndexTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
 	q, _ := in["query"].(string)
-	nodes, err := t.mem.As(memory.AskerFrom(ctx)).Nodes(q, intOr(in["limit"], 10))
+	nodes, err := t.mem.As(memory.AskerFrom(ctx)).Nodes(ctx, q, intOr(in["limit"], 10))
 	if err != nil {
 		return tools.ErrorResult(err), nil
 	}
@@ -226,7 +226,7 @@ type treeNavigateTool struct{ mem *memory.Manager }
 
 func (t *treeNavigateTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "tree_navigate", StartsNothing: true,
+		Name: "tree_navigate", StartsNothing: true, NotesReads: true,
 		Description: "Traverse the memory TREE one level at a time to reach a specific memory. " +
 			"Call with node_id empty or 'root' to see the top-level categories (with how many memories each holds). " +
 			"Call with a category node_id (e.g. 'cat:project') to list the memories under it. " +
@@ -242,7 +242,7 @@ func (t *treeNavigateTool) Execute(ctx context.Context, in map[string]any) (tool
 
 	// Root: list the top-level categories.
 	if nodeID == "" || strings.EqualFold(nodeID, "root") {
-		cats, err := index.NodesUnder("root")
+		cats, err := index.NodesUnder(ctx, "root")
 		if err != nil {
 			return tools.ErrorResult(err), nil
 		}
@@ -258,7 +258,7 @@ func (t *treeNavigateTool) Execute(ctx context.Context, in map[string]any) (tool
 	}
 
 	// Non-root: does it have children? If so it's an internal (category) node.
-	children, err := index.NodesUnder(nodeID)
+	children, err := index.NodesUnder(ctx, nodeID)
 	if err != nil {
 		return tools.ErrorResult(err), nil
 	}
@@ -272,7 +272,7 @@ func (t *treeNavigateTool) Execute(ctx context.Context, in map[string]any) (tool
 	}
 
 	// Leaf (or unknown): return the node's full content.
-	node, found, err := index.Node(nodeID)
+	node, found, err := index.Node(ctx, nodeID)
 	if err != nil {
 		return tools.ErrorResult(err), nil
 	}
@@ -291,13 +291,13 @@ type chatSummaryTool struct{ store *store.Store }
 
 func (t *chatSummaryTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:        "chat_summaries",
+		Name: "chat_summaries", NotesReads: true,
 		Description: "Search the background ('cold') summaries of older WhatsApp conversations — useful for context about people the operator spoke to weeks or months ago.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","description":"default 8"}},"required":["query"]}`),
 	}
 }
 
-func (t *chatSummaryTool) Execute(_ context.Context, in map[string]any) (tools.ToolResult, error) {
+func (t *chatSummaryTool) Execute(ctx context.Context, in map[string]any) (tools.ToolResult, error) {
 	q, _ := in["query"].(string)
 	sums, err := t.store.SearchChatSummaries(q, intOr(in["limit"], 8))
 	if err != nil {
@@ -308,6 +308,9 @@ func (t *chatSummaryTool) Execute(_ context.Context, in map[string]any) (tools.T
 	}
 	var sb strings.Builder
 	for _, c := range sums {
+		// Which chat it sums up is known; a chat of two is a direct one.
+		from := memory.Source{Channel: "whatsapp", Chat: c.ChatJID, Group: c.IsGroup, Apart: !c.IsGroup}
+		memory.Saw(ctx, from)
 		sb.WriteString(fmt.Sprintf("### %s\n%s\n\n", c.ChatName, oneLine(c.Summary, 600)))
 	}
 	return tools.SuccessResult(sb.String()), nil
@@ -318,13 +321,13 @@ type profileReadTool struct{ mem *memory.Manager }
 
 func (t *profileReadTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name:        "profile_read",
+		Name: "profile_read", NotesReads: true,
 		Description: "Read the curated ABOUT_ME profile (the authoritative document about the operator: identity, projects, preferences, relationships, goals).",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
 	}
 }
 
-func (t *profileReadTool) Execute(_ context.Context, _ map[string]any) (tools.ToolResult, error) {
+func (t *profileReadTool) Execute(ctx context.Context, _ map[string]any) (tools.ToolResult, error) {
 	p, err := t.mem.ReadProfile()
 	if err != nil {
 		return tools.ErrorResult(err), nil
@@ -332,5 +335,6 @@ func (t *profileReadTool) Execute(_ context.Context, _ map[string]any) (tools.To
 	if strings.TrimSpace(p) == "" {
 		return tools.SuccessResult("profile is empty"), nil
 	}
+	memory.Saw(ctx, memory.Source{}) // it is made of notes from anywhere
 	return tools.SuccessResult(p), nil
 }

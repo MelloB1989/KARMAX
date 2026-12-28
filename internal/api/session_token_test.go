@@ -33,7 +33,7 @@ const sessionTok = "session-secret"
 // there. Written out again here on purpose: widening browserScopedRoutes has
 // to be said twice. Memory search is not in it: the walk asks that route for
 // no search in particular, which is refused (see TestSessionTokenMaySearchMemory).
-var routesForASession = []string{"GET /api/tools", "POST /api/tools/{name}"}
+var routesForASession = []string{"GET /api/tools", "POST /api/tools/{name}", "POST /api/memory/recall", "POST /api/memory/save"}
 
 // openRoutes ask nobody for a credential, so no token's scope applies. A new
 // route that skips auth() fails the walk until it is named here.

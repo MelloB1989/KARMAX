@@ -149,7 +149,11 @@ type KarmaxRuntime struct {
 	// packs builds what KARMAX's own sessions are told (packhost.go).
 	packs packHost
 
-	harness        *harness.Supervisor
+	harness *harness.Supervisor
+
+	conversationsOnce sync.Once
+	conversationsOf   *memory.Conversations // see conversations
+
 	harnessBreaker *harness.Breaker
 	// brainWatch hears every harness turn and tells the operator when the brain is out.
 	brainWatch *brainWatch
@@ -818,6 +822,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 
 	memFactory := memory.NewFactory(filepath.Join(dataDir, "memory"), s, log)
 	forbidden.attach(memFactory)
+	if holdScopes(memFactory, chatsOn, people, log) {
+		alertNotices = append(alertNotices, noOperatorForScopes)
+	}
 	memFactory.TellOperator(func(title, body string) { builtin.PushAppNotification(s, "", "alert", title, body) })
 
 	// Long-term memory IS GitLoom when a key is configured. Without one KARMAX
@@ -1218,6 +1225,9 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		apiAddr := fmt.Sprintf("%s:%d", cfg.API.Host, cfg.API.Port)
 		apiSrv = api.New(apiAddr, cfg.API.Port, os.Getenv("KARMAX_API_TOKEN"), apiBrowserToken, agentReg, s, sched, memFactory, cfg, log)
 		apiSrv.SetWorkerToken(apiWorkerToken)
+		if err := apiSrv.SetFleetToken(os.Getenv("KARMAX_FLEET_APPROVALS_TOKEN")); err != nil {
+			log.Error("a fleetd can neither read nor decide the approvals", zap.Error(err))
+		}
 	}
 
 	// Wire bus events to agent inboxes (webhooks, scheduled jobs, user-defined,
@@ -1364,12 +1374,14 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		log.Warn("a group is listed among the operator's chats: with KARMAX_PEOPLE=on it is answered as a group, "+
 			"also when the operator writes there, and gets nothing of the operator's", zap.Int("groups", len(groups)))
 	}
-	strict, uncut := memoryRules(peopleOn)
+	strict, uncut := memoryRules(peopleOn, rt.scopes())
 	toolscope.Set(toolscope.Rules{Config: cfg.ForOthers, Memory: uncut, People: peopleOn})
 	if apiSrv != nil {
 		apiSrv.SetSessionSource(rt.turnSource, strict)
 		apiSrv.SetSessionActor(rt.runActor)
 		apiSrv.SetSessionTurn(rt.sessionTurn)
+		apiSrv.SetSessionShown(rt.sessionShown)
+		apiSrv.SetSessionNotes(rt.sessionNotes)
 		apiSrv.SetSessionCircle(rt.sessionCircle)
 		apiSrv.SetOnPaired(rt.tellPaired)
 	}
@@ -1452,6 +1464,8 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 			}
 		}
 	}
+
+	rt.startPeopleAsks(ctx)
 
 	if err := rt.comms.StartAll(ctx); err != nil {
 		rt.log.Error("comms start error", zap.Error(err))

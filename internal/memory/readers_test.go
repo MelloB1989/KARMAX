@@ -27,6 +27,7 @@ var unmarkedReads = map[string]string{
 	"Manager.FactsFrom":           "the facts of one source, to be forgotten",
 	"Manager.FindDuplicates":      "compares notes; nothing outside this package calls it",
 	"Manager.Save":                "what became of a write",
+	"Manager.SaveAsSaid":          "what became of a write",
 	"Manager.ReplaceFact":         "what became of a write",
 	"Manager.SaveInPlaceOf":       "what became of a write",
 	"Reader.Sees":                 "yes or no, without a word of the memory",
@@ -135,19 +136,19 @@ var remoteReads = map[string]probe{
 }
 
 var localReads = map[string]probe{
-	"Reader.Rows": func(_ context.Context, m *Manager, _ []string) (string, error) {
-		got, err := plainOf(m).Rows(5)
+	"Reader.Rows": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).Rows(ctx, 5)
 		return shownOf(got, err, rowText)
 	},
-	"Reader.FindRows": func(_ context.Context, m *Manager, _ []string) (string, error) {
-		got, err := plainOf(m).FindRows("alder", 5)
+	"Reader.FindRows": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).FindRows(ctx, "alder", 5)
 		return shownOf(got, err, rowText)
 	},
-	"Reader.Nodes": func(_ context.Context, m *Manager, _ []string) (string, error) {
-		got, err := plainOf(m).Nodes("alder", 5)
+	"Reader.Nodes": func(ctx context.Context, m *Manager, _ []string) (string, error) {
+		got, err := plainOf(m).Nodes(ctx, "alder", 5)
 		return shownOf(got, err, nodeText)
 	},
-	"Reader.NodesUnder": func(_ context.Context, m *Manager, _ []string) (string, error) {
+	"Reader.NodesUnder": func(ctx context.Context, m *Manager, _ []string) (string, error) {
 		var out string
 		seen := map[string]bool{}
 		var walk func(id string) error
@@ -156,7 +157,7 @@ var localReads = map[string]probe{
 				return nil
 			}
 			seen[id] = true
-			got, err := plainOf(m).NodesUnder(id)
+			got, err := plainOf(m).NodesUnder(ctx, id)
 			for _, n := range got {
 				out += nodeText(n) + "\n"
 				if err := walk(n.NodeID); err != nil {
@@ -168,10 +169,10 @@ var localReads = map[string]probe{
 		err := walk("root")
 		return out, err
 	},
-	"Reader.Node": func(_ context.Context, m *Manager, handles []string) (string, error) {
+	"Reader.Node": func(ctx context.Context, m *Manager, handles []string) (string, error) {
 		out := ""
 		for _, h := range handles {
-			n, _, err := plainOf(m).Node(h)
+			n, _, err := plainOf(m).Node(ctx, h)
 			if err != nil {
 				return "", err
 			}
@@ -401,11 +402,15 @@ func TestAFactDoesNotMarkAHowto(t *testing.T) {
 // scopes as they are live.
 func TestR10RulesInShadowScopes(t *testing.T) {
 	r := newPeopleRig(t, PeopleDirsOn)
-	r.f.UseScopes(ScopesShadow)
+	r.f.UseScopes(ScopesOn) // else no rules.md is written
 	r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
 	rule := about("Omar Haddad", "Never promise Omar Haddad a date without asking first.")
-	rule.Part = KindRule
+	rule.Part, rule.Source = KindRule, Internal("t")
 	at := r.save(rule)
+	r.f.UseScopes(ScopesShadow)
+	if !isRulesPath(at) {
+		t.Fatalf("filed at %s", at)
+	}
 	h := "15550001111@s.whatsapp.net"
 	omar := ChatSource("whatsapp", "", h, h, "m9", time.Now()).Asker()
 	if e, _ := r.m.As(omar).Load(context.Background(), at); e != nil {
@@ -416,11 +421,15 @@ func TestR10RulesInShadowScopes(t *testing.T) {
 // A rule of the operator's is in no list, search or history of another's.
 func TestRulesAreTheOperatorsOnEveryRead(t *testing.T) {
 	r := newPeopleRig(t, PeopleDirsOn)
-	r.f.UseScopes(ScopesShadow)
+	r.f.UseScopes(ScopesOn) // else no rules.md is written
 	r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
 	rule := about("Omar Haddad", "Never promise Omar Haddad a date without asking first.")
-	rule.Part = KindRule
+	rule.Part, rule.Source = KindRule, Internal("t")
 	at := r.save(rule)
+	r.f.UseScopes(ScopesShadow)
+	if !isRulesPath(at) {
+		t.Fatalf("filed at %s", at)
+	}
 	h := "15550001111@s.whatsapp.net"
 	ctx, omar := context.Background(), r.m.As(ChatSource("whatsapp", "", h, h, "m9", time.Now()).Asker())
 	q := Query{Text: "promise Omar Haddad a date", TopK: 5}

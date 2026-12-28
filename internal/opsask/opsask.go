@@ -412,7 +412,9 @@ func (s *Service) post(ctx context.Context, channelID, target, thread, text stri
 
 // callbackAllowed admits loopback and the configured hosts only, so an ask
 // cannot make KARMAX post to an arbitrary address.
-func (s *Service) callbackAllowed(u *url.URL) bool {
+func (s *Service) callbackAllowed(u *url.URL) bool { return callbackAllowed(u, s.cfg.CallbackHosts) }
+
+func callbackAllowed(u *url.URL, hosts []string) bool {
 	host := strings.ToLower(u.Hostname())
 	if host == "localhost" {
 		return true
@@ -420,7 +422,7 @@ func (s *Service) callbackAllowed(u *url.URL) bool {
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
 		return true
 	}
-	for _, h := range s.cfg.CallbackHosts {
+	for _, h := range hosts {
 		h = strings.ToLower(strings.TrimSpace(h))
 		if h != "" && (h == strings.ToLower(u.Host) || h == host) {
 			return true

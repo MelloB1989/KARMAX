@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/approvalwords"
 	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/comms/commstest"
@@ -215,7 +216,7 @@ func TestALookAlikeIsMarkedAndTakesTheCode(t *testing.T) {
 		c.floor = store.FloorOff
 		p := c.pending("p1", action, time.Hour)
 		code := shownCode(c, p)
-		if !strings.Contains(c.sent[0], scriptMark) || !strings.Contains(c.sent[0], "MARKED") {
+		if !strings.Contains(c.sent[0], approvalwords.OddMark) || !strings.Contains(c.sent[0], "MARKED") {
 			t.Errorf("%s: not marked: %q", name, c.sent[0])
 		}
 		if ok, _ := c.says(p, "yes"); ok {
@@ -226,7 +227,7 @@ func TestALookAlikeIsMarkedAndTakesTheCode(t *testing.T) {
 		}
 	}
 	for _, plain := range []string{"pay Asha 5 for the Grüße", "हाँ, भेज दो", "send /home/op/report.pdf to ram@example.com"} {
-		if oddScript(plain) {
+		if approvalwords.Odd(plain) {
 			t.Errorf("%q is marked", plain)
 		}
 	}

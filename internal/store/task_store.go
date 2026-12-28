@@ -1,8 +1,11 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -63,25 +66,49 @@ type Task struct {
 	// Circle is whom the turn that made the task answered, as internal/circle
 	// writes it; empty with KARMAX_PEOPLE off, and on tasks from before.
 	Circle string
+	// Source is where the words of the task are from, as memory.AddTold writes
+	// it; empty on tasks from before, which may be from anywhere.
+	Source string
 }
 
 const taskColumns = `id, agent_id, title, goal, status, session_key, workdir, channel_id, target,
 	progress, reported, last_error, attempts, next_action_at, created_at, updated_at,
-	request_id, context, circle`
+	request_id, context, circle, source`
 
 func scanTask(row rowScanner) (Task, error) {
 	var t Task
 	var next sql.NullTime
 	if err := row.Scan(&t.ID, &t.AgentID, &t.Title, &t.Goal, &t.Status, &t.SessionKey,
 		&t.Workdir, &t.ChannelID, &t.Target, &t.Progress, &t.Reported, &t.LastError,
-		&t.Attempts, &next, &t.CreatedAt, &t.UpdatedAt, &t.RequestID, &t.Context, &t.Circle); err != nil {
+		&t.Attempts, &next, &t.CreatedAt, &t.UpdatedAt, &t.RequestID, &t.Context, &t.Circle, &t.Source); err != nil {
 		return Task{}, err
 	}
 	if next.Valid {
 		n := next.Time
 		t.NextActionAt = &n
 	}
+	t.Source = openSource(t.Source, t.Progress)
 	return t, nil
+}
+
+// sealSource is source as the column has it: after a hash of the progress it was
+// written with. An older version writes progress and leaves source alone.
+func sealSource(source, progress string) string {
+	if source == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(progress))
+	return hex.EncodeToString(sum[:8]) + " " + source
+}
+
+// openSource is the source that sealSource sealed, "" (from anywhere) when it
+// was not written with this progress.
+func openSource(sealed, progress string) string {
+	_, source, _ := strings.Cut(sealed, " ")
+	if sealSource(source, progress) != sealed {
+		return ""
+	}
+	return source
 }
 
 // CreateTask records work to be owned. Due immediately unless told otherwise,
@@ -120,12 +147,12 @@ func prepareTask(t Task) Task {
 
 const insertTaskSQL = `
 INSERT INTO tasks (` + taskColumns + `)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 func taskArgs(t Task) []any {
 	return []any{t.ID, t.AgentID, t.Title, t.Goal, t.Status, t.SessionKey, t.Workdir,
 		t.ChannelID, t.Target, t.Progress, t.Reported, t.LastError,
-		t.Attempts, t.NextActionAt, t.CreatedAt, t.UpdatedAt, t.RequestID, t.Context, t.Circle}
+		t.Attempts, t.NextActionAt, t.CreatedAt, t.UpdatedAt, t.RequestID, t.Context, t.Circle, sealSource(t.Source, t.Progress)}
 }
 
 // DueTasks returns work that should be picked up now, oldest first.
@@ -214,8 +241,12 @@ func (s *Store) GetTask(id string) (Task, bool, error) {
 
 // TaskUpdate is one round's outcome.
 type TaskUpdate struct {
-	Status       string
-	Progress     string
+	Status   string
+	Progress string
+	// Source is where the words of Progress are from, with the task's others
+	// (memory.AddTold). A Progress without one makes the task's words be from
+	// anywhere; empty without a Progress keeps what was there.
+	Source       string
 	LastError    string
 	NextActionAt *time.Time
 	// Reported is what the operator has now been told. Left empty it keeps
@@ -242,8 +273,24 @@ type TaskUpdate struct {
 func (s *Store) UpdateTask(id string, u TaskUpdate) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.withProgress(id, &u); err != nil {
+		return err
+	}
 	q, args := updateTaskSQL(id, u)
 	_, err := s.exec(q, args...)
+	return err
+}
+
+// withProgress gives an update that names only a source the progress it is
+// sealed with, which stays. s.mu is held.
+func (s *Store) withProgress(id string, u *TaskUpdate) error {
+	if u.Source == "" || u.Progress != "" {
+		return nil
+	}
+	err := s.queryRow(`SELECT progress FROM tasks WHERE id = ?`, id).Scan(&u.Progress)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	return err
 }
 
@@ -258,6 +305,11 @@ func updateTaskSQL(id string, u TaskUpdate) (string, []any) {
 	if u.Progress != "" {
 		sets = append(sets, "progress = ?")
 		args = append(args, u.Progress)
+		sets = append(sets, "source = ?")
+		args = append(args, sealSource(u.Source, u.Progress))
+	} else if u.Source != "" { // the task has no progress yet (withProgress)
+		sets = append(sets, "source = ?")
+		args = append(args, sealSource(u.Source, ""))
 	}
 	if u.Reported != "" {
 		sets = append(sets, "reported = ?")
@@ -317,7 +369,12 @@ func DecodeProgress(raw string) (TaskProgress, error) {
 // touches only the progress column (plus updated_at) — status, last_error
 // and next_action_at are whatever the task already had.
 func (s *Store) SetTaskProgress(id string, p TaskProgress) error {
+	t, _, err := s.GetTask(id)
+	if err != nil {
+		return err
+	}
 	return s.UpdateTask(id, TaskUpdate{
+		Source:   t.Source, // counts and a time are nobody's words
 		Progress: EncodeProgress(p), KeepLastError: true, KeepNextActionAt: true,
 	})
 }

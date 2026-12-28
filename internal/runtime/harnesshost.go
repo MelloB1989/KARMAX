@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/harness"
+	"github.com/MelloB1989/karmax/internal/identity"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/selfcare"
@@ -36,6 +37,20 @@ func (h harnessStore) SaveHarnessSession(r harness.SessionRecord) error {
 func (h harnessStore) RecordHarnessTurn(key string, cost float64, in, out, cr int64, at time.Time) error {
 	return h.s.RecordHarnessTurn(key, cost, in, out, cr, at)
 }
+
+// notedStore is harnessStore for a runtime that notes what its sessions are
+// shown: it keeps how far each has come.
+type notedStore struct {
+	harnessStore
+	went func(key string)
+}
+
+func (n notedStore) RecordHarnessTurn(key string, cost float64, in, out, cr int64, at time.Time) error {
+	err := n.harnessStore.RecordHarnessTurn(key, cost, in, out, cr, at)
+	n.went(key)
+	return err
+}
+
 func (h harnessStore) SetHarnessState(key, state, lastErr string, at time.Time) error {
 	return h.s.SetHarnessState(key, state, lastErr, at)
 }
@@ -125,9 +140,13 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		CheapModel:    cheap,
 		FallbackModel: strings.TrimSpace(hc.FallbackModel),
 		OnlyMCPConfig: rt.harnessMCPConfig(),
-		Plugins:       harnessPluginRefs(hc.Plugins),
-		Skills:        harnessSkillDirs(hc.Skills),
-		Settings:      hc.Settings,
+		MemoryServer:  rt.standsInFor(),
+		KeepApart: func() bool {
+			return rt.scopes() == memory.ScopesOn || rt.people.Mode() == identity.ModeOn
+		},
+		Plugins:  harnessPluginRefs(hc.Plugins),
+		Skills:   harnessSkillDirs(hc.Skills),
+		Settings: hc.Settings,
 		// Every session is told where heavy work goes, and held to limits.
 		Guard:  rt.sessionGuard(),
 		Limits: harness.Limits{CPUQuota: hc.Limits.CPUQuota, MemoryMax: hc.Limits.MemoryMax},
@@ -139,11 +158,12 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 			_ = rt.bus.Publish(backgroundTurnEvent(key, kind, t))
 			rt.reportBackgroundTurn(key, t) // to the operator, per policy (latereply.go)
 		},
+		OnSend: rt.inConversation,
 		// Every turn, so a failing brain is noticed by what it fails at.
 		OnTurn: rt.brainWatch.onTurn,
 		// The CLI deletes old transcripts; a session whose transcript is gone starts over.
 		TranscriptGone: harness.TranscriptGoneIn(harnessEnviron()),
-	}, harnessStore{rt.store}, breaker, harnessLog{rt.log}, rt.auditHarnessTool)
+	}, notedStore{harnessStore{rt.store}, rt.conversations().Went}, breaker, harnessLog{rt.log}, rt.auditHarnessTool)
 
 	// The brief every session inherits, at the DATA ROOT rather than the
 	// sessions directory. CLAUDE.md merges upward from the working directory,
@@ -189,7 +209,7 @@ func backgroundTurnEvent(key, kind string, t harness.Turn) bus.Event {
 	if t.Err != nil {
 		payload["error"] = t.Err.Error()
 	}
-	return bus.NewEvent(bus.EventHarnessBackgroundTurn, strings.TrimPrefix(key, "agent:"), payload).By(bus.CauseRecord)
+	return bus.NewEvent(bus.EventHarnessBackgroundTurn, sessionOwnerID(key), payload).By(bus.CauseRecord)
 }
 
 // harnessPolicies turns the configured kinds into the supervisor's policies.
@@ -397,6 +417,7 @@ func (rt *KarmaxRuntime) startHarnessReaper(ctx context.Context) {
 			case now := <-t.C:
 				rt.harness.Reap(now)
 				rt.circles.reap()
+				rt.checkOperatorSet()
 				rt.harness.ReviveResident(ctx)
 			}
 		}
@@ -692,7 +713,7 @@ func browserMCPConfig(ctx context.Context, br browserConfigger, kind string) str
 // --mcp-config is fixed the moment a session spawns (Session.open only reads
 // opt.MCPConfig when it actually starts a process — see extraArgs), so a
 // value recomputed on a later, warm turn is thrown away; the loopback GET to
-// /json/version behind it, and up to alive's 1.5s timeout when the port file
+// /json/version behind it, and up to 1.5s when the port file
 // is stale, was paid for nothing.
 //
 // Populated lazily on the first miss, so a cold start — nothing cached yet —
@@ -718,7 +739,7 @@ type browserMCPCache struct {
 	cfg   string
 	err   error
 	// gen counts invalidations. refresh captures it before starting its own
-	// probe (up to browser.Shared's ~1.5s alive timeout, run unlocked) and
+	// probe (up to browser.Shared's 4s statusWait, run unlocked) and
 	// compares it after: if invalidate bumped gen while that probe was in
 	// flight, the probe's answer describes a browser state that has already
 	// been superseded, and writing it to valid/cfg/err would silently undo
@@ -757,7 +778,7 @@ func (c *browserMCPCache) MCPConfigJSON(ctx context.Context) (string, error) {
 // is: the browser being closed caches exactly as validly as it running —
 // that is the normal state, not a miss to keep retrying.
 //
-// The probe runs unlocked (it is the up-to-1.5s loopback call, not a memory
+// The probe runs unlocked (it is the up-to-4s loopback call, not a memory
 // operation), so a concurrent invalidate can fire — and complete — while it
 // is still in flight. Without the generation check below, that race is
 // reproducible deterministically, not just theoretically: start a refresh,
@@ -808,6 +829,10 @@ type harnessSenderFor struct {
 	circles *circleHost
 	// matter is the session of a matter's turn (workone.go); nil: key.
 	matter func(ctx context.Context, key string) string
+	// rights is the session of whoever the turn is for, and past what one that
+	// has had no turn is told of its chat (sessionrights.go); nil: key, nothing.
+	rights func(ctx context.Context, key string) string
+	past   func(ctx context.Context) func(text string) string
 }
 
 func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (agent.HarnessTurn, error) {
@@ -863,19 +888,24 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 	prompt := h.prompts[key]
 	if h.matter != nil {
 		key = h.matter(ctx, key) // a matter's own session has the agent's brief
-		if oneOff(key) {
-			defer h.sup.CloseIfIdle(key)
-		}
+	}
+	var past func(string) string
+	if h.rights != nil {
+		key, past = h.rights(ctx, key), h.past(ctx)
+	}
+	if oneOff(key) {
+		defer h.sup.CloseIfIdle(key)
 	}
 	lanes, _ := agent.LaneConfigFromEnv()
 	turn, err := h.sup.SendWith(ctx, key, kind, text, harness.Options{
 		MCPConfig:    browserMCPConfig(ctx, h.browser, kind),
 		SystemPrompt: prompt,
+		Past:         past,
 		OnLate:       lateReplyTo(agent.LateReplyFrom(ctx)),
-		// Without lanes nothing changes. And a request's late answer waits for
-		// this call's outcome (LateForRequest), unless the brain keeps it until
-		// then: waited for, each would wait for the other.
-		ToldEnd: lanes != nil && (agent.RequestFrom(ctx) == nil || agent.KeepsLateReply(ctx)),
+		// A request's late answer waits for this call's outcome (LateForRequest),
+		// unless the brain keeps it until then: waited for, each would wait for
+		// the other.
+		ToldEnd: agent.KeepsLateReply(ctx) || lanes != nil && agent.RequestFrom(ctx) == nil,
 	})
 	return harnessTurnOf(turn, err)
 }
@@ -929,6 +959,12 @@ func (rt *KarmaxRuntime) circlesBeforeLanes() {
 	}
 }
 
+// harnessSender is the way an agent's turns reach this runtime's sessions.
+func (rt *KarmaxRuntime) harnessSender() harnessSenderFor {
+	return harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, circles: rt.circles,
+		matter: rt.matterSession, rights: rt.sessionFor, past: rt.pastFor}
+}
+
 // wireHarnessBrains points each agent's thinking at a harness session.
 //
 // One session per agent, not per turn: the orchestrator's conversation is
@@ -939,7 +975,7 @@ func (rt *KarmaxRuntime) wireHarnessBrains() {
 	if rt.harness == nil {
 		return
 	}
-	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, circles: rt.circles, matter: rt.matterSession}
+	sender := rt.harnessSender()
 	for _, a := range rt.agents.List() {
 		a.SetCircles(rt.circles != nil)
 		// No fallback means a declined turn has nowhere to go, and the agent
@@ -1020,4 +1056,53 @@ func (rt *KarmaxRuntime) harnessAnswer(ctx context.Context, key, prompt string) 
 		return "", false
 	}
 	return turn.Text, true
+}
+
+// inConversation makes a turn part of its session's conversation: what an
+// earlier turn was shown of memory is still before the session.
+func (rt *KarmaxRuntime) inConversation(ctx context.Context, key string) context.Context {
+	t := memory.TurnFrom(ctx)
+	if t == nil {
+		t = new(memory.Turn)
+	}
+	ctx = memory.InTurn(ctx, t) // again: its source may have been set since
+	t.In(rt.conversation(key))
+	return ctx
+}
+
+// conversation is what the session under key has before it. One whose row
+// cannot be read may have been shown anything.
+func (rt *KarmaxRuntime) conversation(key string) *memory.Conversation {
+	rec, err := rt.store.GetHarnessSession(key)
+	if err != nil || rec == nil {
+		return rt.conversations().Of(key, "", true)
+	}
+	return rt.conversations().Of(key, rec.HarnessSessionID, rec.Turns > 0)
+}
+
+func (rt *KarmaxRuntime) conversations() *memory.Conversations {
+	rt.conversationsOnce.Do(func() { rt.conversationsOf = memory.NewConversations(rt.store) })
+	return rt.conversationsOf
+}
+
+// sessionShown is the turn that notes what a session reads by the API or the
+// karmax command: the one it is on, or between turns its conversation alone.
+func (rt *KarmaxRuntime) sessionShown(b sessiontoken.Bearer) *memory.Turn {
+	if rt.harness == nil {
+		return nil
+	}
+	key, ctx := b.Confined, context.Context(nil)
+	if key != "" {
+		ctx = rt.harness.TurnContextOf(key)
+	} else if k, _, ok := rt.harness.Run(b.Session); ok {
+		key, ctx = k, rt.harness.TurnContext(b.Session)
+	} else {
+		return nil
+	}
+	if ctx != nil && memory.TurnFrom(ctx) != nil {
+		return memory.TurnFrom(ctx)
+	}
+	t := new(memory.Turn)
+	t.In(rt.conversation(key))
+	return t
 }

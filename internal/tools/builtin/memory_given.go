@@ -26,7 +26,7 @@ var errNotYourSource = errors.New("source_channel, source_chat and source_dir ma
 func (t *MemoryIngestTool) given(ctx context.Context, input map[string]any) (src memory.Source, about memory.Date, err error) {
 	str := func(k string) string { s, _ := input[k].(string); return strings.TrimSpace(s) }
 	// What the turn was shown of memory it may be saving again.
-	src = memory.SourceFrom(ctx).AfterTurn(ctx)
+	src = t.afterTurn(ctx)
 	about.At = src.At
 	day, occurred := str("date"), str("occurred_at")
 	switch {
@@ -77,6 +77,26 @@ func (t *MemoryIngestTool) given(ctx context.Context, input map[string]any) (src
 	return src, about, err
 }
 
+// afterTurn is the turn's own source after what the turn was shown. No event
+// says whose company its chat is, and a note that a person opened to all of a
+// company makes only the chats of others unsure, so that is looked up when it may
+// matter. A company that cannot be read leaves the fact unsure.
+func (t *MemoryIngestTool) afterTurn(ctx context.Context) memory.Source {
+	own := memory.SourceFrom(ctx)
+	src := own.AfterTurn(ctx)
+	if !src.Unsure || own.Unsure || own.Boundary != "" {
+		return src
+	}
+	placed := own
+	var err error
+	if placed.Boundary, err = t.boundary(ctx, own, ""); err != nil || placed.Boundary == "" {
+		return src
+	}
+	src = placed.AfterTurn(ctx)
+	src.Boundary = own.Boundary
+	return src
+}
+
 // boundary is the company a chat or a session's directory belongs to, by the
 // record of work, "" while that is off or nobody has said.
 func (t *MemoryIngestTool) boundary(ctx context.Context, src memory.Source, dir string) (b string, err error) {
@@ -91,7 +111,11 @@ func (t *MemoryIngestTool) boundary(ctx context.Context, src memory.Source, dir 
 	case dir != "":
 		b, err = record.SessionBoundary(ctx, dir, "")
 	case src.Channel != claudeSessions:
-		b, err = record.Boundary(ctx, work.Arrival{Chats: []string{work.ChatKey(src.Conversation)}})
+		at := work.Arrival{Chats: []string{work.ChatKey(src.Conversation)}}
+		if src.Account != "" {
+			at.Accounts = []string{work.AccountKey(src.Channel, src.Account)}
+		}
+		b, err = record.Boundary(ctx, at)
 	}
 	if err != nil {
 		return "", fmt.Errorf("whose the source is could not be read: %w", err)

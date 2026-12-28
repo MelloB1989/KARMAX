@@ -178,13 +178,19 @@ func TestARunAsksAtMostItsBudget(t *testing.T) {
 
 func TestAMergeAndItsUndoEndWhereItBegan(t *testing.T) {
 	for name, fact := range map[string]string{
-		"a new text":            "The falconaa release checklist lives in the shared drive folder, for all engineers",
+		"a new text":            "The falconaa nightly release checklist lives in the shared drive folder for engineers",
 		"the text of a note":    "The falconaa release checklist lives in the shared drive folder for engineers",
 		"with a prefix and tag": "[project][high] The falconaa release checklist lives in the shared drive folder for engineers",
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newSweepRig(t, SweepOn)
 			r.alikeNotes(1)
+			if name == "a new text" { // each note has a word the other has not
+				one := r.rows()[0]
+				if err := r.s.UpdateMemoryEntry(one.ID, "The falconaa nightly release checklist lives in the shared drive folder"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			r.add("facts/projects/other.md", "Lunch is served on the terrace")
 			before := r.rows()
 			r.answer = func(nums []int, _ []string) []map[string]any {

@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +38,9 @@ func newImportHome(t *testing.T) importHome {
 	t.Setenv("KARMAX_GITHUB_OWN_ONLY", "")
 	t.Setenv("WHATSAPP_OPERATOR_CHATS", "+1 555 000 0001")
 	t.Setenv("WHATSAPP_TARGET", "")
+	t.Setenv("HOME", dir)
+	daemonSays(t, `{"memory_people_dirs":"off"}`)
+	linkedAre(t, []string{"15550000099:4@s.whatsapp.net", "888000222:4@lid"}, nil)
 	old := cfgPath
 	cfgPath = filepath.Join(dir, "karmax.yaml")
 	t.Cleanup(func() { cfgPath = old })
@@ -42,6 +48,29 @@ func newImportHome(t *testing.T) importHome {
 	h := importHome{t, dir}
 	h.store(func(*store.Store) {}) // as an install that has run has it
 	return h
+}
+
+// daemonSays is a KARMAX that answers with this health report; none runs when
+// it is empty.
+func daemonSays(t *testing.T, health string) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/loops/health" {
+			t.Errorf("asked for %s", r.URL.Path)
+		}
+		fmt.Fprint(w, health)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("KARMAX_API_URL", srv.URL)
+	if health == "" {
+		srv.Close()
+	}
+}
+
+// linkedAre is what the WhatsApp bridges say, so that no test asks a real one.
+func linkedAre(t *testing.T, ids, silent []string) {
+	old := linkedWhatsApp
+	linkedWhatsApp = func(context.Context) ([]string, []string) { return ids, silent }
+	t.Cleanup(func() { linkedWhatsApp = old })
 }
 
 func (h importHome) store(do func(s *store.Store)) {
@@ -147,7 +176,7 @@ func TestAnImportIsDryFirstThenOnceThenUndone(t *testing.T) {
 		t.Fatal("a dry run wrote an undo file")
 	}
 
-	if out = h.run("no restart", f, "--apply"); strings.Contains(out, "Nothing was changed") {
+	if out = h.run("no restart", f, "--apply", "--companies"); strings.Contains(out, "Nothing was changed") {
 		t.Fatal(out)
 	}
 	info, err := os.Stat(f + ".undo")
@@ -166,7 +195,7 @@ func TestAnImportIsDryFirstThenOnceThenUndone(t *testing.T) {
 	})
 
 	once := h.rows()
-	h.run("There was nothing to add", f, "--apply")
+	h.run("There was nothing to add", f, "--apply", "--companies")
 	if h.rows() != once {
 		t.Fatal("a second import changed something")
 	}
@@ -307,6 +336,21 @@ func TestWhatCouldBeSomebodyElsesIsRefused(t *testing.T) {
 		{"the operator's email", "login of the operator", line("Nora Quinn", handle("email", "", "ram@example.com"))},
 		{"the operator's login", "login of the operator", line("Nora Quinn", handle("github", "", "ram-codes"))},
 		{"the operator's linked handle", "is a login of the operator", line("Nora Quinn", handle("telegram", "", "555010077"))},
+		{"only the operator's first name", "only the operator's first name", line("Ram", "")},
+		{"the same with an honorific", "only the operator's first name", line("Ram ji", "")},
+		{"KARMAX's own number", "KARMAX itself is linked to", line("Nora Quinn", handle("phone", "", "+1 555 000 0099"))},
+		{"KARMAX's own @lid", "KARMAX itself is linked to", line("Nora Quinn", handle("whatsapp", "", "888000222@lid"))},
+		{"KARMAX's own @lid without its server", "KARMAX itself is linked to", line("Nora Quinn", handle("whatsapp", "", "888000222"))},
+		{"a shared address", "is a shared address", line("Nora Quinn", handle("email", "", "Info@example.com"))},
+		{"a robot's address", "is a shared address", line("Nora Quinn", handle("email", "", "no-reply+7@example.com"))},
+		{"a department's address", "is a shared address", line("Nora Quinn", handle("email", "", "hr-india@example.com"))},
+		{"a team called by its address", "is a shared address", line("Support Team", handle("email", "", "support.team@example.com"))},
+		{"a shared address on chat", "is a shared address", line("Nora Quinn", handle("gchat", "a", "team@example.com"))},
+		{"a Google group", "is a shared address", line("Nora Quinn", handle("email", "", "nora@googlegroups.com"))},
+		{"a WhatsApp channel", "is a WhatsApp channel", line("Nora Quinn", handle("whatsapp", "", "15550100066@newsletter"))},
+		{"a WhatsApp status", "broadcast or status", line("Nora Quinn", handle("whatsapp", "", "status@broadcast"))},
+		{"a WhatsApp broadcast", "broadcast or status", line("Nora Quinn", handle("whatsapp", "", "15550100066@broadcast"))},
+		{"another WhatsApp server", "no person's WhatsApp id", line("Nora Quinn", handle("whatsapp", "", "15550100066@bot"))},
 		{"a handle on two lines", "in the file twice, also on line 2", line("Nora Quinn", handle("phone", "", "15550100055")) + "\n" + line("Quentin Moss", handle("whatsapp", "", "15550100055"))},
 		{"a handle twice on a line", "in the file twice", line("Nora Quinn", `"handles":[{"channel":"slack","id":"U9"},{"channel":"slack","id":"U9"}]`)},
 		{"a handle on a line that is not sure", "in the file twice", line("Nora Quinn", handle("slack", "T1", "U9")) + "\n" +
@@ -358,7 +402,7 @@ func TestAnUndoLeavesWhatCameSince(t *testing.T) {
 	h := newImportHome(t)
 	f := h.file(omarLine, ashaLine, line("Zoya Khan", `"handles":[{"channel":"slack","id":"U0100020"}]`),
 		line("Nora Quinn", `"handles":[{"channel":"slack","id":"U0100021"}]`), line("Quentin Moss", `"handles":[{"channel":"telegram","id":"555010088"}]`))
-	h.run("5 new people", f, "--apply")
+	h.run("5 new people", f, "--apply", "--companies")
 	var quentin string
 	h.store(func(s *store.Store) {
 		who := func(slug string) string {
@@ -447,7 +491,7 @@ func TestTwoHundredPeopleAreImportedAtOnce(t *testing.T) {
 	})
 	before = h.rows()
 	began := time.Now()
-	h.run("200 new people", f, "--apply")
+	h.run("200 new people", f, "--apply", "--companies")
 	took := time.Since(began)
 	t.Logf("200 people in %v", took)
 	if took > 2*time.Second {
@@ -456,5 +500,187 @@ func TestTwoHundredPeopleAreImportedAtOnce(t *testing.T) {
 	h.run("200 go", "--undo", f+".undo", "--apply")
 	if h.rows() != before {
 		t.Fatal("not where it began")
+	}
+}
+
+func TestAnAddressWithTheirNameInItIsTheirs(t *testing.T) {
+	for address, name := range map[string]string{"steve.jobs@example.com": "Steve Jobs", "asha.mail@example.com": "Asha Iyer",
+		"nora@example.com": "Nora Quinn", "teamer@example.com": "Nora Quinn"} {
+		if sharedAddress(address, name) {
+			t.Errorf("%s is refused for %s", address, name)
+		}
+	}
+}
+
+func TestCompaniesAreTakenOnlyWhenAsked(t *testing.T) {
+	h := newImportHome(t)
+	f := h.file(omarLine, ashaLine)
+	h.run("3 companies are left out: --companies takes them too", f)
+	h.run("They bring 3 handles, 2 aliases and 0 companies", f, "--apply")
+	companies := func() (n int) {
+		h.store(func(s *store.Store) {
+			all, err := s.ListPeople()
+			if err != nil || len(all) != 2 {
+				t.Fatalf("%v %v", all, err)
+			}
+			for _, p := range all {
+				n += len(p.Companies)
+			}
+		})
+		return n
+	}
+	if n := companies(); n != 0 {
+		t.Fatalf("%d companies came in unasked", n)
+	}
+	if err := os.Rename(f+".undo", f+".first"); err != nil {
+		t.Fatal(err)
+	}
+	if out := h.run("2 known who get more", f, "--apply", "--companies"); strings.Contains(out, "left out") || companies() != 3 {
+		t.Fatalf("%d companies\n%s", companies(), out)
+	}
+}
+
+func TestAnUndoNeedsForceWhileNotesAreFiledByPerson(t *testing.T) {
+	h := newImportHome(t)
+	h.store(func(s *store.Store) {
+		if _, err := s.ListPeople(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	before, f := h.rows(), h.file(omarLine)
+	h.run("1 new people", f, "--apply")
+	once := h.rows()
+	for health, want := range map[string]string{
+		`{"memory_people_dirs":"on"}`: "is on in the running KARMAX",
+		`{"loops":[]}`:                "did not say",
+		"":                            "did not say",
+	} {
+		daemonSays(t, health)
+		t.Setenv("KARMAX_MEMORY_PEOPLE_DIRS", "off") // what a shell has does not count
+		if out, err := h.try("--undo", f+".undo", "--apply"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "--force") {
+			t.Fatalf("%q: %v\n%s", health, err, out)
+		}
+		if out := h.run("--apply --force", "--undo", f+".undo"); !strings.Contains(out, want) {
+			t.Fatalf("%q: %s", health, out)
+		}
+		if h.rows() != once {
+			t.Fatalf("%q: something was taken away", health)
+		}
+	}
+	daemonSays(t, `{"memory_people_dirs":"on"}`)
+	h.run("1 go", "--undo", f+".undo", "--apply", "--force")
+	if h.rows() != before {
+		t.Fatal("not where it began")
+	}
+	h.run("1 new people", h.file(ashaLine), "--apply") // the switch is no matter to an import
+	if _, err := h.try(f, "--force"); err == nil {
+		t.Fatal("--force without --undo was taken")
+	}
+	daemonSays(t, `{"memory_people_dirs":"shadow"}`)
+	h.run("0 go, 0 stay, 1 are gone already", "--undo", f+".undo", "--apply")
+}
+
+func TestWhatCannotBeComparedIsSaid(t *testing.T) {
+	h := newImportHome(t)
+	if out := h.run("1 new people", h.file(omarLine)); strings.Contains(out, "Warning") {
+		t.Fatal(out)
+	}
+	t.Setenv("KARMAX_GOOGLE_ACCOUNT", "work") // a label is no address
+	h.run("no mail address (KARMAX_GOOGLE_ACCOUNT) of the operator", h.file(omarLine))
+	t.Setenv("KARMAX_GITHUB_SCOPE", "*=acme/*")
+	h.run("no mail address (KARMAX_GOOGLE_ACCOUNT) and no GitHub login (KARMAX_GITHUB_SCOPE) of the operator", h.file(omarLine))
+	linkedAre(t, nil, []string{"the one KARMAX speaks through"})
+	h.run("did not say which account it is linked to (the one KARMAX speaks through)", h.file(omarLine))
+	if out := h.run("1 new people", h.file(line("Zoya Khan", ""))); strings.Contains(out, "bridge") {
+		t.Fatalf("warned of a bridge no line has to do with\n%s", out)
+	}
+	h.store(func(s *store.Store) { // the directory may know them instead
+		p, err := s.CreatePerson(store.Person{Name: "Ram Verma", Role: "operator"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range []store.PersonHandle{{Channel: "email", ID: "ram@example.com"}, {Channel: "github", ID: "ram-codes"}} {
+			x.PersonID = p.ID
+			if err := s.LinkHandle(x); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if out := h.run("1 new people", h.file(omarLine)); strings.Contains(out, "of the operator") {
+		t.Fatal(out)
+	}
+}
+
+func TestAnUndoFileOfAnImportThatNeverWasIsRecognised(t *testing.T) {
+	h := newImportHome(t)
+	f := h.file(omarLine)
+	stopped := `{"id":"p-000000000000","new":true,"name":"Omar Haddad","role":"outsider","slug":"omar-haddad"}` + "\n"
+	write := func(what string) {
+		if err := os.WriteFile(f+".undo", []byte(what), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(want string) {
+		t.Helper()
+		if out, err := h.try(f, "--apply"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%v\n%s\nwant %q", err, out, want)
+		}
+		h.run("--apply will refuse", f)
+	}
+	write(stopped)
+	refused("nothing in it is in the directory")
+	write(stopped[:40]) // stopped while writing it
+	refused("no whole undo file")
+	if err := os.Remove(f + ".undo"); err != nil {
+		t.Fatal(err)
+	}
+	h.run("1 new people", f, "--apply")
+	more := h.file(omarLine, ashaLine)
+	raw, err := os.ReadFile(f + ".undo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(more+".undo", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.try(more, "--apply"); err == nil || !strings.Contains(err.Error(), "keep it under another name") {
+		t.Fatalf("the undo of a real import: %v", err)
+	}
+	// One for somebody known, of which nothing came through.
+	var id string
+	h.store(func(s *store.Store) {
+		p, _, err := s.PersonBySlug("omar-haddad")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = p.ID
+	})
+	if err := os.WriteFile(more+".undo", []byte(`{"id":"`+id+`","new":false,"name":"Omar Haddad","role":"outsider","aliases":["Haddu"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.try(more, "--apply"); err == nil || !strings.Contains(err.Error(), "nothing in it is in the directory") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestTheDryRunSaysWhoOnlyANameFindsAndWhatNamesNowFind(t *testing.T) {
+	h := newImportHome(t)
+	h.store(func(s *store.Store) {
+		if _, err := s.CreatePerson(store.Person{Name: "Priya Raman", Role: "outsider"}); err != nil {
+			t.Fatal(err)
+		}
+		// Omar Haddad and Zoya do; "Priya Raman" did before, and two are called Omar.
+		for _, n := range []string{"omar haddad", "Zoya", "Priya Raman", "Omar", "Quentin"} {
+			if err := s.CountUnresolvedName(n, "facts/people/x.md", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	f := h.file(omarLine, line("Omar Siddiqui", ""), line("Zoya Khan", `"aliases":["Zoya"]`))
+	for _, args := range [][]string{{f}, {f, "--apply"}} {
+		out := h.run("2 of the new people come in without a handle", args...)
+		if !strings.Contains(out, "2 of the 5 names nobody had") {
+			t.Fatal(out)
+		}
 	}
 }

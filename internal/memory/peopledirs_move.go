@@ -127,16 +127,22 @@ func (m *Manager) move(ctx context.Context, from, to string, only []string, was 
 		}
 		if len(only) == 0 && len(stray) < len(textsOf(dst.Content)) {
 			// All moved: the old path reads the new one from now on.
-			return Moved{Step: MoveDone}, m.aliasMove(from, file, to)
+			if err := m.aliasMove(from, file, to); err != nil {
+				return Moved{Step: MoveDone}, err
+			}
 		}
+		m.follow(ctx, file) // only now: the old path may read the new one
 		return Moved{Step: MoveDone}, nil
 	}
+	known, err := m.factSources([]string{file})
+	if err != nil {
+		return Moved{}, err
+	}
+	if err := m.rulesOut(file, to, texts, known[docKey(m.namespace, file)]); err != nil {
+		return Moved{}, err
+	}
 	if was == nil {
-		known, err := m.factSources([]string{file})
-		if err != nil {
-			return Moved{}, err
-		}
-		if err := sameReaders(file, to, texts, known[docKey(m.namespace, file)]); err != nil {
+		if err := m.sameReaders(file, to, texts, known[docKey(m.namespace, file)]); err != nil {
 			return Moved{}, err
 		}
 		if err := sameEnds(file, to, src, dst); err != nil {
@@ -356,6 +362,8 @@ type Standing struct {
 	Names []store.NameRow `json:"names,omitempty"`
 	// Refused is why the move may not be made, if it may not (ErrReaders, ErrEnds).
 	Refused error `json:"-"`
+	// Exposed is why not even an undo may make it: others would read a rule.
+	Exposed error `json:"-"`
 }
 
 // Section is one section of a document: its header, empty for the opening text,
@@ -406,7 +414,8 @@ func (m *Manager) Finds(ctx context.Context, from, to string, facts []string) (S
 		there, out.PageTags = hashesOf(textsOf(dst.Content)), slices.Clone(dst.Tags)
 	}
 	out.At = time.Now()
-	if out.Refused = sameReaders(file, to, facts, known[docKey(m.namespace, file)]); out.Refused == nil {
+	out.Exposed = m.rulesOut(file, to, facts, known[docKey(m.namespace, file)])
+	if out.Refused = m.sameReaders(file, to, facts, known[docKey(m.namespace, file)]); out.Refused == nil {
 		out.Refused = sameEnds(file, to, src, dst)
 	}
 	if err := m.findsMarks(&out, file, to, facts); err != nil {
@@ -543,23 +552,51 @@ var ErrReaders = errors.New("memory: the move would change who may read it")
 // sameReaders is ErrReaders for a move that changes who may read. Everywhere
 // but in a rules.md each fact is read by whom its own sources allow, whatever
 // else its document holds, and it moves with them. A rules.md is the operator's
-// alone: a fact others may read does not go in, and no rule comes out.
-func sameReaders(from, to string, facts []string, of map[string][]Source) error {
+// alone and only written with scopes on: a fact others may read does not go in,
+// and a rule comes out only as rulesOut says, never into a file of the folder.
+func (m *Manager) sameReaders(from, to string, facts []string, of map[string][]Source) error {
 	in, out := isRulesPath(to), isRulesPath(from)
 	switch {
 	case in == out:
 		return nil
 	case out:
-		return fmt.Errorf("%w: only the operator reads %s", ErrReaders, from)
-	}
-	for _, t := range facts {
-		for _, s := range of[factHash(t)] {
-			if s.audience() != AudienceOperator {
-				return fmt.Errorf("%w: only the operator reads %s, and others may read %s", ErrReaders, to, from)
-			}
+		if _, _, folder := PersonOfPath(to); folder {
+			return fmt.Errorf("%w: only the operator reads %s", ErrReaders, from)
 		}
+		return m.rulesOut(from, to, facts, of)
+	case !m.scopesHold():
+		return fmt.Errorf("%w: %s is only written with KARMAX_MEMORY_SCOPES=on; without it a rule belongs in facts", ErrReaders, to)
+	}
+	if toldToOthers(facts, of) {
+		return fmt.Errorf("%w: only the operator reads %s, and others may read %s", ErrReaders, to, from)
 	}
 	return nil
+}
+
+// rulesOut is ErrReaders for facts that somebody but the operator could read
+// once they are out of a rules.md. It holds for an undo too.
+func (m *Manager) rulesOut(from, to string, facts []string, of map[string][]Source) error {
+	switch {
+	case !isRulesPath(from) || isRulesPath(to):
+		return nil
+	case !m.scopesHold():
+		return fmt.Errorf("%w: only the operator reads %s, and everybody would read %s, as KARMAX_MEMORY_SCOPES is not on", ErrReaders, from, to)
+	case toldToOthers(facts, of):
+		return fmt.Errorf("%w: only the operator reads %s, and whoever was in the chat it was said in would read %s", ErrReaders, from, to)
+	}
+	return nil
+}
+
+// scopesHold reports that KARMAX_MEMORY_SCOPES keeps each fact to whom it was
+// told. A command that moves notes has no other word on it.
+func (m *Manager) scopesHold() bool { return allowedScopes(ScopesFromEnv(), m.log) == ScopesOn }
+
+// toldToOthers reports a fact with a source that somebody but the operator may
+// be told. One without a source is the operator's only.
+func toldToOthers(facts []string, of map[string][]Source) bool {
+	return slices.ContainsFunc(facts, func(t string) bool {
+		return slices.ContainsFunc(of[factHash(t)], func(s Source) bool { return s.audience() != AudienceOperator })
+	})
 }
 
 // Retag is what a removal does to the tags of its document: an undo's gives a

@@ -8,7 +8,7 @@ import (
 
 // daemonSecrets are made-up values under the names KARMAX's own secrets have.
 var daemonSecrets = map[string]string{
-	"KARMAX_API_TOKEN": "made-up-api-token", "KARMAX_VOICE_ANTHROPIC_API_KEY": "made-up-voice-key",
+	"KARMAX_API_TOKEN": "made-up-api-token", "KARMAX_FLEET_APPROVALS_TOKEN": "made-up-approvals-token", "KARMAX_VOICE_ANTHROPIC_API_KEY": "made-up-voice-key",
 	"KARMAX_VOICE_BEDROCK_API_KEY": "made-up-voice-bedrock", "KARMAX_DB_URL": "postgres://k:made-up-password@db/k",
 	"WHATSAPP_WEBHOOK_SECRET": "made-up-wa-hook", "FLEET_WEBHOOK_SECRET": "made-up-fleet-hook",
 	"YOUTRACK_WEBHOOK_TOKEN": "made-up-yt-hook", "GITLOOM_API_KEY": "made-up-memory-key", "SARVAM_API_KEY": "made-up-speech-key",

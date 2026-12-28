@@ -365,6 +365,7 @@ func TestProposalDecideGateAndExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	listedIn(t, s)
 	id, err := builtin.CreateProposal(s, "", "task", "Do thing", "", "act", "normal")
 	if err != nil || id == "" {
 		t.Fatal(id, err)

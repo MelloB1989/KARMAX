@@ -61,6 +61,7 @@ type Manager struct {
 	noted        int64        // the NoteChanges of this manager; deciding is held
 	others       int64        // and those of others, when it last looked
 	scopes       Scoping
+	told         Scoping // ManagerFactory.Scopes: what was set, whatever facts make of scopes
 	// facts, when on, keeps what people said and what is so. See facts.go.
 	facts *facts
 	// people, when on, files a note about a person in their folder. See
@@ -228,12 +229,24 @@ func (m *Manager) Save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 	return saved, err
 }
 
-func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
+// SaveAsSaid stores a memory in its own words, beside what is held, as a server
+// that writes to the store by itself does: it is compared with nothing and not
+// taken apart. Credentials are masked all the same.
+func (m *Manager) SaveAsSaid(ctx context.Context, entry MemoryEntry) (Saved, error) {
+	if err := m.prepare(ctx, &entry); err != nil {
+		return Saved{}, err
+	}
+	saved, _, err := m.write(entry.Content, 0, false, func() (Saved, error) { return m.add(entry) })
+	return saved, err
+}
+
+// prepare checks a memory that is to be stored and fills in what it leaves out.
+func (m *Manager) prepare(ctx context.Context, entry *MemoryEntry) error {
 	// The choke point for every write path, which is where this belongs:
 	// poisoned memory is recalled later as trusted context, so a crafted message
 	// that gets remembered is worth more to an attacker than one that is read.
-	if err := m.checkText(&entry); err != nil {
-		return Saved{}, err
+	if err := m.checkText(entry); err != nil {
+		return err
 	}
 	if !entry.Source.Known() {
 		m.log.Warn("memory: a write does not say where it came from; it is the operator's only",
@@ -255,8 +268,14 @@ func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
 		entry.AgentID = m.agentID
 	}
 	entry.CreatedAt = time.Now()
-	m.peopleDirs().place(&entry)
+	m.peopleDirs().place(entry)
+	return nil
+}
 
+func (m *Manager) save(ctx context.Context, entry MemoryEntry) (Saved, error) {
+	if err := m.prepare(ctx, &entry); err != nil {
+		return Saved{}, err
+	}
 	rules := m.rules()
 	if rules.on() && rules.Mode != FactsMark && rules.off&RuleLoopLogs == 0 && IsLoopLog(entry) {
 		return rules.logOnly(m, entry)
@@ -604,21 +623,7 @@ func (m *Manager) recent(n int) ([]MemoryEntry, error) {
 		return nil, err
 	}
 
-	result := make([]MemoryEntry, 0, len(entries))
-	for _, e := range entries {
-		var tags []string
-		json.Unmarshal([]byte(e.Tags), &tags)
-
-		result = append(result, MemoryEntry{
-			ID:        e.ID,
-			AgentID:   e.AgentID,
-			Namespace: e.Namespace,
-			Role:      e.Role,
-			Content:   e.Content,
-			Tags:      tags,
-			CreatedAt: e.CreatedAt,
-		})
-	}
+	result := fromStored(entries)
 
 	// Reverse to chronological order (DB returns DESC)
 	for i, j := 0, len(result)-1; i < j; i, j = i+1, j-1 {

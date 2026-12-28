@@ -123,9 +123,14 @@ func TestEverythingOffIsAsIntegrationWas(t *testing.T) {
 // routing-3 brings (settle), the two of the memory marks and the two that settle a job on one date, that the runtime registers whatever its switches say. With them off each answers
 // that it is off or not wired, and changes nothing (see the report).
 var mergedRoutes = []string{
+	"POST /api/people/send", "POST /api/people/close", // messages to one person: 503 when off
+	// The approvals for a fleetd: 404 without KARMAX_FLEET_APPROVALS_TOKEN.
+	"GET /api/fleet/approvals", "POST /api/fleet/approvals/{id}/decision",
 	"GET /api/jev",                // the decision model's statistics, read only
 	"GET /api/memory/marks",       // memory marks: the operator's list, empty when none was ever made
 	"POST /api/memory/marks/undo", // memory marks: takes one back, 404 when there is none; the operator's token only
+	"POST /api/memory/recall",     // recall_memory and find_skill of a session, for the turn it is on; asked for nothing it says so
+	"POST /api/memory/save",       // its save_memory; with no fact it says so and saves nothing
 	"POST /api/memory/recall-for", // memory as one person may read it: the operator's token only, 400 without a query
 	"POST /api/memory/keep-for",   // keeps a note of one person's: the operator's token only, 400 without a person
 	"POST /api/memory/open",       // shared memory: the operator's token only, 400 without something to do

@@ -152,10 +152,12 @@ func (h *harnessBrain) ProcessMessageWithheld(ctx context.Context, userMessage s
 
 	prompt := composeHarnessPrompt(dyn, userMessage, lent, withhold)
 
-	// With lanes, what the session ends the turn with before the call returns is
-	// the call's own result: said, recorded and closed as one that came in time.
+	// What the session ends the turn with before the call returns is the call's
+	// own result: said, recorded and closed as one that came in time. Given to the
+	// late handler instead, it was said beside the fallback's answer. Without lanes
+	// a request keeps its own way: the task that goes on with it hears the rest.
 	send, closing := ctx, (*ClosingTurn)(nil)
-	if late := LateReplyFrom(ctx); lanes && late != nil {
+	if late := LateReplyFrom(ctx); late != nil && (lanes || RequestFrom(ctx) == nil) {
 		closing = KeepClosing(RequestFrom(ctx), late)
 		send = context.WithValue(WithLateReply(ctx, closing.Hear), closingKey{}, true)
 	}

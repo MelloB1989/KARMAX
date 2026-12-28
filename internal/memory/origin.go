@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
@@ -39,13 +40,16 @@ func ReservedChannel(name string) bool {
 	return strings.EqualFold(strings.TrimSpace(name), CorrectionChannel)
 }
 
+// openChannel is that of a copy that a person opened for a boundary.
+const openChannel = "open"
+
 // The channels that say something without a chat. Any other says too little: two
 // chats that were made one kept their channel only, and what moved or was
 // imported without a record has a channel too.
 var (
 	directAlone = map[string]bool{"app": true, "voice": true} // the operator alone with KARMAX
 	timed       = map[string]bool{"timer.fired": true, "scheduler.job": true}
-	noOrigin    = map[string]bool{"memory-move": true, "memingest": true, "forget": true, "open": true}
+	noOrigin    = map[string]bool{"memory-move": true, "memingest": true, "forget": true, openChannel: true}
 )
 
 func (s Source) origin() origin {
@@ -85,33 +89,152 @@ func (s Source) AfterFact(old Source) Source {
 type Turn struct {
 	mu    sync.Mutex
 	seen  Source   // Apart and Unsure alone
-	chats []Source // the chats it read, or documents of somebody in one
+	chats []Source // the chats it read, or documents of somebody in one, and for whom an open copy was (openTo)
+	of    []*Conversation
+	with  []*Turn // see JoinTurns; never changed, and none has any of its own
+
+	// What its reads counted (rulecount.go), one for all turns it is joined with.
+	count *turnCount
+}
+
+// JoinTurns is one turn that is all of these: what it is shown each of them was
+// shown, and what any of them is shown, before or after, it was shown. Nil ones
+// are left out, and nil is what is left of none.
+func JoinTurns(turns ...*Turn) *Turn {
+	var all []*Turn
+	for _, t := range turns {
+		for _, one := range t.each() {
+			if !slices.Contains(all, one) {
+				all = append(all, one)
+			}
+		}
+	}
+	for _, t := range turns {
+		if t != nil && len(t.each()) == len(all) {
+			return t // it is all of them already
+		}
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	return &Turn{with: all}
+}
+
+// each is the turns that t is.
+func (t *Turn) each() []*Turn {
+	switch {
+	case t == nil:
+		return nil
+	case t.with != nil:
+		return t.with
+	}
+	return []*Turn{t}
 }
 
 // Saw notes for the turn of ctx what it was shown that no Reader gave it, and
 // from where: a chat (ChatSource), or the zero Source when that is not known.
 func Saw(ctx context.Context, from Source) {
-	t := TurnFrom(ctx)
-	if t == nil {
-		return
+	of := []Source{SourceFrom(ctx).own(from)}
+	if from.Conversation != "" && !from.Apart && !from.Unsure {
+		of = nil // the chat alone says all of it
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if from.Conversation == "" {
-		t.seen = t.seen.AfterFact(from)
-	} else if !slices.ContainsFunc(t.chats, func(c Source) bool { return c.Conversation == from.Conversation }) {
-		t.chats = append(t.chats, from)
+	for _, t := range TurnFrom(ctx).each() {
+		t.mu.Lock()
+		if of == nil {
+			t.chats = withChat(t.chats, from)
+		}
+		t.note(of)
+		t.mu.Unlock()
+	}
+}
+
+func withChat(all []Source, one Source) []Source {
+	if slices.ContainsFunc(all, func(c Source) bool { return c.Conversation == one.Conversation }) {
+		return all
+	}
+	return append(slices.Clip(all), one)
+}
+
+// saw notes the sources of facts that the turn was shown.
+func (t *Turn) saw(from ...Source) {
+	for _, one := range t.each() {
+		one.mu.Lock()
+		one.note(from)
+		one.mu.Unlock()
+	}
+}
+
+// note is saw for one turn alone. t.mu is held.
+func (t *Turn) note(from []Source) {
+	for _, s := range from {
+		if _, open := s.openTo(); open {
+			t.chats = withChat(t.chats, openCopy(s.Audience))
+			continue
+		}
+		t.seen = t.seen.AfterFact(s)
+	}
+	t.tell()
+}
+
+// openCopy stands among the chats of a turn for copies that were opened to one
+// boundary, by the audience that Put gave them.
+func openCopy(audience string) Source {
+	return Source{Channel: openChannel, Conversation: audience, Audience: audience}
+}
+
+// openTo is the boundary for all of which a person opened the copy that s is the
+// source of (Scopes.Open).
+func (s Source) openTo() (boundary string, open bool) {
+	boundary, open = strings.CutPrefix(s.Audience, sharedAudience(""))
+	return boundary, open && s.Channel == openChannel && !s.Apart && !s.Unsure
+}
+
+// tell keeps what the turn was shown for its conversations. t.mu is held.
+func (t *Turn) tell() {
+	for _, c := range t.of {
+		c.also(t.seen, t.chats)
 	}
 }
 
 type turnKey struct{}
 
-// InTurn is ctx for the work of one turn: what is read from memory under it is
-// noted in t. A nil t notes nothing.
+// heard notes whose turn it is: the words it answers are before its session from
+// then on, though no tool read them. What KARMAX itself starts, such as a job of
+// the config or a loop, says nothing of a chat; what it reads is noted when read.
+//
+// Of joined turns only the first is told, the one that goes on: the others are
+// told whose they are themselves.
+func (t *Turn) heard(s Source) {
+	if t == nil || s.silent() {
+		return
+	}
+	t, from := t.each()[0], s.origin()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.seen.Apart, t.seen.Unsure = t.seen.Apart || s.Apart, t.seen.Unsure || s.Unsure
+	switch {
+	case s.Conversation != "":
+		t.chats = withChat(t.chats, s)
+	case from == originDirect:
+		t.seen.Apart = true
+	case from != originScheduled || !s.Operator: // a timer from before sources were carried may be anybody's
+		t.seen.Unsure = true
+	}
+	t.tell()
+}
+
+// silent reports a source that says nothing at all, as of a ctx without one.
+func (s Source) silent() bool {
+	return s.Channel == "" && s.Chat == "" && s.Conversation == "" && !s.Operator && !s.Mixed && !s.Typed && !s.Apart && !s.Unsure
+}
+
+// InTurn is ctx for the work of one turn: whose it is (SourceFrom), and what is
+// read from memory under it, is noted in t. A nil t notes nothing.
 func InTurn(ctx context.Context, t *Turn) context.Context {
 	if ctx == nil {
 		return nil
 	}
+	t.heard(SourceFrom(ctx))
 	return context.WithValue(ctx, turnKey{}, t)
 }
 
@@ -131,24 +254,93 @@ func SawChat(ctx context.Context, channel, account, chat string) {
 	Saw(ctx, from)
 }
 
+// Told is where the words of the turn of ctx are from, for a task that is made
+// of them: the turn's own source, no better known than what it was shown.
+func Told(ctx context.Context) string { return AddTold("[]", ctx) }
+
+// AddTold is told, what Told wrote, for a task to which the turn of ctx adds
+// words. One that is empty stays so: it is from before this was kept.
+func AddTold(told string, ctx context.Context) string {
+	var all []json.RawMessage
+	if json.Unmarshal([]byte(told), &all) != nil {
+		return ""
+	}
+	one, err := json.Marshal(SourceFrom(ctx).AfterTurn(ctx).Recorded())
+	if err != nil {
+		return ""
+	}
+	if !slices.ContainsFunc(all, func(r json.RawMessage) bool { return string(r) == string(one) }) {
+		all = append(all, one)
+	}
+	raw, err := json.Marshal(all)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// StartFrom notes for the turn what the words it starts from are from (Told).
+// What cannot be read, or says nothing, may be from anywhere.
+func (t *Turn) StartFrom(told string) {
+	var all []Source
+	if json.Unmarshal([]byte(told), &all) != nil || len(all) == 0 {
+		all = []Source{{Unsure: true}}
+	}
+	for _, s := range all {
+		if s.silent() {
+			s.Unsure = true
+		}
+		t.heard(s.Resumed())
+	}
+}
+
 // AfterTurn is s, the source of what the turn of ctx writes down: no better
 // known, and no less apart, than what the turn was shown.
 func (s Source) AfterTurn(ctx context.Context) Source {
-	t := TurnFrom(ctx)
-	if t == nil {
-		return s
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	was := s
-	s.Apart, s.Unsure = s.Apart || t.seen.Apart, s.Unsure || t.seen.Unsure
-	for _, c := range t.chats {
-		if c.Conversation != s.Conversation { // what is said in its own chat is its own
-			s.Apart, s.Unsure = s.Apart || !c.several(), s.Unsure || c.several()
+	for _, t := range TurnFrom(ctx).each() {
+		t.mu.Lock()
+		s = s.after(t.seen, t.chats)
+		for _, c := range t.of {
+			s = s.after(c.was())
 		}
+		t.mu.Unlock()
 	}
 	if s.Apart != was.Apart || s.Unsure != was.Unsure {
 		s.Audience, s.Told, s.OpenTo = AudienceOperator, nil, "" // nor is its chat told it
+	}
+	return s
+}
+
+// WithTheOperator reports a source that is the operator's own: a chat of theirs,
+// or the operator alone with KARMAX. What KARMAX does by itself is the
+// operator's too, but nobody asked for it there.
+func (s Source) WithTheOperator() bool {
+	return s.Operator && (s.Chat != "" || s.Conversation != "" || directAlone[s.Channel])
+}
+
+// ReadNobodys reports that the turn of ctx is known to have read nothing of
+// anybody's, nor of a place that is not known. Without a turn that is not known.
+func ReadNobodys(ctx context.Context) bool {
+	if TurnFrom(ctx) == nil {
+		return false
+	}
+	s := Source{}.AfterTurn(ctx)
+	return !s.Apart && !s.Unsure
+}
+
+// after is s once these were shown: seen, and what was said in these chats.
+func (s Source) after(seen Source, chats []Source) Source {
+	s.Apart, s.Unsure = s.Apart || seen.Apart, s.Unsure || seen.Unsure
+	for _, c := range chats {
+		if boundary, open := c.openTo(); open {
+			s.Unsure = s.Unsure || s.Boundary != boundary // to its own company it was opened by a person
+			continue
+		}
+		// What is said in its own chat, or another part of it, is its own.
+		if c.Conversation != s.Conversation && !sameWhole(c, s) {
+			s.Apart, s.Unsure = s.Apart || !c.several(), s.Unsure || c.several()
+		}
 	}
 	return s
 }
@@ -172,11 +364,11 @@ func (m *Manager) shown(ctx context.Context, all []MemoryEntry) {
 		}
 	}
 	of = append(of, m.sourcesOfTexts(ctx, ids, texts)...)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for _, s := range slices.Concat(of...) {
-		t.seen = t.seen.AfterFact(SourceFrom(ctx).own(s))
+	seen := slices.Concat(of...)
+	for i, s := range seen {
+		seen[i] = SourceFrom(ctx).own(s)
 	}
+	t.saw(seen...)
 }
 
 // sourcesOfTexts are where these texts are from, each found at its handle. What

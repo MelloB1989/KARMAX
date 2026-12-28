@@ -129,6 +129,26 @@ type Kit interface {
 	OperatorChats() []string
 }
 
+// Watcher is a Kit that is told of every call of the module before it is made.
+type Watcher interface{ Calls(name string) }
+
+// ToolKit is a Kit that has another one for each call of a provided tool. Such a
+// call can come while the workflow runs, and is not that run. ctx is the caller's.
+type ToolKit interface {
+	ForTool(ctx context.Context) Kit
+}
+
+// toolKitKey is of one workflow: a call of its tool can end in one of another's.
+type toolKitKey struct{ of *Runner }
+
+// kitOf is what a host call made under ctx reaches.
+func (r *Runner) kitOf(ctx context.Context) Kit {
+	if k, ok := ctx.Value(toolKitKey{r}).(Kit); ok {
+		return k
+	}
+	return r.kit
+}
+
 // ShortMemory is one short-term working note.
 type ShortMemory struct {
 	Key   string `json:"key"`
@@ -380,6 +400,10 @@ func (r *Runner) call(ctx context.Context, m api.Module,
 // dispatch performs one host call. Requests and responses are JSON, which the
 // spike showed is nowhere near the cost at this call frequency.
 func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error) {
+	kit := r.kitOf(ctx)
+	if w, ok := kit.(Watcher); ok {
+		w.Calls(name)
+	}
 	switch name {
 	case FnLog:
 		r.log.Info("wasm loop", zap.String("loop", r.name), zap.String("message", trunc(req, 2000)))
@@ -405,7 +429,7 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		if in.Limit <= 0 {
 			in.Limit = 5
 		}
-		hits, err := r.kit.Recall(in.Query, in.Limit)
+		hits, err := kit.Recall(in.Query, in.Limit)
 		if err != nil {
 			return nil, err
 		}
@@ -418,7 +442,7 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		return nil, r.kit.Remember(in.Fact)
+		return nil, kit.Remember(in.Fact)
 
 	case FnNotify:
 		var in struct {
@@ -428,7 +452,7 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		return nil, r.kit.Notify(in.Title, in.Body)
+		return nil, kit.Notify(in.Title, in.Body)
 
 	case FnAsk:
 		var in struct {
@@ -437,7 +461,7 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		answer, err := r.kit.Ask(ctx, in.Prompt)
+		answer, err := kit.Ask(ctx, in.Prompt)
 		if err != nil {
 			return nil, err
 		}
@@ -457,19 +481,19 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 				return nil, fmt.Errorf("decide: state is not valid JSON: %w", err)
 			}
 		}
-		return r.kit.Decide(ctx, state, in.Questions)
+		return kit.Decide(ctx, state, in.Questions)
 
 	case FnHTTP:
 		return r.doHTTP(ctx, req)
 
 	case FnConfig:
-		return json.Marshal(map[string]any{"value": r.kit.Config(req)})
+		return json.Marshal(map[string]any{"value": kit.Config(req)})
 
 	case FnHostTool:
 		// A path, not permission to run it. A sandboxed guest cannot exec;
 		// this exists so a loop can name the binary inside a harness prompt,
 		// and the harness — host-side — is what actually runs it.
-		return json.Marshal(map[string]any{"value": r.kit.HostTool(req)})
+		return json.Marshal(map[string]any{"value": kit.HostTool(req)})
 
 	case FnHarness, FnGateway, FnSummarize:
 		var in struct {
@@ -485,15 +509,15 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		)
 		switch name {
 		case FnHarness:
-			answer, err = r.kit.Harness(ctx, in.Prompt)
+			answer, err = kit.Harness(ctx, in.Prompt)
 		case FnGateway:
 			// Lent tools are named, not supplied. A compiled-in loop passed a
 			// Go closure that shelled out; a guest cannot, and should not — the
 			// read-only allowlist belongs to the host, where it is one rule
 			// rather than one per loop.
-			answer, err = r.kit.Gateway(ctx, in.Prompt, in.Lend...)
+			answer, err = kit.Gateway(ctx, in.Prompt, in.Lend...)
 		default:
-			answer, err = r.kit.Summarize(ctx, in.Prompt)
+			answer, err = kit.Summarize(ctx, in.Prompt)
 		}
 		if err != nil {
 			return nil, err
@@ -515,9 +539,9 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		h := r.kit.Session(in.Key, in.Kind)
+		h := kit.Session(in.Key, in.Kind)
 		if in.Workdir != "" || in.Instructions != "" {
-			h = r.kit.SessionIn(in.Key, in.Kind, in.Workdir, in.Instructions)
+			h = kit.SessionIn(in.Key, in.Kind, in.Workdir, in.Instructions)
 		}
 		if in.Close {
 			return json.Marshal(map[string]any{"closed": h.Close() == nil})
@@ -537,7 +561,7 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		return nil, r.kit.Propose(in.Title, in.Summary, in.Action)
+		return nil, kit.Propose(in.Title, in.Summary, in.Action)
 
 	case FnRemind:
 		var in struct {
@@ -546,7 +570,7 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		return nil, r.kit.Remind(in.Title, in.Due, in.Notes)
+		return nil, kit.Remind(in.Title, in.Due, in.Notes)
 
 	case FnTool:
 		var in struct {
@@ -560,7 +584,7 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		// guest still receives the output. For an integration the output IS
 		// often the diagnosis — an auth failure's JSON is what lets a loop say
 		// "run gog auth add" instead of "it failed".
-		out, err := r.kit.Tool(ctx, in.Name, in.Input)
+		out, err := kit.Tool(ctx, in.Name, in.Input)
 		return json.Marshal(map[string]any{"output": out, "error": errText(err)})
 
 	case FnShortSet:
@@ -571,14 +595,14 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		return nil, r.kit.ShortSet(in.Group, in.Key, in.Value, in.TTLSeconds)
+		return nil, kit.ShortSet(in.Group, in.Key, in.Value, in.TTLSeconds)
 
 	case FnShortGet:
 		var in struct{ Group, Key string }
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		v, found, err := r.kit.ShortGet(in.Group, in.Key)
+		v, found, err := kit.ShortGet(in.Group, in.Key)
 		if err != nil {
 			return nil, err
 		}
@@ -589,7 +613,7 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		all, err := r.kit.ShortAll(in.Group)
+		all, err := kit.ShortAll(in.Group)
 		if err != nil {
 			return nil, err
 		}
@@ -600,7 +624,7 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		rec, err := r.kit.ChatSummary(in.JID)
+		rec, err := kit.ChatSummary(in.JID)
 		if err != nil {
 			return nil, err
 		}
@@ -611,17 +635,17 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		return nil, r.kit.SaveChatSummary(in)
+		return nil, kit.SaveChatSummary(in)
 
 	case FnRunLoop:
-		return nil, r.kit.RunLoop(req)
+		return nil, kit.RunLoop(req)
 
 	case FnShortForget:
 		var in struct{ Group, Key string }
 		if err := json.Unmarshal([]byte(req), &in); err != nil {
 			return nil, err
 		}
-		return nil, r.kit.ShortForget(in.Group, in.Key)
+		return nil, kit.ShortForget(in.Group, in.Key)
 
 	case FnOperators:
 		// Read from the host rather than the environment. A loop that needs to
@@ -629,7 +653,7 @@ func (r *Runner) dispatch(ctx context.Context, name, req string) ([]byte, error)
 		// os.Getenv, which the sandbox removed — and having it explicit is
 		// better than having it ambient, since the daemon's environment holds
 		// rather more than this.
-		chats := r.kit.OperatorChats()
+		chats := kit.OperatorChats()
 		if len(chats) == 0 {
 			// Said once and loudly. An empty answer here is not neutral: the
 			// monitor loop cannot tell the operator's chats from a third
@@ -659,7 +683,7 @@ func (r *Runner) doHTTP(ctx context.Context, req string) ([]byte, error) {
 		in.Method = "GET"
 	}
 
-	body, status, err := r.kit.HTTP(ctx, in.Method, in.URL, in.Headers, in.Body)
+	body, status, err := r.kitOf(ctx).HTTP(ctx, in.Method, in.URL, in.Headers, in.Body)
 	if err != nil {
 		return nil, err
 	}

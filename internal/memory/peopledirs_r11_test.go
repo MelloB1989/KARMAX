@@ -67,9 +67,10 @@ func TestARuleReplacesOnlyARule(t *testing.T) {
 	} {
 		t.Run(c.held+" "+c.verdict, func(t *testing.T) {
 			r := newPeopleRig(t, PeopleDirsOn)
+			r.f.UseScopes(ScopesOn)
 			r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
 			held := about("Omar Haddad", old)
-			held.Part = c.held
+			held.Part, held.Source = c.held, Internal("t")
 			r.save(held)
 			r.m.reconcile, r.m.reconcileCfg.Merge = &decider{verdict: Verdict(c.verdict), of: "Friday", p: 1}, true
 			rule := about("Omar Haddad", now)
@@ -100,9 +101,10 @@ func TestAFactNeverReplacesARule(t *testing.T) {
 	for _, verdict := range []Verdict{VerdictUpdates, VerdictSame, VerdictContradicts} {
 		t.Run(string(verdict), func(t *testing.T) {
 			r := newPeopleRig(t, PeopleDirsOn)
+			r.f.UseScopes(ScopesOn)
 			r.person("omar", "Omar Haddad", nil, "whatsapp:15550001111@s.whatsapp.net")
 			rule := about("Omar Haddad", old)
-			rule.Part = KindRule
+			rule.Part, rule.Source = KindRule, Internal("t")
 			r.save(rule)
 			r.m.reconcile, r.m.reconcileCfg.Merge = &decider{verdict: verdict, of: "Friday", p: 1}, true
 			fact := about("Omar Haddad", now)

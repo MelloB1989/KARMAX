@@ -253,7 +253,7 @@ func TestTheNightlyMergeSeesARewordedDirectNote(t *testing.T) {
 	p := somePeople(t)
 	g := p.Global()
 	p.write(g, "Merlin deploys on Friday.", directChat())
-	rows, err := g.As(TheOperator).FindRows("Merlin", 5)
+	rows, err := g.As(TheOperator).FindRows(context.Background(), "Merlin", 5)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("%+v %v", rows, err)
 	}
@@ -275,7 +275,7 @@ func TestWhatAGroupSaidItselfIsItsOwnToCorrect(t *testing.T) {
 	g := p.Global()
 	const said = "Merlin deploys on Friday."
 	p.write(g, said, aGroup())
-	rows, err := g.As(TheOperator).FindRows("Merlin", 5)
+	rows, err := g.As(TheOperator).FindRows(context.Background(), "Merlin", 5)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("%+v %v", rows, err)
 	}
@@ -289,11 +289,32 @@ func TestWhatAGroupSaidItselfIsItsOwnToCorrect(t *testing.T) {
 		t.Errorf("another group: %+v", s)
 	}
 	p.write(g, "Kestrel sleeps.", directChat())
-	other, err := g.As(TheOperator).FindRows("sleeps", 5)
+	other, err := g.As(TheOperator).FindRows(context.Background(), "sleeps", 5)
 	if err != nil || len(other) != 1 {
 		t.Fatalf("%+v %v", other, err)
 	}
 	if s := aGroup().AfterFact(g.SourceOfFacts([]string{id, other[0].ID})); !s.Apart {
 		t.Errorf("with one it never said: %+v", s)
 	}
+}
+
+// Without GitLoom the recent notes have what they were saved with, too.
+func TestRecentNotesKeepTheirImportance(t *testing.T) {
+	m := somePeople(t).Global()
+	if err := m.Write(MemoryEntry{Content: "Merlin deploys on Friday.", Category: "context", Importance: 4, Pinned: true, Source: aGroup()}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.As(TheOperator).Recent(context.Background(), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range got {
+		if strings.Contains(e.Content, "Merlin") {
+			if e.Importance != 4 || !e.Pinned || e.Category != "context" {
+				t.Errorf("%+v", e)
+			}
+			return
+		}
+	}
+	t.Error("it is not among the recent")
 }

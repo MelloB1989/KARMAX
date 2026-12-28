@@ -39,14 +39,16 @@ type Space struct {
 
 // Message is one message.
 type Message struct {
-	Name       string // spaces/AAAA/messages/BBBB
-	Space      string
-	Thread     string // spaces/AAAA/threads/CCCC
-	Text       string
-	Sender     string // users/123, when the path gives it
-	SenderName string
-	SenderType string // HUMAN or BOT; empty when unknown
-	Created    time.Time
+	Name   string // spaces/AAAA/messages/BBBB
+	Space  string
+	Thread string // spaces/AAAA/threads/CCCC
+	// ThreadReply is a message written as a reply in its thread, when the path says it.
+	ThreadReply bool
+	Text        string
+	Sender      string // users/123, when the path gives it
+	SenderName  string
+	SenderType  string // HUMAN or BOT; empty when unknown
+	Created     time.Time
 	// Mentions are the users the message @-mentions. Nil when the path cannot
 	// say, in which case a mention is recognised by the operator's name.
 	Mentions []string
@@ -153,7 +155,24 @@ type Watcher struct {
 	now   func() time.Time
 	// recheck finds edits and deletions after each space is read; nil, none.
 	recheck *Rechecker
+	claim   Claim
 }
+
+// Verdict is whose a message is.
+type Verdict int
+
+const (
+	Publish Verdict = iota // nobody else's: it goes on as ever
+	Skip                   // somebody else took it, as an answer to them
+	Wait                   // not decided: this and what follows is read again
+)
+
+// Claim is asked about every message somebody else wrote before it is
+// published, so that one taken as an answer elsewhere is not answered twice.
+type Claim func(Message) (Verdict, error)
+
+// Claims sets who else may own a message; it must be set before the first tick.
+func (w *Watcher) Claims(c Claim) { w.claim = c }
 
 // Recheck has every tick re-read each space it reads for edits and
 // deletions (recheck.go). Nil turns it off.
@@ -282,6 +301,7 @@ func (w *Watcher) Tick(ctx context.Context, account string, publish func(sources
 		// A failed re-read is tried on the next tick; it never stops the read.
 		_ = w.recheck.Space(ctx, account, sp.Name)
 		newest := after
+		held := false
 		for _, m := range msgs {
 			if m.Created.After(newest) {
 				newest = m.Created
@@ -304,6 +324,21 @@ func (w *Watcher) Tick(ctx context.Context, account string, publish func(sources
 			if m.Space == "" {
 				m.Space = sp.Name
 			}
+			if w.claim != nil {
+				v, err := w.claim(m)
+				if err != nil || v == Wait {
+					// The next tick starts just before it; what else was written
+					// at that very moment is known by its key.
+					if newest = m.Created.Add(-time.Microsecond); newest.Before(after) {
+						newest = after
+					}
+					held = true
+					break
+				}
+				if v == Skip {
+					continue
+				}
+			}
 			p := w.sender(ctx, account, &st, m, &lookups)
 			e := w.event(account, st.Me, sp, m, p)
 			_, his := st.Threads[m.Thread]
@@ -312,6 +347,9 @@ func (w *Watcher) Tick(ctx context.Context, account string, publish func(sources
 			// the agent, never a page to the operator, however direct.
 			e.Backlog = !m.Created.After(st.FirstSeen)
 			out = append(out, e)
+		}
+		if held && !has {
+			continue // still the first look at this space
 		}
 		if !has && newest.Before(st.FirstSeen) && len(msgs) == 0 {
 			newest = st.FirstSeen
