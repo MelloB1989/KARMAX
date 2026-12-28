@@ -18,6 +18,9 @@ struct MoonFrame {
   var shape: SIMD4<Float>
   /// The ring: its radius, its opacity.
   var ring: SIMD4<Float>
+  /// The picture: how much of it is seen (0 the computed moon, 1 the picture), how much
+  /// of `relief` lies over the light, one point in radii, how many texels one pixel takes
+  var surface: SIMD4<Float>
 }
 
 /// What the glow behind the large moon is told: its colours, the last value of
@@ -28,7 +31,7 @@ struct AuroraFrame {
   var third: SIMD4<Float>
   var unused = (SIMD4<Float>.zero, SIMD4<Float>.zero, SIMD4<Float>.zero, SIMD4<Float>.zero, SIMD4<Float>.zero)
   var shape = SIMD4<Float>(0, 1, 0, 0)
-  var end = SIMD4<Float>.zero
+  var end = (SIMD4<Float>.zero, SIMD4<Float>.zero)
 }
 
 /// The pipelines all moons share. The shader is compiled from its text when it is
@@ -43,6 +46,9 @@ enum MoonShader {
 
   static let device = MTLCreateSystemDefaultDevice()
   static let queue = device?.makeCommandQueue()
+  /// For a moon without a picture: the shader always names a texture.
+  static let blank = device?.makeTexture(
+    descriptor: .texture2DDescriptor(pixelFormat: .r8Unorm, width: 1, height: 1, mipmapped: false))
   private static var pipelines: Pipelines?
   private static var waiting: [(Pipelines?) -> Void] = []
   private static var started = false
@@ -77,7 +83,7 @@ enum MoonShader {
   #include <metal_stdlib>
   using namespace metal;
 
-  struct Frame { float4 night, shine, light, limb, relief, halo, tone, state, shape, ring; };
+  struct Frame { float4 night, shine, light, limb, relief, halo, tone, state, shape, ring, surface; };
   struct Corner { float4 position [[position]]; float2 at; };
 
   vertex Corner moon_corner(uint i [[vertex_id]], constant Frame &f [[buffer(0)]]) {
@@ -115,13 +121,20 @@ enum MoonShader {
     return mix(0.025, 0.0, min((r - 1.6) / 0.4, 1.0));
   }
 
-  fragment float4 moon_point(Corner in [[stage_in]], constant Frame &f [[buffer(0)]]) {
+  // Under a picture the glow falls off from inside the disc on.
+  static float glow_behind(float r) {
+    return r < 1.2 ? mix(0.26, 0.10, max(r - 0.84, 0.0) / 0.36) : glow_at(r);
+  }
+
+  fragment float4 moon_point(Corner in [[stage_in]], constant Frame &f [[buffer(0)]],
+                             texture2d<float> picture [[texture(0)]]) {
     float2 q = in.at;
     float phase = f.state.x, bright = f.state.z, pixel = f.shape.z;
     float r = length(q);
     float3 air = mix(f.halo.rgb, f.tone.rgb, f.tone.a);
 
-    float4 out = float4(air, 1) * glow_at(r / (0.92 + 0.12 * bright)) * bright;
+    float share = f.surface.x, away = r / (0.92 + 0.12 * bright);
+    float4 out = float4(air, 1) * mix(glow_at(away), glow_behind(away), share) * bright;
     float line = clamp(1.0 - abs(r - f.ring.x) / pixel, 0.0, 1.0) * f.ring.y;
     out = mix(out, float4(air, 1), line);
 
@@ -146,6 +159,19 @@ enum MoonShader {
         ball = mix(ball, f.relief.rgb, spot(q, float2(-0.34, -0.30), float2(0.52, 0.44)));
         ball = mix(ball, f.relief.rgb, spot(q, float2(0.28, -0.12), float2(0.42, 0.50)));
         ball = mix(ball, f.relief.rgb, spot(q, float2(-0.10, 0.46), float2(0.50, 0.26)));
+      }
+      if (share > 0) {
+        // The picture says how much light comes from each point. The night takes 86 % of
+        // it: the rest is the earth's.
+        constexpr sampler smooth_(filter::linear, mip_filter::linear, address::clamp_to_edge);
+        float given = picture.sample(smooth_, (q + 1) / 2, level(max(log2(f.surface.w), 0.0))).r;
+        float3 ground = mix(f.night.rgb, f.shine.rgb, 0.2);
+        float3 sun = mix(mix(f.light.rgb, f.limb.rgb, 0.45), f.relief.rgb, f.surface.y);
+        float3 seen = mix(ground, sun, given * (1 - 0.86 * (1 - lit)));
+        // A tone is a line of 1.5 pt inside the edge.
+        float point = f.surface.z;
+        float edge = clamp((0.75 * point - abs(r - 1 + 0.75 * point)) / pixel + 0.5, 0.0, 1.0);
+        ball = mix(ball, mix(seen, f.tone.rgb, edge * f.tone.a), share);
       }
     } else {
       float z = sqrt(max(1 - r * r, 0.0));

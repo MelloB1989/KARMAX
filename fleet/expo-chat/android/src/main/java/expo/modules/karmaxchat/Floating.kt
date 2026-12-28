@@ -180,7 +180,7 @@ class EmptyView(private val stage: Stage, private val choose: (Starter) -> Unit)
   }
 
   companion object {
-    private const val FIGURE = 112f
+    const val FIGURE = 112f
 
     private const val GLOW = 0.145f
     private const val STEPS = 13

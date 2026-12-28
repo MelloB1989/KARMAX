@@ -17,6 +17,8 @@ final class Style {
   let palette: Palette
   private let ground: MoonLook
   private let stages: [MoonLook.Stage]
+  /// Where the picture of the moon's surface is, if the app gave one.
+  let moonPicture: String?
   /// Three colours for the one glow, or none.
   let aurora: [MoonLook.Tint]
   let isDark: Bool
@@ -59,7 +61,10 @@ final class Style {
     func tint(_ name: String, _ standard: MoonLook.Tint) -> MoonLook.Tint {
       UIColor(css: sky[name] as? String)?.tint ?? standard
     }
-    ground = MoonLook(night: tint("night", plain.night), light: tint("light", plain.light), relief: tint("relief", plain.relief))
+    ground = MoonLook(
+      night: tint("night", plain.night), light: tint("light", plain.light), relief: tint("relief", plain.relief),
+      veil: min(max(Reader.number(sky["veil"]) ?? 0, 0), 1))
+    moonPicture = (theme["moon"] as? JSON)?["picture"] as? String
     stages = (sky["stages"] as? [Any] ?? []).compactMap { raw in
       guard let stage = raw as? JSON, let at = Reader.number(stage["at"]) else { return nil }
       func own(_ name: String, _ standard: MoonLook.Tint) -> MoonLook.Tint {
@@ -94,6 +99,9 @@ final class Style {
     }
     return look
   }
+
+  /// The surface of the moon, once it has been read.
+  var surface: MoonSurface? { MoonSurface.at(moonPicture) }
 
   /// One colour, or two for a gradient.
   private static func gradient(_ raw: Any?) -> [UIColor]? {

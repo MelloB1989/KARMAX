@@ -154,6 +154,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     for name in [UIAccessibility.reduceMotionStatusDidChangeNotification, UIAccessibility.reduceTransparencyStatusDidChangeNotification] {
       centre.addObserver(self, selector: #selector(looksChanged), name: name, object: nil)
     }
+    centre.addObserver(self, selector: #selector(surfaceCame), name: MoonSurface.came, object: nil)
     centre.addObserver(self, selector: #selector(wentAway), name: UIApplication.didEnterBackgroundNotification, object: nil)
     centre.addObserver(self, selector: #selector(keyboardComes), name: UIResponder.keyboardWillShowNotification, object: nil)
   }
@@ -199,6 +200,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     looks = wantedLooks()
     style = Style(theme: theme, traits: looks)
     if lastWidth > 0 { style.fit(lastWidth) }
+    if let picture = style.moonPicture {
+      MoonSurface.read(picture, side: Int((KarmaxChatView.large * UIScreen.main.scale).rounded()))
+    }
     backgroundColor = style.palette.background
     list.indicatorStyle = style.isDark ? .white : .black
     veil.apply(style.palette.background)
@@ -249,6 +253,17 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   }
 
   @objc private func looksChanged() { takeStyle(force: true) }
+
+  /// The app's picture of the moon is there. Nothing changes its place for it.
+  @objc private func surfaceCame() {
+    guard style.surface != nil else { return }
+    moon.surfaceCame()
+    var views: [UIView] = [list]
+    while let view = views.popLast() {
+      if let text = view as? TextCanvas { text.redraw() }
+      views += view.subviews
+    }
+  }
 
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)

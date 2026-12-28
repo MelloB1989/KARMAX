@@ -30,16 +30,48 @@ fun motionAllowed(): Boolean = Build.VERSION.SDK_INT < 26 || ValueAnimator.areAn
  * on round to a new one. The edge between light and night is soft, as it is on the real one:
  * the same shape eight times, each a little further, so that the sum is a smooth slope.
  */
-class MoonPainter(private val colors: MoonColors, private val density: Float) {
+class MoonPainter(
+  private val colors: MoonColors,
+  private val density: Float,
+  /** Where the app's picture of the surface is: drawn as soon as it has been read. */
+  private val picture: String? = null
+) {
   private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
   private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
   private val shape = Path()
   private val disc = RectF(-1f, -1f, 1f, 1f)
   private val ellipse = RectF()
   private val toned = HashMap<Long, Toned>()
+  private val light = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+  private var drawn = false
+  private var since = 0L
+
+  /** The picture is coming in over the computed moon: another frame is needed. */
+  var fading = false
+    private set
+
+  /** How much of the picture is seen. One that comes late fades in; a still moon is drawn once. */
+  private fun shareOf(there: Boolean, alive: Boolean): Float {
+    if (!there) drawn = true
+    val share = when {
+      !there -> 0f
+      !alive || !drawn -> 1f
+      else -> {
+        val now = SystemClock.uptimeMillis()
+        if (since == 0L) since = now
+        ((now - since) / 300f).coerceAtMost(1f)
+      }
+    }
+    if (alive) fading = there && share < 1f
+    return share
+  }
 
   // Everything is drawn in a circle of radius 1 and scaled: one set of shaders for all sizes.
-  private class Toned(val night: Shader, val face: Shader, val halo: Shader, val glow: Int)
+  private class Toned(
+    val night: Shader, val face: Shader, val halo: Shader, val glow: Int,
+    /** Under a picture: the glow from inside the disc on, the night, the sunlight. */
+    val behind: Shader, val ground: Int, val sun: Int
+  )
 
   private fun toned(tone: Int, progress: Float) = toned.getOrPut(
     (tone.toLong() shl 8) or (progress.coerceIn(0f, 1f) * 100).roundToInt().toLong()
@@ -68,7 +100,17 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
         floatArrayOf(0f, 1f / HALO, 1.2f / HALO, 1.6f / HALO, 1f),
         Shader.TileMode.CLAMP
       ),
-      halo
+      halo,
+      RadialGradient(
+        0f, 0f, HALO,
+        intArrayOf(
+          halo.faded(0.26f), halo.faded(0.26f), halo.faded(0.10f), halo.faded(0.025f), halo.faded(0f)
+        ),
+        floatArrayOf(0f, 0.84f / HALO, 1.2f / HALO, 1.6f / HALO, 1f),
+        Shader.TileMode.CLAMP
+      ),
+      mix(colors.night, stage.shine, 0.2f),
+      mix(mix(colors.light, stage.limb, 0.45f), colors.relief, colors.veil)
     )
   }
 
@@ -92,15 +134,25 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
     val small = !alive && radius * 2 < 28 * density
     val large = radius * 2 >= 56 * density
     val tint = toned(if (!alive) 0 else tone, progress)
+    val surface = MoonSurface.at(picture)
+    val share = shareOf(surface != null, alive)
     canvas.save()
     canvas.translate(x, y)
     canvas.scale(radius, radius)
     if (bright > 0.01f) {
-      fill.shader = tint.halo
-      fill.alpha = (255 * bright.coerceAtMost(1f) * alpha).roundToInt()
+      val glow = 255 * bright.coerceAtMost(1f) * alpha
       canvas.save()
       canvas.scale(0.92f + 0.12f * bright, 0.92f + 0.12f * bright)
-      canvas.drawCircle(0f, 0f, HALO, fill)
+      if (share < 1f) {
+        fill.shader = tint.halo
+        fill.alpha = (glow * (1 - share)).roundToInt()
+        canvas.drawCircle(0f, 0f, HALO, fill)
+      }
+      if (share > 0f) {
+        fill.shader = tint.behind
+        fill.alpha = (glow * share).roundToInt()
+        canvas.drawCircle(0f, 0f, HALO, fill)
+      }
       canvas.restore()
     }
     if (pulse in 0f..1f) {
@@ -110,12 +162,61 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
       ring.strokeWidth = density / radius
       canvas.drawCircle(0f, 0f, 1f + 0.7f * out, ring)
     }
+    val turn = (2 * PI).toFloat()
+    val at = ((angle % turn) + turn) % turn
+    if (share < 1f) computed(canvas, tint, at, alpha, small, large)
+    if (surface != null) {
+      val seen = share * alpha
+      if (seen < 1f) canvas.saveLayerAlpha(-1.1f, -1.1f, 1.1f, 1.1f, (255 * seen).roundToInt()) else canvas.save()
+      pictured(canvas, surface, tint, at)
+      if (alive && tone != 0) {
+        ring.color = tone or (0xFF shl 24)
+        ring.strokeWidth = 1.5f * density / radius
+        canvas.drawCircle(0f, 0f, 1f - ring.strokeWidth / 2, ring)
+      }
+      canvas.restore()
+    }
+    if (broken && tone != 0) {
+      ring.color = tone.faded(alpha)
+      ring.strokeWidth = 1.5f * density / radius
+      val r = 1f + ring.strokeWidth * 1.3f
+      canvas.drawArc(-r, -r, r, r, -20f, 130f, false, ring)
+      canvas.drawArc(-r, -r, r, r, 160f, 130f, false, ring)
+    } else if (!alive && tone != 0) {
+      ring.color = tone.faded(alpha)
+      ring.strokeWidth = 1.5f * density / radius
+      canvas.drawCircle(0f, 0f, 1f + ring.strokeWidth, ring)
+    }
+    canvas.restore()
+  }
+
+  /**
+   * The app's picture, lit: its light on the ground of the night, and the shadow over it in
+   * that same colour. The night takes 86 % of the light, the rest is the earth's.
+   */
+  private fun pictured(canvas: Canvas, surface: MoonSurface, tint: Toned, at: Float) {
+    fill.shader = null
+    fill.color = tint.ground or (0xFF shl 24)
+    canvas.drawCircle(0f, 0f, 1f, fill)
+    light.color = tint.sun or (0xFF shl 24)
+    canvas.drawBitmap(surface.light, null, disc, light)
+    val equator = cos(at)
+    // The thinnest line of shadow is none: a full moon is full.
+    if ((1 + equator) / 2 < 0.004f) return
+    // While it waxes the shadow lies on the left.
+    if (at <= PI) canvas.scale(-1f, 1f)
+    val slope = SLOPE * (10 * (1 - abs(equator))).coerceAtMost(1f)
+    for (i in 1..STEPS) {
+      lit((slope * (2f * (i - 1) / (STEPS - 1) - 1f) - equator).coerceIn(-1f, 1f))
+      fill.alpha = (255 * (1 - (1 - shade(i)) / (1 - shade(i - 1)))).roundToInt()
+      canvas.drawPath(shape, fill)
+    }
+  }
+
+  private fun computed(canvas: Canvas, tint: Toned, at: Float, alpha: Float, small: Boolean, large: Boolean) {
     fill.shader = tint.night
     fill.alpha = (255 * alpha).roundToInt()
     canvas.drawCircle(0f, 0f, 1f, fill)
-
-    val turn = (2 * PI).toFloat()
-    val at = ((angle % turn) + turn) % turn
     canvas.save()
     // Past the full moon the light leaves on the other side: the same shapes, mirrored.
     if (at > PI) canvas.scale(-1f, 1f)
@@ -148,18 +249,6 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
       }
     }
     canvas.restore()
-    if (broken && tone != 0) {
-      ring.color = tone.faded(alpha)
-      ring.strokeWidth = 1.5f * density / radius
-      val r = 1f + ring.strokeWidth * 1.3f
-      canvas.drawArc(-r, -r, r, r, -20f, 130f, false, ring)
-      canvas.drawArc(-r, -r, r, r, 160f, 130f, false, ring)
-    } else if (!alive && tone != 0) {
-      ring.color = tone.faded(alpha)
-      ring.strokeWidth = 1.5f * density / radius
-      canvas.drawCircle(0f, 0f, 1f + ring.strokeWidth, ring)
-    }
-    canvas.restore()
   }
 
   private val seas = SEAS.map {
@@ -184,6 +273,10 @@ class MoonPainter(private val colors: MoonColors, private val density: Float) {
   companion object {
     const val HALO = 2f
     private const val SLOPE = 0.1f
+    private const val STEPS = 8
+
+    /** How much of a picture's light is gone under the first n of the shadow's shapes. */
+    private fun shade(n: Int) = (n / STEPS.toFloat()).let { 0.86f * it * it * (3 - 2 * it) }
 
     /** x, y, half width, half height. */
     private val SEAS = arrayOf(
@@ -379,6 +472,7 @@ class FigureView(context: Context) : View(context) {
   private var moon: MoonPainter? = null
   private var orb: OrbPainter? = null
   private var colors: Colors? = null
+  private var picture: String? = null
   private var presence = Presence(Presence.State.IDLE, false, 0f, null)
   var motion = MoonMotion()
   private var radius = 0f
@@ -428,10 +522,11 @@ class FigureView(context: Context) : View(context) {
 
   fun set(style: Style, presence: Presence, diameter: Float) {
     radius = style.dp(diameter) / 2f
-    if (colors != style.colors) {
+    if (colors != style.colors || picture != style.theme.moon) {
       colors = style.colors
+      picture = style.theme.moon
       sweep = null
-      moon = MoonPainter(style.colors.moon, style.dp(1f))
+      moon = MoonPainter(style.colors.moon, style.dp(1f), style.theme.moon)
       orb = OrbPainter(style.colors.moon, style.dp(1f))
     }
     this.presence = presence
@@ -458,6 +553,7 @@ class FigureView(context: Context) : View(context) {
     }
     orbit(canvas, x, y)
     when {
+      !presence.orb && moon?.fading == true -> postInvalidateOnAnimation()
       motion.still -> Unit
       // At rest the light moves less than a pixel in a tenth of a second.
       motion.calm -> postInvalidateDelayed(if (radius > 60) 50 else 100)

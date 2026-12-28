@@ -1,6 +1,6 @@
 import { requireNativeView } from 'expo';
 import { useImperativeHandle, useMemo, useRef, useState, type ComponentType, type Ref } from 'react';
-import type { NativeSyntheticEvent, StyleProp, ViewStyle } from 'react-native';
+import { Image, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { Rows } from './rows';
 import { PROMPT_LINES } from './fold';
 import { defaultWords, mergeTheme } from './theme';
@@ -43,7 +43,12 @@ export function AgentChat({ ref, ...props }: AgentChatProps & { ref?: Ref<AgentC
     rows.setResolver(resolveLink);
     return rows.native(items);
   }, [items, resolveLink, rows]);
-  const allTheme = useMemo(() => mergeTheme(theme), [theme]);
+  const allTheme = useMemo(() => {
+    const { moon, ...rest } = mergeTheme(theme);
+    // Inside the theme, not a property of its own: a native part from before this one leaves it unread.
+    const uri = moon.picture === undefined ? undefined : Image.resolveAssetSource(moon.picture)?.uri;
+    return { ...rest, moon: uri ? { picture: uri } : {} };
+  }, [theme]);
   const allWords = useMemo(() => ({ ...defaultWords, ...words }), [words]);
 
   useImperativeHandle(

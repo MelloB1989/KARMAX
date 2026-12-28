@@ -101,5 +101,27 @@ do {
   check(said == ["0 bytes", "999 bytes", "1 KB", "999 KB", "1 MB", "1.4 MB", "10 MB", "50 MB"], "sizes \(said)")
   check(Reader.size(nil, w) == "", "no size")
 }
+// A picture for the moon: its light on the night, 86 % of it gone in the shadow, the terminator as without one.
+do {
+  let look = MoonLook(
+    night: .init(r: 0, g: 0, b: 0.2), shine: .init(r: 0, g: 0, b: 0.7), light: .init(r: 1, g: 1, b: 1),
+    limb: .init(r: 0, g: 1, b: 1), relief: .init(r: 0, g: 0, b: 0), veil: 0.5)
+  func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.005 }
+  // The left half gives back all the light, the right one 60 % of it.
+  let map = MoonMap(side: 64, light: (0..<64 * 64).map { $0 % 64 < 32 ? 255 : 153 })
+  func at(_ x: Double, _ y: Double, _ phase: Double) -> (Double, Double, Double, Double) {
+    MoonMath.colour(x: x, y: y, phase: phase, pixel: 0.02, soft: false, look: look, map: map)
+  }
+  check(near(look.ground.b, 0.3) && near(look.sun.r, 0.275) && near(look.sun.g, 0.5), "ground and sunlight")
+  check(near(at(-0.5, 0, 1).0, 0.275) && near(at(0.5, 0, 1).0, 0.6 * 0.275), "full: the light of the picture")
+  check(near(at(-0.5, 0, 0).0, 0.14 * 0.275) && near(at(0.5, 0, 0).0, 0.14 * 0.6 * 0.275), "new: the earth's light")
+  check(near(at(-0.5, 0, 0.5).0, 0.14 * 0.275) && near(at(0.5, 0, 0.5).0, 0.6 * 0.275), "half: lit from the right")
+  check(near(at(-0.0001, 0.3, 0.5).0, 0.57 * 0.8 * 0.275), "half: the middle of the terminator")
+  check(at(0.8, 0.8, 1).3 == 0, "nothing outside of the disc")
+  let without = MoonMath.pixels(size: 48, phase: 0.62, soft: true, look: look)
+  let with = MoonMath.pixels(size: 48, phase: 0.62, soft: true, look: look, map: map)
+  let same = stride(from: 3, to: without.count, by: 4).allSatisfy { without[$0] == with[$0] }
+  check(same && without != with, "the same disc, another surface")
+}
 print(failures == 0 ? "ok" : "\(failures) failures")
 exit(failures == 0 ? 0 : 1)
