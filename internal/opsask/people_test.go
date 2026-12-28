@@ -830,3 +830,85 @@ func TestTextCannotHideOrForge(t *testing.T) {
 		t.Errorf("%v %q", r.got, r.last("spaces/2"))
 	}
 }
+
+// Lines about a person's other requests stand between a question and the plain
+// answer to it: they are KARMAX's, and not the next thing said.
+func TestAPlainAnswerAmongSeveralRequests(t *testing.T) {
+	setup := func(t *testing.T, harmless bool, others int) (*peopleRig, store.PeopleAsk, []store.PeopleAsk) {
+		r := newPeopleRig(t)
+		r.chat.log = r.db
+		var rest []store.PeopleAsk
+		for i := 0; i < others; i++ {
+			rest = append(rest, r.send(r.message(fmt.Sprintf("other%d", i), "asha@example.com")))
+		}
+		m := r.message("k1", "asha@example.com")
+		m.Harmless = harmless
+		return r, r.send(m), rest
+	}
+	says := func(r *peopleRig, text string) {
+		r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: text})
+	}
+	told := func(r *peopleRig, a store.PeopleAsk) bool {
+		return strings.Contains(r.last("spaces/2"), "please send: Approve "+a.Code)
+	}
+	for _, others := range []int{1, 2} { // two and three open requests
+		for _, harmless := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%d open, harmless %v", others+1, harmless), func(t *testing.T) {
+				r, a, rest := setup(t, harmless, others)
+				st, kv := watchState{}, map[string]string{}
+				for i, o := range rest {
+					_, _ = r.p.Close(o.Key, fmt.Sprintf("Done by Lee, %d", i))
+					r.sweep()
+				}
+				up := r.message("up", "asha@example.com")
+				up.Text, up.Choices, up.CallbackURL = "New: nothing to do", nil, ""
+				r.send(up)
+				says(r, "yes")
+				r.sweep()
+				if harmless && (len(r.got) != 1 || r.row(a.Key).Choice != "approve") {
+					t.Errorf("the answer was not taken: %v, told %q", r.got, r.last("spaces/2"))
+				}
+				if !harmless && (len(r.got) != 0 || !told(r, a)) {
+					t.Errorf("no hint: %v, told %q", r.got, r.last("spaces/2"))
+				}
+				if got := r.watch(st, kv); got != "" {
+					t.Errorf("the answer reached the agents: %q", got)
+				}
+			})
+		}
+	}
+
+	// It may have been meant for another request: said, never recorded.
+	for name, act := range map[string]func(r *peopleRig, o store.PeopleAsk){
+		"the other closed after the word": func(r *peopleRig, o store.PeopleAsk) {
+			says(r, "yes")
+			r.clock = r.clock.Add(time.Second)
+			_, _ = r.p.Close(o.Key, "Done by Lee")
+		},
+		"right after the answer to the other": func(r *peopleRig, o store.PeopleAsk) {
+			says(r, "Approve "+o.Code)
+			says(r, "yes")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, a, rest := setup(t, true, 1)
+			act(r, rest[0])
+			r.sweep()
+			if r.row(a.Key).AnswerState != "" || !told(r, a) {
+				t.Errorf("%+v, told %q", r.row(a.Key), r.last("spaces/2"))
+			}
+		})
+	}
+
+	// An agent's own chat with the person is no line of ours.
+	r, a, _ := setup(t, true, 0)
+	if _, err := r.db.SendStarts("gchat", "me@example.com", "", "Lunch?", r.clock); err != nil {
+		t.Fatal(err)
+	}
+	r.chat.says("spaces/2", gchat.Message{Sender: me, Text: "Lunch?"})
+	says(r, "yes")
+	r.sweep()
+	if r.row(a.Key).AnswerState != "" {
+		t.Errorf("a yes to lunch was recorded: %v", r.got)
+	}
+}
