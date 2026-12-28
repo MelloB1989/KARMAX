@@ -15,6 +15,7 @@ function open(said: FleetMessage[] = [], waits: QueuedMessage[] = []) {
     asked.push({ path, method, body: (body ?? {}) as Record<string, unknown> });
     if (method !== 'GET') {
       const { status, body: told } = answers.shift() ?? { status: 200, body: { ok: true } };
+      if (status === 0) throw new Error('the answer is lost');
       return json(told, status);
     }
     if (server.status !== 200) return json({ error: 'no' }, server.status);
@@ -92,6 +93,53 @@ test('one\'s own is taken back; one that goes in already is not', async () => {
   assert.deepEqual(await c.line.takeBack('w-1'), { ok: true });
   assert.deepEqual(c.line.state.queue?.map(({ id }) => id), ['w-2']);
   assert.deepEqual([c.asked.at(-1)?.method, c.asked.at(-1)?.path], ['DELETE', '/v1/chat/sessions/one/messages/w-1']);
+  c.line.stop();
+});
+
+const LOST = { status: 0, body: {} };
+for (const [what, said, sent] of [
+  ['the server did it', { status: 200, body: { ok: true } }, { ok: false, why: 'taken-back' }],
+  ['nobody knows whether the server did it', LOST, { ok: false, why: 'lost' }],
+  ['the server has it still', { status: 409, body: { error: 'on its way' } }, { ok: true }],
+] as const)
+  test(`one that is asked back between two tries, ${what}`, async () => {
+    const c = open();
+    await c.ready();
+    c.answers.push(LOST);
+    const sending = c.line.send('client-id-0001', 'mine', undefined, [{ id: 'f1', name: 'a.txt', type: 'text/plain', size: 1 }] as never);
+    c.tell('queue', { messages: [own({ files: ['a.txt'] })] });
+    await c.until('it waits', (s) => s.queue?.length === 1);
+    c.answers.push(said);
+    await c.line.takeBack('w-1');
+    assert.deepEqual(await sending, sent);
+    const posts = c.asked.filter(({ method }) => method === 'POST').length;
+    assert.equal(posts, sent.ok ? 2 : 1, 'a further try only of what the server has');
+    // A press is another matter.
+    assert.equal((await c.line.send('client-id-0001', 'mine')).ok, true);
+    assert.equal(c.asked.filter(({ method }) => method === 'POST').length, posts + 1);
+    c.line.stop();
+  });
+
+test('one that was taken back on another phone is not tried again, and stands nowhere as failed', async () => {
+  const c = open();
+  await c.ready();
+  c.answers.push(LOST, { status: 409, body: { error: 'it was taken back', code: 'taken_back' } });
+  const file = { id: 'f1', name: 'a.txt', type: 'text/plain', size: 1 };
+  assert.deepEqual(await c.line.send('client-id-0001', 'mine', undefined, [file] as never), { ok: false, why: 'taken-back', text: 'it was taken back' });
+  assert.equal(c.asked.filter(({ method }) => method === 'POST').length, 2);
+  assert.deepEqual(c.line.state.entries, []);
+  c.line.stop();
+});
+
+test('words alone that are asked back while their answer is in doubt do not count as arrived', async () => {
+  const c = open();
+  await c.ready();
+  c.answers.push(LOST);
+  const sending = c.line.send('client-id-0001', 'mine');
+  c.tell('queue', { messages: [own()] });
+  await c.until('it waits', (s) => s.queue?.length === 1);
+  await c.line.takeBack('w-1');
+  assert.deepEqual(await sending, { ok: false, why: 'taken-back' });
   c.line.stop();
 });
 

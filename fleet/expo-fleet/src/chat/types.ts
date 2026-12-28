@@ -216,6 +216,8 @@ export type Refusal =
   | 'closed'
   /** 429: `text` says which limit and until when. */
   | 'limit'
-  | 'server';
+  | 'server'
+  /** The writer took it back or put it away, here or on another phone. Under its id it never goes again. */
+  | 'taken-back';
 
 export type Outcome = { ok: true } | { ok: false; why: Refusal; text?: string };
