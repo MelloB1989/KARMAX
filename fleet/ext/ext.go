@@ -86,6 +86,14 @@ type Host interface {
 	// assistant. Who the fleet does not know, or who may not use the
 	// extension, is left out. What they read is asked of Reads each time.
 	Notify(n Notice) error
+	// Request asks people something, or tells them, as Notify does and under the
+	// same rules, Reads too. It stays open until somebody answers it in the
+	// fleet, or Settle says how it ended elsewhere. A Key that was used is not
+	// sent again. fleetd does not tell the extension of an answer in the fleet.
+	Request(r Request) error
+	// Settle ends what Request or Notify told under a key, for everybody: it is
+	// read, and shows who decided and where. No such key is no error.
+	Settle(key string, a Answer) error
 	// Reads sets what says which notices somebody may still read, by their
 	// keys: f returns those of keys that p may. fleetd asks when it pushes and
 	// each time p looks into their inbox, and shows none of the others. Set it
@@ -107,6 +115,36 @@ type Notice struct {
 	// Key names what is told: "7:approved". It is required, and told to a
 	// person once.
 	Key string
+}
+
+// Request is one thing to ask people.
+type Request struct {
+	Notice
+	// Kind is question, approval, uat, review or blocked, which wait for an
+	// answer; or update, deploy or live, which do not.
+	Kind    string
+	Choices []Choice
+	About   About
+	// Authority is where it is decided: github, karmax, or fleet for here.
+	Authority string
+	Deadline  time.Time // zero for fleet.yaml's requests.expire
+	Urgent    bool      // it is not held back at night
+}
+
+// Choice is one answer that a request offers.
+type Choice struct {
+	ID, Label   string
+	NeedsReason bool
+}
+
+// About is what a request is about: a type, its name and e.g. a head commit.
+type About struct{ Type, Ref, Version string }
+
+// Answer is how a request ended: what By chose on a Surface ("github").
+// Withdrawn says that nobody has to answer any more.
+type Answer struct {
+	Choice, Text, By, Surface string
+	Withdrawn                 bool
 }
 
 // Person is who made a request, or whose device a notice is for.

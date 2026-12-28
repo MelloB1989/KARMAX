@@ -196,7 +196,7 @@ func Always(pattern string) bool { return pattern == Whoami || pattern == Extens
 func Own(pattern string) bool { return slices.Contains(own, pattern) }
 
 var own = []string{"GET /v1/devices", "POST /v1/devices", "DELETE /v1/devices", "DELETE /v1/devices/{id}", "GET /v1/notifications", "POST /v1/notifications/read",
-	"GET /v1/notifications/settings", "PUT /v1/notifications/settings"}
+	"GET /v1/notifications/settings", "PUT /v1/notifications/settings", "GET /v1/requests", "POST /v1/requests/{id}/answer"}
 
 // Add puts an extension's APIs into the table. It is for a program's start
 // alone, before anything reads the table.
