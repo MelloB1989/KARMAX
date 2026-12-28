@@ -1,19 +1,24 @@
 package fleetctl
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
 )
 
-const memoryUse = `memory recall "<query>" [--limit N] [--json] | memory suggest "<fact>" [--why "<why>"]`
+const memoryUse = `memory recall "<query>" [--limit N] [--json] | memory suggest "<fact>" [--why "<why>"] | memory keep "<what>" (in a session of the desk: for whoever writes in it)`
 
 // memoryCmd is `memory recall` (GET /v1/memory/recall) and `memory suggest`
 // (POST /v1/memory/suggest): read the operator's long-term memory, and
@@ -21,6 +26,9 @@ const memoryUse = `memory recall "<query>" [--limit N] [--json] | memory suggest
 func memoryCmd(args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: fleetctl " + memoryUse)
+	}
+	if s := os.Getenv("FLEET_DESK_SESSION"); s != "" {
+		return deskMemory(os.Stdout, s, args)
 	}
 	switch args[0] {
 	case "recall":
@@ -127,4 +135,63 @@ func printRecall(w io.Writer, res *memory.Result) {
 			fmt.Fprintln(w, "  "+line)
 		}
 	}
+}
+
+// deskMemory is memory in a session of the desk, where it is that of whoever
+// writes in it now. fleetd says who that is; there is no way around it here.
+func deskMemory(w io.Writer, session string, args []string) error {
+	do := map[string]string{"recall": "search", "keep": "keep", "suggest": "suggest"}[args[0]]
+	var why string
+	_, pos, err := flags("memory "+args[0], args[1:], func(fs *flag.FlagSet) {
+		fs.Int("limit", 0, "")
+		fs.Bool("json", false, "")
+		fs.StringVar(&why, "why", "", "")
+	})
+	if err != nil {
+		return err
+	}
+	text := strings.TrimSpace(strings.Join(pos, " "))
+	if do == "" || text == "" {
+		return errors.New("usage: fleetctl " + memoryUse)
+	}
+	if why != "" && do == "suggest" {
+		text += "\nWhy: " + why
+	}
+	return askDesk(w, session, do, text)
+}
+
+// deskTool is an MCP tool's use of memory in a session of the desk.
+func deskTool(session, do, text string) (string, error) {
+	var b strings.Builder
+	err := askDesk(&b, session, do, text)
+	return b.String(), err
+}
+
+func askDesk(w io.Writer, session, do, text string) error {
+	key, base, ok := strings.Cut(os.Getenv(desk.MemoryEnv), " ")
+	if !ok {
+		return errors.New("memory is not there for this session: fleetd has given it no key")
+	}
+	body, _ := json.Marshal(map[string]string{"prompt": text})
+	req, err := http.NewRequest("POST", base+"/v1/desk/memory", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set(desk.MemoryKeyHeader, key)
+	req.Header.Set("X-Fleet-Desk-Session", session)
+	req.Header.Set("X-Fleet-Desk-Do", do)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	said, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("memory: %s", strings.TrimSpace(string(said)))
+	}
+	_, err = w.Write(said)
+	return err
 }

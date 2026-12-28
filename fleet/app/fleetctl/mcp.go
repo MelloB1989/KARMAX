@@ -289,6 +289,9 @@ func mcpHandle(who *mcpWho, m rpcMsg) (any, *rpcErr) {
 			if err != nil {
 				return toolResult("", err), nil
 			}
+			if s := os.Getenv("FLEET_DESK_SESSION"); s != "" {
+				return toolResult(deskTool(s, "search", a.Query)), nil
+			}
 			res, err := recall(c, a.Query, a.Limit)
 			if err != nil {
 				return toolResult("", err), nil
@@ -303,6 +306,9 @@ func mcpHandle(who *mcpWho, m rpcMsg) (any, *rpcErr) {
 			c, err := newClient()
 			if err != nil {
 				return toolResult("", err), nil
+			}
+			if s := os.Getenv("FLEET_DESK_SESSION"); s != "" {
+				return toolResult(deskTool(s, "suggest", a.Fact+"\nWhy: "+a.Why)), nil
 			}
 			msg, err := suggest(c, a.Fact, a.Why)
 			return toolResult(msg, err), nil

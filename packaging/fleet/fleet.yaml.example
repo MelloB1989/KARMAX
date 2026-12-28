@@ -13,6 +13,9 @@
 
 home: /home/you              # HOME inside every container — your own, so paths match
 # image: karmax-fleet:2.1.294
+# persona:                    # how the assistant speaks in people's sessions: the desk's, leads' and chats with agents
+#   file: /home/op/persona.md  # added to the system prompt; no link, at most 32 KB; fleetd -check says what is told
+#   sections: [Voice, Values]  # only what is under these headings; without it, all of the file
 # claude_version: 2.1.294   # pinned into the image by `fleetctl image build`; uid, gid, user default to yours
 # code: /home/you/code       # shared with every agent, same path on every host
 image: karmax-fleet:2.1.294  # the tag you built (packaging/fleet/Dockerfile)

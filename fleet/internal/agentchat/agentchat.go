@@ -103,9 +103,11 @@ type Chat struct {
 	First    time.Time `json:"first,omitzero"` // when the first of these tries began
 	After    time.Time `json:"after,omitzero"` // no try before: Claude's servers are busy
 	Turn     *running  `json:"turn,omitempty"`
-	Used     []string  `json:"used,omitempty"` // the agents that may still have files of it
-	Ran      []int64   `json:"ran,omitempty"`  // when its answers of the last day were begun, in Unix seconds
-	UID      int       `json:"uid,omitempty"`  // its user in the containers, when its number's was taken
+	Used     []string  `json:"used,omitempty"`    // the agents that may still have files of it
+	Ran      []int64   `json:"ran,omitempty"`     // when its answers of the last day were begun, in Unix seconds
+	Persona  string    `json:"persona,omitempty"` // persona.Sum of what its session was begun with
+	Told     string    `json:"told,omitempty"`    // Memory's Reach of whoever its session was told notes for
+	UID      int       `json:"uid,omitempty"`     // its user in the containers, when its number's was taken
 
 	// Of a chat of a profile that Keeps (pool.go).
 	Keep   time.Duration `json:"keep,omitempty"`  // how long after its last word it is kept
@@ -153,6 +155,10 @@ type Turns struct {
 
 // Manager runs the chats.
 type Manager struct {
+	// Persona, when set, is how the assistant speaks, "" for none. It goes before a profile's brief.
+	Persona func() (string, error)
+	// Memory, when set, is read for who writes (memory.go).
+	Memory Memory
 	DB     *ledger.DB
 	Dir    string // where the briefs are: customize.yaml's folder
 	Config func() custom.Config
@@ -847,7 +853,7 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	run := ctx
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	p, h := conf.Profiles[c.Profile], m.Host(c.Turn.Agent)
+	p, h := m.withRecall(conf.Profiles[c.Profile]), m.Host(c.Turn.Agent)
 	if h == nil {
 		return
 	}
@@ -893,11 +899,13 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		return h.Start(ctx, t)
 	}
 	brief, err := custom.ReadBrief(m.Dir, p.Brief)
+	brief = m.withPersona(&t, c, p, brief)
+	t.notes = m.withMemory(ctx, &t, c)
 	t.Files = ofGen(filesSum(brief, p), c.Gen)
 	if err == nil {
 		err = m.prompt(&t, c)
 	}
-	if err == nil && c.Turn.Bring {
+	if err == nil && c.Turn.Bring && t.Prev != "" {
 		err = m.bring(ctx, h, &t, c)
 	}
 	if err == nil {
@@ -1005,7 +1013,12 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 		}
 	}
 	t.Prompt = strings.Join(news, "\n\n")
-	defer func() { t.Prompt = lettered(t.Prompt) }()
+	defer func() {
+		if t.notes != "" { // before everything that anybody wrote, where no message can put its own
+			t.Prompt = t.notes + "\n\n" + t.Prompt
+		}
+		t.Prompt = lettered(t.Prompt)
+	}()
 	if t.Prev != "" || len(before) == 0 {
 		return nil
 	}

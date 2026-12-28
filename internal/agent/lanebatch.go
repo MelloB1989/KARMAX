@@ -40,6 +40,10 @@ type turnInput struct {
 	unsure bool
 	// older is what was on record as sent when the turn began (sentInSecond).
 	older map[string]bool
+	// did is what the lanes found it had done before it failed (whatItDid).
+	did *turnDid
+	// done is what the caller has listed already (doneBy), which marks it as told.
+	done []string
 	// told: the operator is told of its failure by the lanes, and not again.
 	told bool
 	// acted: a lane turn that did something before it failed.
@@ -460,7 +464,7 @@ func (a *Agent) lentToolsAll(lead bus.Event, events []bus.Event) []tools.Tool {
 // over several events it is one message, with a line for each that pages.
 func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, response string) {
 	if len(in.events) == 1 {
-		a.deliverTurnReport(lead, since, response, in.older)
+		a.sendReport(a.reportOf(in, lead, since, response, urgentHeader))
 		return
 	}
 	if lead.Kind == bus.EventCommsMessage && a.FromOperator(lead) {
@@ -469,7 +473,7 @@ func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, res
 	p := a.operatingPolicy()
 	var sent []string
 	if p.ToWhatsApp(policy.Sent) {
-		recorded, dests := a.sentSince(since, in.older)
+		recorded, dests, _ := a.listSentBy(in, since)
 		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
 	}
 	var heads []string

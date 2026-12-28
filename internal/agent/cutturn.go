@@ -121,7 +121,17 @@ func (a *Agent) cutAfterActing(w *turnWork, calls []karmahelper.ToolCallRecord, 
 		return false
 	}
 	calls = slices.DeleteFunc(slices.Clone(calls), func(c karmahelper.ToolCallRecord) bool { return onlyLoads(c.Name) })
-	return w.acted.Load() || errors.Is(cause, ErrMayHaveActed) || !a.onlyRead(calls) || a.spokeInChat(w)
+	return w.acted.Load() || errors.Is(cause, ErrMayHaveActed) || !a.onlyRead(calls) || a.mayHaveSpoken(w)
+}
+
+// mayHaveSpoken is spokeInChat for a turn whose model was asked, and also true when
+// the record cannot say.
+func (a *Agent) mayHaveSpoken(w *turnWork) bool {
+	if w.evt.Kind != bus.EventCommsMessage {
+		return false
+	}
+	said, known := a.repliesOf(nil, chatOf(w.evt), w.started.Truncate(time.Second), w.olderSends())
+	return len(said) > 0 || !known && w.asked.Load()
 }
 
 // spokeInChat reports whether something went to the message's own chat since
@@ -135,11 +145,14 @@ func (a *Agent) spokeInChat(w *turnWork) bool {
 // went to the request's own chat since the turn began, which listSent leaves
 // out, and whether there may be more than that.
 func (a *Agent) goOnAsTask(ctx context.Context, req *Request, turnCtx string, calls []karmahelper.ToolCallRecord, cause error) (HandoffResult, bool) {
-	said := a.repliesSince(req.Target, req.Started.Truncate(time.Second), req.older)
+	said, known := a.repliesOf(nil, req.Target, req.Started.Truncate(time.Second), req.older)
 	slices.Reverse(said)
 	var out []string
 	for _, text := range said {
 		out = append(out, fmt.Sprintf("sent to the chat the result goes to, so do not say it again: %q", truncateStr(text, 300)))
+	}
+	if !known {
+		out = append(out, "perhaps something to this chat: what went there could not be read, so look before you answer")
 	}
 	if errors.Is(cause, ErrMayHaveActed) {
 		out = append(out, "perhaps something nobody saw: it was cut off at work, so look before repeating anything that sends or changes something")
@@ -199,8 +212,8 @@ func (a *Agent) takeUpAgain(run context.Context, evt bus.Event) bool {
 func (a *Agent) tellCut(w *turnWork, calls []karmahelper.ToolCallRecord, acted bool) {
 	older := w.olderSends()
 	cause := &turnFailure{calls: calls, err: errTurnCut}
-	done, _ := a.doneDuring(w.started, cause, older)
-	in := turnInput{events: []bus.Event{w.evt}, older: older, unsure: acted && len(done) == 0, work: w}
+	done, known := a.doneDuring(w.started, cause, older)
+	in := turnInput{events: []bus.Event{w.evt}, older: older, unsure: !known || (acted && len(done) == 0), work: w, done: done}
 	a.log.Warn("a turn was cut off by a stop and is not run again",
 		zap.String("event", w.evt.ID), zap.String("kind", string(w.evt.Kind)), zap.Strings("done", done))
 	if !a.processStopping() {

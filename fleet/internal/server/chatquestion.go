@@ -11,7 +11,7 @@ import (
 // chatAnswerRoute answers what a session's Claude Code asks with
 // AskUserQuestion. No other dialog is ever answered: a permission or a
 // folder's trust is only told of, as the status "asking".
-func chatAnswerRoute(handle func(string, func(http.ResponseWriter, *http.Request, chatRights) (any, error)), d ChatDesk, writes *held) {
+func chatAnswerRoute(handle func(string, func(http.ResponseWriter, *http.Request, chatRights) (any, error)), d ChatDesk, memory *DeskMemory, writes *held) {
 	handle("POST "+fleetapi.PathChat+"/{id}"+fleetapi.PathChatAnswer, func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		if _, err := chatFind(r, d, c, chatAnswer); err != nil { // before anything is read
 			return nil, err
@@ -46,7 +46,11 @@ func chatAnswerRoute(handle func(string, func(http.ResponseWriter, *http.Request
 			if err != nil {
 				return err
 			}
-			return c.may(chatAnswer, s)
+			if err := c.may(chatAnswer, s); err != nil {
+				return err
+			}
+			memory.answers(r.Context(), s.Name) // now it is really theirs
+			return nil
 		}
 		if err := d.Answer(r.Context(), s.Name, in.Question, c.signedAnswers(in.Answers), still); err != nil {
 			return nil, err

@@ -126,6 +126,9 @@ var mergedRoutes = []string{
 	"GET /api/jev",                // the decision model's statistics, read only
 	"GET /api/memory/marks",       // memory marks: the operator's list, empty when none was ever made
 	"POST /api/memory/marks/undo", // memory marks: takes one back, 404 when there is none; the operator's token only
+	"POST /api/memory/recall-for", // memory as one person may read it: the operator's token only, 400 without a query
+	"POST /api/memory/keep-for",   // keeps a note of one person's: the operator's token only, 400 without a person
+	"POST /api/memory/open",       // shared memory: the operator's token only, 400 without something to do
 	"POST /api/jobs/{id}/retire",  // one-time jobs: ends one, 400 when there is none
 	"POST /api/jobs/{id}/yearly",  // one-time jobs: keeps one as yearly, 400 when there is none
 	"GET /api/work/routes",        // routing review; behind workAuth, off with KARMAX_WORK

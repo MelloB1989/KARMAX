@@ -60,6 +60,15 @@ var SyncEvery = 30 * time.Second
 
 // Manager is the desk. New fills in its defaults; tests change them.
 type Manager struct {
+	// Persona, when set, is how the assistant speaks: a text for the system
+	// prompt of every Claude Code the desk starts, "" for none.
+	Persona func() (string, error)
+	// MemoryURL is where the hooks of sessions find fleetd, and MemorySecret
+	// what their keys are made with; without them no session asks for memory.
+	MemoryURL    string
+	MemorySecret []byte
+	personaFile  sync.Map // by OS user, the file of another user's sessions
+
 	Socket string // tmux -L
 	State  string // desk.json
 	Tmux   string // the tmux binary
@@ -113,6 +122,9 @@ type Manager struct {
 	Relay func(ctx context.Context, to, from, text string) error
 	// RelayAs is Relay for a session of another OS user, sent as that user: their sessions are theirs to reach.
 	RelayAs func(ctx context.Context, user, to, from, text string) error
+	// Told, when set, is called with each message that Tell sends to a session,
+	// right before it goes: the session's hook can ask about it at once.
+	Told func(session, text string)
 	// Sudo runs a session's work as its own user (record.User); "" is sudo.
 	Sudo string
 
@@ -141,6 +153,27 @@ type state struct {
 	Boot       string      `json:"boot_id"`
 	Workspaces []workspace `json:"workspaces"` // in their order
 	Sessions   []record    `json:"sessions"`   // in their order
+	// Owners are the logins that ever had a session as an OS user, "" for the
+	// desk's own: the files of theirs outlive the sessions.
+	Owners map[string][]string `json:"owners,omitempty"`
+}
+
+// owned notes whose a session is.
+func (s *state) owned(r record) {
+	if o := strings.ToLower(r.Owner); !slices.Contains(s.Owners[r.User], o) {
+		if s.Owners == nil {
+			s.Owners = map[string][]string{}
+		}
+		s.Owners[r.User] = append(s.Owners[r.User], o)
+	}
+}
+
+// Owners are the logins that ever had a session as an OS user.
+func (m *Manager) Owners(user string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loadAll()
+	return slices.Clone(m.st.Owners[user])
 }
 
 // workspace is a group of sessions shown together.
@@ -183,7 +216,7 @@ type record struct {
 }
 
 // hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
-const hookSettingsFile = "desk-hooks-v4.json"
+const hookSettingsFile = "desk-hooks-v5.json"
 
 // New is the desk on tmux socket, its record in stateDir.
 func New(socket, stateDir string) *Manager {
@@ -445,6 +478,7 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 			return fleetapi.DeskSession{}, err
 		}
 	}
+	m.st.owned(r)
 	if err := m.started(ctx, r.Name, r.Dir, r.Env, m.paneArgv(r, false)); err != nil {
 		return fleetapi.DeskSession{}, err
 	}
@@ -678,9 +712,17 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 		if m.RelayAs == nil {
 			return invalidf("this fleetd cannot message sessions of %s", r.User)
 		}
+		m.told(r.Name, text)
 		return m.RelayAs(ctx, r.User, p.peer, from, text)
 	}
+	m.told(r.Name, text)
 	return m.Relay(ctx, p.peer, from, text)
+}
+
+func (m *Manager) told(session, text string) {
+	if m.Told != nil {
+		m.Told(session, text)
+	}
 }
 
 // Terminal is where the terminal route reaches a session: its tmux session
@@ -729,6 +771,7 @@ func (m *Manager) loadAll() {
 		m.st.Workspaces = []workspace{{ID: fleetapi.DefaultWorkspace, Name: "Main", Layout: fleetapi.LayoutTabs, Created: m.Now()}}
 	}
 	for i := range m.st.Sessions {
+		m.st.owned(m.st.Sessions[i])
 		if m.workspace(m.st.Sessions[i].Workspace) < 0 {
 			m.st.Sessions[i].Workspace = m.st.Workspaces[0].ID
 		}

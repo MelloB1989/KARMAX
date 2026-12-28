@@ -69,6 +69,7 @@ type Server struct {
 	store          *store.Store
 	scheduler      *scheduler.Scheduler
 	mem            *memory.ManagerFactory
+	shareJudge     memory.ShareJudge
 	cfg            *config.KarmaxConfig
 	log            *zap.Logger
 	httpSrv        *http.Server
@@ -186,6 +187,9 @@ type LoopInfo struct {
 	Enabled bool `json:"enabled"`
 }
 
+// SetShareJudge gives the model that says which notes are the organisation's.
+func (s *Server) SetShareJudge(j memory.ShareJudge) { s.shareJudge = j }
+
 // SetRunLoop wires the manual loop-run callback (POST /api/loops/{name}/run).
 func (s *Server) SetRunLoop(fn func(name string) (bool, error)) { s.runLoop = fn }
 
@@ -293,6 +297,9 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("DELETE /api/loops/registry/{name}", srv.auth(srv.handleLoopsRegistryUninstall))
 	mux.HandleFunc("GET /api/memory/tree", srv.appAuth(srv.handleMemoryTree))
 	mux.HandleFunc("GET /api/memory/entries", srv.appAuth(srv.handleMemoryEntries))
+	mux.HandleFunc("POST /api/memory/recall-for", srv.auth(srv.handleRecallFor))
+	mux.HandleFunc("POST /api/memory/keep-for", srv.auth(srv.handleKeepFor))
+	mux.HandleFunc("POST /api/memory/open", srv.auth(srv.handleOpenMemory))
 	mux.HandleFunc("GET /api/memory/cleanup/question", srv.auth(srv.handleCleanupQuestion))
 	mux.HandleFunc("POST /api/memory/cleanup/answer", srv.auth(srv.handleCleanupAnswer))
 	mux.HandleFunc("GET /api/memory/marks", srv.auth(srv.handleMemoryMarks))

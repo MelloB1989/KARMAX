@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ type slowPlacer struct {
 	n     int
 	ends  map[string]time.Time
 	calls map[string]int
+	waits atomic.Bool // a placing waits for the clock
 }
 
 func (p *slowPlacer) place(ctx context.Context, e bus.Event) string {
@@ -34,7 +36,11 @@ func (p *slowPlacer) place(ctx context.Context, e bus.Event) string {
 	p.mu.Unlock()
 	if d > 0 {
 		done := make(chan struct{})
-		stop := p.clock.AfterFunc(d, func() { close(done) })
+		stop := p.clock.AfterFunc(d, func() {
+			p.waits.Store(false)
+			close(done)
+		})
+		p.waits.Store(true)
 		select {
 		case <-done:
 		case <-ctx.Done():
@@ -93,10 +99,18 @@ func (r *laneRig) startClock() func() []time.Time {
 // steps until done says so, or a minute passed on the clock.
 func (r *laneRig) drive(evs []bus.Event, gap time.Duration, done func() bool) {
 	r.t.Helper()
+	r.driveBut(evs, gap, done, func(time.Time) bool { return false })
+}
+
+// driveBut is drive, except that the clock stands still while still says so of
+// the time it would have next: what is due by now then gets all the time a slow
+// machine needs for it.
+func (r *laneRig) driveBut(evs []bus.Event, gap time.Duration, done func() bool, still func(next time.Time) bool) {
+	r.t.Helper()
 	const step = 50 * time.Millisecond
-	start := r.clock.Now()
+	start, end := r.clock.Now(), time.Now().Add(time.Minute)
 	sent := 0
-	for i := 0; i < int(time.Minute/step); i++ {
+	for r.clock.Now().Before(start.Add(time.Minute)) && time.Now().Before(end) {
 		for sent < len(evs) && !r.clock.Now().Before(start.Add(time.Duration(sent)*gap)) {
 			r.send(evs[sent])
 			sent++
@@ -105,7 +119,9 @@ func (r *laneRig) drive(evs []bus.Event, gap time.Duration, done func() bool) {
 			return
 		}
 		time.Sleep(3 * time.Millisecond)
-		r.clock.advance(step)
+		if !still(r.clock.Now().Add(step)) {
+			r.clock.advance(step)
+		}
 	}
 	r.t.Fatalf("not done a minute on, %d turns", len(r.session.turns()))
 }
@@ -175,7 +191,13 @@ func TestQuickMessagesBeingPlacedMakeOneTurn(t *testing.T) {
 					}
 					// As they reach the lane when the operator sends them within a
 					// second: one after the other, before the first is placed.
-					r.drive(evs, 0, func() bool { return len(r.session.turns()) > 0 })
+					const soon = 250 * time.Millisecond
+					r.driveBut(evs, 0, func() bool { return len(starts()) > 0 }, func(next time.Time) bool {
+						if last, all := p.placed(evs); all {
+							return next.After(last.Add(soon))
+						}
+						return !p.waits.Load() // it is the machine that takes the time, not the placing
+					})
 					r.settle()
 					turns := r.session.turns()
 					answeredOnce(t, turns, texts...)
@@ -194,7 +216,7 @@ func TestQuickMessagesBeingPlacedMakeOneTurn(t *testing.T) {
 					if !all {
 						t.Fatal("a turn before all were placed")
 					}
-					if began := starts()[0]; began.Before(last) || began.Sub(last) > 250*time.Millisecond {
+					if began := starts()[0]; began.Before(last) || began.Sub(last) > soon {
 						t.Fatalf("began %v after the last was placed", began.Sub(last))
 					}
 					if got := r.chats.all(); len(got) != 1 {
