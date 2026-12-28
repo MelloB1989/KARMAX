@@ -44,7 +44,7 @@ func (db *DB) PutProjectNote(n ProjectNote) error {
 }
 
 // notesSearched is how many of a project's notes a search looks at, the newest first.
-const notesSearched = 5000
+const notesSearched = 500
 
 // ProjectNotes are a project's notes, the newest first.
 func (db *DB) ProjectNotes(project string, limit int) ([]ProjectNote, error) {

@@ -158,6 +158,7 @@ func migrate(db *sql.DB) error {
 		{"merges", "head", "TEXT"},
 		{"merges", "checked", "TEXT"},
 		{"merges", "nonce", "TEXT"},
+		{"merges", "learned", "TEXT"},
 		{"projects", "close_at", "INTEGER"},
 		{"projects", "closed_at", "INTEGER"},
 		{"agent_chat_messages", "files", "TEXT"},

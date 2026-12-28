@@ -41,6 +41,16 @@ var ErrRefused = errors.New("refused")
 // current task, or a full-scope caller by the name it gives.
 type Requester struct {
 	Name, Task string
+	// Watched: somebody who is no operator can watch the task, so only what fleet.yaml names is open (watched_tools).
+	Watched bool
+}
+
+// mayCall refuses a watched task every tool that is not named for it.
+func (f *Fleet) mayCall(who Requester, tool string) error {
+	if who.Watched && !f.cfg.Karmax.OnWatched(tool) {
+		return fmt.Errorf("%w: people who are not operators can watch this task; ask the operator's own session for this", ErrRefused)
+	}
+	return nil
 }
 
 // GatewayTool is a KARMAX tool an agent may call, with its class.
@@ -131,6 +141,10 @@ func (f *Fleet) KarmaxCall(ctx context.Context, who Requester, tool string, args
 			d[k] = v
 		}
 		f.event(who.Name, "karmax.call", "", d)
+	}
+	if err := f.mayCall(who, tool); err != nil {
+		audit("refused", map[string]any{"watched": true})
+		return reply, err
 	}
 	switch class {
 	case config.ToolDeny:
@@ -237,6 +251,9 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 	// other is refused as one that is not there is.
 	if err != nil || a.Kind != ledger.ApprovalKarmax || a.Agent != who.Name || a.Task != who.Task {
 		return CallReply{}, fmt.Errorf("%w: approval %d is no KARMAX call of yours on this task", ErrRefused, id)
+	}
+	if err := f.mayCall(who, a.Tool); err != nil { // asked for before anybody could watch
+		return CallReply{}, err
 	}
 	every := f.waitEvery
 	for {
@@ -505,9 +522,11 @@ func (f *Fleet) projectDecided(a ledger.Approval, closeAsk bool, now time.Time) 
 		}
 		cancel()
 	}
-	f.noteDecision(a, now)  // projectnotes.go
-	f.memoryDecided(a, now) // projectnotes.go
-	f.approvalGate(a, now)  // merges.go
+	f.noteDecision(a, now) // projectnotes.go
+	if a.Kind == ledger.ApprovalMemory && a.State == ledger.Approved {
+		f.shareApproved(f.bgCtx(), now) // projectnotes.go
+	}
+	f.approvalGate(a, now) // merges.go
 }
 
 // ApprovalCallback takes KARMAX's answer to an approval's ask. The bearer must be the approval's own token; only a

@@ -175,9 +175,7 @@ func (f *Fleet) RequestMerge(ctx context.Context, r fleetapi.MergeRequest, now t
 	case m == nil:
 		return nil, fmt.Errorf("%w: %s is not in the merge queue: fleetctl merge %s --queue", ErrConflict, r.Task, r.Task)
 	default:
-		if err = f.runMerge(ctx, p, m, now); err == nil {
-			f.noteLearned(m, r.From, r.Learned, now) // projectnotes.go
-		}
+		err = f.runMerge(ctx, p, m, learnedWith(r), now)
 	}
 	if m != nil {
 		if cur, gerr := f.db.GetMerge(m.ID); gerr == nil {
@@ -1047,7 +1045,7 @@ func (f *Fleet) sendBack(ctx context.Context, p *ledger.Project, m *ledger.Merge
 
 // runMerge merges a ready merge: rebase (or merge) onto the base in a worktree of fleetd's own, re-check if the base
 // moved, then fast-forward the base and push. One merge of a repo at a time.
-func (f *Fleet) runMerge(ctx context.Context, p *ledger.Project, m *ledger.Merge, now time.Time) error {
+func (f *Fleet) runMerge(ctx context.Context, p *ledger.Project, m *ledger.Merge, learned string, now time.Time) error {
 	f.settleMerge(ctx, p, m.ID, now)
 	cur, err := f.db.GetMerge(m.ID)
 	if err != nil {
@@ -1074,7 +1072,7 @@ func (f *Fleet) runMerge(ctx context.Context, p *ledger.Project, m *ledger.Merge
 	}) {
 		return fmt.Errorf("%w: another merge of %s is running", ErrConflict, cur.Repo)
 	}
-	if ok, err := f.db.UpdateMergeIf(cur.ID, ledger.MergeReady, ledger.MergeUpdate{State: ptr(ledger.MergeRunning), Error: ptr("")}, now); err != nil || !ok {
+	if ok, err := f.db.UpdateMergeIf(cur.ID, ledger.MergeReady, ledger.MergeUpdate{State: ptr(ledger.MergeRunning), Error: ptr(""), Learned: &learned}, now); err != nil || !ok {
 		return fmt.Errorf("%w: merge %d moved meanwhile", ErrConflict, cur.ID)
 	}
 	*m = *cur

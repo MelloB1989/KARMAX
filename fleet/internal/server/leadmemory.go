@@ -106,7 +106,13 @@ func (d *DeskMemory) leadShared(ctx context.Context, s fleetapi.DeskSession, tex
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	got, err := d.Ask(ctx, searchText(text), few, by)
-	return got.Notes, err
+	if err != nil {
+		return nil, err
+	}
+	if _, err := d.leadAsker(s); err != nil { // a right can go, or a reader come, while KARMAX answers
+		return nil, err
+	}
+	return got.Notes, nil
 }
 
 // noted are the notes of a project that fit a text.
@@ -257,10 +263,30 @@ func watchedTask(r *http.Request, ops Ops) (*ledger.Task, error) {
 	return t, nil
 }
 
-// memoryTool says that a tool of KARMAX's reads its memory.
-func memoryTool(name string) bool {
-	name = strings.ToLower(name)
-	return strings.Contains(name, "memor") || strings.Contains(name, "gitloom") || strings.Contains(name, "recall")
+// stepOps is what fleetd knows of a project's steps (*daemon.Fleet).
+type stepOps interface {
+	EndsStep(task string) (bool, error)
+	LearnedDone(task, by string, facts []string, now time.Time)
+}
+
+// learnedDone wants of a lead that closes a plan task as done what it learned, as with a merge, and gives what files it
+// once the task is closed.
+func learnedDone(r *http.Request, ops Ops, task, outcome string, facts []string) (file func(), err error) {
+	file = func() {}
+	project, ok := leadOf(r)
+	steps, has := innerOps(ops).(stepOps)
+	if !ok || !has || outcome != "" && outcome != "done" {
+		return file, nil
+	}
+	if step, err := steps.EndsStep(task); err != nil {
+		return file, err
+	} else if !step && len(facts) == 0 {
+		return file, nil
+	}
+	if err := daemon.CheckLearned(facts); err != nil {
+		return file, err
+	}
+	return func() { steps.LearnedDone(task, "lead-"+project, facts, time.Now()) }, nil
 }
 
 // SilentLeads names each group of a file whose people may read or write in leads' sessions and have no right to the
@@ -315,4 +341,7 @@ func leadsNamed(r allow.Rule) (out []fleetapi.DeskSession) {
 // proposeFunc puts a fact into the list that an operator says yes or no to (daemon.Fleet.ProposeMemory).
 type proposeFunc = func(ctx context.Context, project, text string, now time.Time) (int64, error)
 
-var _ projectNotesFunc = (*daemon.Fleet)(nil).ProjectNotes
+var (
+	_ projectNotesFunc = (*daemon.Fleet)(nil).ProjectNotes
+	_ stepOps          = (*daemon.Fleet)(nil)
+)

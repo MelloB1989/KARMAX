@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
@@ -53,7 +54,7 @@ func (f *Fleet) lastReport(t *ledger.Task) string {
 	return ""
 }
 
-// noteDone files a project's task that ended as done. A plan task is a step only once it is merged (noteMerged).
+// noteDone files a project's task that ended as done; a merge takes the note's place (noteMerged), and stays.
 func (f *Fleet) noteDone(task, outcome string, now time.Time) {
 	if outcome != "done" {
 		return
@@ -62,14 +63,25 @@ func (f *Fleet) noteDone(task, outcome string, now time.Time) {
 	if !ok {
 		return
 	}
-	if pt, err := f.db.PlanTaskOf(task); err != nil || pt != nil {
-		return
-	}
 	t, err := f.db.Task(task)
 	if err != nil || t.Assigner == fleetdAgent { // a review of fleetd's
 		return
 	}
-	f.note(project, ledger.NoteStep, task, t.Agent, fmt.Sprintf("Task %s is done.%s", task, f.lastReport(t)), now)
+	ms, err := f.db.Merges(project, false)
+	if err != nil || slices.ContainsFunc(ms, func(m ledger.Merge) bool { return m.Task == task && m.State == ledger.MergeMerged }) {
+		return
+	}
+	what := "Task " + task
+	if pt, err := f.db.PlanTaskOf(task); err == nil && pt != nil {
+		what = fmt.Sprintf("%s (%s)", pt.ID, pt.Title)
+	}
+	f.note(project, ledger.NoteStep, task, t.Agent, fmt.Sprintf("%s is done.%s", what, f.lastReport(t)), now)
+}
+
+// EndsStep says that a task is a run of a plan task: a lead that closes it as done says what it learned.
+func (f *Fleet) EndsStep(task string) (bool, error) {
+	pt, err := f.db.PlanTaskOf(task)
+	return pt != nil, err
 }
 
 // noteMerged files a merged step, in the place of what was filed when its task was done.
@@ -86,20 +98,21 @@ func (f *Fleet) noteMerged(p *ledger.Project, m *ledger.Merge, now time.Time) {
 	if t, err := f.db.Task(m.Task); err == nil {
 		by, report = t.Agent, f.lastReport(t)
 	}
+	var l learned
+	if cur, err := f.db.GetMerge(m.ID); err == nil && json.Unmarshal([]byte(cur.Learned), &l) == nil {
+		f.NoteLearned(p.ID, firstNonEmpty(m.Item, m.Task), l.By, l.Facts, now)
+	}
 	f.note(p.ID, ledger.NoteStep, m.Task, by, fmt.Sprintf("%s is merged into %s at %s.%s", what, m.Base, shortSHA(m.MergeCommit), report), now)
 }
 
-// noteDecision files a decided gate of a project.
+// noteDecision files a decided gate of a project: the decision alone, not who took it nor their own words.
 func (f *Fleet) noteDecision(a ledger.Approval, now time.Time) {
 	if a.State != ledger.Approved && a.State != ledger.Denied ||
 		!slices.Contains([]string{ledger.ApprovalMerge, ledger.ApprovalPlan, ledger.ApprovalSpec, ledger.ApprovalMilestone}, a.Kind) {
 		return
 	}
 	text := fmt.Sprintf("%s (%s) was %s.", a.Reason, a.Kind, a.State)
-	if a.Note != "" {
-		text += " " + a.Note
-	}
-	f.note(a.Project, ledger.NoteDecision, fmt.Sprint(a.ID), decider(a), text, now)
+	f.note(a.Project, ledger.NoteDecision, fmt.Sprint(a.ID), "its approver", text, now)
 }
 
 // operatorsTask says that a task is of the operator's side, or that it cannot be told.
@@ -111,13 +124,17 @@ func (f *Fleet) operatorsTask(id string) bool {
 	return err != nil || t.AdminWork
 }
 
-// noteAnswer files the answer to q, the question that a task waited with; nil is none.
+// noteAnswer files the answer of a project's lead to q, the question that a task waited with; nil is none. A person's
+// own words, and the orchestrator's, are not filed.
 func (f *Fleet) noteAnswer(q *ledger.Question, from, text string, now time.Time) {
 	if q == nil {
 		return
 	}
 	project, ok := f.db.TaskProject(q.Task)
 	if !ok || f.operatorsTask(q.Task) {
+		return
+	}
+	if lead, err := f.leadProject(from); err != nil || lead != project {
 		return
 	}
 	asked := q.Text // without the words that Ask puts around it for a session
@@ -132,13 +149,13 @@ func (f *Fleet) noteAnswer(q *ledger.Question, from, text string, now time.Time)
 
 // notePeerAnswer files an agent's answer to another agent of its project.
 func (f *Fleet) notePeerAnswer(id int64, r ledger.Relay, now time.Time) {
-	if r.Kind != ledger.KindAnswer || r.Project == "" || id == 0 || f.operatorsTask(r.FromTask) || f.operatorsTask(r.ToTask) {
+	if r.Kind != ledger.KindAnswer || r.Project == "" || id == 0 || r.FromTask == "" || f.operatorsTask(r.FromTask) || f.operatorsTask(r.ToTask) {
 		return
 	}
 	asked := ""
 	if r.Thread != 0 {
 		if rs, err := f.db.PeerMessages(ledger.ThreadQuery{Project: r.Project, Thread: r.Thread}); err == nil {
-			if i := slices.IndexFunc(rs, func(m ledger.Relay) bool { return m.ID == r.ReplyTo }); i >= 0 {
+			if i := slices.IndexFunc(rs, func(m ledger.Relay) bool { return m.ID == r.ReplyTo }); i >= 0 && rs[i].FromTask != "" && !f.operatorsTask(rs[i].FromTask) {
 				asked = clipRunes(threadTag.ReplaceAllString(rs[i].Text, ""), noteMost/3)
 			}
 		}
@@ -154,7 +171,7 @@ const (
 
 // CheckLearned is what is wrong with what a lead says it learned from a step: fleetd asks for it with each merge.
 func CheckLearned(facts []string) error {
-	const how = `say with the merge what is worth keeping of this step, one or two facts the project will need again: ` +
+	const how = `say with the merge, or the done, what is worth keeping of this step, one or two facts the project will need again: ` +
 		`--learned "<fact>" (twice for two), or --learned none. What other projects should know goes to fleetctl memory suggest`
 	if len(facts) == 0 || len(facts) > learnedMost {
 		return fmt.Errorf("%w: %s", ErrBadInput, how)
@@ -167,22 +184,54 @@ func CheckLearned(facts []string) error {
 	return nil
 }
 
-// noteLearned files what a lead learned from the step that it merges.
-func (f *Fleet) noteLearned(m *ledger.Merge, by string, facts []string, now time.Time) {
+// NoteLearned files what the lead by learned from a step of its project, once the step has ended.
+func (f *Fleet) NoteLearned(project, step, by string, facts []string, now time.Time) {
+	if lead, err := f.leadProject(by); err != nil || lead == "" || lead != project { // an operator's own words are not filed
+		return
+	}
 	for _, s := range facts {
 		if s = strings.TrimSpace(s); strings.EqualFold(s, learnedNone) {
 			continue
 		}
 		sum := sha256.Sum256([]byte(s))
-		f.note(m.Project, ledger.NoteFact, fmt.Sprintf("%s %x", firstNonEmpty(m.Item, m.Task), sum[:4]), by, s, now)
+		f.note(project, ledger.NoteFact, fmt.Sprintf("%s %x", step, sum[:4]), by, s, now)
 	}
+}
+
+// LearnedDone files what a lead learned from a task that it closed as done.
+func (f *Fleet) LearnedDone(task, by string, facts []string, now time.Time) {
+	project, _ := f.db.TaskProject(task)
+	step := task
+	if pt, err := f.db.PlanTaskOf(task); err == nil && pt != nil {
+		step = pt.ID
+	}
+	f.NoteLearned(project, step, by, facts, now)
+}
+
+// learned is what a lead said with a merge, kept on the merge until it has happened: its checks may run again first.
+type learned struct {
+	By    string   `json:"by"`
+	Facts []string `json:"facts"`
+}
+
+func learnedWith(r fleetapi.MergeRequest) string {
+	b, err := json.Marshal(learned{By: r.From, Facts: r.Learned})
+	if err != nil || len(r.Learned) == 0 {
+		return ""
+	}
+	return string(b)
 }
 
 // memoryAskTTL is how long a proposed fact waits for a yes or no.
 const memoryAskTTL = 30 * 24 * time.Hour
 
+const (
+	proposedMost = 50          // proposals of one project that wait at once
+	shareAgain   = time.Minute // between two tries to hand on an approved fact
+)
+
 // ProposeMemory puts a fact that a project's lead wants all to know into the list of approvals. Nobody is written to:
-// an operator says yes or no there, and only a yes goes on, to the orchestrator that alone saves (memoryDecided).
+// an operator says yes or no there, and only a yes goes on, to the orchestrator that alone saves (shareApproved).
 func (f *Fleet) ProposeMemory(_ context.Context, project, text string, now time.Time) (int64, error) {
 	text = strings.TrimSpace(f.Clean(text))
 	if text == "" || len([]rune(text)) > 2*noteMost {
@@ -195,6 +244,8 @@ func (f *Fleet) ProposeMemory(_ context.Context, project, text string, now time.
 	if err != nil {
 		return 0, err
 	}
+	f.proposing.Lock()
+	defer f.proposing.Unlock()
 	sum := sha256.Sum256([]byte(text))
 	ref := hex.EncodeToString(sum[:8])
 	same, err := f.db.ApprovalsFor(ledger.ApprovalMemory, ref)
@@ -206,6 +257,14 @@ func (f *Fleet) ProposeMemory(_ context.Context, project, text string, now time.
 			return a.ID, nil
 		}
 	}
+	open, err := f.db.ApprovalsOf(ledger.ApprovalMemory, ledger.Pending)
+	if err != nil {
+		return 0, err
+	}
+	open = slices.DeleteFunc(open, func(a ledger.Approval) bool { return a.Project != project || !a.Expires.After(now) })
+	if len(open) >= proposedMost {
+		return 0, fmt.Errorf("%w: %d proposals of project %s wait for an operator already, the most there may be", ErrConflict, len(open), project)
+	}
 	a := ledger.Approval{Agent: leadName(project), Tool: "memory.share", Args: args, Reason: text, State: ledger.Pending, At: now, Expires: now.Add(memoryAskTTL),
 		Kind: ledger.ApprovalMemory, Project: project, Ref: ref}
 	if a.ID, err = f.db.AddApproval(a); err != nil {
@@ -215,16 +274,53 @@ func (f *Fleet) ProposeMemory(_ context.Context, project, text string, now time.
 	return a.ID, nil
 }
 
-// memoryDecided hands an approved fact to the orchestrator.
-func (f *Fleet) memoryDecided(a ledger.Approval, now time.Time) {
-	if a.Kind != ledger.ApprovalMemory || a.State != ledger.Approved {
+// shareApproved hands each approved fact to the orchestrator, and marks it once it was delivered: until then it stays
+// approved, and the tick sends again what is not on its way.
+func (f *Fleet) shareApproved(ctx context.Context, now time.Time) {
+	to := f.cfg.Orchestrator.Name
+	if to == "" || !f.sharing.TryLock() {
+		return // whoever holds it reads the list until nothing is left, or the next tick does
+	}
+	defer f.sharing.Unlock()
+	as, err := f.db.ApprovalsOf(ledger.ApprovalMemory, ledger.Approved)
+	if err != nil {
+		f.Log("ledger: approved facts: %v", err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	msg := fmt.Sprintf("Approval %d: %s said yes to this fact, which %s proposed for the shared memory. Save it there with your memory tools, as said by %s and approved by %s:\n%s",
-		a.ID, decider(a), a.Agent, a.Agent, decider(a), a.Reason)
-	if err := f.send(ctx, fleetdAgent, f.cfg.Orchestrator.Name, msg, "", now); err != nil {
-		f.Log("approval %d: the orchestrator: %v", a.ID, err)
+	for _, a := range as {
+		head := fmt.Sprintf("Approval %d: ", a.ID)
+		id, delivered, err := f.db.LastRelayOf(fleetdAgent, to, head, a.At)
+		if err != nil {
+			f.Log("ledger: approval %d: %v", a.ID, err)
+			return
+		}
+		if !delivered && id != 0 {
+			if on, err := f.db.StillPending(id); err != nil || on {
+				continue // held for the orchestrator: resend delivers it
+			}
+		}
+		if !delivered {
+			msg := head + fmt.Sprintf("%s said yes to this fact, which %s proposed for the shared memory. Save it there with your memory tools, as said by %s and approved by %s:\n%s",
+				decider(a), a.Agent, a.Agent, decider(a), a.Reason)
+			sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			err := f.send(sctx, fleetdAgent, to, msg, "", now)
+			cancel()
+			if err != nil {
+				f.Log("approval %d: the orchestrator is not told yet: %v", a.ID, err)
+				continue
+			}
+		}
+		if _, err := f.db.MoveApproval(a.ID, ledger.Approved, ledger.Ran, "", "", now); err != nil {
+			f.Log("ledger: approval %d handed on: %v", a.ID, err)
+		}
 	}
+}
+
+// tendShared is shareApproved for the tick, beside it and not at each one.
+func (f *Fleet) tendShared(now time.Time) {
+	if now.Sub(f.sharedAt) < shareAgain {
+		return
+	}
+	f.sharedAt = now
+	go f.shareApproved(f.bgCtx(), now)
 }

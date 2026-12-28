@@ -108,6 +108,7 @@ Work (fleetd):
                                       until it reports, its task closes, or it stops
                                       (exit 0; 3 down/cooling/disabled; 4 timeout)
   done <agent> | --task <id> [--task <id>] [--outcome done] [--branch b] [--pr url] [--keep-session]
+                                      [--learned "<fact>"|none]... (a lead says it when it closes a plan task as done)
                                       --keep-session closes the task without archiving or rotating the session
   followup <task> <text…> [--from <name>] more instructions for the agent on an open task, or one fleetd closed by itself
   cancel <task> [--from <name>] [--reason <text>] interrupt the agent and close the task as cancelled
@@ -1010,12 +1011,13 @@ func run(cmd string, args []string) error {
 		})
 
 	case "done":
-		var tasks repeated
+		var tasks, learned repeated
 		var outcome, branch, pr string
 		var keep bool
 		_, pos, err := flags(cmd, args, func(fs *flag.FlagSet) {
 			fs.BoolVar(&keep, "keep-session", false, "")
 			fs.Var(&tasks, "task", "")
+			fs.Var(&learned, "learned", "")
 			fs.StringVar(&outcome, "outcome", "done", "")
 			fs.StringVar(&branch, "branch", "", "")
 			fs.StringVar(&pr, "pr", "", "")
@@ -1034,11 +1036,18 @@ func run(cmd string, args []string) error {
 			if err != nil {
 				return err
 			}
-			if err := doAgain(c, "POST", "/v1/done", map[string]any{"agent": agent, "task": tasks.first(), "outcome": outcome, "branch": branch, "pr": pr, "keep_session": keep}, nil); err != nil {
+			in := map[string]any{"agent": agent, "task": tasks.first(), "outcome": outcome, "branch": branch, "pr": pr, "keep_session": keep}
+			if len(learned) > 0 {
+				in["learned"] = learned
+			}
+			if err := doAgain(c, "POST", "/v1/done", in, nil); err != nil {
 				return err
 			}
 			fmt.Println("ok")
 			return nil
+		}
+		if len(learned) > 0 {
+			return errors.New("done with --learned closes one task: what it says is of that step")
 		}
 		// Several tasks: each is closed by its own id, so an agent, branch or PR would apply to all of them.
 		if agent != "" || branch != "" || pr != "" {

@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
+	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
 // The guardrail: one note is the operator's alone, one is of a person's direct chat, one is shared, and each of two
@@ -175,15 +177,26 @@ func TestAWatchedAgentHasNothingOfTheOperators(t *testing.T) {
 			if (code == 200) != c.some || !c.operator && c.some && (asked == memory.AskedOperator || !strings.Contains(got, "SHARED")) {
 				t.Errorf("%d %s", code, got)
 			}
-			if !c.operator { // nor through a tool of KARMAX's
-				req := newReq("POST", "/v1/karmax/call", "relay", `{"tool":"memory.search","args":{"query":"vault"}}`)
-				asAgent(req, "agent-02")
-				if resp := serve(Handler(ops, Tokens{Full: "full", Relay: "relay"}, nil), req); resp.StatusCode != 403 {
-					t.Errorf("the gateway: %d", resp.StatusCode)
-				}
+			seen := &gateSeen{plantedOwn: plantedOwn{ownFake{&fake{}}}} // and the gateway knows that it is watched
+			req := newReq("POST", "/v1/karmax/call", "relay", `{"tool":"mem_search"}`)
+			asAgent(req, "agent-02")
+			h := Handler(WithPeopleMemory(WithAccess(seen, p.m.g), p.PeopleMemory), Tokens{Full: "full", Relay: "relay"}, nil)
+			if resp := serve(h, req); resp.StatusCode != 200 || seen.who.Watched == c.operator {
+				t.Errorf("the gateway: %d %+v", resp.StatusCode, seen.who)
 			}
 		})
 	}
+}
+
+// gateSeen keeps who called the gateway.
+type gateSeen struct {
+	plantedOwn
+	who daemon.Requester
+}
+
+func (g *gateSeen) KarmaxCall(_ context.Context, who daemon.Requester, _ string, _ map[string]any, _ string, _ time.Duration, _ time.Time) (daemon.CallReply, error) {
+	g.who = who
+	return daemon.CallReply{}, nil
 }
 
 // plantedOwn is a fleet that reads the operator's own namespace.
@@ -259,6 +272,69 @@ func TestALeadsMergeSaysWhatItLearned(t *testing.T) {
 	} {
 		if rec := do(t, h, "POST", fleetapi.PathMerges, c.token, c.body); rec.Code != c.want {
 			t.Errorf("%s %s: %d %s", c.token, c.body, rec.Code, rec.Body)
+		}
+	}
+}
+
+// stepFake has T-plan as a run of a plan task.
+type stepFake struct {
+	closeFake
+	fails bool
+}
+
+func (stepFake) EndsStep(task string) (bool, error) { return task == "T-plan", nil }
+func (f stepFake) LearnedDone(task, by string, facts []string, _ time.Time) {
+	f.calls = append(f.calls, "learned "+task+" "+by+" "+strings.Join(facts, "|"))
+}
+func (f stepFake) Done(name, task, outcome, branch, pr string, now time.Time) error {
+	if f.fails {
+		return daemon.ErrConflict
+	}
+	return f.closeFake.Done(name, task, outcome, branch, pr, now)
+}
+
+// A lead that closes a plan task as done says what it learned, as with a merge; it is filed once the task is closed.
+func TestALeadsDoneSaysWhatItLearned(t *testing.T) {
+	for _, c := range []struct {
+		who, body string
+		fails     bool
+		want      int
+		filed     string
+	}{
+		{"lead", `{"task":"T-plan"}`, false, 400, ""},
+		{"lead", `{"task":"T-plan","outcome":"done","keep_session":true}`, false, 400, ""},
+		{"lead", `{"task":"T-plan","outcome":"done","learned":["In cents"]}`, false, 200, "learned T-plan lead-shop In cents"},
+		{"lead", `{"task":"T-plan","learned":["In cents"]}`, true, 409, ""},
+		{"lead", `{"task":"T-plan","outcome":"cancelled"}`, false, 200, ""},
+		{"lead", `{"task":"T-adhoc"}`, false, 200, ""},
+		{"full", `{"task":"T-plan"}`, false, 200, ""},
+	} {
+		f := &fake{}
+		h := Handler(stepFake{closeFake{f}, c.fails}, Tokens{Full: "full", Leads: func(tok string) (string, bool) { return "shop", tok == "lead" }}, nil)
+		rec := do(t, h, "POST", "/v1/done", c.who, c.body)
+		filed := ""
+		for _, x := range f.calls {
+			if strings.HasPrefix(x, "learned ") {
+				filed = x
+			}
+		}
+		if rec.Code != c.want || filed != c.filed {
+			t.Errorf("%s %s: %d %s, filed %q", c.who, c.body, rec.Code, rec.Body, filed)
+		}
+	}
+}
+
+// A reader without the right who comes while KARMAX answers: that answer is not given.
+func TestTheRightsAreCheckedAgainAfterTheAnswer(t *testing.T) {
+	for _, search := range []bool{false, true} {
+		r := leadRig(t, `{api: desk.view, projects: [shop]}, `+leadRight)
+		r.Ask = func(ctx context.Context, q string, n int, w outbound.MemoryAsker) (outbound.PersonNotes, error) {
+			r.m.write("groups:\n  devs:\n    logins: [ada@example.com]\n    allow: [{api: desk.view, projects: [shop]}]\n")
+			r.m.g.Of(tailnet.Who{Login: "ada@example.com"})
+			return planted(ctx, q, n, w)
+		}
+		if got := r.hook("lead-shop", "vault", search); strings.Contains(got, "SHARED") || !strings.Contains(got, "SHOP") {
+			t.Errorf("search %v:\n%s", search, got)
 		}
 	}
 }

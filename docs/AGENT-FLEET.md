@@ -704,12 +704,14 @@ fleet.yaml says `wide: true`.
 the right to that, and the notes of its own project, always. `fleetd -check` warns of each group whose missing right takes the shared part from a lead.
 
 - **A project's notes** are fleetd's own: each merged or finished step with its agent's last report, each decided gate, each answer to a question, and
-  what the lead gives a merge with `--learned`, which a lead's merge needs (`--learned none` for nothing). They are in fleet.db, stay when the project
+  what the lead says with `--learned` (`--learned none` for nothing), which its merge and its `done` of a plan task need. What an operator writes is not
+  filed, only that a gate was approved or denied. They are in fleet.db, stay when the project
   is closed, and are told to that project's lead, and to its agents by `fleetctl memory recall` while everybody who may watch them sees the project.
   What an agent says on a task of the operator's side is left out: it may come from the operator's memory.
-- **`memory suggest` in a lead's session** writes to nobody. It waits 30 days in the list of approvals (`memory.share`) for an operator, whose yes goes
+- **`memory suggest` in a lead's session** writes to nobody. It waits 30 days, at most 50 of one project at once, in the list of approvals (`memory.share`) for an operator, whose yes goes
   to the orchestrator that saves it.
-- **An agent on an operator's task** has the operator's memory only while nobody else may watch that agent. Else it has the shared one, or none.
+- **An agent on an operator's task** has the operator's memory only while nobody else may watch that agent. Else it has the shared one, or none, and of KARMAX's
+  tools only those that `karmax.watched_tools` names.
 
 What follows on people's own notes, and the tables, is for `wide: true`.
 
@@ -1078,6 +1080,7 @@ the tools for them, under the operator's rules:
         linkedin.post: deny
         github.*: write
         x.post: deny
+      watched_tools: [github.read, github.issues] # the default: all that is open on an operator's task others may watch; full names only
 
 ## Project approvals — the operator's alone
 

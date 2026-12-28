@@ -162,7 +162,8 @@ A task in `review` is merged through its gates, never by hand:
     fleetctl merge <task> --project wordcount --learned "<fact>"   # merge once all are green (waits --wait 30m if the base moved)
 
 A merge ends a step, so it asks what you learned: `--learned "<fact>"`, once or
-twice, for what this project will need again, or `--learned none`. fleetd files
+twice, for what this project will need again, or `--learned none`. So does
+`fleetctl done --task <id>` for a plan task that is merged elsewhere. fleetd files
 it with the project's notes.
 
 - **review**: another agent, never the author, reads the branch and ends

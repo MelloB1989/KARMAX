@@ -1326,7 +1326,7 @@ func (f *Fleet) projectDetail(ctx context.Context, id string) (*fleetapi.Project
 	}
 	if as, err := f.db.Approvals(ledger.Pending, 0); err == nil {
 		for _, a := range as {
-			if a.Project == id {
+			if a.Project == id && a.Kind != ledger.ApprovalMemory {
 				s.Approvals++
 			}
 		}

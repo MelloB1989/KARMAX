@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -37,5 +38,27 @@ func TestProjectNotesAreOfOneProjectAndStay(t *testing.T) {
 		if got, err := db.SearchProjectNotes(q[0], q[1], 1, 10); err != nil || len(got) != 0 {
 			t.Errorf("%q: %+v %v", q, got, err)
 		}
+	}
+}
+
+func TestASearchLooksAtTheNewestNotes(t *testing.T) {
+	t.Parallel()
+	db, err := Open(filepath.Join(t.TempDir(), "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i := range notesSearched + 1 {
+		n := ProjectNote{Project: "shop", Kind: NoteStep, Ref: strconv.Itoa(i), Text: "filler", By: "agent-02", At: time.Unix(int64(1790000000+i), 0)}
+		if i <= 1 {
+			n.Text = "kestrel " + strconv.Itoa(i)
+		}
+		if err := db.PutProjectNote(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := db.SearchProjectNotes("shop", "kestrel", 1, 10)
+	if notesSearched != 500 || err != nil || len(got) != 1 || got[0].Ref != "1" {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

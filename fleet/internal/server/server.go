@@ -741,6 +741,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		var in struct {
 			Agent, Task, Outcome, Branch, PR string
 			KeepSession                      bool `json:"keep_session"`
+			Learned                          []string
 		}
 		if err := body(r, &in); err != nil {
 			return nil, err
@@ -754,10 +755,19 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if !adminScope(r) {
 			in.Agent = "" // the task's own agent, not one a lead or a guest names
 		}
-		if in.KeepSession {
-			return ok, ops.Close(in.Agent, in.Task, in.Outcome, in.Branch, in.PR, time.Now())
+		learned, err := learnedDone(r, ops, in.Task, in.Outcome, in.Learned) // leadmemory.go
+		if err != nil {
+			return nil, err
 		}
-		return ok, ops.Done(in.Agent, in.Task, in.Outcome, in.Branch, in.PR, time.Now())
+		end := ops.Done
+		if in.KeepSession {
+			end = ops.Close
+		}
+		if err := end(in.Agent, in.Task, in.Outcome, in.Branch, in.PR, time.Now()); err != nil {
+			return nil, err
+		}
+		learned()
+		return ok, nil
 	}, and(fullOnly, guest)...)
 	route("POST /v1/tasks/{id}/followup", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct{ From, Text string }
