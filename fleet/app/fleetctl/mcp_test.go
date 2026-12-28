@@ -309,3 +309,28 @@ func TestMCPRefusesAMemberAHiddenTool(t *testing.T) {
 		t.Errorf("whoami asked %d times, want once a session", len(f.reqs))
 	}
 }
+
+// karmax: {gateway: false}: memory's tools are offered, and KARMAX's are not.
+func TestMCPOffersNoKarmaxToolWhenTheyAreOff(t *testing.T) {
+	for _, scope := range []string{"full", "relay"} {
+		f := &fakeFleetd{reply: map[string]string{"/v1/whoami": `{"scope":"` + scope + `","name":"x","karmax":"off"}`}}
+		got := byID(mcpSession(t, f,
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"karmax_tools","arguments":{}}}`,
+			`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"karmax_call","arguments":{"tool":"x.list","reason":"x"}}}`,
+		))
+		says, _ := json.Marshal([]any{got["1"], got["2"]})
+		if strings.Contains(string(says), "karmax_") || !strings.Contains(string(says), "memory_recall") {
+			t.Errorf("%s is offered %s", scope, says)
+		}
+		for _, id := range []string{"3", "4"} {
+			if e, ok := got[id]["error"].(map[string]any); !ok || !strings.Contains(e["message"].(string), "switched off") {
+				t.Errorf("%s: call %s = %v", scope, id, got[id])
+			}
+		}
+		if saw := fleetdSaw(f); len(saw) != 0 {
+			t.Errorf("%s: fleetd was asked %q", scope, saw)
+		}
+	}
+}

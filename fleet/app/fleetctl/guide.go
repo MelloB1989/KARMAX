@@ -56,7 +56,7 @@ func skillCmd(args []string) error {
 		return errors.New("usage: fleetctl " + use)
 	}
 	skills := []struct{ name, text string }{{"fleet", guide.Skill()}}
-	scope, whoErr := whoScope()
+	scope, _, whoErr := whoScope()
 	memory := whoErr == nil && mayUse(scope, "memory_recall")
 	if memory {
 		// The operator's side: their memory, and KARMAX itself, with the

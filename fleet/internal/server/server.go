@@ -491,6 +491,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			s, name = lead, "lead-"+p
 		}
 		out := map[string]string{"scope": string(s), "name": name}
+		if (s == full || s == relay || s == operator) && karmaxOff(ops) != nil {
+			out["karmax"] = "off" // fleetctl mcp offers no karmax tool then
+		}
 		if c := callerOf(r); c != nil {
 			out["name"], out["device"], out["role"] = c.Login, c.Device, c.Role
 			if s == guest {

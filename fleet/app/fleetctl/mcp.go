@@ -124,8 +124,16 @@ func mayUse(scope, tool string) bool {
 // mcpWho is who fleetd says the session is: asked when first needed, and
 // asked again until fleetd answers.
 type mcpWho struct {
-	mu    sync.Mutex
-	scope string
+	mu       sync.Mutex
+	scope    string
+	noKarmax bool // the fleet has KARMAX's tools switched off
+}
+
+// offers says whether a tool is offered: the scope may use it, and the fleet has it.
+func (w *mcpWho) offers(scope, tool string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return mayUse(scope, tool) && !(w.noKarmax && strings.HasPrefix(tool, "karmax_"))
 }
 
 func (w *mcpWho) get() (string, error) {
@@ -134,29 +142,30 @@ func (w *mcpWho) get() (string, error) {
 	if w.scope != "" {
 		return w.scope, nil
 	}
-	s, err := whoScope()
+	s, off, err := whoScope()
 	if err != nil {
 		return "", err
 	}
-	w.scope = s
+	w.scope, w.noKarmax = s, off
 	return s, nil
 }
 
-// whoScope is this machine's scope, as fleetd says (GET /v1/whoami).
-func whoScope() (string, error) {
+// whoScope is this machine's scope, as fleetd says (GET /v1/whoami), and
+// whether KARMAX's tools are switched off.
+func whoScope() (scope string, noKarmax bool, err error) {
 	c, err := newClient()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	c.timeout = 20 * time.Second
-	var who struct{ Scope string }
+	var who struct{ Scope, Karmax string }
 	if err := c.do("GET", "/v1/whoami", nil, &who); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if who.Scope == "" {
-		return "", errors.New("fleetd did not say which scope you have")
+		return "", false, errors.New("fleetd did not say which scope you have")
 	}
-	return who.Scope, nil
+	return who.Scope, who.Karmax == "off", nil
 }
 
 func serveMCP(in io.Reader, out io.Writer) error {
@@ -228,6 +237,8 @@ func mcpHandle(who *mcpWho, m rpcMsg) (any, *rpcErr) {
 			instructions = "fleetd cannot say who you are yet (" + err.Error() + "), so no tools are offered until it can."
 		} else if !mayUse(s, "memory_recall") {
 			instructions = "Your fleet scope (" + s + ") has none of these tools: the operator's memory and integrations are not for it."
+		} else if !who.offers(s, "karmax_tools") {
+			instructions = "The operator's long-term memory, through fleetd: memory_recall reads memory; memory_suggest proposes a fact to the orchestrator, which alone saves."
 		}
 		return map[string]any{
 			"protocolVersion": v,
@@ -242,7 +253,7 @@ func mcpHandle(who *mcpWho, m rpcMsg) (any, *rpcErr) {
 		s, _ := who.get()
 		tools := []mcpTool{}
 		for _, t := range mcpTools {
-			if mayUse(s, t.Name) {
+			if who.offers(s, t.Name) {
 				tools = append(tools, t)
 			}
 		}
@@ -278,6 +289,9 @@ func mcpHandle(who *mcpWho, m rpcMsg) (any, *rpcErr) {
 			}
 			if !mayUse(s, p.Name) {
 				return nil, &rpcErr{rpcBadParam, fmt.Sprintf("%s is not for scope %s: the operator's memory and integrations are for the operator and their agents", p.Name, s)}
+			}
+			if !who.offers(s, p.Name) {
+				return nil, &rpcErr{rpcBadParam, p.Name + ": KARMAX's tools are switched off in this fleet"}
 			}
 		}
 		switch p.Name {

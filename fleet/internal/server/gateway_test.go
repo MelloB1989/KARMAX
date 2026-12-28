@@ -124,6 +124,7 @@ karmax:
 `
 
 type gatewayFleet struct {
+	cfg    *config.Config
 	fleet  *daemon.Fleet
 	karmax *karmaxAPI
 	orch   *orchBox
@@ -141,7 +142,7 @@ func gatewaySetup(t *testing.T) *gatewayFleet {
 		t.Fatal(err)
 	}
 	db := openLedger(t, filepath.Join(t.TempDir(), "fleet.db"))
-	g := &gatewayFleet{karmax: &karmaxAPI{}, orch: &orchBox{}}
+	g := &gatewayFleet{cfg: cfg, karmax: &karmaxAPI{}, orch: &orchBox{}}
 	agents := &orchBox{}
 	g.fleet, err = daemon.New(cfg, db, func(name string) daemon.Box {
 		if name == "karmax" {

@@ -486,7 +486,7 @@ Plus the archives (transcripts and manifests) and fleetd's own log in journald.
   something, so fleetd keeps the last known value per account, ages it out at `resets_at`, and shows
   "as of HH:MM". No probing — a probe would spend the quota it measures.
 - **The orchestrator's own windows** already reach KARMAX's breaker from every harness turn, and the
-  existing `harness.list` tool returns them as `rate_limits`. fleetd reads that for the `karmax` row,
+  existing `harness.list` tool returns them as `rate_limits`. fleetd reads that for the `karmax` row (not with `karmax: {quota: false}`),
   so the roster covers all nine subscriptions.
 - `cost.total_cost_usd` is a list-price estimate. On subscriptions nothing is billed per token; it's
   kept to compare tasks and agents, labelled as such.
@@ -868,6 +868,11 @@ the tools for them, under the operator's rules:
   anything fleet-related, and anything that runs code or starts an agent: `claude_code.call`,
   `subagent.spawn`, `orchestrator.send`, and every `*.exec`, `*.run` and `*.spawn`. They are left out
   of `karmax tools` and refused with nothing filed.
+- **All of it off**: `karmax: {gateway: false}` in fleet.yaml, for a fleet that uses KARMAX only for memory. `karmax tools` and `karmax call` are
+  refused for everybody before KARMAX is asked, nothing is filed, a write that still waits does not run, and `fleetctl mcp` does not offer them.
+  Do not build this from patterns in `karmax.tools`: they are case-sensitive, and a name that none of them fits is classed by its words. Memory,
+  `karmax ask`, notify and the quota read go on. `quota: false` ends that read (`harness.list`, once each tick) where nobody looks at the
+  orchestrator's quota. `fleetd -check` says in one line what is on.
 - **From an MCP client.** `fleetctl mcp` serves the same two calls as tools, `karmax_tools` and
   `karmax_call` (`tool`, `args`, `reason`, `timeout`); a write's call waits for its approval like the
   CLI's, while the session's other calls go on.

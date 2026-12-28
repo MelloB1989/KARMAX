@@ -737,3 +737,24 @@ func TestAnAgentWithTooLittleMemoryForItsSlotsIsAWarning(t *testing.T) {
 		}
 	}
 }
+
+func TestWhatKarmaxIsUsedFor(t *testing.T) {
+	base := "home: /h\nhosts: {pc2: {exec: [docker]}}\norchestrator: {host: pc2, token_env: O}\nagents: {agent-01: {host: pc2, token_env: T}}\n"
+	for _, x := range []struct {
+		yaml, want string
+		key        bool
+	}{
+		{"", "karmax: tools on, quota read on, notify on, people's memory off", true},
+		{"", "karmax: tools off (KARMAX_API_TOKEN is not set), quota read on, notify on, people's memory off", false},
+		{"karmax: {gateway: false, quota: false, notify: false}\nmemory: {boundary: acme}\n", "karmax: tools off, quota read off, notify off, people's memory on for acme", true},
+		{"karmax: {gateway: true}\nmemory: {boundary: acme, wide: true}\n", "karmax: tools on, quota read on, notify on, people's memory on for acme, wide", true},
+	} {
+		c, err := Parse([]byte(base + x.yaml))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.KarmaxSays(x.key); got != x.want {
+			t.Errorf("%q: %q, want %q", x.yaml, got, x.want)
+		}
+	}
+}
