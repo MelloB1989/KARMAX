@@ -59,7 +59,8 @@ export type LineOptions = {
   ask: Ask;
   open: OpenStream;
   /**
-   * Whether a message goes with the client's own `id`. Only then may a lost one be sent again.
+   * Whether a message goes with the client's own `id`. Only then may a lost one be sent again
+   * by itself, and words alone to a session on the host not even then (`triesOf`).
    * True for every chat: a fleet takes one for a session on the host as well. An older one that
    * refuses it there gets words alone once more without it. False for one that knows no ids.
    */
@@ -220,10 +221,9 @@ export class ChatLine {
     if (old) this.edit(id, { sent: 'sending' });
     else this.add({ id, role: 'user', text, at: Date.now(), done: true, sent: 'sending', ...(files?.length ? { files } : {}) });
 
-    const tries = this.takesIds(files) ? 3 : 1;
+    const tries = this.triesOf(files);
     let outcome: Outcome = { ok: false, why: 'lost' };
     let queued = false;
-    let refusesIds = false;
     for (let n = 0; n < tries; n++) {
       if (n > 0) await wait(FIRST_WAIT_MS * 2 ** n);
       outcome = await this.post('/messages', this.words(id, text, seen, files), (body) => {
@@ -231,11 +231,10 @@ export class ChatLine {
         queued = Boolean(waits);
         if (typeof server === 'string' && !this.names.has(server)) this.names.set(server, id);
       });
-      refusesIds = n === 0 && !this.options.watch && !files?.length && isNoId(outcome);
       if (outcome.ok || outcome.why !== 'lost') break;
     }
-    // Refused at the first try, so it is not there. After one that was lost it could be.
-    if (refusesIds) outcome = await this.post('/messages', { text });
+    // Refused at its only try, so it is not there. After one that was lost it could be.
+    if (tries === 1 && isNoId(outcome)) outcome = await this.post('/messages', { text });
     // Without ids nobody may send it twice, but it can be there: the stream shows it.
     if (!outcome.ok && outcome.why === 'lost') {
       await wait(DOUBT_MS);
@@ -371,6 +370,18 @@ export class ChatLine {
 
   /** One that takes files takes an id with them, for a session on the host too. */
   private takesIds = (files?: FleetFile[]) => this.options.ids || Boolean(files?.length);
+
+  /**
+   * How often a message goes by itself while its answer is lost. Words alone to a session on the
+   * host go once: fleetd has the ids of those in memory only, so after a restart between two tries
+   * it would paste them twice. Whoever presses again sends them with the same id.
+   */
+  private triesOf(files?: FleetFile[]) {
+    const { session, watch } = this.options;
+    // fleetd itself tells a chat with an agent by this start of its id.
+    const host = !watch && !session.startsWith('agent-');
+    return this.takesIds(files) && (!host || files?.length) ? 3 : 1;
+  }
 
   /** The agent began something else: nothing of the last thing stays. */
   private begin(next: Partial<Watched>) {

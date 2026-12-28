@@ -184,8 +184,8 @@ test('an older server without a stream is read by the long poll', async () => {
 });
 
 /** What is sent to a session on the host, and what becomes of each answer: `lose` it, or `never` let it go. */
-const hostChat = async (t: { after: (end: () => void) => void }, more: object = {}) => {
-  const own = createFleet({ pace: 0.02, sessions: [{ id: 'host', kind: 'lead', ...more }] as never });
+const hostChat = async (t: { after: (end: () => void) => void }, more: object = {}, session = 'host') => {
+  const own = createFleet({ pace: 0.02, sessions: [{ id: session, kind: 'lead', ...more }] as never });
   const at = await own.listen();
   t.after(() => own.close());
   const posts: { id?: string; text: string }[] = [];
@@ -193,7 +193,7 @@ const hostChat = async (t: { after: (end: () => void) => void }, more: object = 
   const enter = async () => {
     let state: ChatState | undefined;
     const line = new ChatLine({
-      ...{ session: 'host', ids: true, open: (path: string, init: object) => fetch(at + path, init), onText: () => {}, onChange: (now: ChatState) => (state = now) },
+      ...{ session, ids: true, open: (path: string, init: object) => fetch(at + path, init), onText: () => {}, onChange: (now: ChatState) => (state = now) },
       ask: async (path, init) => {
         if (init?.method !== 'POST') return askAt(at)(path, init);
         posts.push(init.body as { id?: string; text: string });
@@ -211,7 +211,7 @@ const hostChat = async (t: { after: (end: () => void) => void }, more: object = 
     return line;
   };
   const there = async (text: string) => {
-    const read = (await (await askAt(at)('/v1/chat/sessions/host/messages')).json()) as { messages: { role: string; text: string }[] };
+    const read = (await (await askAt(at)(`/v1/chat/sessions/${session}/messages`)).json()) as { messages: { role: string; text: string }[] };
     return read.messages.filter((one) => one.role === 'user' && one.text === text).length;
   };
   return { posts, net, enter, there };
@@ -231,7 +231,7 @@ test('a session on the host: the answer is lost, and pressed again later it is t
   assert.deepEqual(failedOf(two.state), ['client-id-0101']);
   assert.deepEqual(await two.send('client-id-0101', 'Deploy it'), { ok: true });
   assert.deepEqual(failedOf(two.state), []);
-  assert.ok(posts.length > 1 && posts.every(({ id }) => id === 'client-id-0101'));
+  assert.deepEqual(posts.map(({ id }) => id), ['client-id-0101', 'client-id-0101'], 'once for each press');
   assert.equal(await there('Deploy it'), 1);
 });
 
@@ -257,8 +257,32 @@ test('after an answer that was lost it never goes without the id', async (t) => 
   const line = await enter();
   net.next = ['never'];
   assert.equal((await line.send('client-id-0104', 'Deploy it')).ok, false);
-  assert.deepEqual(posts.map(({ id }) => id), ['client-id-0104', 'client-id-0104']);
+  assert.deepEqual(posts.map(({ id }) => id), ['client-id-0104']);
   assert.deepEqual(failedOf(line.state), ['client-id-0104']);
+});
+
+test('words alone to a session on the host go once by themselves', async (t) => {
+  const { posts, net, enter, there } = await hostChat(t);
+  const line = await enter();
+  net.always = 'lose';
+  assert.deepEqual(await line.send('client-id-0106', 'Deploy it'), { ok: true }, 'the stream shows it');
+  assert.equal(posts.length, 1);
+  assert.equal(await there('Deploy it'), 1);
+});
+
+test('files to a session on the host, and words to an agent, go up to three times', async (t) => {
+  const file = { id: 'f1', name: 'a.txt', type: 'text/plain', size: 1 } as never;
+  for (const [session, more, files] of [
+    ['host', {}, [file]],
+    ['agent-helper-09', { kind: 'agent', profile: 'helper' }, undefined],
+  ] as const) {
+    const { posts, net, enter } = await hostChat(t, more, session);
+    const line = await enter();
+    net.always = 'lose';
+    net.next = ['never', 'never', 'never'];
+    assert.equal((await line.send('client-id-0107', 'Deploy it', undefined, files as never)).ok, false);
+    assert.deepEqual(posts.map(({ id }) => id), Array(3).fill('client-id-0107'), session);
+  }
 });
 
 test('another refusal does not send it without the id', async (t) => {
