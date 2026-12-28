@@ -22,7 +22,10 @@ func TestYPGapBetweenRemovals(t *testing.T) {
 		last, least := map[string]time.Time{}, time.Hour
 		again, writes := 0, map[string]int{}
 		hang := false
+		// A call given up on is still served while the next one comes, so l.mu
+		// guards what these share.
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+			l.mu.Lock()
 			if q.Method == http.MethodDelete {
 				for _, p := range strings.Split(q.URL.Query().Get("path"), ",") {
 					if at, ok := last[p]; ok {
@@ -35,21 +38,27 @@ func TestYPGapBetweenRemovals(t *testing.T) {
 			if q.Method == http.MethodPost {
 				writes["n"]++
 			}
+			l.mu.Unlock()
 			l.ServeHTTP(w, q)
-			if slow && q.Method != http.MethodGet && rnd.Intn(5) == 0 {
-				hang = true
+			l.mu.Lock()
+			late := slow && q.Method != http.MethodGet && rnd.Intn(5) == 0
+			hang = hang || late
+			l.mu.Unlock()
+			if late {
 				time.Sleep(400 * time.Millisecond) // it arrived, and the answer is late
 			}
 		}))
 		r.url = srv.URL
+		r.timeout = 100 * time.Millisecond
 		r.restart(true)
-		r.m.remote.cfg.Timeout = 100 * time.Millisecond
 		l.held = true
 		n := 0
 		l.lose = func() bool { return n%9 == 4 }
 		for i := range 400 {
 			p := fmt.Sprintf("facts/projects/long-name-of-a-project-%04d.md", i)
+			l.mu.Lock()
 			l.docs[p] = &tdoc{content: fmt.Sprintf("Project %04d.", i)}
+			l.mu.Unlock()
 			if i%5 == 0 {
 				e := edit(p, fmt.Sprintf("Project %04d is over.", i), Internal("test"), Date{})
 				zq(t, r, p, e, fmt.Sprintf("Project %04d.", i))
@@ -60,7 +69,10 @@ func TestYPGapBetweenRemovals(t *testing.T) {
 		for i := range 24 * 60 * 3 {
 			r.pass()
 			r.clock.advance(20 * time.Second)
-			if n = len(l.posts); i%3 == 2 {
+			l.mu.Lock()
+			n = len(l.posts)
+			l.mu.Unlock()
+			if i%3 == 2 {
 				l.apply() // up to a minute late
 			}
 		}
