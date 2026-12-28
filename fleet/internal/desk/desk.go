@@ -141,6 +141,7 @@ type Manager struct {
 	branches branchCache           // cwd → git branch
 	held     heldCache             // what each tree holds open, where that is slow (run.go)
 	swept    time.Time             // pastes were last swept
+	server   string                // the tmux server panes last saw, as "pid.start", "" for none (m.mu)
 	optsSet  bool                  // the server's options are set (serverOptions)
 	models   modelList
 	saying   sayLocks // one message at a time into a session (say.go)
@@ -156,7 +157,9 @@ type Manager struct {
 
 // state is desk.json.
 type state struct {
-	Boot       string      `json:"boot_id"`
+	Boot string `json:"boot_id"`
+	// Server is the tmux server the sessions run on, once it is set to outlive its last session (ServerOptions).
+	Server     string      `json:"tmux_server,omitempty"`
 	Workspaces []workspace `json:"workspaces"` // in their order
 	Sessions   []record    `json:"sessions"`   // in their order
 	// Owners are the logins that ever had a session as an OS user, "" for the
@@ -164,6 +167,17 @@ type state struct {
 	Owners map[string][]string `json:"owners,omitempty"`
 	// Lost are the lost words that nobody was told of yet (stash.go).
 	Lost []LostWords `json:"lost_words,omitempty"`
+	// Ended are the sessions ended through the desk, oldest first, until one by the name is made again.
+	Ended []string `json:"ended,omitempty"`
+}
+
+// maxEnded bounds state.Ended.
+const maxEnded = 500
+
+// ended notes that a session was ended through the desk.
+func (s *state) ended(name string) {
+	s.Ended = append(slices.DeleteFunc(s.Ended, func(n string) bool { return n == name }), name)
+	s.Ended = s.Ended[max(0, len(s.Ended)-maxEnded):]
 }
 
 // owned notes whose a session is.
@@ -303,8 +317,8 @@ func (m *Manager) Sync(ctx context.Context) error {
 }
 
 // sync brings the record and tmux in line, and returns what runs. On a new
-// boot, every session not running is made again, in order. On the same
-// boot, one not running was closed, and is forgotten. Each running session's
+// boot, or when the tmux server died, every session not running is made
+// again, in order. Otherwise one not running was closed, and is forgotten. Each running session's
 // Claude Code session is followed. m.mu is held.
 func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 	m.loadAll()
@@ -314,7 +328,12 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 		return nil, err
 	}
 	changed := false
-	if boot := m.BootID(); m.st.Boot != boot {
+	boot := m.BootID()
+	died := m.st.Server != "" && m.server != m.st.Server
+	if died && m.st.Boot == boot {
+		m.logf("the tmux server %s is gone: its sessions are made again", m.st.Server)
+	}
+	if died || m.st.Boot != boot {
 		waiting := false
 		for i := range m.st.Sessions {
 			r := &m.st.Sessions[i]
@@ -343,7 +362,7 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			m.logf("%s: restored in %s: %s", r.Name, dir, cliOf(r.current()))
 		}
 		if !waiting {
-			m.st.Boot, m.asked = boot, nil
+			m.st.Boot, m.st.Server, m.asked = boot, "", nil
 		}
 		changed = true
 		if live, err = m.panes(ctx); err != nil {
@@ -367,6 +386,10 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 		}
 		m.st.Sessions = keep
 		m.renumber()
+	}
+	// While some still wait to be made again, the server that died stays the one on record.
+	if m.st.Server == "" && m.optsSet && m.server != "" {
+		m.st.Server, changed = m.server, true
 	}
 	for i := range m.st.Sessions {
 		r := &m.st.Sessions[i]
@@ -518,6 +541,7 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 		return fleetapi.DeskSession{}, err
 	}
 	m.st.Sessions = slices.Insert(m.st.Sessions, m.endOf(ws), r)
+	m.st.Ended = slices.DeleteFunc(m.st.Ended, func(n string) bool { return n == r.Name })
 	m.renumber()
 	m.save()
 	m.touch()
@@ -616,6 +640,7 @@ func (m *Manager) End(ctx context.Context, name string) error {
 		return fmt.Errorf("end %s: %w", name, err)
 	}
 	m.st.Sessions = append(m.st.Sessions[:i], m.st.Sessions[i+1:]...)
+	m.st.ended(name)
 	m.renumber()
 	m.save()
 	m.touch()

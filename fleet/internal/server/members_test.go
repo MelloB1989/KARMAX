@@ -322,6 +322,7 @@ POST /v1/projects/{id}/import
 POST /v1/projects/{id}/dispatch
 POST /v1/projects/{id}/close
 POST /v1/projects/{id}/reopen
+POST /v1/projects/{id}/lead
 GET /v1/projects/{id}/conversation
 GET /v1/threads
 POST /v1/threads

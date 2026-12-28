@@ -2,14 +2,22 @@ package desk
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strconv"
+	"slices"
+	"strings"
+	"time"
 )
 
-// MaxTranscript bounds a Claude Code transcript read for keeping.
-const MaxTranscript = 64 << 20
+// MaxTranscript bounds a Claude Code transcript copied for keeping, and transcriptTimeout a copy as another user.
+const (
+	MaxTranscript     = 4 << 30
+	transcriptTimeout = 5 * time.Minute
+)
 
 // Screen is a session's last lines, ANSI kept, at most maxLines.
 func (m *Manager) Screen(ctx context.Context, name string, lines int) (string, error) {
@@ -24,33 +32,69 @@ func (m *Manager) Screen(ctx context.Context, name string, lines int) (string, e
 	return m.capture(ctx, name, lines)
 }
 
-// Transcript is a Claude Code session's transcript: in the desk's own ClaudeDir, or with user in that user's ~/.claude.
-func (m *Manager) Transcript(ctx context.Context, user, id string) ([]byte, error) {
+// CopyTranscript writes a Claude Code session's transcript to w as it reads it: the desk's own ClaudeDir's, or with
+// user that user's ~/.claude's. No transcript is os.ErrNotExist; with any error w holds only a part.
+func (m *Manager) CopyTranscript(ctx context.Context, user, id string, w io.Writer) error {
 	if !sessionID.MatchString(id) {
-		return nil, fmt.Errorf("%w: session id %q", ErrInvalid, id)
+		return fmt.Errorf("%w: session id %q", ErrInvalid, id)
 	}
 	if user != "" {
-		out, err := m.runAsUpTo(ctx, MaxTranscript+1, user, nil, `set -- "$HOME"/.claude/projects/*/"$1".jsonl; [ -f "$1" ] && head -c `+strconv.Itoa(MaxTranscript+1)+` "$1"`, id)
-		if err != nil {
-			return nil, fmt.Errorf("transcript %s: %w (%w)", id, os.ErrNotExist, err)
-		}
-		if len(out) > MaxTranscript {
-			return nil, fmt.Errorf("transcript %s is over %d bytes", id, MaxTranscript)
-		}
-		return out, nil
+		return m.copyTranscriptAs(ctx, user, id, w)
 	}
 	path := m.transcriptPath(id)
 	if path == "" {
-		return nil, fmt.Errorf("transcript %s: %w", id, os.ErrNotExist)
+		return fmt.Errorf("transcript %s: %w", id, os.ErrNotExist)
 	}
-	fi, err := os.Stat(path)
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if fi.Size() > MaxTranscript {
-		return nil, fmt.Errorf("transcript %s is over %d bytes", id, MaxTranscript)
+	defer f.Close()
+	_, err = io.Copy(&atMost{w: w, left: MaxTranscript}, f)
+	return err
+}
+
+// copyTranscriptAs is CopyTranscript from a user's own ~/.claude, read as that user.
+func (m *Manager) copyTranscriptAs(ctx context.Context, user, id string, w io.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, transcriptTimeout)
+	defer cancel()
+	leave, err := m.gates.enter(ctx, user)
+	if err != nil {
+		return err
 	}
-	return os.ReadFile(path)
+	argv := m.sudoArgvFor(transcriptTimeout, user, "/bin/sh", "-c",
+		`n=; for f in "$HOME"/.claude/projects/*/"$1".jsonl; do [ -f "$f" ] && { [ -z "$n" ] || [ "$f" -nt "$n" ]; } && n=$f; done; [ -n "$n" ] || exit 3; exec cat "$n"`, "sh", id)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	errb := &capped{max: 64 << 10}
+	cmd.Dir, cmd.WaitDelay, cmd.Stdout, cmd.Stderr = "/", time.Second, &atMost{w: w, left: MaxTranscript}, errb
+	err = cmd.Run()
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	leave(err)
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit) && exit.ExitCode() == 3:
+		return fmt.Errorf("transcript %s of %s: %w", id, user, os.ErrNotExist)
+	case err != nil:
+		return fmt.Errorf("transcript %s as %s: %w (%s)", id, user, err, strings.TrimSpace(errb.b.String()))
+	}
+	return nil
+}
+
+// atMost passes on no more than left bytes: what is longer fails the copy.
+type atMost struct {
+	w    io.Writer
+	left int64
+}
+
+func (a *atMost) Write(p []byte) (int, error) {
+	if int64(len(p)) > a.left {
+		return 0, fmt.Errorf("it is over %d bytes", int64(MaxTranscript))
+	}
+	n, err := a.w.Write(p)
+	a.left -= int64(n)
+	return n, err
 }
 
 // transcriptPath is the newest transcript of session id in the desk's own ClaudeDir, "" for none.
@@ -78,4 +122,13 @@ func (m *Manager) Resumable(user, id string) bool {
 func (m *Manager) Running(ctx context.Context, name string) bool {
 	_, err := m.tmux(ctx, "has-session", "-t", "="+name)
 	return err == nil
+}
+
+// EndedByHand says a session by this name was ended through the desk (End, or with its workspace) and none was made
+// since: it is not one that was lost.
+func (m *Manager) EndedByHand(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loadAll()
+	return slices.Contains(m.st.Ended, name)
 }

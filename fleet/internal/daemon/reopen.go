@@ -39,7 +39,13 @@ func (f *Fleet) reopenProject(ctx context.Context, id string, now time.Time) (st
 	if a, err := f.db.LeadArchiveOf(id); err != nil {
 		return "", err
 	} else if !thisClose(a, *p) || a.Ended.IsZero() {
-		return "", fmt.Errorf("%w: project %s is still closing: its lead has not ended yet; try again shortly", ErrConflict, id)
+		why := "its lead has not ended yet"
+		if thisClose(a, *p) && a.Error != "" {
+			why += " (" + a.Error + ")"
+		}
+		return "", fmt.Errorf("%w: project %s is still closing: %s; try again shortly", ErrConflict, id, why)
+	} else if err := f.conversationFree(ctx, a.Session, a.Lead); err != nil {
+		return "", err
 	}
 	if ok, err := f.db.ReopenProject(id, now); err != nil {
 		return "", err
@@ -49,6 +55,14 @@ func (f *Fleet) reopenProject(ctx context.Context, id string, now time.Time) (st
 	a, err := f.db.LeadArchiveOf(id)
 	if err != nil {
 		return "", err
+	}
+	if err := f.db.ForgetTold(id, leadTold, nil); err != nil {
+		return "", err
+	}
+	if a != nil && a.Session != "" { // so that a lead that cannot start now is resumed by project lead --restart
+		if _, err := f.db.SetLeadSession(id, a.Session); err != nil {
+			return "", err
+		}
 	}
 	d := f.leadDesk()
 	if d == nil {

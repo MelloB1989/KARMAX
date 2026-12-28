@@ -78,6 +78,7 @@ var noWords = map[string]string{
 	"/v1/projects/{id}/dispatch":                    "plan",
 	"/v1/projects/{id}/close":                       "names",
 	"/v1/projects/{id}/reopen":                      "names",
+	"/v1/projects/{id}/lead":                        "names",
 	"/v1/jobs":                                      "command",
 	"/v1/jobs/{id}/cancel":                          "names",
 	"/v1/merges":                                    "names",

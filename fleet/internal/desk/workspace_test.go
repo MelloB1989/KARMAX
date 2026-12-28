@@ -170,7 +170,7 @@ func TestWorkspacesAreRenamedMovedAndRemoved(t *testing.T) {
 	if err := d.DeleteWorkspace(bg, b.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if out := d.tmux("has-session", "-t", "=in-b"); !strings.Contains(out, "can't find") && !strings.Contains(out, "no server") {
+	if out := d.tmux("has-session", "-t", "=in-b"); !strings.Contains(out, "can't find") && !strings.Contains(out, "no current target") && !strings.Contains(out, "no server") {
 		t.Fatalf("its session runs on: %q", out)
 	}
 	if err := d.DeleteWorkspace(bg, a.ID, false); err != nil {

@@ -133,6 +133,11 @@ Projects (fleetd):
   project import <id>                 read the plan from its base now
   project dispatch <id> <plan-task>   start a plan task now
   project close <id> [--now]          close a done project after its grace (--now: at once); its lead's conversation is kept
+  project close <id> --outcome shipped|dropped [--merged a,b] [--reason R] [--now]
+                                      close a project that is over: the named plan tasks are merged, the others cancelled
+                                      (shipped without --merged: those in review are merged); open tasks, merges,
+                                      approvals or jobs refuse it, and so does a lead in a turn (--now: not)
+  project lead <id> --restart         give an active project its missing lead back, in its conversation
   project reopen <id>                 reopen a closed project: a new lead token, its conversation resumed
   threads [--project P] [--task T] [--agent A] [--kind K] [--thread N] [--follow] [--json]
                                       messages between agents; --follow keeps printing new ones

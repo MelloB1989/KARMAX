@@ -26,6 +26,11 @@ func (f projCloseFake) CloseProject(_ context.Context, id string, in fleetapi.Pr
 	return &fleetapi.ProjectSummary{ID: id}, nil
 }
 
+func (f projCloseFake) RestartLead(_ context.Context, id string, _ time.Time) (*fleetapi.ProjectSummary, error) {
+	f.calls = append(f.calls, "lead "+id)
+	return &fleetapi.ProjectSummary{ID: id}, nil
+}
+
 func (f projCloseFake) ReopenProject(_ context.Context, id string, _ time.Time) (*fleetapi.ProjectSummary, error) {
 	f.calls = append(f.calls, "reopen "+id)
 	return &fleetapi.ProjectSummary{ID: id}, nil
@@ -82,7 +87,11 @@ func TestTheCloseRoutesAreTheOperatorsOnly(t *testing.T) {
 		{"POST", "/v1/projects/shop/close", `{}`, "full", 200, "close shop now=false"},
 		{"POST", "/v1/projects/shop/close", ``, "full", 200, "close shop now=false"},
 		{"POST", "/v1/projects/shop/reopen", ``, "full", 200, "reopen shop"},
+		{"POST", "/v1/projects/shop/lead", ``, "full", 200, "lead shop"},
 		{"GET", "/v1/projects/shop/conversation", ``, "full", 200, "conversation shop"},
+		{"POST", "/v1/projects/shop/close", `{"outcome":"shipped"}`, "lead-token", 403, ""},
+		{"POST", "/v1/projects/shop/lead", ``, "lead-token", 403, ""},
+		{"POST", "/v1/projects/shop/lead", ``, "relay", 403, ""},
 		{"POST", "/v1/projects/shop/close", `{"now":true}`, "lead-token", 403, ""},
 		{"POST", "/v1/projects/shop/reopen", ``, "lead-token", 403, ""},
 		{"GET", "/v1/projects/shop/conversation", ``, "lead-token", 403, ""},

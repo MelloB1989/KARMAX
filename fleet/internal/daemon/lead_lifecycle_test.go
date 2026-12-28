@@ -1,0 +1,352 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+)
+
+// openShop is shop on a closeDesk with its lead seen in conversation sid, and nothing done yet.
+func openShop(t *testing.T) (*Fleet, *closeDesk) {
+	t.Helper()
+	f, _, fd, _ := projectFleet(t, shopPlan)
+	withSkills(t, f)
+	d := &closeDesk{fakeDesk: fd, f: f, session: sid, transcript: doneTranscript, resumable: true}
+	f.SetLeadDesk(d)
+	if _, err := f.AddProject(context.Background(), fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	f.Settle()
+	f.watchLead(context.Background(), "shop", t0)
+	if p, _ := f.db.Project("shop"); p.LeadSession != sid {
+		t.Fatalf("the lead's session is not in the ledger: %+v", p)
+	}
+	return f, d
+}
+
+// lose takes the lead off the desk as a crash does; End is a person's.
+func (d *closeDesk) lose() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ended = append(d.ended, "lead-shop")
+}
+
+func (d *closeDesk) set(change func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	change()
+}
+
+func (d *closeDesk) starts() int {
+	d.fakeDesk.mu.Lock()
+	defer d.fakeDesk.mu.Unlock()
+	return len(d.created)
+}
+
+// leadAlerts counts the alerts that say text.
+func leadAlerts(f *Fleet, text string) int {
+	o := f.notify.(*outbox)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for _, a := range o.alerts {
+		if strings.Contains(a, text) {
+			n++
+		}
+	}
+	return n
+}
+
+// watch is some looks at the lead, a minute apart.
+func watch(f *Fleet, from time.Time, looks int) {
+	for i := range looks {
+		f.watchLead(context.Background(), "shop", from.Add(time.Duration(i)*time.Minute))
+	}
+	f.Settle()
+}
+
+func projectNow(t *testing.T, f *Fleet) *ledger.Project {
+	t.Helper()
+	p, err := f.db.Project("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func archiveNow(t *testing.T, f *Fleet) *ledger.LeadArchive {
+	t.Helper()
+	a, err := f.db.LeadArchiveOf("shop")
+	if err != nil || a == nil {
+		t.Fatalf("no archive: %v", err)
+	}
+	return a
+}
+
+// Study 1: the lead of a done project was ended by a person. Its conversation is archived all the same, and a reopen
+// resumes it.
+func TestALeadEndedBeforeTheCloseIsStillArchivedAndResumed(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	d.set(func() { d.session, d.transcript, d.resumable = sid, doneTranscript, true })
+	ctx := context.Background()
+	watch(f, t0, 1)
+	if err := d.End(ctx, "lead-shop"); err != nil {
+		t.Fatal(err)
+	}
+	watch(f, t0.Add(time.Minute), 3)
+	if d.starts() != 1 {
+		t.Fatal("a lead ended by a person came back")
+	}
+	if _, err := f.CloseProject(ctx, "shop", fleetapi.ProjectClose{Now: true}, t1); err != nil {
+		t.Fatal(err)
+	}
+	a := archiveNow(t, f)
+	if a.Session != sid || a.LastLine != "Done here." || a.Ended.IsZero() || readFile(t, filepath.Join(a.Kept, "transcript.jsonl")) != doneTranscript {
+		t.Fatalf("%+v", a)
+	}
+	s, err := f.ReopenProject(ctx, "shop", t1.Add(time.Hour))
+	f.Settle()
+	if err != nil || s.Note != "conversation resumed" {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+// Study 2: an open project's lead ended by a person stays ended, the operator is told once, and one command brings it
+// back in its conversation; while it runs, the command is refused.
+func TestAnEndedLeadComesBackOnlyByTheOperator(t *testing.T) {
+	t.Parallel()
+	f, d := openShop(t)
+	ctx := context.Background()
+	if _, err := f.RestartLead(ctx, "shop", t0); !errors.Is(err, ErrConflict) || d.starts() != 1 {
+		t.Fatalf("a second lead beside a running one: %v", err)
+	}
+	if err := d.End(ctx, "lead-shop"); err != nil {
+		t.Fatal(err)
+	}
+	watch(f, t0.Add(time.Minute), 60)
+	if n := leadAlerts(f, "--restart brings it back"); d.starts() != 1 || n != 1 {
+		t.Fatalf("%d starts, %d alerts", d.starts(), n)
+	}
+	s, err := f.RestartLead(ctx, "shop", t1)
+	f.Settle()
+	if err != nil || s.Note != "conversation resumed" || s.Lead != "lead-shop" {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if _, _, cmd := lastCreated(d); cmd != "claude --model opus --resume "+sid {
+		t.Fatal(cmd)
+	}
+	// Ended again, it is told again.
+	watch(f, t1, 1)
+	_ = d.End(ctx, "lead-shop")
+	watch(f, t1.Add(time.Minute), 3)
+	if n := leadAlerts(f, "--restart brings it back"); d.starts() != 2 || n != 2 {
+		t.Fatalf("%d starts, %d alerts", d.starts(), n)
+	}
+}
+
+// A lead that vanished is resumed once; gone again, or not to be resumed, it is told once.
+func TestAMissingLeadIsResumedOnceThenAlerted(t *testing.T) {
+	t.Parallel()
+	f, d := openShop(t)
+	d.lose()
+	watch(f, t0.Add(time.Minute), 3)
+	if _, _, cmd := lastCreated(d); d.starts() != 2 || cmd != "claude --model opus --resume "+sid || leadAlerts(f, "resumed its conversation") != 1 {
+		t.Fatalf("%d starts, %s", d.starts(), cmd)
+	}
+	d.lose()
+	watch(f, t0.Add(time.Hour), 30)
+	if n := leadAlerts(f, "gone again"); d.starts() != 2 || n != 1 {
+		t.Fatalf("%d starts, %d alerts", d.starts(), n)
+	}
+
+	g, e := openShop(t)
+	e.set(func() { e.resumable = false })
+	e.lose()
+	watch(g, t0.Add(time.Minute), 3)
+	if n := leadAlerts(g, "cannot be resumed"); e.starts() != 1 || n != 1 {
+		t.Fatalf("%d starts, %d alerts", e.starts(), n)
+	}
+	s, err := g.RestartLead(context.Background(), "shop", t1)
+	g.Settle()
+	if err != nil || !strings.HasPrefix(s.Note, "fresh lead") {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+// Another desk session that runs the lead's conversation refuses every way to a second lead on it.
+func TestNeverTwoLeadsOnOneConversation(t *testing.T) {
+	t.Parallel()
+	f, d := openShop(t)
+	d.lose()
+	if _, err := d.fakeDesk.Create(context.Background(), fleetapi.DeskCreate{Name: "mine", Label: "mine"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.RestartLead(context.Background(), "shop", t1); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "mine") {
+		t.Fatal(err)
+	}
+	watch(f, t1, 3)
+	if n := leadAlerts(f, "desk session mine runs this lead's conversation"); d.starts() != 2 || n != 1 {
+		t.Fatalf("%d starts, %d alerts", d.starts(), n)
+	}
+
+	g, e, _ := closedForReopen(t, true)
+	if _, err := e.fakeDesk.Create(context.Background(), fleetapi.DeskCreate{Name: "mine"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.ReopenProject(context.Background(), "shop", t1.Add(time.Hour)); !errors.Is(err, ErrConflict) || projectNow(t, g).State != ledger.ProjectClosed {
+		t.Fatal(err)
+	}
+}
+
+// Study 3: a reopen whose lead cannot start leaves an active project without one: restart brings it back.
+func TestAReopenWithoutALeadIsMendedByARestart(t *testing.T) {
+	t.Parallel()
+	f, d, _ := closedForReopen(t, true)
+	ctx := context.Background()
+	d.set(func() { d.createErr = errors.New("no pty") })
+	s, err := f.ReopenProject(ctx, "shop", t1.Add(time.Hour))
+	if err != nil || !strings.HasPrefix(s.Note, "no lead") {
+		t.Fatalf("%+v %v", s, err)
+	}
+	d.set(func() { d.createErr = nil })
+	s, err = f.RestartLead(ctx, "shop", t1.Add(2*time.Hour))
+	f.Settle()
+	if err != nil || s.Note != "conversation resumed" {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+// Study 4: a lead whose label was changed is known by its conversation, kept and ended.
+func TestARelabelledLeadIsStillTheLead(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	d.set(func() { d.session, d.transcript = sid, doneTranscript })
+	watch(f, t0, 1)
+	d.fakeDesk.mu.Lock()
+	d.created[0].Label = "my shop"
+	d.fakeDesk.mu.Unlock()
+	if err := f.closeNow(context.Background(), *projectNow(t, f), t1); err != nil {
+		t.Fatal(err)
+	}
+	if a := archiveNow(t, f); a.Session != sid || a.Ended.IsZero() || a.Error != "" || len(d.endedNames()) != 1 {
+		t.Fatalf("%+v %v", a, d.endedNames())
+	}
+}
+
+// Study 6: a lead whose conversation cannot be kept, or only in part, is not ended nor stamped, and told once; once it
+// can be kept, the close is finished.
+func TestALeadThatCannotBeKeptIsNotEnded(t *testing.T) {
+	t.Parallel()
+	for _, partial := range []bool{false, true} {
+		f, d, _ := doneShop(t)
+		d.set(func() {
+			d.session = sid
+			if partial {
+				d.transcript, d.copyErr = doneTranscript, errors.New("no space left on device")
+			}
+		})
+		ctx := context.Background()
+		if err := f.closeNow(ctx, *projectNow(t, f), t1); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 40 { // longer than firstAlert remembers
+			f.finishClose(ctx, *projectNow(t, f), t1.Add(time.Duration(i)*time.Minute))
+		}
+		a := archiveNow(t, f)
+		if !a.Ended.IsZero() || len(d.endedNames()) != 0 || !strings.Contains(a.Error, "the transcript: ") || leadAlerts(f, "could not be kept") != 1 {
+			t.Fatalf("%+v ended %q, %d alerts", a, d.endedNames(), leadAlerts(f, "could not be kept"))
+		}
+		if _, err := os.Stat(filepath.Join(a.Kept, "transcript.jsonl")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("a part of a transcript is kept as one: %v", err)
+		}
+		if _, err := f.ReopenProject(ctx, "shop", t1.Add(time.Hour)); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "still closing") {
+			t.Fatal(err)
+		}
+		d.set(func() { d.transcript, d.copyErr = doneTranscript, nil })
+		f.finishClose(ctx, *projectNow(t, f), t1.Add(2*time.Hour))
+		if a := archiveNow(t, f); a.Ended.IsZero() || a.Error != "" || a.LastLine != "Done here." || len(d.endedNames()) != 1 {
+			t.Fatalf("%+v", a)
+		}
+	}
+}
+
+// Study 7: shipped settles what is in review and closes; open work, unfinished tasks and a busy lead refuse it.
+func TestCloseWithAnOutcome(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	shipped := fleetapi.ProjectClose{Outcome: "shipped", Reason: " live since noon "}
+	state := func(f *Fleet, id string, s string) {
+		if err := f.db.UpdatePlanTask("shop", id, ledger.PlanTaskUpdate{State: ptr(s)}, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setup := func() (*Fleet, *closeDesk) {
+		f, d, _ := doneShop(t)
+		d.set(func() { d.session, d.transcript = sid, doneTranscript })
+		if err := f.db.SetMilestoneState("shop", "m1", ledger.MilestoneActive, t0); err != nil {
+			t.Fatal(err)
+		}
+		state(f, "cart", ledger.PlanReview)
+		state(f, "checkout", ledger.PlanReview)
+		return f, d
+	}
+	refused := func(f *Fleet, in fleetapi.ProjectClose, want error, text string) {
+		t.Helper()
+		if _, err := f.CloseProject(ctx, "shop", in, t1); !errors.Is(err, want) || !strings.Contains(err.Error(), text) {
+			t.Fatalf("%+v: %v", in, err)
+		}
+		if projectNow(t, f).State != ledger.ProjectActive || planTask(t, f, "cart").State == ledger.PlanCancelled {
+			t.Fatal("a refused close changed the project")
+		}
+	}
+
+	f, d := setup()
+	refused(f, fleetapi.ProjectClose{Outcome: "lost"}, ErrBadInput, "shipped or dropped")
+	refused(f, fleetapi.ProjectClose{Reason: "why"}, ErrBadInput, "outcome")
+	refused(f, fleetapi.ProjectClose{Outcome: "shipped", Merged: []string{"nope"}}, ErrBadInput, "nope")
+	if err := f.db.OpenTask("T-open", "agent-03", "lead-shop", t0); err != nil {
+		t.Fatal(err)
+	}
+	refused(f, shipped, ErrConflict, "1 task")
+	refused(f, fleetapi.ProjectClose{Outcome: "dropped", Now: true}, ErrConflict, "1 task")
+	if err := f.db.CloseTask("T-open", t0, "done", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	d.set(func() { d.busy = true })
+	refused(f, shipped, ErrConflict, "in a turn")
+	d.set(func() { d.busy = false })
+	state(f, "checkout", ledger.PlanPlanned)
+	refused(f, shipped, ErrConflict, "checkout is planned")
+	state(f, "checkout", ledger.PlanReview)
+	s, err := f.CloseProject(ctx, "shop", shipped, t1)
+	if err != nil || s.State != "closed" || s.Outcome != "shipped" || s.CloseReason != "live since noon" || s.Milestones[0].State != ledger.MilestoneDone {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if planTask(t, f, "cart").State != ledger.PlanMerged || planTask(t, f, "checkout").State != ledger.PlanMerged || archiveNow(t, f).Ended.IsZero() || len(d.endedNames()) != 1 {
+		t.Fatal("not settled, kept and ended")
+	}
+
+	// The caller names what was merged: the rest is cancelled.
+	f, _ = setup()
+	state(f, "checkout", ledger.PlanPlanned)
+	if _, err := f.CloseProject(ctx, "shop", fleetapi.ProjectClose{Outcome: "shipped", Merged: []string{"cart"}}, t1); err != nil {
+		t.Fatal(err)
+	}
+	if planTask(t, f, "cart").State != ledger.PlanMerged || planTask(t, f, "checkout").State != ledger.PlanCancelled {
+		t.Fatal("not as named")
+	}
+
+	f, _ = setup()
+	s, err = f.CloseProject(ctx, "shop", fleetapi.ProjectClose{Outcome: "dropped"}, t1)
+	if err != nil || s.Outcome != "dropped" || s.Milestones[0].State != ledger.MilestoneCancelled || planTask(t, f, "cart").State != ledger.PlanCancelled {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
