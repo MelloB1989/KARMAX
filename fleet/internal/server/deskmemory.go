@@ -306,12 +306,13 @@ func (d *DeskMemory) writer(session string) *deskWriter {
 }
 
 var (
-	errNoRight  = errors.New("somebody who may read this session has no right to memory")
-	errNotKnown = errors.New("it cannot be told now who else can read this session")
-	errFleetds  = errors.New("it runs as fleetd's own OS user, and its owner is no operator of the fleet")
-	errOnlyAll  = errors.New("the memory here is what the company shares, and nothing is kept in it for one person. It can be proposed for everybody instead")
-	errNoReach  = errors.New("this person's groups give no memory in this session")
-	errShared   = errors.New("other people can use this session's OS user too, and could reach your own memory. Say it in a chat of your own")
+	errNoRight    = errors.New("somebody who may read this session has no right to memory")
+	errNotKnown   = errors.New("it cannot be told now who else can read this session")
+	errFleetds    = errors.New("it runs as fleetd's own OS user, and its owner is no operator of the fleet")
+	errNoBoundary = errors.New("fleet.yaml does not say whose fleet this is (memory.boundary), so nobody has memory")
+	errOnlyAll    = errors.New("the memory here is what the company shares, and nothing is kept in it for one person. It can be proposed for everybody instead")
+	errNoReach    = errors.New("this person's groups give no memory in this session")
+	errShared     = errors.New("other people can use this session's OS user too, and could reach your own memory. Say it in a chat of your own")
 )
 
 // sharedBy cuts is by whoever else has, may start or may write in sessions of
@@ -392,7 +393,7 @@ func (d *DeskMemory) who(ctx context.Context, w *deskWriter, session string) (c 
 		is = is.readByOne(s.Owner, d.ownerReach(s, s), ownerOf)
 	}
 	if is.only() { // nobody's own, so it does not matter who else could reach its files
-		return c, d.Groups.known(is), nil
+		return c, is, nil
 	}
 	if s.User == "" && s.Owner != "" && !d.operates(s) { // it can read the tokens of fleetd, and the operator's files
 		return nil, is, errFleetds
@@ -425,8 +426,8 @@ type (
 func fileMemory(ctx context.Context, keep keepFunc, suggest suggestFunc, by who.Person, where string, all bool, text string) string {
 	if all {
 		from := by.Login
-		if by.Name != "" && by.Name != by.Login {
-			from = by.Name + " (" + by.Login + ")"
+		if name := noteLine(by.Name, 60); name != "" && name != by.Login {
+			from += " (" + name + ")"
 		}
 		if _, err := suggest(ctx, noteLine(from+", in "+where, 300), text, "", time.Now()); err != nil {
 			return "It was not proposed: " + err.Error() + "."
@@ -600,10 +601,13 @@ func (d *DeskMemory) serve(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintln(w, noneOf(is))
 		}
 	case err != nil && asked:
+		if d.Log != nil && outbound.Detail(err) != err.Error() {
+			d.Log("desk: session %s: memory was not read: %s", name, outbound.Detail(err))
+		}
 		fmt.Fprintf(w, "Memory was not read: %v.\n", err)
 	case err != nil: // the message goes on without
 		if !errors.Is(err, errNoReach) {
-			d.Log("desk: session %s: memory was not read: %v", name, err)
+			d.Log("desk: session %s: memory was not read: %s", name, outbound.Detail(err))
 		}
 	default:
 		io.WriteString(w, foundNotes(text, asked, is))

@@ -50,7 +50,7 @@ func TestSharedAsksNothingOfTheOSUser(t *testing.T) {
 		if !strings.Contains(got, "Kestrel.") || hints(got) {
 			t.Errorf("search %v: %q", search, got)
 		}
-		if a := r.last(); a.Login != want.Login || a.Reach != want.Reach || !a.WithoutOwn || a.Boundary != want.Boundary || len(a.Readers) > 0 {
+		if a := r.last(); a.Login != want.Login || a.Reach != want.Reach || !a.WithoutOwn || a.Boundary != want.Boundary {
 			t.Errorf("search %v: asked for %+v, want %+v", search, a, want)
 		}
 	}
@@ -72,14 +72,12 @@ func TestSharedNeedsTheRightOfEverybodyWhoReads(t *testing.T) {
 		name, boundary, viewers string
 		told                    bool
 		says                    string
-		readers                 []string
 	}{
-		{"a reader with it", "acme", "  viewers:\n    logins: [bob@example.com]\n    allow: [" + view + ", " + sharedEvery + "]\n", true, "", nil},
-		{"a reader without it", "acme", "  viewers:\n    logins: [bob@example.com]\n    allow: [" + view + "]\n", false, "the group viewers", nil},
-		{"a domain with it", "acme", "  viewers:\n    domain: example.net\n    allow: [" + view + ", " + sharedEvery + "]\n", true, "", nil},
-		{"a domain without it", "acme", "  viewers:\n    domain: example.net\n    allow: [" + view + "]\n", false, "the group viewers", nil},
-		{"no boundary, a reader by login", "", "  viewers:\n    logins: [bob@example.com]\n    allow: [" + view + ", " + sharedEvery + "]\n", true, "", []string{"bob@example.com"}},
-		{"no boundary, a domain", "", "  viewers:\n    domain: example.net\n    allow: [" + view + ", " + sharedEvery + "]\n", false, "the group viewers", nil},
+		{"a reader with it", "acme", "  viewers:\n    logins: [bob@example.com]\n    allow: [" + view + ", " + sharedEvery + "]\n", true, ""},
+		{"a reader without it", "acme", "  viewers:\n    logins: [bob@example.com]\n    allow: [" + view + "]\n", false, "the group viewers"},
+		{"a domain with it", "acme", "  viewers:\n    domain: example.net\n    allow: [" + view + ", " + sharedEvery + "]\n", true, ""},
+		{"a domain without it", "acme", "  viewers:\n    domain: example.net\n    allow: [" + view + "]\n", false, "the group viewers"},
+		{"no boundary", "", "", false, ""},
 	} {
 		t.Run(x.name, func(t *testing.T) {
 			r := newSharedRig(t, x.boundary, x.viewers)
@@ -90,9 +88,6 @@ func TestSharedNeedsTheRightOfEverybodyWhoReads(t *testing.T) {
 			}
 			if !x.told && (!strings.Contains(got, x.says) || strings.Contains(got, "@") || hints(got)) {
 				t.Errorf("said %q, want %q and no name", got, x.says)
-			}
-			if x.told && !slices.Equal(r.last().Readers, x.readers) {
-				t.Errorf("readers %v, want %v", r.last().Readers, x.readers)
 			}
 		})
 	}
@@ -137,7 +132,7 @@ func TestSharedKeepsNothingAndProposes(t *testing.T) {
 		t.Errorf("keep in a chat: %d kept, %q", kept, got)
 	}
 	m.Keep(t.Context(), c, ada, "Tabs.", true)
-	if len(from) != 2 || !strings.Contains(from[0], "ada@example.com") || !strings.HasPrefix(from[1], "Ada (ada@example.com), in chat c1") {
+	if len(from) != 2 || !strings.Contains(from[0], "ada@example.com") || !strings.HasPrefix(from[1], "ada@example.com (Ada), in chat c1") {
 		t.Errorf("proposed by %q", from)
 	}
 	got, err := m.Notes(t.Context(), c, ada, "Kestrel", true)
@@ -156,7 +151,7 @@ func TestTheOtherReachesAreRefusedUnlessSwitchedOn(t *testing.T) {
 	}
 	put(sharedGroups(""))
 	var said []string
-	g := &Groups{Path: file, Tell: func(s string) { said = append(said, s) }}
+	g := &Groups{Path: file, Boundary: "acme", Tell: func(s string) { said = append(said, s) }}
 	ada := tailnet.Who{Login: "ada@example.com"}
 	if len(g.Of(ada)) != 1 {
 		t.Fatal("shared is refused")
@@ -164,14 +159,39 @@ func TestTheOtherReachesAreRefusedUnlessSwitchedOn(t *testing.T) {
 	for _, reach := range []string{"own", "organisation", "all"} {
 		put(strings.ReplaceAll(sharedGroups(""), "reach: shared", "reach: "+reach))
 		of := g.Of(ada)
-		if len(of) != 1 || reachOf(of, func(allow.Rule) bool { return true }) != "shared" {
-			t.Errorf("%s: the last good groups are gone: %+v", reach, of)
+		if len(of) != 1 || len(of[0].Allow) != 2 || reachOf(of, func(allow.Rule) bool { return true }) != "" {
+			t.Errorf("%s: want all rights but memory: %+v", reach, of)
+		}
+		if _, err := g.check(strings.ReplaceAll(sharedGroups(""), "reach: shared", "reach: "+reach)); err == nil {
+			t.Errorf("%s: a check takes it", reach)
+		}
+		if !strings.Contains(g.Warning(), "no group has memory") {
+			t.Errorf("%s: warning %q", reach, g.Warning())
 		}
 		if last := said[len(said)-1]; !strings.Contains(last, `reach "`+reach+`" is not switched on`) || !strings.Contains(last, "wide: true") {
 			t.Errorf("%s: said %q", reach, last)
 		}
 	}
-	wide := &Groups{Path: file, WideMemory: true}
+	// The same at a start, and without a boundary.
+	for _, start := range []*Groups{{Path: file, Boundary: "acme"}, {Path: file, WideMemory: true}} {
+		if of := start.Of(ada); len(of) != 1 || len(of[0].Allow) != 2 {
+			t.Errorf("after a start: %+v", of)
+		}
+	}
+	put(sharedGroups(""))
+	if of := g.Of(ada); len(of) != 1 || len(of[0].Allow) != 3 || g.Warning() != "" || !strings.Contains(said[len(said)-1], "good again") {
+		t.Errorf("put right: %+v, %q, said %q", of, g.Warning(), said[len(said)-1])
+	}
+	none := &Groups{Path: file}
+	if of := none.Of(ada); len(of) != 1 || len(of[0].Allow) != 2 || !strings.Contains(none.Warning(), "boundary: acme") {
+		t.Errorf("no boundary: %+v, %q", of, none.Warning())
+	}
+	put("groups:\n  builders:\n    logins: [ada@example.com]\n    allow: [{api: desk.send}]\n")
+	if of := (&Groups{Path: file, Boundary: "acme"}).Of(ada); len(of) != 0 {
+		t.Errorf("a file wrong in another way: %+v", of)
+	}
+	put(strings.ReplaceAll(sharedGroups(""), "reach: shared", "reach: all"))
+	wide := &Groups{Path: file, Boundary: "acme", WideMemory: true}
 	if of := wide.Of(ada); len(of) != 1 || reachOf(of, func(allow.Rule) bool { return true }) != "all" {
 		t.Errorf("switched on: %+v", of)
 	}
@@ -214,8 +234,15 @@ func TestSharedAsker(t *testing.T) {
 	if a, err := g.SharedAsker(who.Person{}, of(ada), true, nil, every, nil); err == nil {
 		t.Errorf("nobody: %+v", a)
 	}
+	if a, err := g.SharedAsker(who.Person{Login: "\u212aim@example.com"}, of(ada), true, nil, every, nil); err == nil {
+		t.Errorf("a login that is not plain: %+v", a)
+	}
 	_, err := g.SharedAsker(ada, of(ada), false, nil, every, func(gr Grant) bool { return gr.Name == "viewers" })
 	if err == nil || !strings.Contains(err.Error(), "the group viewers") {
 		t.Errorf("read along by somebody without the right: %v", err)
+	}
+	g.Boundary = ""
+	if a, err := g.SharedAsker(ada, of(ada), true, nil, every, nil); err == nil || !strings.Contains(err.Error(), "memory.boundary") {
+		t.Errorf("without a boundary: %+v, %v", a, err)
 	}
 }

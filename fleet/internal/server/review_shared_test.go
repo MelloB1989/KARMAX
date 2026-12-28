@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,32 +13,30 @@ import (
 
 const watchers = "  watchers:\n    logins: [%s]\n    allow: [{api: agents.chat, profiles: [help], sessions: all}, " + sharedEvery + "]\n"
 
-// Without a boundary the companies of the readers decide what is told. A chat's session keeps what it was told, and
-// begins anew only when Reach says something else: so a new reader, maybe of another company, has to change it.
-func TestReviewSharedANewReaderOfAChat(t *testing.T) {
-	r := newSharedRig(t, "", "")
-	m := ChatMemory{Groups: r.m.g, Ask: r.Ask}
-	c, ada := agentchat.Chat{ID: "c1", Profile: "help", Owner: "ada@example.com"}, who.Person{Login: "ada@example.com"}
-	r.m.write(sharedGroups(strings.Replace(watchers, "%s", "bob@example.com", 1)))
-	was, before := m.Reach(c, ada), m.reach(c, ada).Readers
-	r.m.write(sharedGroups(strings.Replace(watchers, "%s", "bob@example.com, zoe@example.net", 1)))
-	is, after := m.Reach(c, ada), m.reach(c, ada).Readers
-	if slices.Equal(before, after) || len(before) == 0 {
-		t.Fatalf("the test is wrong: readers %q, then %q", before, after)
-	}
-	if was == is {
-		t.Errorf("readers %q became %q, and the chat's session goes on with what it was told: %q", before, after, is)
+// Without a boundary nobody has memory, so no reader can change what a chat was told.
+func TestReviewSharedNoBoundaryNoMemory(t *testing.T) {
+	r := newSharedRig(t, "", strings.Replace(watchers, "%s", "bob@example.com", 1))
+	m := ChatMemory{Groups: r.m.g, Ask: r.Ask, Admin: func(agentchat.Chat) bool { return true }}
+	for _, admin := range []bool{false, true} {
+		c := agentchat.Chat{ID: "c1", Profile: "help", Owner: "ada@example.com", Admin: admin}
+		if got := m.Reach(c, who.Person{Login: "ada@example.com"}); got != "" {
+			t.Errorf("admin %v: %q", admin, got)
+		}
 	}
 }
 
-// A login that only looks like a member's is not sent as that member's.
+// A login that only looks like a member's has no memory, and nobody has where it reads along.
 func TestReviewSharedAReaderWhoLooksLikeAnother(t *testing.T) {
 	const kelvin = "\u212aim@example.com"
-	r := newSharedRig(t, "", "")
+	r := newSharedRig(t, "acme", "  kims:\n    logins: [kim@example.com]\n    allow: ["+sharedEvery+"]\n")
 	r.people(fleetapi.DeskSession{Name: "mine", User: "x", Owner: kelvin})
-	is := memoryReach{Reach: "shared"}.readByOne(kelvin, "shared", ownerOf)
-	if a := r.m.g.asker(who.Person{Login: "ada@example.com"}, is); slices.Contains(a.Readers, "kim@example.com") {
-		t.Errorf("%q is asked for as %q", kelvin, a.Readers)
+	r.writes(r.by("ada@example.com"), "mine", "one")
+	if got := r.hook("mine", "one", false); len(r.asked) != 0 || strings.Contains(got, "Kestrel") {
+		t.Errorf("%q, asked %+v", got, r.asked)
+	}
+	r.writes(r.by(kelvin), "mine", "two")
+	if got := r.hook("mine", "two", false); len(r.asked) != 0 || strings.Contains(got, "Kestrel") {
+		t.Errorf("written by them: %q, asked %+v", got, r.asked)
 	}
 }
 
@@ -68,5 +65,7 @@ func TestReviewSharedAStartWithAnOldFile(t *testing.T) {
 	if len(r.asked) != 0 || strings.Contains(got, "Kestrel") {
 		t.Errorf("%q, asked %+v", got, r.asked)
 	}
-	t.Logf("groups after the start: %d; %s", len(r.m.g.now()), r.m.g.Warning())
+	if g := r.m.g.now()["builders"]; len(g.Allow) != 2 {
+		t.Errorf("groups after the start: %+v; %s", r.m.g.now(), r.m.g.Warning())
+	}
 }

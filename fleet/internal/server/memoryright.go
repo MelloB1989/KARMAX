@@ -27,9 +27,8 @@ type memoryReach struct {
 	None bool
 	// Shared: somebody else can use the session's OS user too.
 	Shared bool
-	// Without are the groups of those with no right to it, Unknown the groups
-	// that name people by a domain or a device, and Readers the others by login.
-	Without, Unknown, Readers []string
+	// Without are the groups of those with no right to it.
+	Without []string
 }
 
 // only says that it is what a company shares, and nothing else.
@@ -40,21 +39,13 @@ const ownerOf = "its owner"
 
 // readByOne is readBy for one person, whom Without names as as.
 func (is memoryReach) readByOne(login, theirs, as string) memoryReach {
+	if !plainLogin(login) {
+		theirs = ""
+	}
 	if is.Reach != "" && lesser(is.Reach, theirs) == "" {
 		is.Without = append(is.Without, as)
 	}
-	is = is.readBy(theirs)
-	is.Readers = append(is.Readers, strings.ToLower(login))
-	return is
-}
-
-// known cuts what a company shares where it cannot be told of which companies
-// the readers are. In a fleet of one company that is not asked.
-func (g *Groups) known(is memoryReach) memoryReach {
-	if is.only() && g.Boundary == "" && len(is.Unknown) > 0 {
-		is.None = true
-	}
-	return is
+	return is.readBy(theirs)
 }
 
 // noneShared says why a session gets nothing of what is shared, by group.
@@ -69,9 +60,6 @@ func noneShared(is memoryReach) string {
 		}
 		return strings.Join(slices.Compact(all), ", ")
 	}
-	if len(is.Without) == 0 {
-		return "There is nothing from the shared memory here, because it is not known of which company everybody is who may read it: " + named(is.Unknown) + "."
-	}
 	return "There is nothing from the shared memory here, because not everybody who may read it has a right to that memory: " + named(is.Without) + "."
 }
 
@@ -80,9 +68,7 @@ func noneShared(is memoryReach) string {
 func (g *Groups) asker(by who.Person, is memoryReach) outbound.MemoryAsker {
 	a := outbound.MemoryAsker{Login: by.Login, Email: by.Email, Reach: is.Reach, WithoutOwn: is.Along || is.only()}
 	if is.only() {
-		if a.Boundary = g.Boundary; a.Boundary == "" {
-			a.Readers = is.Readers
-		}
+		a.Boundary = g.Boundary
 	}
 	return a
 }
@@ -92,11 +78,13 @@ func (g *Groups) asker(by who.Person, is memoryReach) outbound.MemoryAsker {
 // an admin's device, admins who else is one, about which entries of
 // memory.recall count, and reads (nil for nobody) whose people may read the
 // answer. The error is why there is none, in words for people. Login is never
-// empty: an asker that is no person gives a name of its own, which reaches
-// something only in a fleet with a Boundary.
+// empty: an asker that is no person gives a name of its own.
 func (g *Groups) SharedAsker(by who.Person, theirs []Grant, admin bool, admins func(string) bool, about func(allow.Rule) bool, reads func(Grant) bool) (outbound.MemoryAsker, error) {
-	if by.Login == "" {
+	if !plainLogin(by.Login) {
 		return outbound.MemoryAsker{}, outbound.ErrNoAsker
+	}
+	if g.Boundary == "" {
+		return outbound.MemoryAsker{}, errNoBoundary
 	}
 	if !admin && lesser(allow.ReachShared, reachOf(theirs, about)) == "" {
 		return outbound.MemoryAsker{}, errNoReach
@@ -104,15 +92,18 @@ func (g *Groups) SharedAsker(by who.Person, theirs []Grant, admin bool, admins f
 	if reads == nil {
 		reads = func(Grant) bool { return false }
 	}
-	is := g.known(g.readAlong(memoryReach{Reach: allow.ReachShared}, by.Login, admins, about, reads))
+	is := g.readAlong(memoryReach{Reach: allow.ReachShared}, by.Login, admins, about, reads)
 	if is.None {
 		return outbound.MemoryAsker{}, errors.New(noneShared(is))
 	}
 	return g.asker(by, is), nil
 }
 
-// most is what an admin has.
+// most is what an admin has: nothing in a fleet that does not say whose it is.
 func (g *Groups) most() string {
+	if g.Boundary == "" {
+		return ""
+	}
 	if g.WideMemory {
 		return reachAll
 	}
@@ -146,7 +137,12 @@ func lesser(a, b string) string {
 // sameLogin compares two logins by their ASCII letters alone. One with other
 // characters is nobody's: strings.EqualFold takes the Kelvin sign for a k.
 func sameLogin(a, b string) bool {
-	return a != "" && !strings.ContainsFunc(a+b, func(r rune) bool { return r <= ' ' || r > '~' }) && strings.EqualFold(a, b)
+	return plainLogin(a) && plainLogin(b) && strings.EqualFold(a, b)
+}
+
+// plainLogin says whether a login is ASCII alone. Another one has no memory.
+func plainLogin(l string) bool {
+	return l != "" && !strings.ContainsFunc(l, func(r rune) bool { return r <= ' ' || r > '~' })
 }
 
 const reachAll = "all"
@@ -178,7 +174,9 @@ func (g *Groups) others(gr Grant, login string, admin func(login string) bool, a
 			continue
 		}
 		some = true
-		if admin == nil || !admin(l) {
+		if !plainLogin(l) {
+			least = ""
+		} else if admin == nil || !admin(l) {
 			least = lesser(least, reachOf(g.Of(tailnet.Who{Login: l, Shared: true}), about))
 		}
 	}
@@ -209,18 +207,8 @@ func (g *Groups) readAlong(is memoryReach, login string, admin func(string) bool
 				is.Without = append(is.Without, name)
 			}
 			is = is.readBy(least)
-			for _, l := range gr.Logins {
-				if !sameLogin(l, login) {
-					is.Readers = append(is.Readers, strings.ToLower(l))
-				}
-			}
-			if gr.Domain != "" || len(gr.Devices) > 0 {
-				is.Unknown = append(is.Unknown, name)
-			}
 		}
 	}
-	slices.Sort(is.Readers)
-	is.Readers = slices.Compact(is.Readers)
 	return is
 }
 

@@ -278,19 +278,37 @@ type Fleet interface {
 	SandboxAgent(name string) (known, sandbox bool)
 }
 
-// OnlySharedMemory is what of c gives more of memory than what a company
-// shares, where fleet.yaml does not allow that.
-func (c Config) OnlySharedMemory() error {
+// MemoryFault is why the memory rights of c do not count: fleet.yaml does not
+// say whose fleet it is (boundary), or one gives more than what a company
+// shares and fleet.yaml does not allow that (wide).
+func (c Config) MemoryFault(boundary string, wide bool) error {
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(c.Groups)) {
 		for _, r := range c.Groups[name].Allow {
-			if r.API == allow.MemoryRecall && r.Reach != allow.ReachShared {
-				at := "groups." + name
-				errs = append(errs, fmt.Errorf("%s%s: memory.recall: reach %q is not switched on in this fleet, only %s is; fleet.yaml's memory: {wide: true} switches on the others", c.line(at+".allow"), at, r.Reach, allow.ReachShared))
+			if r.API != allow.MemoryRecall {
+				continue
+			}
+			at := "groups." + name
+			if boundary == "" {
+				errs = append(errs, fmt.Errorf("%s%s: memory.recall: fleet.yaml does not say whose fleet this is; write there memory: {boundary: acme}, with the company's name from memory.shared in karmax.yaml", c.line(at+".allow"), at))
+			}
+			if r.Reach != allow.ReachShared && !wide {
+				errs = append(errs, fmt.Errorf("%s%s: memory.recall: reach %q is not switched on in this fleet; write reach: %s, or switch the others on with memory: {wide: true} in fleet.yaml", c.line(at+".allow"), at, r.Reach, allow.ReachShared))
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// WithoutMemory is c with no right to memory in any group.
+func (c Config) WithoutMemory() Config {
+	groups := make(map[string]Group, len(c.Groups))
+	for name, g := range c.Groups {
+		g.Allow = slices.DeleteFunc(slices.Clone(g.Allow), func(r allow.Rule) bool { return r.API == allow.MemoryRecall })
+		groups[name] = g
+	}
+	c.Groups = groups
+	return c
 }
 
 // Fits is what of c does not fit the fleet: an agent it has not, or one that

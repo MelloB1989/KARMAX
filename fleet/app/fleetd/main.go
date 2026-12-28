@@ -87,10 +87,8 @@ func Main() {
 		if err := c.Fits(daemon.AgentsOf(cfg)); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
-		if _, wide := cfg.Memory.People(); !wide {
-			if err := c.OnlySharedMemory(); err != nil {
-				log.Fatalf("%s: %v", customFile(*cfgPath), err)
-			}
+		if err := c.MemoryFault(cfg.Memory.People()); err != nil {
+			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
 		if err := exthost.Check(c); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
