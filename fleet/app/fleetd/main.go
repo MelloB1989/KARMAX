@@ -367,6 +367,7 @@ func run(cfgPath string, once bool) error {
 	var hosts atomic.Pointer[exthost.Hosts] // the extensions, once they are started
 	var rights *server.RepoRights
 	var notices *server.Notices
+	var asks *server.Requests
 	f.SetPeople(func() map[string]who.Entry {
 		if groups == nil {
 			return nil
@@ -492,6 +493,16 @@ func run(cfgPath string, once bool) error {
 		if dk != nil {
 			notices.Desk, notices.Queue = dk, f.DB()
 		}
+		requests := &server.Requests{N: notifier, Clock: cfg.Requests, Tell: f, Log: log.Printf}
+		if a := cfg.Karmax.Asks; a != nil && cfg.Requests.Chat {
+			if tok := env[a.TokenEnv]; tok != "" {
+				requests.Chat, requests.Callback = outbound.KarmaxPeople{URL: a.URL, Token: tok}, a.CallbackURL
+			} else {
+				log.Printf("requests.chat: %s is not set in %s; people are asked in their inboxes alone", a.TokenEnv, cfg.EnvFile)
+			}
+		}
+		notifier.SetRequests(requests)
+		asks = requests
 		go sender.Run(ctx)
 	}
 	tokens.Leads = f.LeadProject // each project lead's own token (lead.go)
@@ -506,6 +517,7 @@ func run(cfgPath string, once bool) error {
 		hosts.Store(started)
 		if notices != nil {
 			notices.N.AskExtensions(started.NoticesRead)
+			started.Ask(asks)
 			started.Tell(func(from string, n ext.Notice) error {
 				return notices.N.NotifyChange(from, n.To, n.Title, n.Body, n.Link, n.Key)
 			})
@@ -610,6 +622,7 @@ func run(cfgPath string, once bool) error {
 	}
 	if notices != nil {
 		go notices.Run(ctx)
+		go asks.Run(ctx)
 	}
 	if attached != nil {
 		go attached.Run(ctx) // folders of sessions that ended while fleetd was away go first

@@ -281,6 +281,19 @@ source:
 
 ## Talking
 
+Ask the people of your project (`fleetctl project show <id>` lists them) with
+`fleetctl request`: it reaches them in the app and in their chat, asks the next
+one when nobody answers, and brings you the answer as a message. Go on with
+other work meanwhile, and do not ask twice: `fleetctl request ls` shows what is
+open.
+
+    fleetctl request owner --kind question "Blue or green for the header?"
+    fleetctl request approver --kind approval --about specs/top.md@<sha> --link <url> "Approve the spec of m2?"
+    fleetctl request owner --kind update "m1 is merged"      # told once a day
+    fleetctl request withdraw <id>                           # no answer is needed any more
+
+A project without contacts has the operator:
+
     fleetctl tell operator "m1 merged; m2 waits on your approval of specs/top-words.md (#57)."
     fleetctl tell <plan-task> "Use TopOptions, not a variadic." --kind answer --reply-to 42
     fleetctl inbox --as lead-wordcount [--follow]

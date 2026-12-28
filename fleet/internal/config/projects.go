@@ -168,6 +168,9 @@ type Projects struct {
 	// AutoClose lets fleetd close done projects by itself; on unless set false (fleetctl project close still works).
 	AutoClose *bool `yaml:"auto_close"`
 
+	// RequireContacts refuses a project that names no owner to ask; off unless set.
+	RequireContacts bool `yaml:"require_contacts"`
+
 	graceSet bool // close_grace was in fleet.yaml, so 0 is an error rather than the default
 }
 
