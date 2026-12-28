@@ -32,7 +32,7 @@ const (
 	TasksCancel = "tasks.cancel"
 	Projects    = "projects.view"
 	FilesGet    = "files.get"
-	// MemoryRecall has no route: it is about what fleetd adds to a session.
+	// MemoryRecall is about what fleetd adds to a session, too.
 	MemoryRecall = "memory.recall"
 	// ApprovalsView and ApprovalsDecide are the fleet's approvals: ApprovalView names the kind that is a command on
 	// fleetd's host.
@@ -165,7 +165,8 @@ var Table = []API{
 		Routes: []string{"DELETE " + chatOne}, Limits: []string{Sessions, ProjectN}},
 	{Name: FleetBoard, About: "the board: each agent, its state and the title, project and repo of its task, never a brief",
 		Routes: []string{"GET /v1/board"}, Limits: []string{Agents, ProjectN}},
-	{Name: MemoryRecall, Named: true, About: "what memory tells the person in the named sessions of the desk, and in their chats with an agent by these profiles",
+	{Name: MemoryRecall, Named: true, About: "what memory tells the person in the named sessions of the desk, and in their chats with an agent by these profiles; what is shared of it also at their own machine, and to agents on their tasks",
+		Routes: []string{"GET /v1/memory/recall", "POST /v1/memory/suggest"},
 		Limits: []string{Sessions, ProjectN, Profiles, Reach}, Needs: []string{Reach}},
 	{Name: ApprovalsView, About: "the approvals that wait and the ones decided in the last 7 days, with their arguments: what an agent wants to send too",
 		Routes: []string{"GET /v1/approvals/board", "GET /v1/approvals/{id}/detail"}, Limits: []string{Agents, ProjectN, Kinds}},

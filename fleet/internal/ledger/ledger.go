@@ -127,6 +127,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "alerted", "INTEGER"},
 		{"relays", "delivered_at", "INTEGER"},
 		{"tasks", "admin_work", "INTEGER"},
+		{"tasks", "given", "TEXT"},
 		{"secret_grants_v2", "ahead", "INTEGER"},
 		{"tasks", "project", "TEXT"},
 		{"tasks", "milestone", "TEXT"},
@@ -669,13 +670,16 @@ type Task struct {
 	// admin device) to an ordinary agent: its agent may use the operator's
 	// memory, gateway and secrets. Never a guest's, never a sandbox's.
 	AdminWork bool `json:"admin_work"`
+	// Given is the device from which a member of a group gave the task, "" for
+	// anybody else's, a guest's too. By it their groups are known later.
+	Given string `json:"-"`
 }
 
 // OpenTask records an assignment.
 func (db *DB) OpenTask(id, agent, assigner string, at time.Time) error {
 	_, err := db.sql.Exec(`INSERT INTO tasks(id, agent, assigned, assigner) VALUES(?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET agent=excluded.agent, assigned=excluded.assigned,
-		assigner=excluded.assigner, closed=NULL, outcome=NULL, admin_work=NULL`,
+		assigner=excluded.assigner, closed=NULL, outcome=NULL, admin_work=NULL, given=NULL`,
 		id, agent, at.Unix(), nullStr(assigner))
 	return err
 }
@@ -683,6 +687,12 @@ func (db *DB) OpenTask(id, agent, assigner string, at time.Time) error {
 // SetTaskAdminWork records whether a task is admin work (Task.AdminWork).
 func (db *DB) SetTaskAdminWork(id string, admin bool) error {
 	_, err := db.sql.Exec(`UPDATE tasks SET admin_work=? WHERE id=?`, admin, id)
+	return err
+}
+
+// SetTaskGiven records the device a task was given from (Task.Given).
+func (db *DB) SetTaskGiven(id, device string) error {
+	_, err := db.sql.Exec(`UPDATE tasks SET given=? WHERE id=?`, nullStr(device), id)
 	return err
 }
 
@@ -785,8 +795,8 @@ func (db *DB) Task(id string) (*Task, error) {
 	var t Task
 	var as, cl sql.NullInt64
 	err := db.sql.QueryRow(`SELECT id, COALESCE(agent,''), COALESCE(assigner,''), assigned, closed, COALESCE(outcome,''),
-		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0) FROM tasks WHERE id=?`, id).Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl,
-		&t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork)
+		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), COALESCE(given,'') FROM tasks WHERE id=?`, id).Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl,
+		&t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork, &t.Given)
 	if err != nil {
 		return nil, err
 	}
@@ -804,7 +814,7 @@ func (db *DB) Tasks(open bool, agent string, limit int) ([]Task, error) {
 // on the tailnet asked for, from any of their sessions (OwnerOf).
 func (db *DB) TasksBy(open bool, agent, assigner string, limit int) ([]Task, error) {
 	q := `SELECT id, COALESCE(agent,''), COALESCE(assigner,''), assigned, closed, COALESCE(outcome,''),
-		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0) FROM tasks WHERE agent IS NOT NULL AND (?='' OR agent=?)
+		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), COALESCE(given,'') FROM tasks WHERE agent IS NOT NULL AND (?='' OR agent=?)
 		AND (?='' OR assigner=? OR assigner LIKE ? ESCAPE '\')`
 	if open {
 		q += ` AND closed IS NULL`
@@ -824,7 +834,7 @@ func (db *DB) TasksBy(open bool, agent, assigner string, limit int) ([]Task, err
 	for rows.Next() {
 		var t Task
 		var as, cl sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl, &t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork); err != nil {
+		if err := rows.Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl, &t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork, &t.Given); err != nil {
 			return nil, err
 		}
 		t.Assigned, t.Closed = fromUnix(as), fromUnix(cl)

@@ -35,6 +35,20 @@ const memoryFrontmatter = "---\nname: fleet-memory\n" +
 // the fleet-memory skill, installed beside the fleet skill.
 func MemorySkill() string { return memoryFrontmatter + strings.TrimRight(memoryText, "\n") + "\n" }
 
+//go:embed shared-memory.md
+var sharedText string
+
+const sharedFrontmatter = "---\nname: fleet-memory\n" +
+	"description: Use before starting work on a project or decision that others have history with, and when you learn a " +
+	"durable fact they need too: search the fleet's shared memory and suggest additions with fleetctl memory (or the " +
+	"fleet MCP server's memory_recall / memory_suggest).\n---\n\n"
+
+// SharedMemorySkill is the fleet-memory skill for somebody who has the shared
+// memory alone.
+func SharedMemorySkill() string {
+	return sharedFrontmatter + strings.TrimRight(sharedText, "\n") + "\n"
+}
+
 //go:embed karmax.md
 var karmaxText string
 
@@ -54,7 +68,9 @@ func IsKarmaxSkill(text string) bool { return strings.HasPrefix(text, karmaxFron
 
 // IsMemorySkill is whether a SKILL.md is the fleet-memory skill fleetctl
 // writes (any version of its text), not one of someone's own.
-func IsMemorySkill(text string) bool { return strings.HasPrefix(text, memoryFrontmatter) }
+func IsMemorySkill(text string) bool {
+	return strings.HasPrefix(text, memoryFrontmatter) || strings.HasPrefix(text, sharedFrontmatter)
+}
 
 // NotesBody is the operator's notes as a part of the karmax skill: their
 // headings sit under the section that holds them, whatever level they were

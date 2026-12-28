@@ -168,6 +168,9 @@ type Fleet struct {
 	// Memory, when set, is the operator's long-term memory, read for callers
 	// (Recall); nil is memory off.
 	Memory Recaller
+	// BriefNotes, when set, is what the shared memory has beside the brief of a
+	// task that a person or a project's lead gave.
+	BriefNotes func(ctx context.Context, t ledger.Task, brief string) string
 	// HostStats, when set, samples container resource use per host.
 	HostStats func(ctx context.Context, host string) ([]ledger.HostSample, error)
 	// Karmax, when set, is the KARMAX gateway's door to KARMAX's tools.

@@ -58,7 +58,9 @@ func skillCmd(args []string) error {
 	skills := []struct{ name, text string }{{"fleet", guide.Skill()}}
 	scope, whoErr := whoScope()
 	memory := whoErr == nil && mayUse(scope, "memory_recall")
-	if memory {
+	if memory && scope == sharedMemory {
+		skills = append(skills, struct{ name, text string }{"fleet-memory", guide.SharedMemorySkill()})
+	} else if memory {
 		// The operator's side: their memory, and KARMAX itself, with the
 		// operator's own notes (their machines, accounts and rules), which
 		// fleetd keeps and this binary, shipped everywhere, never holds.
@@ -103,9 +105,12 @@ func skillCmd(args []string) error {
 	switch {
 	case whoErr != nil:
 		fmt.Fprintf(os.Stderr, "fleetctl: fleetd cannot say who you are (%v): the fleet-memory skill is left as it is\n", whoErr)
-	case !memory:
+	case !memory || scope == sharedMemory: // whoever has the shared memory alone keeps their skill for it
 		for name, ours := range map[string]func(string) bool{"fleet-memory": guide.IsMemorySkill, "karmax": guide.IsKarmaxSkill} {
 			p := filepath.Join(dir, name, "SKILL.md")
+			if memory && name == "fleet-memory" {
+				continue
+			}
 			if old, err := os.ReadFile(p); err == nil && ours(string(old)) {
 				if err := os.Remove(p); err != nil {
 					return err
