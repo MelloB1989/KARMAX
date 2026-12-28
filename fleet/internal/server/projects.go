@@ -405,6 +405,11 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
+		if _, ok := leadOf(r); ok && !in.Queue { // the step's end: the one place each lead passes
+			if err := daemon.CheckLearned(in.Learned); err != nil {
+				return nil, err
+			}
+		}
 		out, err := m.RequestMerge(r.Context(), in, time.Now())
 		return out, newSight(r, ops).refusal(err)
 	}, fullOnly...)

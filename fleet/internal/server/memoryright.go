@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"slices"
 	"strings"
 
@@ -59,6 +58,11 @@ func (is memoryReach) readByOne(login, theirs, as string) memoryReach {
 	return is.readBy(theirs)
 }
 
+// notForAll is noneShared as an error.
+type notForAll struct{ says string }
+
+func (e notForAll) Error() string { return e.says }
+
 // noneShared says why a session gets nothing of what is shared, by group.
 func noneShared(is memoryReach) string {
 	named := func(all []string) string {
@@ -115,7 +119,7 @@ func (g *Groups) SharedAsker(by who.Person, theirs []Grant, admin bool, admins f
 	}
 	is := g.readAlong(memoryReach{Reach: allow.ReachShared, turn: turn}, by.Login, admins, about, reads)
 	if is.None {
-		return outbound.MemoryAsker{}, errors.New(noneShared(is))
+		return outbound.MemoryAsker{}, notForAll{noneShared(is)}
 	}
 	return g.asker(by, is)
 }

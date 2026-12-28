@@ -757,6 +757,7 @@ func (f *Fleet) planBrief(ctx context.Context, p ledger.Project, t *ledger.PlanT
 // goes back to ready, counted; an undelivered brief stays named until undelivered knows whether it landed.
 // It runs under the agent's lock, so it takes no project lock: every move is conditional on the plan task being as it was read.
 func (f *Fleet) planTaskClosed(task, outcome string, now time.Time) {
+	f.noteDone(task, outcome, now) // projectnotes.go
 	pt, err := f.db.PlanTaskOf(task)
 	if err != nil || pt == nil || pt.Task != task {
 		return
@@ -1331,7 +1332,7 @@ func (f *Fleet) projectDetail(ctx context.Context, id string) (*fleetapi.Project
 	}
 	if as, err := f.db.Approvals(ledger.Pending, 0); err == nil {
 		for _, a := range as {
-			if a.Project == id {
+			if a.Project == id && a.Kind != ledger.ApprovalMemory {
 				s.Approvals++
 			}
 		}

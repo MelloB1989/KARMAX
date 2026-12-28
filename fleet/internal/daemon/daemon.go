@@ -104,6 +104,9 @@ type Fleet struct {
 	held map[string]heldWork
 
 	lastRetain time.Time
+	// Facts for the memory all share (projectnotes.go): one is proposed, and one pass hands them on, at a time.
+	proposing, sharing sync.Mutex
+	sharedAt           time.Time // the tick's last pass
 	// The cleanup pass (cleanup.go): one at a time, the scheduled one's
 	// last start, and where its script runs (tests replace both).
 	cleanMu     sync.Mutex
@@ -439,6 +442,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	f.recordQuota(now)
 	f.forgetTools(now)
 	f.escalate(ctx, now)
+	f.tendShared(now)        // projectnotes.go
 	f.tendStanding(ctx, now) // standing.go
 	f.alertHeld(ctx, now)
 	f.probeSandboxes(ctx, now)
@@ -1706,6 +1710,9 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		f.Log("ledger: relay to %s: %v", to, berr)
 	} else {
 		msg = f.threadStarted(id, r, peer) // threads.go
+		if peer {
+			f.notePeerAnswer(id, r, now) // projectnotes.go
+		}
 	}
 	var err error
 	if hold && berr == nil {

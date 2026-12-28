@@ -601,7 +601,7 @@ func (a aim) unnamed(rec *httptest.ResponseRecorder) string {
 // body is what a write names, each id where some route takes it.
 func (a aim) body() string {
 	b, _ := json.Marshal(map[string]any{"task": a.task, "agent": a.agent, "to": a.agent, "project": a.project, "on": a.task,
-		"text": "x", "brief": "x", "reason": "x", "view": "x", "argv": []string{"x"}})
+		"text": "x", "brief": "x", "reason": "x", "view": "x", "argv": []string{"x"}, "learned": []string{"none"}})
 	return string(b)
 }
 
@@ -1319,7 +1319,7 @@ func TestARefusalNamesNobodyElsesTask(t *testing.T) {
 	t.Parallel()
 	h := Handler(takenFake{newSightFake()}, Tokens{Full: "full", Leads: func(tok string) (string, bool) { return "shop", tok == "lead-token" }}, nil)
 	for _, p := range []string{"/v1/run", "/v1/assign", "/v1/projects/shop/dispatch", "/v1/merges"} {
-		rec := do(t, h, "POST", p, "lead-token", `{"brief":"x","agent":"agent-05","task":"T-shop","project":"shop"}`)
+		rec := do(t, h, "POST", p, "lead-token", `{"brief":"x","agent":"agent-05","task":"T-shop","project":"shop","learned":["none"]}`)
 		if b := rec.Body.String(); rec.Code != 409 || strings.Contains(b, "T-web") || !strings.Contains(b, "working on (not yours)") || !strings.Contains(b, "open task T-shop") {
 			t.Errorf("%s: %d %s", p, rec.Code, b)
 		}

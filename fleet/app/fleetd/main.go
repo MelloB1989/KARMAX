@@ -94,11 +94,12 @@ func Main() {
 		if err := exthost.Check(c); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
+		boundary, _ := cfg.Memory.People()
 		missing, err := daemon.CheckChatRepos(cfg, c)
 		if err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
-		for _, w := range slices.Concat(c.Warnings(), daemon.OpenToChats(cfg, c), missing) {
+		for _, w := range slices.Concat(c.Warnings(), daemon.OpenToChats(cfg, c), missing, server.SilentLeads(customFile(*cfgPath), c, boundary)) {
 			fmt.Printf("%s: warning: %s\n", customFile(*cfgPath), w)
 		}
 		if says, err := cfg.Persona.Says(); err != nil {
@@ -432,7 +433,7 @@ func run(cfgPath string, once bool) error {
 		}
 		ops = server.WithAccess(ops, groups)
 		if cfg.Karmax.APIURL != "" {
-			people := &server.PeopleMemory{Groups: groups, Ask: karmax.RecallFor, Suggest: f.SuggestShared, Admin: isAdmin, Lead: f.LeadWork, Sandbox: f.Sandbox, Log: log.Printf}
+			people := &server.PeopleMemory{Groups: groups, Ask: karmax.RecallFor, Suggest: f.SuggestShared, Admin: isAdmin, Lead: f.LeadWork, Notes: f.ProjectNotes, Sandbox: f.Sandbox, Log: log.Printf}
 			people.InPlace = boundary != "" && !cfg.Memory.Reads()
 			if dk != nil {
 				people.Sessions = func(ctx context.Context) ([]fleetapi.DeskSession, error) {
@@ -449,7 +450,7 @@ func run(cfgPath string, once bool) error {
 				return err
 			}
 			dk.MemoryURL, dk.MemorySecret = "http://"+cfg.Listen, secret
-			memory := &server.DeskMemory{Began: time.Now(), Owners: dk.Owners, Groups: groups, Ask: karmax.RecallFor, Keep: karmax.KeepFor, Suggest: f.SuggestShared, Secret: secret, Log: log.Printf,
+			memory := &server.DeskMemory{Began: time.Now(), Owners: dk.Owners, Groups: groups, Ask: karmax.RecallFor, Keep: karmax.KeepFor, Suggest: f.SuggestShared, Notes: f.ProjectNotes, Propose: f.ProposeMemory, Secret: secret, Log: log.Printf,
 				Sessions: func(ctx context.Context) ([]fleetapi.DeskSession, error) {
 					l, err := dk.List(ctx, 0)
 					return l.Sessions, err

@@ -107,7 +107,7 @@ func (db *DB) ProjectOpenWork(project string, leads []string) (OpenWork, error) 
 	}{
 		{&w.Tasks, `SELECT count(*) FROM tasks WHERE closed IS NULL AND (project=? OR assigner IN ` + in + `)`, append([]any{project}, names...)},
 		{&w.Merges, `SELECT count(*) FROM merges WHERE project=? AND state IN (?,?,?)`, []any{project, MergeWaiting, MergeReady, MergeRunning}},
-		{&w.Approvals, `SELECT count(*) FROM approvals WHERE project=? AND state=?`, []any{project, Pending}},
+		{&w.Approvals, `SELECT count(*) FROM approvals WHERE project=? AND state=? AND COALESCE(kind,'')<>?`, []any{project, Pending, ApprovalMemory}},
 		{&w.Jobs, `SELECT count(*) FROM jobs WHERE project=? AND state IN (?,?,?)`, []any{project, JobQueued, JobStarting, JobRunning}},
 	} {
 		if err := db.sql.QueryRow(c.q, c.args...).Scan(c.n); err != nil {

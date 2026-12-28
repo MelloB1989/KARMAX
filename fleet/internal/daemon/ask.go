@@ -116,6 +116,11 @@ func (f *Fleet) answerHeld(ctx context.Context, task, from, agent, text string, 
 	if a == nil || a.done {
 		return false
 	}
+	q, err := f.OpenQuestion(task) // read before the answer is there
+	if err != nil {
+		f.Log("ledger: the question on %s: %v", task, err)
+	}
+	f.noteAnswer(q, from, text, now) // projectnotes.go
 	if err := f.db.AddRelay(ledger.Relay{From: from, To: agent, Task: task, Text: text, Kind: ledger.KindAnswer, At: now, Delivered: true, Writer: f.Writer(ctx, from, now)}); err != nil {
 		f.Log("ledger: answer on %s: %v", task, err)
 	}

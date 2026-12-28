@@ -68,6 +68,7 @@ type Merge struct {
 	Head        string    `json:"head,omitempty"`    // the branch commit the gates are for
 	Checked     string    `json:"checked,omitempty"` // the commit the CI jobs run on: Head, or the rebased one
 	Nonce       string    `json:"-"`                 // the review's verdict carries it; only the reviewer's brief has it
+	Learned     string    `json:"-"`                 // what the lead that merges it learned (daemon/projectnotes.go)
 }
 
 // AddMerge queues a branch and returns its id.
@@ -93,10 +94,10 @@ func (db *DB) AddMerge(m Merge) (int64, error) {
 
 // MergeUpdate changes a queued merge; a nil field is left as it is.
 type MergeUpdate struct {
-	State, Review, ReviewTask, ReviewNote, CI, CIJob, MergeCommit, Error, Task, Branch, Head, Checked, Nonce *string
-	Risky                                                                                                    *[]string
-	Approval                                                                                                 *int64
-	Merged                                                                                                   *time.Time
+	State, Review, ReviewTask, ReviewNote, CI, CIJob, MergeCommit, Error, Task, Branch, Head, Checked, Nonce, Learned *string
+	Risky                                                                                                             *[]string
+	Approval                                                                                                          *int64
+	Merged                                                                                                            *time.Time
 }
 
 // UpdateMerge applies u to a merge.
@@ -117,7 +118,7 @@ func (db *DB) updateMerge(id int64, was string, u MergeUpdate, now time.Time) (b
 		v   *string
 	}{{"state", u.State}, {"review", u.Review}, {"review_task", u.ReviewTask}, {"review_note", u.ReviewNote},
 		{"ci", u.CI}, {"ci_job", u.CIJob}, {"merge_commit", u.MergeCommit}, {"error", u.Error},
-		{"task", u.Task}, {"branch", u.Branch}, {"head", u.Head}, {"checked", u.Checked}, {"nonce", u.Nonce}} {
+		{"task", u.Task}, {"branch", u.Branch}, {"head", u.Head}, {"checked", u.Checked}, {"nonce", u.Nonce}, {"learned", u.Learned}} {
 		if f.v != nil {
 			sets = append(sets, f.col+"=?")
 			args = append(args, nullStr(*f.v))
@@ -154,7 +155,7 @@ func (db *DB) updateMerge(id int64, was string, u MergeUpdate, now time.Time) (b
 
 const mergeCols = `id, project, COALESCE(item,''), task, repo, branch, base, state, review, COALESCE(review_task,''),
 	COALESCE(review_note,''), ci, COALESCE(ci_job,''), COALESCE(risky,''), COALESCE(approval,0), COALESCE(requested_by,''),
-	at, updated, merged, COALESCE(merge_commit,''), COALESCE(error,''), COALESCE(head,''), COALESCE(checked,''), COALESCE(nonce,'')`
+	at, updated, merged, COALESCE(merge_commit,''), COALESCE(error,''), COALESCE(head,''), COALESCE(checked,''), COALESCE(nonce,''), COALESCE(learned,'')`
 
 // riskyValue is a merge's risky paths as stored: a JSON array (a path may hold a newline), NULL for none.
 func riskyValue(paths []string) any {
@@ -186,7 +187,7 @@ func scanMerge(row interface{ Scan(...any) error }) (Merge, error) {
 	var merged sql.NullInt64
 	err := row.Scan(&m.ID, &m.Project, &m.Item, &m.Task, &m.Repo, &m.Branch, &m.Base, &m.State, &m.Review, &m.ReviewTask,
 		&m.ReviewNote, &m.CI, &m.CIJob, &risky, &m.Approval, &m.RequestedBy, &at, &up, &merged, &m.MergeCommit, &m.Error,
-		&m.Head, &m.Checked, &m.Nonce)
+		&m.Head, &m.Checked, &m.Nonce, &m.Learned)
 	m.Risky = parseRisky(risky)
 	m.At, m.Updated, m.Merged = time.Unix(at, 0).UTC(), time.Unix(up, 0).UTC(), fromUnix(merged)
 	return m, err

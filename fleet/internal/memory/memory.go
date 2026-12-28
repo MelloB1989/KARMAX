@@ -86,6 +86,7 @@ func At(path, content string, score float64, updated time.Time) Memory {
 const (
 	AskedOperator = "operator" // the operator's own
 	AskedShared   = "shared"   // what the fleet's company shares
+	AskedProject  = "project"  // the notes of the project whose task an agent has, alone
 )
 
 // Result is a search's answer.

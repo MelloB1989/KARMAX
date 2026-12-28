@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -825,6 +826,50 @@ func TestWhatKarmaxIsUsedFor(t *testing.T) {
 		}
 		if got := c.KarmaxSays(x.key); got != x.want {
 			t.Errorf("%q: %q, want %q", x.yaml, got, x.want)
+		}
+	}
+}
+
+// On a watched task a tool is open by its full name or not at all: each name that KARMAX has, one by one.
+func TestOnlyNamedToolsAreOpenOnAWatchedTask(t *testing.T) {
+	src, err := os.ReadFile("../../../internal/toolscope/toolscope.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"memory.search", "mem_search", "mem_recent", "tree_search", "tree_navigate", "chat_summaries", "profile_read", "sessions.peek",
+		"whatsapp.read", "slack.history", "google.mail.read", "google.drive.search", "activity.recent", "a.tool.made.tomorrow"}
+	for _, quoted := range regexp.MustCompile("`[^`]*`").FindAllString(string(src), -1) {
+		for _, n := range strings.Fields(strings.Trim(quoted, "`")) {
+			if ValidToolName(n) {
+				names = append(names, n)
+			}
+		}
+	}
+	if len(names) < 150 {
+		t.Fatalf("only %d names of KARMAX's tools were found", len(names))
+	}
+	parse := func(yaml string) Karmax {
+		c, err := Parse([]byte(example + "karmax:\n  " + yaml + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Karmax
+	}
+	for yaml, open := range map[string][]string{
+		"tools: {'google.*': read}":           nil,
+		"watched_tools: []":                   nil,
+		"watched_tools: [web.search, x.read]": {"web.search", "x.read"},
+	} {
+		k := parse(yaml)
+		for _, n := range append(names, "github.read", "web.search", "x.read") {
+			if got := k.OnWatched(n); got != slices.Contains(open, n) {
+				t.Errorf("%s: %s open: %v", yaml, n, got)
+			}
+		}
+	}
+	for _, bad := range []string{"'*'", "'github.*'", "shell.exec", "memory.ingest", "''"} {
+		if _, err := Parse([]byte(example + "karmax:\n  watched_tools: [" + bad + "]\n")); err == nil {
+			t.Errorf("watched_tools %s was accepted", bad)
 		}
 	}
 }

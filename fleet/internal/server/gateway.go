@@ -142,7 +142,11 @@ func requester(r *http.Request, ops Ops, from string) (daemon.Requester, error) 
 	}
 	if scopeOf(r) == relay {
 		name, _ := verifiedAgent(r)
-		return daemon.Requester{Name: name, Task: agentTask(ops, name)}, nil
+		t, err := watchedTask(r, ops) // leadmemory.go
+		if err != nil {
+			return daemon.Requester{}, err
+		}
+		return daemon.Requester{Name: name, Task: agentTask(ops, name), Watched: t != nil}, nil
 	}
 	if c := callerOf(r); c != nil {
 		from = c.Login

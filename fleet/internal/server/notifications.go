@@ -910,7 +910,7 @@ func (x *Notices) approvals(all map[string]known, now time.Time) error {
 	}
 	open := map[string]bool{}
 	for _, a := range l {
-		if a.State != ledger.Pending {
+		if a.State != ledger.Pending || a.Kind == ledger.ApprovalMemory { // which waits in the list and calls nobody
 			continue
 		}
 		key := fmt.Sprintf("approval:%d", a.ID)

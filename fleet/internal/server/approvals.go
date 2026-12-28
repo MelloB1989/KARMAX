@@ -81,6 +81,9 @@ func (s approvalSight) given(api string, a ledger.Approval) bool {
 	if s.member == nil {
 		return true
 	}
+	if a.Kind == ledger.ApprovalMemory { // an operator's alone, to see and to decide
+		return false
+	}
 	project := s.desk.ApprovalProject(a)
 	return slices.ContainsFunc(s.member.rules(api), func(r ruled) bool {
 		return r.Approval(a.Kind, identity.Base(a.Agent), project)

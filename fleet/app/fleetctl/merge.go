@@ -16,7 +16,7 @@ import (
 // mergePoll is how often a running merge is looked at again.
 var mergePoll = 5 * time.Second
 
-const mergeUse = "merge <task> [--project P] [--queue] [--wait D] [--json] | merge ls [--project P] [--all] [--json] | merge cancel <task> [--project P]"
+const mergeUse = "merge <task> [--project P] [--queue] [--learned \"<fact>\"|none]... [--wait D] [--json] | merge ls [--project P] [--all] [--json] | merge cancel <task> [--project P]"
 
 // mergeCmd is `fleetctl merge <task> [--queue]`: queue a task's branch for its gates, or merge it once they are green;
 // and `fleetctl merge ls`, the queue.
@@ -33,6 +33,7 @@ func mergeCmd(args []string) error {
 	_, pos, err := flags("merge", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&r.Project, "project", "", "")
 		fs.BoolVar(&r.Queue, "queue", false, "")
+		fs.Func("learned", "", func(s string) error { r.Learned = append(r.Learned, s); return nil })
 		fs.DurationVar(&wait, "wait", 30*time.Minute, "")
 		fs.BoolVar(&asJSON, "json", false, "")
 	})

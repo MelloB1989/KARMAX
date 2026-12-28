@@ -96,6 +96,9 @@ func approvalWords(a ledger.Approval, args json.RawMessage) (title, effect strin
 	case ledger.ApprovalView:
 		return fmt.Sprintf("View %s of project %s wants to run a command on fleetd's host: %s", in.View, a.Project, clip(fleetapi.CommandLine(in.Argv), 500)),
 			fmt.Sprintf("fleetd runs this command on its own host, as its own user, in %s, each time the view is shown, until the command or one of its files changes.", in.Dir)
+	case ledger.ApprovalMemory:
+		return a.Agent + " proposes for the memory all share: " + a.Reason,
+			"The orchestrator saves it in the shared memory, for everybody who may read that."
 	}
 	return firstNonEmpty(a.Reason, a.Tool), "The request is approved."
 }
@@ -160,6 +163,9 @@ func (f *Fleet) maskArgs(raw json.RawMessage) (json.RawMessage, bool) {
 
 // mayDecide is why who may not decide on a, nil when they may.
 func (f *Fleet) mayDecide(a ledger.Approval, who Decider) error {
+	if a.Kind == ledger.ApprovalMemory && !who.Operator {
+		return fmt.Errorf("%w: approval %d is a fact for the memory all share: only an operator decides it", ErrRefused, a.ID)
+	}
 	if who.Vouched && !who.Operator {
 		if a.Kind == ledger.ApprovalKarmax && f.known(a.Agent) != nil {
 			return fmt.Errorf("%w: approval %d was asked for with the full token: only the operator decides it", ErrRefused, a.ID)
@@ -270,7 +276,7 @@ func (f *Fleet) DecideSeen(ctx context.Context, id int64, who Decider, in fleeta
 	if err != nil {
 		return a, err
 	}
-	if a.Project != "" {
+	if a.Project != "" && a.Kind != ledger.ApprovalMemory {
 		if p, err := f.db.Project(a.Project); err == nil {
 			tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer cancel()

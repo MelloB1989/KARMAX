@@ -594,6 +594,10 @@ type Karmax struct {
 	// approval, a deny is refused. Unlisted tools are classed by name
 	// (ToolClass); a few are always denied, whatever this says.
 	Tools map[string]string `yaml:"tools"`
+	// WatchedTools are the names of the only tools an agent may call on a task of the operator's side that anybody
+	// but an operator may watch: what a tool answers there, others can read. None by
+	// default: a tool uses the operator's own accounts, and one that reads a code host shows their private repositories.
+	WatchedTools []string `yaml:"watched_tools"`
 	// SkillNotes is a markdown file of the operator's own that the karmax
 	// skill carries on their side: their machines and what each is for,
 	// their accounts, their rules. It is private and never part of
