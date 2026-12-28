@@ -128,6 +128,7 @@ func (q *ChatQueue) Run(ctx context.Context) {
 		if err := errors.Join(q.DB.DropQueued(time.Now().Add(-queueTells), queueRows), q.DB.DropAnswers(time.Now().Add(-answerKept))); err != nil {
 			q.logf("%v", err)
 		}
+		q.forgetGone(ctx)
 		select {
 		case <-ctx.Done():
 			q.all.Wait()
@@ -832,6 +833,8 @@ func (q *ChatQueue) post(r *http.Request, c chatRights, s fleetapi.DeskSession, 
 	switch {
 	case errors.Is(err, ledger.ErrQueueOther):
 		return nil, conflict{err}
+	case errors.Is(err, ledger.ErrQueueAway):
+		return nil, namedConflict{err, fleetapi.CodeTakenBack}
 	case errors.Is(err, ledger.ErrQueueMine):
 		return nil, tooMany{fmt.Errorf("%d of your messages wait for this session, the most there may be: take one back, or wait", fleetapi.ChatQueueMine)}
 	case errors.Is(err, ledger.ErrQueueFull):
@@ -945,6 +948,8 @@ func queueNo(x ledger.Queued) error {
 		"restart":            "fleetd was restarted",
 	}[x.Why]
 	switch {
+	case x.Away:
+		return namedConflict{ledger.ErrQueueAway, fleetapi.CodeTakenBack}
 	case x.State == ledger.QueueRefused && x.Why == fleetapi.WhyRights:
 		return forbidden{errors.New(why)}
 	case x.State == ledger.QueueUnsure:
@@ -953,6 +958,33 @@ func queueNo(x ledger.Queued) error {
 		return conflict{errors.New("the message waited too long, and was not sent")}
 	}
 	return conflict{fmt.Errorf("%w, and the message was not sent: %s", desk.ErrNotTaking, cmp.Or(why, "it could not go in in time"))}
+}
+
+// forget forgets the words of a session that was ended.
+func (q *ChatQueue) forget(session string) {
+	if q == nil {
+		return
+	}
+	if err := q.DB.QueueForget(session); err != nil {
+		q.logf("the words of session %s, which is gone: %v", session, err)
+	}
+}
+
+// forgetGone forgets those of sessions that ended by themselves, or while fleetd did not run.
+func (q *ChatQueue) forgetGone(ctx context.Context) {
+	kept, err := q.DB.QueueKept()
+	if err != nil {
+		q.logf("%v", err)
+		return
+	}
+	if q.d == nil { // no desk on this host
+		return
+	}
+	for _, name := range kept {
+		if _, there, err := q.session(ctx, name); err == nil && !there {
+			q.forget(name)
+		}
+	}
 }
 
 // back takes message id of the caller's back, or puts away one that did not go.
@@ -964,7 +996,7 @@ func (q *ChatQueue) back(c chatRights, session, id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	is, err := q.DB.QueueMove(id, ledger.QueueBack, "", time.Now(), ledger.QueueWaiting)
+	is, err := q.DB.QueueTakeBack(id, time.Now())
 	if err == nil && !is {
 		is, err = q.DB.QueueAway(id, c.login)
 	}

@@ -48,6 +48,7 @@ var (
 	ErrQueueOther = errors.New("this id was used for another message: make a new one for each")
 	ErrQueueMine  = errors.New("as many of one's own messages wait for this session as there may be")
 	ErrQueueFull  = errors.New("as many messages wait for this session as there may be")
+	ErrQueueAway  = errors.New("this message was taken back, and does not go: a new one has an id of its own")
 	ErrNoQueued   = errors.New("no such message waits here")
 )
 
@@ -71,13 +72,14 @@ type Queued struct {
 	Went, Ended time.Time
 	Sum, Msg    string
 	Addr        string    // of the writer's device in the tailnet
+	Away        bool      // its writer took it back, or put it away: it never goes under this id
 	Seen        time.Time // when its writer was first shown that it did not go
 }
 
 // Over says that nothing more happens to it by itself.
 func (q Queued) Over() bool { return q.State != QueueWaiting && q.State != QueueGoing }
 
-const queueCols = `id, ord, session, of, login, client, who, way, by, asked, text, files, stays, at, state, why, went, ended, sum, msg, addr, seen`
+const queueCols = `id, ord, session, of, login, client, who, way, by, asked, text, files, stays, at, state, why, went, ended, sum, msg, addr, seen, away`
 
 // queueUndone are the messages that did not go, and that their writer has not put away.
 const queueUndone = `state IN ('expired', 'refused', 'unsure') AND away=0`
@@ -86,7 +88,7 @@ func scanQueued(row interface{ Scan(...any) error }) (q Queued, err error) {
 	var wh, by, files string
 	var at, went, ended, seen int64
 	if err = row.Scan(&q.ID, &q.Ord, &q.Session, &q.Of, &q.Login, &q.Client, &wh, &q.Way, &by, &q.Asked, &q.Text, &files, &q.Stays,
-		&at, &q.State, &q.Why, &went, &ended, &q.Sum, &q.Msg, &q.Addr, &seen); err != nil {
+		&at, &q.State, &q.Why, &went, &ended, &q.Sum, &q.Msg, &q.Addr, &seen, &q.Away); err != nil {
 		return q, err
 	}
 	when := func(ms int64) time.Time {
@@ -149,6 +151,8 @@ func (db *DB) Enqueue(q Queued, mine, all int) (Queued, error) {
 		return q, err
 	case old.Asked != q.Asked:
 		return old, ErrQueueOther
+	case old.Away: // a client that repeats what it got no answer to must not send what its person took back
+		return old, ErrQueueAway
 	case !slices.Contains([]string{QueueBack, QueueExpired, QueueRefused}, old.State):
 		if q.Stays && !old.Stays { // whoever asks now is told that it waits, so nobody takes it out for the one before
 			if _, err := tx.Exec(`UPDATE chat_queue SET stays=1 WHERE id=?`, old.ID); err != nil {
@@ -264,8 +268,8 @@ func (db *DB) QueueStuck(session string, since time.Time) ([]Queued, error) {
 // QueueOut has a message that stood in the input box, and was taken out of it,
 // be over. Its writer is told anew.
 func (db *DB) QueueOut(id, state, why string, at time.Time) (bool, error) {
-	return moved(db.sql.Exec(`UPDATE chat_queue SET state=?, why=?, ended=?, seen=0, told=CASE told WHEN ? THEN told ELSE 0 END WHERE id=? AND msg='' AND state IN (?, ?)`,
-		state, why, at.UnixMilli(), queueHung, id, QueueGoing, QueueUnsure))
+	return moved(db.sql.Exec(`UPDATE chat_queue SET state=?, why=?, ended=?, seen=0, told=CASE told WHEN ? THEN told ELSE 0 END, away=? WHERE id=? AND msg='' AND state IN (?, ?)`,
+		state, why, at.UnixMilli(), queueHung, state == QueueBack, id, QueueGoing, QueueUnsure))
 }
 
 // QueueTold notes that the writer of a message that did not go was told.
@@ -315,6 +319,37 @@ func (db *DB) QueueBoxed(before time.Time) ([]Queued, error) {
 // QueueEnd ends the messages that wait for a session: of all of them, or of all but one of.
 func (db *DB) QueueEnd(session, but, state, why string, at time.Time) (int64, error) {
 	return many(db.sql.Exec(`UPDATE chat_queue SET state=?, why=?, ended=? WHERE session=? AND of<>? AND state=?`, state, why, at.UnixMilli(), session, but, QueueWaiting))
+}
+
+// QueueTakeBack has a message that waits be taken back by its writer.
+func (db *DB) QueueTakeBack(id string, at time.Time) (bool, error) {
+	return moved(db.sql.Exec(`UPDATE chat_queue SET state=?, why='', ended=?, away=1 WHERE id=? AND state=?`, QueueBack, at.UnixMilli(), id, QueueWaiting))
+}
+
+// QueueForget forgets the words of a session that is gone, in its queue and in
+// the answers to its questions. What did not go is kept for its writer, who
+// is to see it, until they put it away or DropQueued does it.
+func (db *DB) QueueForget(session string) error {
+	_, err := db.sql.Exec(`UPDATE chat_queue SET text='' WHERE session=? AND text<>'' AND state NOT IN (?, ?) AND NOT (`+queueUndone+`)`, session, QueueWaiting, QueueGoing)
+	_, aerr := db.sql.Exec(`DELETE FROM chat_answers WHERE session=?`, session)
+	return errors.Join(err, aerr)
+}
+
+// QueueKept are the sessions of which QueueForget would forget something.
+func (db *DB) QueueKept() (all []string, err error) {
+	rows, err := db.sql.Query(`SELECT session FROM chat_queue WHERE text<>'' AND state NOT IN (?, ?) AND NOT (`+queueUndone+`) UNION SELECT session FROM chat_answers`, QueueWaiting, QueueGoing)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		all = append(all, s)
+	}
+	return all, rows.Err()
 }
 
 // QueueExpire ends what waits in session since before.

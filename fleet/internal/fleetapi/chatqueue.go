@@ -86,3 +86,7 @@ const (
 	NoOutScreen   = "screen"   // the box cannot be seen, or does not have it any more
 	NoOutWords    = "words"    // fleetd was started anew, and does not know its exact words: it has files
 )
+
+// CodeTakenBack is the code, next to error, of the 409 to a message whose id
+// was taken back or put away by its writer: it does not go under that id again.
+const CodeTakenBack = "taken_back"

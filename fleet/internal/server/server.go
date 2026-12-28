@@ -323,6 +323,13 @@ func answer(w http.ResponseWriter, v any, err error) {
 		}
 		if errors.Is(err, daemon.ErrConflict) {
 			code = http.StatusConflict
+			var known namedConflict
+			if errors.As(err, &known) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(code)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "code": known.code})
+				return
+			}
 			var nf *daemon.NoFreeAgent
 			if errors.As(err, &nf) { // say why each agent was passed over
 				w.Header().Set("Content-Type", "application/json")

@@ -304,7 +304,7 @@ func chatErr(r *http.Request, err error) error {
 		return unavailable{desk.ErrUnsure}
 	}
 	switch err = deskErr(attachErr(err)); err.(type) {
-	case nil, badRequest, forbidden, notFound, conflict, tooMany, tooLarge, unavailable, unsupported:
+	case nil, badRequest, forbidden, notFound, conflict, namedConflict, tooMany, tooLarge, unavailable, unsupported:
 		return err
 	}
 	if r.Context().Err() == nil {
@@ -567,6 +567,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		memory.ended(s.Name)
+		queue.forget(s.Name)
 		chatLog("chat: %q ended session %s", c.login, s.Name)
 		return map[string]bool{"ok": true}, nil
 	})
