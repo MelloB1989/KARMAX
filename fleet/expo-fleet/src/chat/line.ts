@@ -51,6 +51,10 @@ const CLOCKS_MS = 10_000;
 /** `at` is when it was first sent. */
 export const unsentEntry = (id: string, text: string, files: FleetFile[], at = Date.now()): Entry => ({ id, role: 'user', text, at, done: true, sent: 'failed', files });
 
+/** An older fleet says this of a message with an id to a session on the host, before it does anything. */
+const isNoId = (outcome: Outcome) =>
+  !outcome.ok && outcome.why === 'server' && Boolean(outcome.text?.startsWith('id is for chats with a fleet agent'));
+
 export type LineOptions = {
   /** The id of a session, or with `watch` the name of an agent's slot. */
   session: string;
@@ -59,8 +63,10 @@ export type LineOptions = {
   ask: Ask;
   open: OpenStream;
   /**
-   * Whether this server takes a client's own `id` for a message (`ids` of
-   * /v1/chat/profiles, for a chat with a profile). Only then may a lost message be sent again.
+   * Whether a message goes with the client's own `id`. Only then may a lost one be sent again
+   * by itself, and words alone to a session on the host not even then (`triesOf`).
+   * True for every chat: a fleet takes one for a session on the host as well. An older one that
+   * refuses it there gets words alone once more without it. False for one that knows no ids.
    */
   ids: boolean;
   /** What was said before the session was there: the message that started it. */
@@ -221,7 +227,7 @@ export class ChatLine {
     if (old) this.edit(id, { sent: 'sending' });
     else this.add({ id, role: 'user', text, at: Date.now(), done: true, sent: 'sending', ...(files?.length ? { files } : {}) });
 
-    const tries = this.takesIds(files) ? 3 : 1;
+    const tries = this.triesOf(files);
     let outcome: Outcome = { ok: false, why: 'lost' };
     let queued = false;
     for (let n = 0; n < tries; n++) {
@@ -233,6 +239,8 @@ export class ChatLine {
       });
       if (outcome.ok || outcome.why !== 'lost') break;
     }
+    // Refused at its only try, so it is not there. After one that was lost it could be.
+    if (tries === 1 && isNoId(outcome)) outcome = await this.post('/messages', { text });
     // Without ids nobody may send it twice, but it can be there: the stream shows it.
     if (!outcome.ok && outcome.why === 'lost') {
       await wait(DOUBT_MS);
@@ -388,8 +396,20 @@ export class ChatLine {
     return { ...said, ...(this.takesIds(files) ? { id } : {}), queue: true };
   }
 
-  /** An older fleet refuses a message with an id for a session on the host. One that takes files takes it. */
+  /** One that takes files takes an id with them, for a session on the host too. */
   private takesIds = (files?: FleetFile[]) => this.options.ids || Boolean(files?.length);
+
+  /**
+   * How often a message goes by itself while its answer is lost. Words alone to a session on the
+   * host go once: fleetd has the ids of those in memory only, so after a restart between two tries
+   * it would paste them twice. Whoever presses again sends them with the same id.
+   */
+  private triesOf(files?: FleetFile[]) {
+    const { session, watch } = this.options;
+    // fleetd itself tells a chat with an agent by this start of its id.
+    const host = !watch && !session.startsWith('agent-');
+    return this.takesIds(files) && (!host || files?.length) ? 3 : 1;
+  }
 
   /** The agent began something else: nothing of the last thing stays. */
   private begin(next: Partial<Watched>) {
