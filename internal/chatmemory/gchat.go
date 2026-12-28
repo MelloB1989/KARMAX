@@ -83,6 +83,19 @@ func kind(spaceType string) string {
 	return strings.ToLower(strings.ReplaceAll(spaceType, "_", " "))
 }
 
+// Own are the operator's Chat users, one for each account. ok is false when
+// one of them cannot be told: that user would pass for somebody else.
+func (g *GChat) Own(ctx context.Context) (users []string, ok bool) {
+	for _, a := range g.accounts(ctx) {
+		me, err := g.who(ctx, a)
+		if err != nil || me.User == "" {
+			return nil, false
+		}
+		users = append(users, me.User)
+	}
+	return users, true
+}
+
 // untyped says that a type is none that Google Chat is known to give a space.
 func untyped(spaceType string) bool {
 	return spaceType != "DIRECT_MESSAGE" && spaceType != "GROUP_CHAT" && spaceType != "SPACE"

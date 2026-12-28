@@ -209,3 +209,28 @@ func TestWhoIsOnlyInTheMessagesIsNotSent(t *testing.T) {
 		t.Errorf("%+v %v", set, err)
 	}
 }
+
+type ownChats struct {
+	chatmemory.Source
+	users []string
+	known bool
+}
+
+func (o ownChats) Own(context.Context) ([]string, bool) { return o.users, o.known }
+
+// The operator in a space with two logins and one colleague is not three.
+func TestTheOperatorsLoginsAreOnePerson(t *testing.T) {
+	var fail error
+	m, _, _ := suggester(t, &fail)
+	m.setRoster("gchat", func(chatmemory.Chat) comms.Roster {
+		return membersOf{People: []string{"users/100", "users/200", "users/300"}}
+	})
+	r := m.withRoster("gchat", ownChats{users: []string{"users/100", "users/200"}, known: true}).(chatmemory.Roster)
+	if room, ok := r.Readers(context.Background(), chatmemory.Chat{}); !ok || strings.Join(room.Members, " ") != "users/100 users/300" {
+		t.Errorf("%+v %v", room, ok)
+	}
+	r = m.withRoster("gchat", ownChats{users: []string{"users/100"}}).(chatmemory.Roster)
+	if room, ok := r.Readers(context.Background(), chatmemory.Chat{}); ok {
+		t.Errorf("a login nobody can place, and yet %+v", room)
+	}
+}

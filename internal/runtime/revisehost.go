@@ -626,7 +626,8 @@ func (m *memoryReviser) holdAgain(h *heldChat) {
 type rosterSource struct {
 	chatmemory.Source
 	For func(chat chatmemory.Chat) comms.Roster
-	// Persons leaves out members that are apps.
+	// Persons leaves out members that are apps, and keeps one of the operator's
+	// own users where the source knows them.
 	Persons bool
 }
 
@@ -648,6 +649,23 @@ func (r rosterSource) Readers(ctx context.Context, chat chatmemory.Chat) (memory
 	people := append([]string(nil), m.People...)
 	if r.Persons {
 		people = slices.DeleteFunc(people, func(p string) bool { return slices.Contains(m.Apps, p) })
+		if src, ok := r.Source.(interface {
+			Own(ctx context.Context) ([]string, bool)
+		}); ok {
+			own, known := src.Own(ctx)
+			if !known {
+				return memory.Room{}, false
+			}
+			seen := false
+			people = slices.DeleteFunc(people, func(p string) bool {
+				if !slices.Contains(own, p) {
+					return false
+				}
+				again := seen
+				seen = true
+				return again
+			})
+		}
 	}
 	return memory.Room{Members: people}, true
 }

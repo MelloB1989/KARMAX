@@ -349,3 +349,15 @@ func TestGChatMessagesOfOneTimeAreReadOnceEach(t *testing.T) {
 	}
 	cursorsOnlyMovedForward(t, saves)
 }
+
+func TestGChatKnowsTheOperatorsOwnUsers(t *testing.T) {
+	api := newChatAPI()
+	own, ok := NewGChat(api, accounts(work, side), zap.NewNop()).Own(context.Background())
+	if !ok || len(own) != 2 || own[0] != "users/100" || own[1] != "users/200" {
+		t.Errorf("%v %v", own, ok)
+	}
+	api.me[side] = gchat.Me{Name: "Quinn Avery"}
+	if own, ok := NewGChat(api, accounts(work, side), zap.NewNop()).Own(context.Background()); ok {
+		t.Errorf("an account without a user, and yet %v", own)
+	}
+}
