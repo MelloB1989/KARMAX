@@ -417,7 +417,7 @@ func TestPushesAndAlertsGoOut(t *testing.T) {
 	t.Parallel()
 	f, boxes, out := newFleet(t)
 	boxes["agent-03"].obs.Events = []observe.Event{{T: t0.Unix(), Event: "StopFailure",
-		Raw: json.RawMessage(`{"error_type":"authentication_failed"}`)}}
+		Raw: json.RawMessage(`{"error_type":"billing_error"}`)}}
 	f.Tick(context.Background(), t0)
 	if !slices.Contains(out.pushes, "fleet.agent.disabled agent-03") || len(out.alerts) != 1 {
 		t.Fatalf("pushes %q alerts %q", out.pushes, out.alerts)

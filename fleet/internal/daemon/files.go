@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -148,28 +149,59 @@ func (f *Fleet) Rsh(ctx context.Context, name string, argv []string, stdin io.Re
 // in: like run's own delivery, naming the inbox they are in. A brief that
 // cannot be delivered closes the task as undelivered. A task that has its
 // brief already is left as it is, so that a retried run briefs once.
-func (f *Fleet) Brief(ctx context.Context, task, from, repo, brief string, now time.Time) error {
+//
+// When it cannot start on its agent it goes on to another one with its files,
+// by the rule of Run (goesOn) and counted with it. The reply says where it is.
+func (f *Fleet) Brief(ctx context.Context, task, from, repo, brief string, now time.Time) (RunReply, error) {
 	if strings.TrimSpace(brief) == "" {
-		return fmt.Errorf("%w: a brief needs text", ErrBadInput)
+		return RunReply{}, fmt.Errorf("%w: a brief needs text", ErrBadInput)
 	}
 	t, err := f.openTask(task)
 	if err != nil {
-		return err
+		return RunReply{}, err
 	}
+	rep := RunReply{Task: t.ID, Agent: t.Agent}
 	if thread, err := f.db.TaskThread(task); err == nil {
 		for _, m := range thread {
 			if m.To == t.Agent && strings.HasPrefix(m.Text, "Task "+task+" from ") {
-				return nil // a retry of a run whose brief landed: it is the agent's already
+				return rep, nil // a retry of a run whose brief landed: it is the agent's already
 			}
 		}
 	}
 	if from == "" {
 		from = t.Assigner
 	}
-	if err := f.briefModel(ctx, t.Agent, t.Model, true); err != nil { // its files are there: no other agent can take it
-		f.closeUndelivered(t.Agent, t.ID, t.Assigner, now)
-		return err
+	run := RunRequest{Agent: t.Agent, Model: t.Model} // a fleetd started since does not know: the task stays where its files are
+	if kept, ok := f.attached.LoadAndDelete(task); ok {
+		run = kept.(RunRequest)
 	}
-	_, err = f.deliver(ctx, RunRequest{Brief: brief, Repo: repo, From: from, Attach: true}, RunReply{Task: t.ID, Agent: t.Agent}, t.Assigner, now)
-	return err
+	for {
+		in := RunRequest{Brief: brief, Repo: repo, From: from, Attach: true, Agent: run.Agent, passed: run.passed}
+		on, err := rep.Agent, f.briefModel(ctx, rep.Agent, t.Model, true)
+		if err == nil {
+			if rep, err = f.deliver(ctx, in, rep, t.Assigner, now); err == nil {
+				return rep, nil
+			}
+		} else if in.goesOn(err) {
+			f.passOver(on, t.ID, t.Assigner, now)
+		} else {
+			f.closeUndelivered(on, t.ID, t.Assigner, now)
+		}
+		if !in.goesOn(err) {
+			return RunReply{}, run.notStarted(err)
+		}
+		run.Task, run.Queue = t.ID, min(run.Queue, time.Minute) // the giver is waiting for the answer
+		run.passed = append(slices.Clone(run.passed), passedOn{on, err})
+		if rep, err = f.Run(ctx, run, now); err != nil {
+			f.passedOut(on, t.ID, t.Assigner, now)
+			return RunReply{}, err
+		}
+		if kept, ok := f.attached.LoadAndDelete(task); ok {
+			run = kept.(RunRequest) // with whom Run passed over
+		}
+		if err := f.moveInbox(ctx, t.ID, t.Agent, rep.Agent); err != nil {
+			f.closeUndelivered(rep.Agent, t.ID, t.Assigner, now)
+			return RunReply{}, run.notStarted(fmt.Errorf("its files did not get to %s: %w", rep.Agent, err))
+		}
+	}
 }

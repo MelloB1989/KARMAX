@@ -303,7 +303,7 @@ func TestABriefAfterItsFilesSwitchesTheModelFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Brief(ctx, rep.Task, "", "", "the brief", t0); err != nil {
+	if _, err := f.Brief(ctx, rep.Task, "", "", "the brief", t0); err != nil {
 		t.Fatal(err)
 	}
 	calls := slices.DeleteFunc(b.snapshotCalls(), func(c string) bool { return strings.HasPrefix(c, "peek ") })
