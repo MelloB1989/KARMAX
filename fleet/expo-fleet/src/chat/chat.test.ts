@@ -239,7 +239,7 @@ test('an older fleet that refuses the id gets the words once more without it', a
   const { posts, enter, there } = await hostChat(t, { old: true });
   const line = await enter();
   assert.deepEqual(await line.send('client-id-0102', 'Deploy it'), { ok: true });
-  assert.deepEqual(posts, [{ text: 'Deploy it', id: 'client-id-0102' }, { text: 'Deploy it' }]);
+  assert.deepEqual(posts, [{ text: 'Deploy it', id: 'client-id-0102', queue: true }, { text: 'Deploy it' }]);
   assert.equal(await there('Deploy it'), 1);
 });
 
