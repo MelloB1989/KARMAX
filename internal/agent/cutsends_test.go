@@ -166,7 +166,9 @@ func TestTheNoticeKeepsWhatWasOnRecordAtTheStart(t *testing.T) {
 	r := newR10(t, "openai", saysFine)
 	w := r.cutWork(says("op-1", "one"))
 	r.wentOut("o", "client-1", "the invoice", time.Now())
-	w.sentBefore(r.a.sentInSecond(time.Now()))
+	// Looked for from the turn's start, as a turn does: the clock may be in the
+	// next second by now, and a look from there would not see it.
+	w.sentBefore(r.a.sentInSecond(w.started))
 	w.sentBefore(map[string]bool{})
 	r.a.tellCut(w, nil, true)
 	if told := strings.Join(r.told, "\n"); told == "" || strings.Contains(told, "the invoice") {
