@@ -778,7 +778,23 @@ func TestATestTheHostHeldBackMakesTheJobNoProof(t *testing.T) {
 	if got := noProof(job, head); !strings.Contains(got, "too many to name") {
 		t.Errorf("a list cut short: %q", got)
 	}
-	job.Held, job.HeldCount, job.Clean = nil, 0, nil
+	job.Held, job.HeldCount = nil, 0
+	job.Clean = ptr(false)
+	if got := noProof(job, head); !strings.Contains(got, "git checkout -- FILE") {
+		t.Errorf("no remedy for a file git status does not show: %q", got)
+	}
+	job.Clean, job.NotCompared = nil, "a.txt: its filter is not here"
+	for _, commit := range []string{head, ""} {
+		job.Commit = commit
+		if got := noProof(job, head); !strings.Contains(got, "no fault of the change") || !strings.Contains(got, "a.txt: its filter") {
+			t.Errorf("not compared, of commit %q: %q", commit, got)
+		}
+	}
+	late := ledger.Job{State: ledger.JobTimeout, LogPath: "x.log", Commit: head, NotCompared: "a.txt: its filter is not here"}
+	if untested(&late) == "" {
+		t.Error("a check stopped by its timeout on files that were not compared fails the change")
+	}
+	job.Commit, job.NotCompared = head, ""
 	if got := noProof(job, head); got == "" {
 		t.Error("not known to be clean, and it proves")
 	}

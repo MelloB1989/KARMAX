@@ -277,7 +277,7 @@ func (f *Fleet) doneJobs(c change) (done, unsure []ledger.Job, _ error) {
 		case j.Agent == fleetdAgent && j.Kind == ledger.JobCheck:
 		case noProof(j, c.head) == "":
 			done = append(done, j)
-		case j.Agent != fleetdAgent && j.Commit == c.head && notCompared(j) != "" && *j.ExitCode == 0 && heldTest(j) == "":
+		case j.Agent != fleetdAgent && (j.Commit == c.head || j.Commit == "") && notCompared(j) != "" && *j.ExitCode == 0 && heldTest(j) == "":
 			unsure = append(unsure, j)
 		}
 	}
@@ -287,10 +287,10 @@ func (f *Fleet) doneJobs(c change) (done, unsure []ledger.Job, _ error) {
 // notCompared says that a job's files could not be compared with the commit they were shipped from, "" when they were, or
 // when the job ended without a result: what it says is then neither for the commit nor against it.
 func notCompared(j ledger.Job) string {
-	if j.ExitCode == nil || j.Commit == "" || j.Clean != nil {
+	if j.ExitCode == nil || j.Clean != nil || j.Commit == "" && j.NotCompared == "" {
 		return ""
 	}
-	why := "its files could not be compared with those of " + shortSHA(j.Commit)
+	why := "its files could not be compared with those of " + firstNonEmpty(shortSHA(j.Commit), "a commit")
 	if j.NotCompared != "" {
 		why += " (" + oneLine(j.NotCompared) + ")"
 	}
@@ -310,12 +310,14 @@ func noProof(j ledger.Job, head string) string {
 	switch {
 	case j.State != ledger.JobDone || j.ExitCode == nil || *j.ExitCode != 0:
 		return "did not end 0 (" + j.State + ")"
+	case j.Commit != "" && j.Commit != head:
+		return "ran on " + shortSHA(j.Commit) + ", not on " + shortSHA(head)
+	case j.NotCompared != "":
+		return "proves nothing, by no fault of the change: " + notCompared(j)
 	case j.Commit == "" || j.Clean == nil:
 		return "ran on files fleetd could not compare with a commit: run it with fleetctl job run in your worktree, committed"
-	case j.Commit != head:
-		return "ran on " + shortSHA(j.Commit) + ", not on " + shortSHA(head)
 	case !*j.Clean:
-		return "ran on files that are not those of " + shortSHA(head) + ", whatever git status says: commit or remove the others, undo skip-worktree and assume-unchanged, then run it again"
+		return "ran on files that are not those of " + shortSHA(head) + ", whatever git status says: commit or remove the others, undo skip-worktree and assume-unchanged, then run it again. If git status is empty, a file is not as a checkout writes it (mixed line ends, an old $Id$): delete it, git checkout -- FILE, commit if it then shows a change, and run the job again"
 	}
 	if t := heldTest(j); t != "" {
 		return "ran without the test " + t + ", which the host holds back for its name (compute.ship_deny): rename it"

@@ -643,6 +643,9 @@ func untested(j *ledger.Job) string {
 	if why := notCompared(*j); why != "" && j.Done() {
 		return why // rules.go
 	}
+	if j.Done() && j.NotCompared != "" { // a timeout on files that were not the commit's, say
+		return j.State + ", and its files could not be compared (" + oneLine(j.NotCompared) + ")"
+	}
 	if !j.Done() || j.ExitCode != nil && (j.State == ledger.JobDone || j.State == ledger.JobFailed) || j.State == ledger.JobTimeout && j.LogPath != "" {
 		return ""
 	}
