@@ -24,8 +24,8 @@ var requestUsage = `usage: fleetctl request <role|person> --kind question|approv
 A role is one of the project's contacts (fleetctl project show); operator is the fleet's admins. --reason names a choice
 that needs words with it. The answer comes to whoever asked, as a message.
 What cannot be undone (delete, deploy, send, pay, merge) is asked with --kind approval, never as a question: a plain "yes"
-in a chat answers a question. --danger names a choice that cannot be undone; fleetd refuses it in a question, and so
-it does choices whose id decides something: ` + strings.Join(fleetapi.Deciding, ", ") + `;
+in a chat answers a question. --danger names a choice that cannot be undone; fleetd refuses it in a question and with
+--kind blocked, which asks for help and not for a decision, and so it does choices whose id decides something: ` + strings.Join(fleetapi.Deciding, ", ") + `;
 or whose label says so in any form of: ` + strings.Join(fleetapi.DecidingWords, ", ") + `. The question's own text may have these words.`
 
 func contactsFile(name string) ([]fleetapi.Contact, error) {
