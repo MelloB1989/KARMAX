@@ -18,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/scheduler"
 	"github.com/MelloB1989/karmax/internal/tools"
@@ -222,6 +223,9 @@ type wasmKit struct {
 
 	// sends notes what the current run puts in front of people (loopsent.go).
 	sends atomic.Pointer[runSends]
+
+	// shown notes what the current run was shown. Replaced at run start.
+	shown atomic.Pointer[memory.Turn]
 }
 
 // runGuest is one run of the workflow: guest runs its module.
@@ -242,6 +246,7 @@ func (w *wasmKit) runGuest(c context.Context, kit loopkit.Kit, guest func(ctx co
 	if k, ok := kit.(*loopKit); ok {
 		w.sends.Store(k.sends)
 	}
+	w.shown.Store(new(memory.Turn))
 	w.setTrigger(loopkit.Trigger{Kind: kind, Payload: t.Payload})
 	err := guest(c, loopRunTimeout, kind, t.Payload)
 	// What this run settled about its request ends with it: a host
@@ -249,6 +254,7 @@ func (w *wasmKit) runGuest(c context.Context, kit loopkit.Kit, guest func(ctx co
 	// bound by it.
 	w.run.Store(nil)
 	w.sends.Store(nil)
+	w.shown.Store(nil)
 	// A failure after the run has already messaged somebody is not
 	// retryable: the retry re-composes and re-sends. Observed as
 	// "call Quinn until he responds" being carried out three
@@ -284,6 +290,7 @@ func (w *wasmKit) base() *loopKit {
 		trigger: w.currentTrigger(),
 		run:     w.run.Load(),
 		sends:   w.sends.Load(),
+		shown:   w.shown.Load(),
 	}
 }
 
@@ -424,7 +431,7 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 	if input == nil {
 		input = map[string]any{}
 	}
-	res, err := tools.Run(ctx, t, input)
+	res, err := tools.Run((&loopKit{shown: w.shown.Load()}).ofTurn(ctx), t, input)
 	if err != nil {
 		came(err)
 		return "", err

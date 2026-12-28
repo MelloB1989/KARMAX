@@ -48,6 +48,29 @@ func readList(file string) (p memory.Proposal, err error) {
 	return p, nil
 }
 
+// readGroups reads the conversations of a --groups file, one on a line. The
+// daemon says of one that is none.
+func readGroups(file string) (out []string, err error) {
+	if file == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	for line := range strings.Lines(string(b)) {
+		if line = strings.TrimSpace(line); line != "" {
+			out = append(out, line)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s names no conversation", file)
+	}
+	return out, nil
+}
+
+const groupsUsage = "a file with the conversations that you know to be groups, one on a line, as a note's source has them (conv:gchat:<account>/spaces/<id>): an older note does not say it"
+
 // leftOut says how many notes no list can hold, and why.
 func leftOut(p memory.Proposal) (out string) {
 	if p.OnlyUnknown {
@@ -58,6 +81,9 @@ func leftOut(p memory.Proposal) (out string) {
 	}
 	if p.Scheduled > 0 {
 		out += fmt.Sprintf("%d notes were left out: a scheduled run wrote them down, and may have read it in a direct chat\n", p.Scheduled)
+	}
+	if p.Parted > 0 {
+		out += fmt.Sprintf("%d of the notes that were left out have facts that are in the list, each on a line of its own: only the rest of the note may be from a direct chat, or is left out for another reason\n", p.Parted)
 	}
 	return out + outdated(p)
 }
@@ -106,7 +132,7 @@ func countedByPerson(c *cobra.Command, terminal bool, given *int, notes int, bou
 }
 
 func memoryOpenCmd() *cobra.Command {
-	var boundary, list string
+	var boundary, list, groups string
 	var unknown bool
 	var read int
 	cmd := &cobra.Command{
@@ -137,8 +163,12 @@ func memoryOpenCmd() *cobra.Command {
 					return err
 				}
 			}
+			said, err := readGroups(groups)
+			if err != nil {
+				return err
+			}
 			var o memory.Opened
-			if err := openCall(map[string]any{"do": "open", "boundary": boundary, "list": filepath.Base(list), "by": openBy(), "lines": p.Lines, "read": len(p.Lines), "unknown_read": unknown}, &o); err != nil {
+			if err := openCall(map[string]any{"do": "open", "boundary": boundary, "list": filepath.Base(list), "by": openBy(), "lines": p.Lines, "read": len(p.Lines), "unknown_read": unknown, "groups": said}, &o); err != nil {
 				return err
 			}
 			fmt.Fprintf(c.OutOrStdout(), "%d opened. Take the list back with: karmax memory close --boundary %s --list %s\n", o.Opened, boundary, o.List)
@@ -152,13 +182,14 @@ func memoryOpenCmd() *cobra.Command {
 	cmd.Flags().StringVar(&list, "list", "", "the file with the notes")
 	cmd.Flags().BoolVar(&unknown, "unknown-read", false, "open a list made with --with-unknown: you have read each note, and it is for all")
 	cmd.Flags().IntVar(&read, "read", 0, "how many notes the list has: you have read each, and it is for all. Without it you are asked at the terminal")
+	cmd.Flags().StringVar(&groups, "groups", "", groupsUsage+". Give the file that the list was made with")
 	_, _ = cmd.MarkFlagRequired("boundary"), cmd.MarkFlagRequired("list")
 	cmd.AddCommand(memoryProposeCmd())
 	return cmd
 }
 
 func memoryProposeCmd() *cobra.Command {
-	var boundary, out, from string
+	var boundary, out, from, groups string
 	var most int
 	var dry, unknown bool
 	cmd := &cobra.Command{
@@ -180,8 +211,12 @@ func memoryProposeCmd() *cobra.Command {
 					return fmt.Errorf("%s has no notes", from)
 				}
 			}
+			said, err := readGroups(groups)
+			if err != nil {
+				return err
+			}
 			var p memory.Proposal
-			if err := openCall(map[string]any{"do": "propose", "boundary": boundary, "max_calls": most, "dry": dry, "with_unknown": unknown, "ids": ids}, &p); err != nil {
+			if err := openCall(map[string]any{"do": "propose", "boundary": boundary, "max_calls": most, "dry": dry, "with_unknown": unknown, "ids": ids, "groups": said}, &p); err != nil {
 				return err
 			}
 			if dry {
@@ -211,6 +246,7 @@ func memoryProposeCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&dry, "dry-run", false, "only say how many calls it would take")
 	cmd.Flags().BoolVar(&unknown, "with-unknown", false, "list the notes of which it is not known where they are from, and no others, each with a warning")
 	cmd.Flags().StringVar(&from, "from-list", "", "look only at the notes of this older list, and make it anew")
+	cmd.Flags().StringVar(&groups, "groups", "", groupsUsage)
 	_ = cmd.MarkFlagRequired("boundary")
 	return cmd
 }

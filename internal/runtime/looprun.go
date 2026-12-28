@@ -12,6 +12,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
@@ -466,6 +467,7 @@ func (rt *KarmaxRuntime) executeLoop(parent context.Context, l loopkit.Loop, tri
 		executionID: executionID,
 		run:         &loopRunState{},
 		sends:       sends,
+		shown:       new(memory.Turn),
 	}
 	rt.log.Info("running loopkit loop",
 		zap.String("loop", l.Name), zap.String("trigger", trigger.Kind))

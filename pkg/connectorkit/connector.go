@@ -210,7 +210,10 @@ type Tool struct {
 	// StartsNothing is tools.ToolManifest's: no call can start code, a model,
 	// a session or a shell.
 	StartsNothing bool
-	Call          func(ctx context.Context, c Credentials, input map[string]any) (any, error)
+	// NotesReads is tools.ToolManifest's: what the tool gives back is nothing of
+	// anybody's, or the tool notes for the turn where it is from.
+	NotesReads bool
+	Call       func(ctx context.Context, c Credentials, input map[string]any) (any, error)
 	// ReadOnly says the tool only looks: it sends, changes and deletes
 	// nothing. A tool that does not say so counts as acting.
 	ReadOnly bool

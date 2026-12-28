@@ -35,5 +35,7 @@ func (s *Scopes) LineOf(ctx context.Context, id string) (line OpenLine, why stri
 	if err != nil {
 		return OpenLine{}, "", err
 	}
-	return lineOf(*e, from), string(not), nil
+	line = lineOf(*e, from)
+	line.Group, _, err = g.groupsOf(ctx, e.ID, factsIn(e.Content), nil)
+	return line, string(not), err
 }

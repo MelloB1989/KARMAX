@@ -176,3 +176,9 @@ func TestTheGoogleActionsRecordWhatTheySentAsTheOperator(t *testing.T) {
 		t.Errorf("invitation recorded as %+v", i)
 	}
 }
+
+func TestAGoogleChatSendReadsNothing(t *testing.T) {
+	if !toolNamed(t, Tools(nil, nil, "", nil), "gchat.send").Manifest().NotesReads {
+		t.Error("a send counts as a read of something unknown")
+	}
+}

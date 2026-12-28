@@ -117,7 +117,7 @@ func (g *GChat) Chats(ctx context.Context) ([]Chat, error) {
 				last = g.now()
 			}
 			out = append(out, Chat{ID: sp.Name, Account: account, Name: strings.TrimSpace(sp.DisplayName),
-				IsGroup: sp.Type != "DIRECT_MESSAGE", Kind: kind(sp.Type), LastMessageAt: last})
+				IsGroup: sp.Type != "DIRECT_MESSAGE", MaybeDirect: sp.Type == "", Kind: kind(sp.Type), LastMessageAt: last})
 		}
 	}
 	if !read && len(failed) > 0 {

@@ -674,6 +674,15 @@ In karmax.yaml:
   warning: any may come from a direct chat, and that the model sorted it to the organisation is no reason to open it. Only a person at a
   terminal who has read every one opens that list, with `open --unknown-read`; no agent, loop or script may. What is private or outdated
   stays out with the flag as well. `close --unknown` takes back all that were opened so.
+- **Chats that you know to be groups.** Older notes do not say that a chat space or a Slack channel has several people in it, so they count
+  as a direct chat's and are in no list. `open propose --groups FILE` takes your word for it: one conversation on a line, as a note's source
+  has it (`conv:gchat:<account>/spaces/<id>`). Open the list with the same `--groups FILE`. A thread counts as its space. An older note of a
+  thread may have a shortened key without the space's id; name that key itself. New notes store what the chat's service said, and that makes
+  the older notes of the same chat known too. Each line says in `group` where that is from. The word of the file is kept with the copy
+  alone, not with the note. **A direct chat's id looks the same as a space's**, so look up each one: only a chat whose notes already say
+  that it is a direct one is refused.
+- **Notes that are only partly for all.** The list judges each fact. Of a note that also has a fact of a direct chat, the others are listed
+  one on a line, with `fact`, and only that fact is copied, without the heading it stood under.
 - **The full token can go round both checks.** That a person has read the list is asked by the command alone. The daemon cannot see it:
   `/api/memory/open` believes whoever sends the operator's full token, whatever name is in the call, and a program can answer the
   command's question too. The same is so of a correction on the review page, which counts as typed by the operator and may be on the

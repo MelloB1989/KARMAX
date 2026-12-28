@@ -98,7 +98,8 @@ func (m *Manager) correctFact(ctx context.Context, f *facts, handle, content str
 	if last.ID == "" {
 		return fmt.Errorf("%w: %s", ErrNotStored, handle)
 	}
-	s := SourceFrom(ctx).AfterTurn(ctx)
+	from := SourceFrom(ctx)
+	s := from.AfterTurn(ctx)
 	// It says again some of what it corrects, so it is for no more than that was,
 	// unless the same chat said that.
 	if old := last.Source; old.Apart || old.Unsure || old.Conversation == "" || old.Conversation != s.Conversation {
@@ -107,7 +108,7 @@ func (m *Manager) correctFact(ctx context.Context, f *facts, handle, content str
 		s = s.AfterFact(old)
 	}
 	s.MessageID, s.At = "correction:"+uuid.New().String(), f.now()
-	return m.Learn(ctx, Said{Source: s, Claims: []Claim{{About: last.About, Handle: last.Handle, What: last.What, Value: content, Text: content, Kind: KindCorrected, of: last.Question}}})
+	return m.Learn(ctx, Said{Source: s, narrowed: s.audience() != from.audience(), Claims: []Claim{{About: last.About, Handle: last.Handle, What: last.What, Value: content, Text: content, Kind: KindCorrected, of: last.Question}}})
 }
 
 // forgetFacts drops all that was said of a question.

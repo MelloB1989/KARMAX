@@ -40,6 +40,11 @@ const (
 // some of it: a person who read it opened it all the same.
 const CopyByReading = "read"
 
+// CopyOfGroup before a conversation's key, in a Basis, says that whoever opened
+// the copy knew the chat for a group, which the original's record does not say.
+// The parts of a Basis have a space between them.
+const CopyOfGroup = "group="
+
 // MemoryCopy is one note put in one namespace. Said is a hash of what its
 // origin said then, and Facts are those of its facts. From is the namespace of
 // the origin, List the list it came by, and At Unix milliseconds. Basis is why

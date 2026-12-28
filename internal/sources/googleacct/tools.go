@@ -209,7 +209,7 @@ type sendTool struct{ base }
 
 func (t *sendTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gchat.send", StartsNothing: true,
+		Name: "gchat.send", StartsNothing: true, NotesReads: true,
 		Description: "Send a Google Chat message as the operator, from a named Google account. To reply to a message, " +
 			"pass its space and thread (both are in the gchat event's data). To write to a person directly, pass their " +
 			"address as `to` instead of a space. Write in the operator's own voice.",

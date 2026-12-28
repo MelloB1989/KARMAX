@@ -30,6 +30,8 @@ func (s *Server) handleOpenMemory(w http.ResponseWriter, r *http.Request) {
 		UnknownRead bool `json:"unknown_read"`
 		Unknown     bool `json:"unknown"`
 		All         bool `json:"all"` // close all of the boundary
+		// Groups are the conversations that whoever asks knows to be groups.
+		Groups []string `json:"groups"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -49,17 +51,13 @@ func (s *Server) handleOpenMemory(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch in.Do {
 	case "propose":
-		out, err = scopes.ProposeOf(r.Context(), in.Boundary, s.shareJudge, memory.ProposeOptions{MaxCalls: in.MaxCalls, Dry: in.Dry, WithUnknown: in.WithUnknown, Only: in.IDs})
+		out, err = scopes.ProposeOf(r.Context(), in.Boundary, s.shareJudge, memory.ProposeOptions{MaxCalls: in.MaxCalls, Dry: in.Dry, WithUnknown: in.WithUnknown, Only: in.IDs, Groups: in.Groups})
 	case "open":
 		if in.Read != len(in.Lines) {
 			err = errors.New("memory: nothing was opened: read has to say how many notes of the list a person has read, and it is not the number of them")
 			break
 		}
-		open := scopes.Open
-		if in.UnknownRead {
-			open = scopes.OpenUnknownRead
-		}
-		out, err = open(r.Context(), in.Boundary, in.List, in.By, in.Lines)
+		out, err = scopes.OpenWith(r.Context(), in.Boundary, in.List, in.By, in.Lines, memory.OpenOptions{UnknownRead: in.UnknownRead, Groups: in.Groups})
 	case "close":
 		var n int
 		switch every := in.All || in.Unknown; {
