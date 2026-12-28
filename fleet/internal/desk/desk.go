@@ -583,7 +583,7 @@ func (m *Manager) list(ctx context.Context, lines int) (fleetapi.DeskList, error
 	if err != nil { // tmux did not answer: what is recorded, and why no more
 		for _, r := range m.st.Sessions {
 			s := r.view()
-			s.Error = err.Error()
+			s.Error, s.Unseen = err.Error(), true
 			out.Sessions = append(out.Sessions, s)
 		}
 		return out, nil
