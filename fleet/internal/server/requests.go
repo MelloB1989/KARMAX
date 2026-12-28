@@ -842,6 +842,7 @@ func (q *Requests) chat(ctx context.Context, r ledger.Request, p ledger.RequestP
 			m.Choices = append(m.Choices, outbound.PersonChoice(c))
 		}
 		m.Reply = len(m.Choices) == 0
+		m.Harmless = r.Kind == fleetapi.RequestQuestion // it can be asked again; an approval, a sign-off or a review cannot be taken back
 		m.CallbackURL, m.CallbackToken = fmt.Sprintf("%s%s%d/chat", strings.TrimRight(q.Callback, "/"), fleetapi.PathRequest, r.ID), p.Token
 	}
 	err := q.Chat.Send(ctx, m)

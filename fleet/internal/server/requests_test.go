@@ -830,3 +830,20 @@ func TestTwoTextsUnderOneKeyAtOnce(t *testing.T) {
 		t.Errorf("%d are open, want 15: %v", len(l), err)
 	}
 }
+
+func TestAPlainWordAnswersAQuestionOnly(t *testing.T) {
+	m := newRequestRig(t)
+	for _, kind := range []string{"question", "approval", "uat", "review", "blocked", "deploy", "live"} {
+		m.ask(fmt.Sprintf(`{"to":"owner","kind":%q,"title":%q}`, kind, kind))
+	}
+	m.ask(`{"to":"owner","kind":"question","title":"github","authority":"github"}`)
+	m.step()
+	if len(m.chat.sent) != 8 {
+		t.Fatalf("sent %d", len(m.chat.sent))
+	}
+	for _, x := range m.chat.sent {
+		if x.Harmless != strings.HasSuffix(x.Text, "question") {
+			t.Errorf("%q: harmless %v", x.Text, x.Harmless)
+		}
+	}
+}

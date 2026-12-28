@@ -18,7 +18,8 @@ type PersonMessage struct {
 	Text          string         `json:"text"`
 	Link          string         `json:"link,omitempty"`
 	Choices       []PersonChoice `json:"choices,omitempty"`
-	Reply         bool           `json:"reply,omitempty"` // an answer in their own words is wanted
+	Reply         bool           `json:"reply,omitempty"`    // an answer in their own words is wanted
+	Harmless      bool           `json:"harmless,omitempty"` // a plain "yes" is an answer, without the message's code
 	Key           string         `json:"key"`
 	Request       string         `json:"request,omitempty"`
 	CallbackURL   string         `json:"callback_url,omitempty"`
