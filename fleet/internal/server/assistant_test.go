@@ -1,0 +1,432 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/outbound"
+)
+
+const assistantGroups = `groups:
+  deciders:
+    logins: [ada@example.com]
+    allow:
+      - {api: approvals.view, kinds: [assistant]}
+      - {api: approvals.decide, kinds: [assistant]}
+  lookers:
+    logins: [bob@example.org]
+    allow:
+      - {api: approvals.view, kinds: [assistant]}
+`
+
+const assistantKey = "a-key-for-the-approvals-alone"
+
+// fakeKarmax is KARMAX's door to its own approvals, as docs/FLEET-CHAT-API.md has the rules.
+type fakeKarmax struct {
+	*httptest.Server
+	mu     sync.Mutex
+	all    []outbound.AssistantApproval
+	status int           // answers every request with it when set
+	wait   time.Duration // before each answer
+	got    []outbound.AssistantDecision
+	refuse func(in outbound.AssistantDecision, a *outbound.AssistantApproval) (int, string, string)
+}
+
+func newFakeKarmax(t *testing.T) *fakeKarmax {
+	k := &fakeKarmax{}
+	k.Server = httptest.NewServer(http.HandlerFunc(k.serve))
+	t.Cleanup(k.Close)
+	return k
+}
+
+func (k *fakeKarmax) serve(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	k.mu.Lock()
+	wait, status := k.wait, k.status
+	k.mu.Unlock()
+	select {
+	case <-time.After(wait):
+	case <-r.Context().Done():
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	answer := func(code int, v any) {
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	switch {
+	case status != 0:
+		answer(status, map[string]string{"error": "at 192.0.2.7: no"})
+	case r.Header.Get("Authorization") != "Bearer "+assistantKey:
+		answer(401, map[string]string{"error": "unauthorized"})
+	case r.Method == http.MethodGet:
+		answer(200, map[string]any{"approvals": k.all})
+	default:
+		var in outbound.AssistantDecision
+		_ = json.Unmarshal(b, &in)
+		k.got = append(k.got, in)
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/fleet/approvals/"), "/decision")
+		i := slices.IndexFunc(k.all, func(a outbound.AssistantApproval) bool { return a.ID == id })
+		if i < 0 {
+			answer(404, map[string]string{"error": "no such approval"})
+			return
+		}
+		a := &k.all[i]
+		if k.refuse != nil {
+			if code, why, text := k.refuse(in, a); code != 0 {
+				answer(code, map[string]any{"error": text, "reason": why, "approval": *a})
+				return
+			}
+		}
+		a.State, a.Decided, a.DecidedBy = "approved", time.Now().UTC(), &in.By
+		if !in.Approve {
+			a.State, a.Note = "denied", in.Reason
+		}
+		answer(200, map[string]any{"approval": *a})
+	}
+}
+
+func (k *fakeKarmax) set(do func()) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	do()
+}
+
+func askedByIt(id string, more func(*outbound.AssistantApproval)) outbound.AssistantApproval {
+	a := outbound.AssistantApproval{ID: id, Title: "Pay " + id, Reason: "It is due", Action: "pay 5 for " + id, Seen: "seen-" + id, Raised: "own",
+		At: time.Now().Add(-time.Hour).UTC().Truncate(time.Second), State: "pending"}
+	a.Floor.State = "off"
+	if more != nil {
+		more(&a)
+	}
+	return a
+}
+
+func assistantRig(t *testing.T, groups string, all ...outbound.AssistantApproval) (*approvalRig, *fakeKarmax) {
+	t.Helper()
+	m, k := newApprovalRig(t, groups), newFakeKarmax(t)
+	k.all = all
+	m.fleet.SetAssistant(outbound.AssistantApprovals{URL: k.URL, Token: assistantKey})
+	m.fleet.ReadAssistant(context.Background())
+	return m, k
+}
+
+func (m *approvalRig) say(ip string, id int64, body string) (int, string) {
+	m.t.Helper()
+	rec := m.do(ip, "POST", fmt.Sprintf("/v1/approvals/%d/decide", id), body)
+	return rec.Code, rec.Body.String()
+}
+
+func TestTheAssistantsAreOnTheListOfWhoIsGivenThem(t *testing.T) {
+	t.Parallel()
+	at := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
+	m, _ := assistantRig(t, assistantGroups,
+		askedByIt("p1", func(a *outbound.AssistantApproval) {
+			a.NeedsCode, a.Floor.State, a.Floor.Rule = true, "on", "payments"
+			a.Action = "send Bearer abcdefghijklmnop to the bank"
+		}),
+		askedByIt("p2", func(a *outbound.AssistantApproval) {
+			a.State, a.Decided, a.DecidedBy = "ran", at, &outbound.AssistantPerson{Login: "asha@example.com", Name: "Asha"}
+		}))
+	fleets := m.gate(ledger.ApprovalMerge, "shop")
+	for _, ip := range []string{adaIP, bobIP, opIP} {
+		b := m.board(ip)
+		want := 1
+		if ip == opIP {
+			want = 2
+		}
+		if len(b.Open) != want || len(b.Decided) != 1 || len(b.Unread) != 0 {
+			t.Fatalf("%s: %+v", ip, b)
+		}
+		a := b.Open[0]
+		if a.Source != "assistant" || a.Kind != "assistant" || a.Title != "Pay p1" || a.Reason != "It is due" || a.Action != "send [secret] to the bank" || !a.Masked ||
+			a.Floor == nil || a.Floor.State != "on" || a.Floor.Rule != "payments" || !a.NeedsCode || a.Seen != "seen-p1" || a.Agent != "assistant" ||
+			a.MayDecide != (ip != bobIP) || (a.WhyNot == "") != a.MayDecide || a.ID <= 1<<40 || a.ID >= 1<<53 {
+			t.Errorf("%s: %+v", ip, a)
+		}
+		if d := b.Decided[0]; d.State != "ran" || !d.Decided.Equal(at) || d.DecidedBy == nil || d.DecidedBy.Login != "asha@example.com" || d.DecidedBy.Name != "Asha" {
+			t.Errorf("%s: %+v", ip, d)
+		}
+		rec := m.do(ip, "GET", fmt.Sprintf("/v1/approvals/%d/detail", a.ID), "")
+		if rec.Code != 200 || strings.Contains(rec.Body.String(), "expires") || strings.Contains(rec.Body.String(), "abcdefghijklmnop") {
+			t.Errorf("%s: %d %s", ip, rec.Code, rec.Body)
+		}
+		if ip == opIP && (b.Open[1].ID != fleets || b.Open[1].Source != "fleet") {
+			t.Errorf("the fleet's own: %+v", b.Open[1])
+		}
+	}
+	// The number of one is the same after fleetd starts anew.
+	id := m.board(adaIP).Open[0].ID
+	if n, err := m.db.AssistantNumber("p1", time.Now()); err != nil || n != id {
+		t.Errorf("%d is %d now, %v", id, n, err)
+	}
+}
+
+// A customize.yaml from before gives nobody anything of the assistant's.
+func TestAnOldFileGivesNothingOfTheAssistants(t *testing.T) {
+	t.Parallel()
+	for _, groups := range []string{
+		`groups: {g: {logins: [ada@example.com], allow: [{api: approvals.view}, {api: approvals.decide, kinds: ["*"]}]}}`,
+		`groups: {g: {logins: [ada@example.com], allow: [{api: approvals.view, kinds: ["*"]}, {api: approvals.decide, kinds: ["*", "assist*", "[a]ssistant"]}]}}`,
+		`groups: {g: {logins: [ada@example.com], allow: [{api: approvals.view, kinds: [karmax, view]}, {api: approvals.decide, kinds: [assistant]}]}}`,
+		`groups: {g: {logins: [ada@example.com], allow: [{api: approvals.view, kinds: [assistant], projects: ["*"]}, {api: approvals.decide, kinds: [assistant], agents: ["*"]}]}}`,
+	} {
+		m, k := assistantRig(t, groups, askedByIt("p1", nil))
+		id := m.board(opIP).Open[0].ID
+		if b := m.board(adaIP); len(b.Open)+len(b.Decided)+len(b.Unread) != 0 {
+			t.Errorf("%s: %+v", groups, b)
+		}
+		if rec := m.do(adaIP, "GET", fmt.Sprintf("/v1/approvals/%d/detail", id), ""); rec.Code != 403 {
+			t.Errorf("%s: %d %s", groups, rec.Code, rec.Body)
+		}
+		if code, text := m.say(adaIP, id, `{"approve":true,"seen":"seen-p1"}`); code != 403 || len(k.got) != 0 {
+			t.Errorf("%s: %d %s", groups, code, text)
+		}
+		k.set(func() { k.status = 500 })
+		m.fleet.ReadAssistant(context.Background())
+		if b := m.board(adaIP); len(b.Unread) != 0 {
+			t.Errorf("%s: told of what is not theirs: %+v", groups, b)
+		}
+		if rec := m.do(adaIP, "GET", fmt.Sprintf("/v1/approvals/%d/detail", id), ""); rec.Code != 403 {
+			t.Errorf("%s: %d %s", groups, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestADecisionOnTheAssistantsIsPassedOnWithWhoMadeIt(t *testing.T) {
+	t.Parallel()
+	m, k := assistantRig(t, assistantGroups, askedByIt("p1", nil), askedByIt("p2", nil))
+	b := m.board(adaIP)
+	yes, no := b.Open[0].ID, b.Open[1].ID
+	for body, want := range map[string]int{`{"approve":true}`: 400, `{"seen":"x"}`: 400, `{"approve":false,"seen":"seen-p1"}`: 400, `{"approve":true,"seen":"seen-p1","reason":"and more"}`: 400} {
+		if code, text := m.say(adaIP, yes, body); code != want || len(k.got) != 0 {
+			t.Errorf("%s: %d %s", body, code, text)
+		}
+	}
+	code, text := m.say(adaIP, yes, `{"approve":true,"seen":"seen-p1","code":" K7M2P "}`)
+	want := outbound.AssistantDecision{Approve: true, Seen: "seen-p1", Code: "K7M2P", By: outbound.AssistantPerson{Login: "ada@example.com", Name: "Ada"}}
+	if code != 200 || len(k.got) != 1 || k.got[0] != want || !strings.Contains(text, `"state":"approved"`) {
+		t.Fatalf("%d %s, passed on %+v", code, text, k.got)
+	}
+	if code, text := m.say(opIP, no, `{"approve":false,"seen":"seen-p2","reason":"not now"}`); code != 200 || k.got[1].By.Login == "" || k.got[1].Reason != "not now" {
+		t.Errorf("%d %s %+v", code, text, k.got[1])
+	}
+	// At once, without another read.
+	if b := m.board(adaIP); len(b.Open) != 0 || len(b.Decided) != 2 {
+		t.Errorf("%+v", b)
+	}
+}
+
+func TestWhatKarmaxRefusesIsRefusedInItsWords(t *testing.T) {
+	t.Parallel()
+	m, k := assistantRig(t, assistantGroups, askedByIt("p1", nil))
+	id := m.board(adaIP).Open[0].ID
+	yes := `{"approve":true,"seen":"seen-p1"}`
+	for _, c := range []struct {
+		status, want int
+		text         string
+	}{{403, 403, "it takes its code"}, {409, 409, "it is decided already"}, {503, 503, "KARMAX has no agent to do it with now"}} {
+		k.set(func() {
+			k.refuse = func(outbound.AssistantDecision, *outbound.AssistantApproval) (int, string, string) {
+				return c.status, "", c.text
+			}
+		})
+		if code, text := m.say(adaIP, id, yes); code != c.want || !strings.Contains(text, c.text) {
+			t.Errorf("%d: %d %s", c.status, code, text)
+		}
+	}
+	// Another text by now: it is on the list anew before anybody asks again.
+	k.set(func() {
+		k.refuse = func(_ outbound.AssistantDecision, a *outbound.AssistantApproval) (int, string, string) {
+			a.Action, a.Seen = "pay 5000", "seen-new"
+			return 409, "changed", "its text is not what was seen: look again"
+		}
+	})
+	if code, _ := m.say(adaIP, id, yes); code != 409 {
+		t.Errorf("%d", code)
+	}
+	if a := m.board(adaIP).Open[0]; a.Action != "pay 5000" || a.Seen != "seen-new" || a.ID != id {
+		t.Errorf("%+v", a)
+	}
+	// No answer: nobody knows, and no address is told.
+	k.set(func() { k.status = 500 })
+	if code, text := m.say(adaIP, id, yes); code != 503 || !strings.Contains(text, "not known") || strings.Contains(text, "192.0.2.7") {
+		t.Errorf("%d %s", code, text)
+	}
+}
+
+func TestNobodyDecidesWhatMayBeTheirOwn(t *testing.T) {
+	t.Parallel()
+	m, k := assistantRig(t, assistantGroups, askedByIt("chat", func(a *outbound.AssistantApproval) { a.Raised = "chat" }), askedByIt("who", func(a *outbound.AssistantApproval) { a.Raised = "" }),
+		askedByIt("own", nil))
+	for _, a := range m.board(adaIP).Open {
+		mine := a.Title == "Pay own"
+		if a.MayDecide != mine || (a.WhyNot == "") != mine {
+			t.Errorf("%+v", a)
+		}
+		if mine {
+			continue
+		}
+		if code, text := m.say(adaIP, a.ID, fmt.Sprintf(`{"approve":true,"seen":%q}`, a.Seen)); code != 403 || len(k.got) != 0 {
+			t.Errorf("%s: %d %s", a.Title, code, text)
+		}
+	}
+	// The full token is the assistant's own.
+	id := m.board(adaIP).Open[2].ID
+	req := httptest.NewRequest("POST", fmt.Sprintf("/v1/approvals/%d/decide", id), strings.NewReader(`{"approve":true,"seen":"seen-own"}`))
+	req.Header.Set("Authorization", "Bearer full")
+	rec := httptest.NewRecorder()
+	Handler(m.notes, Tokens{Full: "full", Relay: "relay", Console: "console"}, nil).ServeHTTP(rec, req)
+	if rec.Code != 403 || len(k.got) != 0 {
+		t.Errorf("the assistant decides on its own: %d %s", rec.Code, rec.Body)
+	}
+	for _, a := range m.board(opIP).Open {
+		if !a.MayDecide {
+			t.Errorf("the operator may not: %+v", a)
+		}
+	}
+}
+
+func TestTheFleetsOwnComeWhileKarmaxIsAway(t *testing.T) {
+	t.Parallel()
+	m, k := assistantRig(t, assistantGroups, askedByIt("p1", nil))
+	fleets := m.gate(ledger.ApprovalMerge, "shop")
+	id := m.board(adaIP).Open[0].ID
+	away := func(name, why string) {
+		t.Helper()
+		b := m.board(opIP)
+		if len(b.Open) != 1 || b.Open[0].ID != fleets || len(b.Unread) != 1 || b.Unread[0].Source != "assistant" || !strings.Contains(b.Unread[0].Why, why) || strings.Contains(b.Unread[0].Why, "192.0.2.7") {
+			t.Errorf("%s: %+v", name, b)
+		}
+		if b := m.board(adaIP); len(b.Open) != 0 || len(b.Unread) != 1 {
+			t.Errorf("%s, Ada: %+v", name, b)
+		}
+		if rec := m.do(adaIP, "GET", fmt.Sprintf("/v1/approvals/%d/detail", id), ""); rec.Code != 503 {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+		if code, _ := m.say(adaIP, id, `{"approve":true,"seen":"seen-p1"}`); code != 503 {
+			t.Errorf("%s: decided with %d", name, code)
+		}
+	}
+	for status, why := range map[int]string{500: "does not answer", 404: "too old", 401: "token"} {
+		k.set(func() { k.status = status })
+		m.fleet.ReadAssistant(context.Background())
+		away(fmt.Sprint(status), why)
+	}
+	k.set(func() { k.status = 0 })
+	m.fleet.ReadAssistant(context.Background())
+	if b := m.board(adaIP); len(b.Open) != 1 || b.Open[0].ID != id || len(b.Unread) != 0 {
+		t.Errorf("back: %+v", b)
+	}
+	// While it is slow, the list is there at once.
+	k.set(func() { k.wait = 3 * time.Second })
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.fleet.ReadAssistant(ctx); close(done) }()
+	time.Sleep(50 * time.Millisecond)
+	from := time.Now()
+	if b := m.board(opIP); len(b.Open) != 2 || time.Since(from) > time.Second {
+		t.Errorf("after %s: %+v", time.Since(from), b)
+	}
+	stop()
+	<-done
+	k.Close()
+	m.fleet.ReadAssistant(context.Background())
+	away("gone", "does not answer")
+	m.fleet.SetAssistant(nil)
+	away("no token", "no token")
+}
+
+func TestAReadFromBeforeADecisionDoesNotUndoIt(t *testing.T) {
+	t.Parallel()
+	m, k := newApprovalRig(t, assistantGroups), newFakeKarmax(t)
+	k.all = []outbound.AssistantApproval{askedByIt("p1", nil)}
+	old := slices.Clone(k.all)
+	var held bool
+	gate, came := make(chan struct{}), make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && held {
+			close(came)
+			<-gate
+			_ = json.NewEncoder(w).Encode(map[string]any{"approvals": old})
+			return
+		}
+		k.serve(w, r)
+	}))
+	defer slow.Close()
+	m.fleet.SetAssistant(outbound.AssistantApprovals{URL: slow.URL, Token: assistantKey})
+	m.fleet.ReadAssistant(context.Background())
+	id := m.board(adaIP).Open[0].ID
+	held = true
+	done := make(chan struct{})
+	go func() { m.fleet.ReadAssistant(context.Background()); close(done) }()
+	<-came
+	if code, text := m.say(adaIP, id, `{"approve":true,"seen":"seen-p1"}`); code != 200 {
+		t.Fatalf("%d %s", code, text)
+	}
+	close(gate)
+	<-done
+	if b := m.board(adaIP); len(b.Open) != 0 || len(b.Decided) != 1 {
+		t.Errorf("it waits again: %+v", b)
+	}
+}
+
+func TestANewOneOfTheAssistantsIsToldOnce(t *testing.T) {
+	m := newNotifyRig(t)
+	k := newFakeKarmax(t)
+	m.write(assistantGroups)
+	m.fleet.SetAssistant(outbound.AssistantApprovals{URL: k.URL, Token: assistantKey})
+	x := &Notices{N: m.notes, Of: m.fleet, Log: t.Logf}
+	look := func(after time.Duration) {
+		t.Helper()
+		m.fleet.ReadAssistant(context.Background())
+		if err := x.Look(context.Background(), time.Now().Add(after)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k.set(func() {
+		k.all = []outbound.AssistantApproval{askedByIt("p1", func(a *outbound.AssistantApproval) { a.At = time.Now().UTC() })}
+	})
+	look(0)
+	if got := m.kinds(adaIP) + m.kinds(opIP); got != "" {
+		t.Fatalf("told before KARMAX's policy had its time: %s", got)
+	}
+	const want = "approval: The assistant waits for an approval"
+	check := func(name, want string) {
+		t.Helper()
+		if a, o, b := m.kinds(adaIP), m.kinds(opIP), m.kinds(bobIP); a != want || o != want || b != "" {
+			t.Fatalf("%s: Ada %q, the operator %q, Bob, who may only look, %q", name, a, o, b)
+		}
+	}
+	look(callPatience)
+	look(callPatience)
+	check("new", want)
+	if n := m.inbox(adaIP).Items[0]; n.Body != "" || n.Link != fmt.Sprintf("/approvals/%d", m.board(adaIP).Open[0].ID) {
+		t.Errorf("%+v", n)
+	}
+	// Away and back: it still waits, and is not told anew.
+	k.set(func() { k.status = 500 })
+	look(callPatience)
+	check("away", want)
+	k.set(func() { k.status = 0 })
+	look(callPatience)
+	check("back", want)
+	// After a new start of fleetd too.
+	x = &Notices{N: m.notes, Of: m.fleet, Log: t.Logf}
+	look(callPatience)
+	check("a new start", want)
+	k.set(func() { k.all[0].State, k.all[0].Decided = "denied", time.Now().UTC() })
+	look(callPatience)
+	check("decided", want+" (read)")
+}

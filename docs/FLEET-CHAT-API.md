@@ -602,7 +602,8 @@ curl -d '{"approve":false,"seen":"4be0c9a1772d3f58","reason":"Already paid"}' $F
   the entry again, show it anew, and ask again. Never send a new `seen` for the person without showing it.
 - `needs_code`: a yes also takes the code that is in the operator's own chat, under the same request. Ask for the code
   in a field; a first yes without one has it sent there when it was not yet. After five wrong ones the code is void,
-  and the request is shown there again with a new one. A no needs no code.
+  and the request is shown there again with a new one; after five more a yes counts only in the operator's own chat or
+  app. A no needs no code.
 - A no needs a `reason`. For the assistant's it is kept with the decision and is not given to the assistant as an
   instruction. A yes to one of the assistant's takes no `reason`: 400.
 - The first decision counts, wherever it is made; after that it is 409. The same one by the same person again changes
@@ -610,7 +611,8 @@ curl -d '{"approve":false,"seen":"4be0c9a1772d3f58","reason":"Already paid"}' $F
 - Nobody decides on what they asked for themselves. When it was asked for in another person's chat, or it is not known
   where, only the operator's side (an admin device) decides, and `why_not` says so. The full token is the assistant's
   own, and decides none of them.
-- 502: the daemon does not answer. Nothing is known to be decided: read the entry again before you offer it anew.
+- 503: KARMAX does not answer, or cannot do it now. Nothing is known to be decided: read the entry again before you offer
+  it anew.
 
 **When the assistant's cannot be read** (the daemon is off, slow or too old), the board still comes at once with the
 fleet's own, and says so to whoever may see the assistant's:

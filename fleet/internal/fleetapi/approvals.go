@@ -21,16 +21,42 @@ const (
 type ApprovalBoard struct {
 	Open    []ApprovalItem `json:"open"`
 	Decided []ApprovalItem `json:"decided"`
+	// Unread are the sources that cannot be read now, for who may see theirs: without it an empty list would say that
+	// nothing waits.
+	Unread []UnreadSource `json:"unread"`
+}
+
+// UnreadSource is a source of approvals that cannot be read now.
+type UnreadSource struct {
+	Source string `json:"source"`
+	Why    string `json:"why"`
+}
+
+// Where an approval comes from: the fleet's agents and projects, or the assistant (KARMAX) itself.
+const (
+	SourceFleet     = "fleet"
+	SourceAssistant = "assistant"
+)
+
+// ApprovalFloor is whether an approval of the assistant falls under a rule that always needs a person.
+type ApprovalFloor struct {
+	State string `json:"state"` // on, off, unknown
+	Rule  string `json:"rule,omitempty"`
 }
 
 // ApprovalItem is one approval in words a person can decide on.
 type ApprovalItem struct {
-	ID   int64  `json:"id"`
-	Kind string `json:"kind"` // karmax, merge, plan, spec, view
+	ID     int64  `json:"id"`
+	Source string `json:"source"`
+	Kind   string `json:"kind"` // karmax, merge, plan, spec, view, assistant
 	// Title is what is asked, Reason why, in the asker's words, and Effect what a yes does.
 	Title  string `json:"title"`
 	Reason string `json:"reason,omitempty"`
 	Effect string `json:"effect"`
+	// Action is what the assistant will do, in the exact words that a yes is to; Floor the rule it falls under. Only
+	// its own approvals have them.
+	Action string         `json:"action,omitempty"`
+	Floor  *ApprovalFloor `json:"floor,omitempty"`
 	// Agent asks: an agent, or a project's lead.
 	Agent   string `json:"agent"`
 	Task    string `json:"task,omitempty"`
@@ -40,8 +66,8 @@ type ApprovalItem struct {
 	Args    json.RawMessage `json:"args"`
 	Masked  bool            `json:"masked,omitempty"`
 	At      time.Time       `json:"at"`
-	Expires time.Time       `json:"expires"`
-	State   string          `json:"state"` // pending, approved, denied, expired, ran
+	Expires time.Time       `json:"expires,omitzero"`
+	State   string          `json:"state"` // pending, approved, denied, expired, ran, failed, withdrawn
 	// Decided is when, and DecidedBy who; Note is a deny's reason, or how the run went.
 	Decided   time.Time `json:"decided,omitzero"`
 	DecidedBy *Person   `json:"decided_by,omitempty"`
@@ -53,6 +79,8 @@ type ApprovalItem struct {
 	WhyNot    string `json:"why_not,omitempty"`
 	// NeedsCode: a yes also takes the code that fleetd sends to the operator's chat.
 	NeedsCode bool `json:"needs_code,omitempty"`
+	// YesElsewhere is where alone a yes can be given; a no can be given here.
+	YesElsewhere string `json:"yes_elsewhere,omitempty"`
 }
 
 // Person is somebody by login, and by name where fleetd knows it.

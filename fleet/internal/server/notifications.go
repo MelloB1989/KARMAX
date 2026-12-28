@@ -292,6 +292,9 @@ func (n *Notifier) showsApproval(c *Caller, key string) (bool, error) {
 	if !ok || err != nil {
 		return false, err
 	}
+	if ledger.OfAssistant(id) { // by kind alone, so that it is known while the assistant is away
+		return sightOf(desk, c).given(allow.ApprovalsView, anyOfAssistant), nil
+	}
 	a, err := desk.ApprovalByID(id)
 	if errors.Is(err, daemon.ErrNoTask) {
 		return false, nil
@@ -821,7 +824,8 @@ type Notices struct {
 
 const (
 	noticesEvery = 5 * time.Second
-	// callPatience is how long the orchestrator has for a tool call of an agent before people are told of it.
+	// callPatience is how long the orchestrator has for a tool call of an agent before people are told of it, and
+	// KARMAX's own policy for what the assistant asks for.
 	callPatience = 30 * time.Second
 )
 
@@ -891,6 +895,7 @@ func (x *Notices) settle(prefix string, open map[string]bool) error {
 }
 
 func (x *Notices) approvals(all map[string]known, now time.Time) error {
+	away := x.Of.AssistantUnread() != ""
 	l, err := x.Of.ApprovalsSince(now)
 	if err != nil {
 		return err
@@ -902,7 +907,7 @@ func (x *Notices) approvals(all map[string]known, now time.Time) error {
 		}
 		key := fmt.Sprintf("approval:%d", a.ID)
 		open[key] = true
-		if a.Kind == ledger.ApprovalKarmax && now.Sub(a.At) < callPatience {
+		if (a.Kind == ledger.ApprovalKarmax || a.Kind == ledger.ApprovalAssistant) && now.Sub(a.At) < callPatience {
 			continue
 		}
 		view := x.Of.ApprovalView(a, daemon.Decider{})
@@ -920,12 +925,23 @@ func (x *Notices) approvals(all map[string]known, now time.Time) error {
 				if _, ok := daemon.Deed(a.Tool, view.Args); ok { // plain words, which name no tool, receiver or content
 					note.Title, note.Body = view.Title, ""
 				}
+			case ledger.ApprovalAssistant:
+				note.Title, note.Body = "The assistant waits for an approval", "" // its words can quote a private chat
 			case ledger.ApprovalView:
 				note.Title, note.Body = "Project "+a.Project+" waits for an approval to run a command", "" // no command in a push
 			default:
 				note.Title = "Project " + a.Project + " waits for an approval"
 			}
 			err = errors.Join(err, x.tell(login, short(note)))
+		}
+	}
+	if away || x.Of.AssistantUnread() != "" { // asked before and after the list: what is not on it may wait still
+		keys, kerr := x.N.svc.DB.WaitingKeys("approval:")
+		err = errors.Join(err, kerr)
+		for _, k := range keys {
+			if id, ok := numbered(k, "approval:"); ok && ledger.OfAssistant(id) {
+				open[k] = true
+			}
 		}
 	}
 	return errors.Join(err, x.settle("approval:", open))

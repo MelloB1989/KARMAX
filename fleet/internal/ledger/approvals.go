@@ -54,6 +54,7 @@ const (
 	ApprovalPlan      = "plan"      // a plan breakdown, or a change to it
 	ApprovalMilestone = "milestone" // a milestone's sign-off
 	ApprovalView      = "view"      // a view's command, run by fleetd (Ref: its hash)
+	ApprovalAssistant = "assistant" // what KARMAX itself asks for: kept there, and never a row here (assistant.go)
 )
 
 // AddApproval files a pending request and returns its id.

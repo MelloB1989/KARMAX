@@ -88,6 +88,7 @@ type Fleet struct {
 	box    func(name string) Box
 	push   Pusher
 	notify Notifier
+	assist assistantDesk // assistant.go
 
 	// One lock per worker, held for a whole tick of that worker and for
 	// every API call that changes it: an assignment must not land between a

@@ -139,6 +139,9 @@ karmax:
   # api_url: http://127.0.0.1:9091   # also the KARMAX gateway's (fleetctl karmax); KARMAX_API_TOKEN in env_file
   # gateway: true           # false: nobody gets KARMAX's tools (fleetctl karmax tools, call), whatever tools: says; memory goes on
   # quota: true             # false: do not ask KARMAX for the orchestrator's own quota each tick
+  # approvals: {}           # KARMAX's own approvals on fleetd's list (docs/FLEET-ACCESS.md, Approvals): admins see and
+  #                         # decide them, others with kinds: [assistant]. The same KARMAX_FLEET_APPROVALS_TOKEN in
+  #                         # env_file and in KARMAX's .env (openssl rand -hex 32); it is not KARMAX_API_TOKEN
   # The gateway's policy (docs/AGENT-FLEET.md): read runs, write waits for the
   # orchestrator's approval, deny is refused. Unlisted tools are read when their
   # name says so (…list, …search, …read) or KARMAX's tool is known to only read

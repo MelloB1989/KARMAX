@@ -421,6 +421,7 @@ approvals the entry covers, and for nothing else.
 | `karmax` | The tool call runs once, with these arguments, **in the operator's accounts** (a mail goes out in their name). |
 | `merge`, `plan`, `spec` | The gate of a project's merge opens for this one commit; fleetd merges when the review and the checks have passed too. |
 | `view` | fleetd runs the command of a view **on its own host, as its own user**: a shell. It must be written out in `kinds`; `"*"` does not cover it. |
+| `assistant` | The assistant (the KARMAX daemon) does what it asked for, once, **with the operator's accounts**. It must be written out in `kinds`, to see as to decide: neither `"*"` nor an entry without `kinds` covers it. |
 
 - `projects` goes by the gate's project, or by the project of the task the agent works on. With `projects` set, a call on
   a task of no project is not covered. `agents` goes by who asks; for a project's gate that is its lead, `lead-shop`.
@@ -437,6 +438,22 @@ approvals the entry covers, and for nothing else.
   orchestrator's.
 - A call that was approved and begun is never made twice. While it runs, or when fleetd stopped before its answer came,
   `note` says so: then nobody knows whether it was done.
+- **The assistant's own approvals** are on the list once `karmax.approvals: {}` is in fleet.yaml and both fleetd's env file
+  and KARMAX's `.env` have the same `KARMAX_FLEET_APPROVALS_TOKEN` (24 characters or more, not one of the others). That
+  token lists and decides these, and opens nothing else. Off by default. Once on, admin devices see and decide them;
+  anybody else needs a group with both of these, without `agents` and `projects`, of which these have none:
+
+  ```yaml
+  - {api: approvals.view, kinds: [assistant]}
+  - {api: approvals.decide, kinds: [assistant]}
+  ```
+
+  Give it only to people who may read the operator's own affairs. KARMAX does not say which chat or mail a request comes
+  from, nor what the assistant answered; but the title, the reason and the action are the assistant's words, and can
+  name people, sums and what a message will say. A yes to what KARMAX does not know to be off the hard floor takes the
+  code in the operator's own chat. What was asked for in somebody else's chat, or nobody knows where, only an admin
+  decides; and who work belongs to and how-tos get a yes only from the operator, elsewhere. The app's side is in
+  [FLEET-CHAT-API.md](FLEET-CHAT-API.md#approvals).
 - The board has an `ETag`. A request with `If-None-Match` and `?wait=50s` is held until something changes (304 if nothing does).
 
 ## Notifications
@@ -461,7 +478,7 @@ what one may read no more is gone from both.
 | Kind | Who is told, and when |
 |---|---|
 | `message` | whom somebody wrote to. One sent with a token is from "The fleet's assistant", never from a person |
-| `approval` | who may decide on it (admins and `approvals.decide`): a gate at once, an agent's tool call when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, and for the usual tools what the agent wants to do ("agent-02 wants to send an email"); never the tool, a receiver, what is sent or a command, with `content: full` too |
+| `approval` | who may decide on it (admins and `approvals.decide`): a gate at once, an agent's tool call and what the assistant asks for when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, and for the usual tools what the agent wants to do ("agent-02 wants to send an email"); never the tool, a receiver, what is sent or a command, with `content: full` too |
 | `question` | an agent's: who gave the task, admins when that was the operator, and who may write to the agent about that task (`agents.steer` with `agents.watch`). A desk session's: who started it, else admins and who may answer it. A message that stands unsent in a session's input box: admins who may write there |
 | `answer` | whose chat or session has answered, when they have not looked at it for 30 seconds |
 | `change` | whom an extension names ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md)); who wrote a message that waited for a session and did not go in |

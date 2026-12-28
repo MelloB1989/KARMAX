@@ -219,6 +219,14 @@ func run(cfgPath string, once bool) error {
 	if karmax.APIToken != "" {
 		f.Karmax = karmax // the gateway: agents call KARMAX's tools, never holding its token
 	}
+	if a := cfg.Karmax.Approvals; a != nil {
+		if tok := env[a.TokenEnv]; tok != "" {
+			f.SetAssistant(outbound.AssistantApprovals{URL: a.URL, Token: tok})
+		} else {
+			f.SetAssistant(nil)
+			log.Printf("karmax.approvals: %s is not set in %s; the assistant's own approvals are not read", a.TokenEnv, cfg.EnvFile)
+		}
+	}
 	if a := cfg.Karmax.Asks; a != nil {
 		if tok := env[a.TokenEnv]; tok != "" {
 			f.SetAsks(outbound.KarmaxAsks{URL: a.URL, Token: tok}) // project approvals reach the operator's chats
@@ -585,6 +593,7 @@ func run(cfgPath string, once bool) error {
 	// The secret alerts' sender: what a restart left untold goes out now.
 	alerts := make(chan struct{})
 	go func() { f.RunSecretAlerts(ctx); close(alerts) }()
+	go f.WatchAssistant(ctx)
 	if dk != nil {
 		// After a reboot, its sessions come back while the API serves;
 		// then it follows their Claude Code sessions.

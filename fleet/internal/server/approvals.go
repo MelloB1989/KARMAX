@@ -25,9 +25,14 @@ type ApprovalOps interface {
 	ApprovalByID(id int64) (ledger.Approval, error)
 	ApprovalProject(a ledger.Approval) string
 	ApprovalsChanged() <-chan struct{}
+	// AssistantUnread is why the assistant's own approvals cannot be read now, "" when they can or are not to be.
+	AssistantUnread() string
 	ApprovalView(a ledger.Approval, who daemon.Decider) fleetapi.ApprovalItem
 	DecideSeen(ctx context.Context, id int64, who daemon.Decider, in fleetapi.ApprovalDecide, now time.Time) (ledger.Approval, error)
 }
+
+// anyOfAssistant stands for all of the assistant's: a right to them is by kind alone.
+var anyOfAssistant = ledger.Approval{Kind: ledger.ApprovalAssistant}
 
 type approvals struct {
 	ops   Ops
@@ -105,7 +110,7 @@ func (s approvalSight) item(a ledger.Approval) fleetapi.ApprovalItem {
 }
 
 func (s approvalSight) board(now time.Time) (fleetapi.ApprovalBoard, error) {
-	out := fleetapi.ApprovalBoard{Open: []fleetapi.ApprovalItem{}, Decided: []fleetapi.ApprovalItem{}}
+	out := fleetapi.ApprovalBoard{Open: []fleetapi.ApprovalItem{}, Decided: []fleetapi.ApprovalItem{}, Unread: []fleetapi.UnreadSource{}}
 	l, err := s.desk.ApprovalsSince(now.Add(-fleetapi.ApprovalsKept))
 	if err != nil {
 		return out, err
@@ -120,6 +125,10 @@ func (s approvalSight) board(now time.Time) (fleetapi.ApprovalBoard, error) {
 			out.Decided = append(out.Decided, s.item(a))
 		}
 	}
+	if why := s.desk.AssistantUnread(); why != "" && s.given(allow.ApprovalsView, anyOfAssistant) {
+		out.Unread = append(out.Unread, fleetapi.UnreadSource{Source: fleetapi.SourceAssistant, Why: why})
+	}
+	slices.SortStableFunc(out.Open, func(a, b fleetapi.ApprovalItem) int { return a.At.Compare(b.At) })
 	slices.SortStableFunc(out.Decided, func(a, b fleetapi.ApprovalItem) int { return b.Decided.Compare(a.Decided) })
 	return out, nil
 }
@@ -139,6 +148,12 @@ func (s approvalSight) one(r *http.Request) (ledger.Approval, error) {
 		return ledger.Approval{}, badRequest{fmt.Errorf("approval %q: want its number", r.PathValue("id"))}
 	}
 	a, err := s.desk.ApprovalByID(id)
+	if errors.Is(err, daemon.ErrAssistantAway) {
+		if !s.given(allow.ApprovalsView, anyOfAssistant) {
+			return a, notYours("approval", r.PathValue("id"))
+		}
+		return a, told{err}
+	}
 	if s.member == nil {
 		return a, err
 	}
@@ -181,7 +196,7 @@ func (a *approvals) decide(_ http.ResponseWriter, r *http.Request, member *Calle
 		return nil, member.refuses(allow.ApprovalsDecide, "no entry of theirs covers this approval")
 	}
 	now, err := s.desk.DecideSeen(r.Context(), one.ID, who, in, time.Now())
-	if errors.Is(err, daemon.ErrBadInput) || errors.Is(err, daemon.ErrRefused) || errors.Is(err, daemon.ErrConflict) {
+	if errors.Is(err, daemon.ErrBadInput) || errors.Is(err, daemon.ErrRefused) || errors.Is(err, daemon.ErrConflict) || errors.Is(err, daemon.ErrAssistantAway) {
 		err = told{err} // these say why in words for whoever decides
 	}
 	if err != nil {
