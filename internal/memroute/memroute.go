@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 )
 
 // Audience is who a memory is for.
@@ -231,4 +232,23 @@ func (a Answers) flat() map[string]float64 {
 		out["confided"] = *a.Confided
 	}
 	return out
+}
+
+// AnswersOfRecord reads the answers back off a decision's probabilities.
+func AnswersOfRecord(p map[string]float64) Answers {
+	a := Answers{Audience: map[string]float64{}, People: map[string]float64{}}
+	for id, v := range p {
+		if o, ok := strings.CutPrefix(id, "audience."); ok {
+			a.Audience[o] = v
+		} else if c, ok := strings.CutPrefix(id, "person."); ok {
+			a.People[c] = v
+		}
+	}
+	if v, ok := p["private"]; ok {
+		a.Private = &v
+	}
+	if v, ok := p["confided"]; ok {
+		a.Confided = &v
+	}
+	return a
 }

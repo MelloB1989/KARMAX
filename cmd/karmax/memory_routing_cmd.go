@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/config"
@@ -19,7 +20,7 @@ import (
 // memoryRoutingCmd is `karmax memory routing`: who memories are for.
 func memoryRoutingCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "routing", Short: "Who each memory is for, and what decided it", SilenceUsage: true}
-	cmd.AddCommand(memoryRoutingReportCmd(), memoryRoutingMeasureCmd())
+	cmd.AddCommand(memoryRoutingReportCmd(), memoryRoutingMeasureCmd(configuredRoutingModels))
 	return cmd
 }
 
@@ -48,48 +49,121 @@ func memoryRoutingReportCmd() *cobra.Command {
 	return cmd
 }
 
-func memoryRoutingMeasureCmd() *cobra.Command {
-	var live bool
-	var most int
+// routingModels are the models to measure and the thresholds in use. The judge
+// is nil unless it is asked for.
+type routingModels func(judge bool) (memroute.Asker, memroute.Judge, memroute.Thresholds, error)
+
+func configuredRoutingModels(judge bool) (memroute.Asker, memroute.Judge, memroute.Thresholds, error) {
+	var th memroute.Thresholds
+	cfg, err := config.Load(findConfig())
+	if err != nil {
+		return nil, nil, th, err
+	}
+	ask, err := runtime.MemoryRoutingAsker(cfg, zap.NewNop())
+	if err != nil || !judge {
+		return ask, nil, cfg.MemoryRouting.Thresholds, err
+	}
+	second, err := runtime.MemoryRoutingJudge(cfg, os.Getenv)
+	return ask, second, cfg.MemoryRouting.Thresholds, err
+}
+
+func memoryRoutingMeasureCmd(models routingModels) *cobra.Command {
+	var live, judge bool
+	var most, mostJudge int
 	var seed uint64
-	cmd := &cobra.Command{Use: "measure", Short: "Route the facts of a made-up company with the real decision model and count the mistakes", Args: cobra.NoArgs,
+	var file, from string
+	var th memroute.Thresholds
+	tried := map[string]*float64{"shared": &th.Shared, "private": &th.Private, "member": &th.Member, "nobody": &th.Nobody}
+	cmd := &cobra.Command{Use: "measure", Short: "Route the facts of a made-up company with the real models and count the mistakes", Args: cobra.NoArgs,
+		Long: "With --live, asks the decision model about each fact and, with --judge, the extraction model about each fact it\n" +
+			"leaves unsure. A call that fails may be tried again, and such a retry is not counted against the limits.\n" +
+			"With --from, scores a run that --json saved, with other thresholds if given, and asks no model.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			w := cmd.OutOrStdout()
+			if from != "" {
+				run, err := routebench.Load(from)
+				if err != nil {
+					return err
+				}
+				use := run.Thresholds.WithDefaults()
+				for name, to := range map[string]*float64{"shared": &use.Shared, "private": &use.Private, "member": &use.Member, "nobody": &use.Nobody} {
+					if !cmd.Flags().Changed(name) {
+						continue
+					}
+					if *to = *tried[name]; !(*to > 0 && *to <= 1) {
+						return fmt.Errorf("--%s must be more than 0 and at most 1", name)
+					}
+				}
+				run.With(use).Print(w)
+				return nil
+			}
+			for name := range tried {
+				if cmd.Flags().Changed(name) {
+					return fmt.Errorf("--%s is for a saved run (--from); a live one uses the configuration", name)
+				}
+			}
 			if !live || most < 1 {
 				return errors.New("this makes paid calls to the decision model: say --live and --max-calls N")
 			}
-			cfg, err := config.Load(findConfig())
+			if judge != (mostJudge > 0) {
+				return errors.New("the judge makes paid calls to the extraction model: say --judge and --max-judge-calls N together")
+			}
+			ask, second, inUse, err := models(judge)
 			if err != nil {
 				return err
 			}
-			ask, err := runtime.MemoryRoutingAsker(cfg, zap.NewNop())
-			if err != nil {
-				return err
+			run := routebench.Saved{Seed: seed, Thresholds: inUse}
+			save := func() error { return nil }
+			if file != "" { // before anything is paid for, and never over an earlier run
+				f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+				if err != nil {
+					return err
+				}
+				if err := f.Close(); err != nil {
+					return err
+				}
+				save = func() error { return run.Write(file) }
 			}
 			cases, names := routebench.Cases(seed)
-			all := len(cases)
-			if most < all { // a sample over all kinds, the same for one seed
-				rand.New(rand.NewPCG(seed, 1)).Shuffle(all, func(i, j int) { cases[i], cases[j] = cases[j], cases[i] })
+			run.All = len(cases)
+			if most < run.All { // a sample over all kinds, the same for one seed
+				rand.New(rand.NewPCG(seed, 1)).Shuffle(run.All, func(i, j int) { cases[i], cases[j] = cases[j], cases[i] })
 				cases = cases[:most]
 			}
-			failed := 0
-			score := routebench.Run(cmd.Context(), cases, func(ctx context.Context, c routebench.Case) (memroute.Decision, int) {
-				d := memroute.AskFact(ctx, ask, c.Fact, names, cfg.MemoryRouting.Thresholds)
-				if len(d.Probabilities) == 0 {
-					failed++
-				}
-				return d, 1
-			})
-			w := cmd.OutOrStdout()
-			fmt.Fprintf(w, "asked about %d of the company's %d facts; %d got no answer\n", score.Facts, all, failed)
-			score.Print(w)
-			if failed > 0 {
+			run.Rows = routebench.Ask(cmd.Context(), ask, cases, names, inUse)
+			err = save()
+			if judge && err == nil {
+				err = run.Judge(cmd.Context(), second, names, mostJudge, save)
+			}
+			run.Print(w)
+			if err != nil {
+				return err
+			}
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
+			if run.Count(routebench.Row.Unanswered) > 0 {
 				return errors.New("some facts got no answer, so the counts say too little about the model")
+			}
+			if run.Count(routebench.Row.Unusable) > 0 {
+				return errors.New("the judge gave no usable reply for some facts, so the counts after it say too little about it")
 			}
 			return nil
 		}}
 	cmd.Flags().BoolVar(&live, "live", false, "really ask the decision model; each fact is one paid call")
-	cmd.Flags().IntVar(&most, "max-calls", 0, "the most calls to make")
+	cmd.Flags().IntVar(&most, "max-calls", 0, "the most calls to make to the decision model")
+	cmd.Flags().BoolVar(&judge, "judge", false, "really ask the extraction model about each fact left unsure; each is one paid call")
+	cmd.Flags().IntVar(&mostJudge, "max-judge-calls", 0, "the most calls to make to the extraction model")
 	cmd.Flags().Uint64Var(&seed, "seed", 7, "which made-up company")
+	cmd.Flags().StringVar(&file, "json", "", "write every decision to this new file, for --from")
+	cmd.Flags().StringVar(&from, "from", "", "score the run saved in this file; asks no model")
+	cmd.Flags().Float64Var(&th.Shared, "shared", 0, "with --from: at least this for the organisation")
+	cmd.Flags().Float64Var(&th.Private, "private", 0, "with --from: at most this for a private or confided matter")
+	cmd.Flags().Float64Var(&th.Member, "member", 0, "with --from: at least this for each person")
+	cmd.Flags().Float64Var(&th.Nobody, "nobody", 0, "with --from: at least this to keep nothing")
+	for _, paid := range []string{"live", "max-calls", "judge", "max-judge-calls", "seed", "json"} {
+		cmd.MarkFlagsMutuallyExclusive("from", paid)
+	}
 	return cmd
 }
 

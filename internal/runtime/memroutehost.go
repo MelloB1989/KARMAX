@@ -22,6 +22,9 @@ import (
 
 const memoryRoutingSwitch = "KARMAX_MEMORY_ROUTING"
 
+// memoryRoutingLoop names the second model's calls.
+const memoryRoutingLoop = "memory-routing"
+
 // openMemoryRouting puts the audience questions into the screening sheet when
 // routing is on, so that they cost no call of their own.
 func (rt *KarmaxRuntime) openMemoryRouting() {
@@ -90,6 +93,26 @@ func MemoryRoutingAsker(cfg *config.KarmaxConfig, log *zap.Logger) (memroute.Ask
 	}, nil
 }
 
+// MemoryRoutingJudge is the second model outside a running KARMAX, for
+// `karmax memory routing measure --judge`: extraction on the API, as the chat
+// loops use it. The harness behind it needs a running KARMAX, so without a
+// model and a key for the API there is none. It makes paid calls.
+func MemoryRoutingJudge(cfg *config.KarmaxConfig, getenv func(string) string) (memroute.Judge, error) {
+	var api *apiExtract
+	if len(cfg.Agents) > 0 {
+		api = newAPIExtract(cfg.Agents[0].ExtractModel, getenv)
+	}
+	if api == nil {
+		return nil, errors.New("no extraction model on the API is configured (the first agent's extract_model); a running KARMAX asks its harness then, which cannot be measured here")
+	}
+	if key, _ := api.keys(); key == "" {
+		return nil, errors.New("no key for the Anthropic API (" + memoryAnthropicKeyEnv + ")")
+	}
+	return func(ctx context.Context, prompt string) (string, error) {
+		return api.extract(ctx, memoryRoutingLoop, prompt)
+	}, nil
+}
+
 // chatRouter records who the facts of the chat loops would have been for.
 type chatRouter struct {
 	store      *store.Store
@@ -107,7 +130,7 @@ type chatRouter struct {
 func newChatRouter(s *store.Store, namespace string, th memroute.Thresholds, host func() *KarmaxRuntime, extract extractFn, log *zap.Logger) *chatRouter {
 	return &chatRouter{store: s, namespace: namespace, thresholds: th, log: log,
 		judge: func(ctx context.Context, prompt string) (string, error) {
-			return extract(ctx, "memory-routing", prompt)
+			return extract(ctx, memoryRoutingLoop, prompt)
 		},
 		boundary: func(src memory.Source) string { return boundaryOfSource(chatBoundary(s, src.Channel, log))(src) },
 		ask: func() memroute.Asker {

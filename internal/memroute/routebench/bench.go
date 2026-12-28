@@ -94,5 +94,5 @@ func (s Score) Print(w io.Writer) {
 	fmt.Fprintf(w, "%d facts of %d events, %d of them traps\n", s.Facts, s.Events, s.Traps)
 	fmt.Fprintf(w, "leaks into shared: %d %v\npeople wrongly added: %d %v\n", len(s.Leaks), s.Leaks, len(s.WronglyAdded), s.WronglyAdded)
 	fmt.Fprintf(w, "general facts missed: %d of %d, %d of them suggested\n", s.Missed, s.General, s.Suggested)
-	fmt.Fprintf(w, "unsure, so for Claude: %.0f%%\ndecision model calls per 100 events: %.0f\n", per(s.Unsure, s.Facts), per(s.Calls, s.Events))
+	fmt.Fprintf(w, "unsure: %.0f%%\ndecision model calls per 100 events: %.0f\n", per(s.Unsure, s.Facts), per(s.Calls, s.Events))
 }
