@@ -27,6 +27,13 @@ type homeDesk struct {
 	mu      sync.Mutex
 	created time.Time
 	refuse  int
+	busy    bool
+}
+
+func (d *homeDesk) setBusy(on bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.busy = on
 }
 
 func (d *homeDesk) InstallSkill(ctx context.Context, user, name string, body []byte) error {
@@ -38,7 +45,7 @@ func (d *homeDesk) List(ctx context.Context, n int) (fleetapi.DeskList, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for i := range l.Sessions {
-		l.Sessions[i].Created = d.created
+		l.Sessions[i].Created, l.Sessions[i].Busy = d.created, d.busy
 	}
 	return l, err
 }

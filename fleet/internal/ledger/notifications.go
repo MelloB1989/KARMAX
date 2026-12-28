@@ -335,15 +335,20 @@ func (db *DB) DropReceipt(ticket string) error {
 	return err
 }
 
+// requestsFor is how long a request that is over is kept: its key is not told again for that long.
+const requestsFor = 90 * 24 * time.Hour
+
 // TrimNotifications deletes what is over: notifications from before old, devices not seen since unseen, tickets and
 // counts of pushes of more than a day.
 func (db *DB) TrimNotifications(old, unseen, now time.Time) error {
 	day := now.Add(-24 * time.Hour).Unix()
 	for q, at := range map[string]int64{
-		`DELETE FROM notifications WHERE at<?`:    old.Unix(),
-		`DELETE FROM notify_devices WHERE seen<?`: unseen.Unix(),
-		`DELETE FROM notify_receipts WHERE at<?`:  day,
-		`DELETE FROM notify_pushes WHERE at<?`:    day,
+		`DELETE FROM notifications WHERE at<?`:                                               old.Unix(),
+		`DELETE FROM notify_devices WHERE seen<?`:                                            unseen.Unix(),
+		`DELETE FROM notify_receipts WHERE at<?`:                                             day,
+		`DELETE FROM notify_pushes WHERE at<?`:                                               day,
+		`DELETE FROM requests WHERE state<>'open' AND tell=0 AND max(created, closed)<?`:     now.Add(-requestsFor).Unix(),
+		`DELETE FROM request_people WHERE at<? AND request NOT IN (SELECT id FROM requests)`: now.Unix(),
 	} {
 		if _, err := db.sql.Exec(q, at); err != nil {
 			return err
