@@ -54,14 +54,48 @@ func TestReview06ACutCallReturnsTheToolItRan(t *testing.T) {
 	}
 }
 
-// The session goes on for a moment while it is being closed, and acts then.
+// The session goes on for a moment while it is being closed, and acts then. The
+// script sees the close as the end of its stdin, so the tool runs after the cut
+// however slow the machine is.
 func TestReview06AToolRunWhileClosingIsReturned(t *testing.T) {
 	for name, launch := range map[string][]string{"plain": nil, "launched": {"env"}} {
-		acted, turn, took := review06Cut(t, "trap '' INT\nwhile IFS= read -r line; do sleep 0.6; "+review06Tool+"; touch '%s'; sleep 30; done\n", launch,
-			func(string) { time.Sleep(300 * time.Millisecond) })
+		acted, turn, took := review06Cut(t, "trap '' INT\nacted='%s'; read -r line; touch \"$acted.asked\"; while read -r line; do :; done; "+review06Tool+"; touch \"$acted\"; sleep 30\n", launch,
+			func(dir string) {
+				for {
+					if _, err := os.Stat(filepath.Join(dir, "acted.asked")); err == nil {
+						return
+					}
+					time.Sleep(time.Millisecond)
+				}
+			})
 		t.Logf("%s: acted %v, told %d, the call returned %v after the cut", name, acted, len(turn.ToolCalls), took)
 		if acted && len(turn.ToolCalls) == 0 {
-			t.Errorf("%s: a tool ran after the cut and the call did not say so", name)
+			t.Errorf("%s: a tool ran after the cut and the call did not say so (unsure %v)", name, turn.Unsure)
 		}
+	}
+}
+
+// Close can return before the reader has got to the last lines of a session it
+// killed. What they say was run is told and audited all the same.
+func TestTheLastLinesOfAKilledSessionAreWaitedFor(t *testing.T) {
+	s := &Session{exited: make(chan struct{}), events: make(chan event)}
+	s.bg = &bgTurn{done: make(chan struct{}), late: true}
+	asked, out := make(chan struct{}), make(chan aftermath, 1)
+	go func() { close(asked); out <- s.afterClose(false) }()
+	<-asked
+	select {
+	case got := <-out:
+		t.Fatalf("it did not wait for the reader, and tells of %d calls", len(got.calls))
+	case <-time.After(100 * time.Millisecond): // it waits, or a slow machine has not begun: both are right
+	}
+	// The reader ends: its last line, then as open does.
+	s.route.Lock()
+	s.bg.turn.ToolCalls = []ToolCall{{Name: "Bash"}}
+	s.route.Unlock()
+	s.endBackground()
+	close(s.exited)
+	close(s.events)
+	if got := <-out; len(got.calls) != 1 || got.unsure {
+		t.Errorf("told of %d calls (unsure %v), want the one it read", len(got.calls), got.unsure)
 	}
 }

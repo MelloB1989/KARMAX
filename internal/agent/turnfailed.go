@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -74,16 +75,25 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	if a.answeredSince(in.batch, target, started.Truncate(time.Second), in.older) {
 		return false
 	}
-	done, known := a.doneDuring(started, cause, in.older)
-	in.unsure = in.unsure || !known
+	// Named also when an earlier word told of it: only a turn that is known to
+	// have sent nothing may be called safe to send again.
+	done, known := a.doneBy(in, started, cause)
+	done = a.withSent(done, in.did)
+	in.unsure = in.unsure || !known || (in.did != nil && in.did.Unread)
 	// What was done as the operator is told whatever the message was; only a
 	// turn that did nothing asks whether the failure is worth a word.
 	if len(done) == 0 && !in.unsure && !in.work.cut() && !a.shouldTellOperatorTurnFailed(evt, cause) {
 		return false
 	}
-	if err := a.sendStatus(channelID, target, turnFailedNotice(rootCause(cause), done, in.unsure, len(in.events))); err != nil {
-		a.log.Warn("could not tell the operator a turn failed", zap.Error(err))
-		return false
+	text := turnFailedNotice(rootCause(cause), done, in.unsure, len(in.events))
+	if err := a.sendStatus(channelID, target, text); err != nil {
+		if in.work.cut() {
+			a.log.Warn("could not tell the operator a turn failed", zap.Error(err))
+			return false // tellCut puts it in the app
+		}
+		// What it names is marked as told, so it must reach them another way.
+		a.log.Warn("could not tell the operator a turn failed; sending it as a report", zap.Error(err))
+		a.sendReport(text)
 	}
 	return true
 }
@@ -129,12 +139,28 @@ const maxDoneLines = 5
 // took — commands run by name, anything else counted. Calls that themselves
 // failed did nothing and are left out.
 func (a *Agent) doneDuring(started time.Time, cause error, older map[string]bool) (done []string, known bool) {
-	sent, _, err := a.listSent(started, older)
-	done = append([]string(nil), sent...)
+	return a.doneBy(turnInput{older: older}, started, cause)
+}
+
+// doneBy is doneDuring for a turn, which may be one of several at work.
+func (a *Agent) doneBy(in turnInput, started time.Time, cause error) (done []string, known bool) {
+	sent, _, err := a.listSentBy(in, started)
+	done = append([]string(nil), in.done...)
+	for _, s := range sent {
+		if !slices.Contains(done, s) {
+			done = append(done, s)
+		}
+	}
+	if errors.Is(err, errToldBefore) && len(sent)+len(in.done) > 0 {
+		err = nil // that something was sent is said anyway
+	}
 
 	var f *turnFailure
 	if !errors.As(cause, &f) {
 		return done, err == nil
+	}
+	if len(in.done) > 0 {
+		return done, err == nil // its calls are in the caller's list
 	}
 	return append(done, describeCalls(f.calls, maxDoneLines-len(done))...), err == nil
 }

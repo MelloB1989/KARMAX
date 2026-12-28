@@ -62,7 +62,7 @@ var chatChecksAllowed = map[string]string{
 	"internal/workroute/facts.go fromChat":                         "what the channel says of the sender; keeps their direct chat to the operator, gives nobody rights",
 	"internal/runtime/packhost.go taskAsker":                       "who reads the answer, together with FromOperator",
 	"internal/agent/lanedid.go withSent":                           "where a message went",
-	"internal/agent/policy.go listSent":                            "where a message went",
+	"internal/agent/policy.go reportable":                          "where a message went",
 	"internal/agent/turnfailed.go tellOperatorTurnFailed":          "where the notice goes, after FromOperator",
 	"internal/comms/envelope.go envelopePayload":                   "takes an unverified sender's role away",
 	"internal/comms/manager.go Manager":                            "the configured chats",

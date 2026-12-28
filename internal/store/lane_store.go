@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -449,10 +450,17 @@ func (s *Store) EndTurnSend(id string, sent bool) error {
 
 // OtherSends is what turns other than this one sent, or may have, since a time.
 func (s *Store) OtherSends(batchID string, since time.Time) ([]TurnSend, error) {
+	all, err := s.OtherSendsTried(batchID, since)
+	return slices.DeleteFunc(all, func(t TurnSend) bool { return t.Status == SendFailed }), err
+}
+
+// OtherSendsTried is OtherSends with those on record as failed: one whose outcome
+// nobody knows is closed as failed too, and may have arrived.
+func (s *Store) OtherSendsTried(batchID string, since time.Time) ([]TurnSend, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.query(`SELECT batch_id, chat, content, status FROM turn_sends WHERE batch_id <> ? AND status <> ? AND created_at >= ?`,
-		batchID, SendFailed, laneMillis(since))
+	rows, err := s.query(`SELECT batch_id, chat, content, status FROM turn_sends WHERE batch_id <> ? AND created_at >= ?`,
+		batchID, laneMillis(since))
 	if err != nil {
 		return nil, err
 	}

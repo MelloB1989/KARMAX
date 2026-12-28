@@ -299,6 +299,7 @@ func TestARestartAroundATurnThatRanOutOfTimeLosesNothing(t *testing.T) {
 					}
 					before := s.times()
 					told := len(h.all())
+					r.noEngine = true // or the rig's own session may take the event before s is in place
 					r.reboot()
 					s.works()
 					r.a.SetHarnessBrain(NewHarnessBrain(s, "k", "agent", nil))
@@ -316,7 +317,9 @@ func TestARestartAroundATurnThatRanOutOfTimeLosesNothing(t *testing.T) {
 					if again == 0 && told == 0 && len(h.all()) == 0 && len(notes) == 0 {
 						t.Error("not run again, and nobody told")
 					}
-					if known := step != "in the turn" && step != "in the check"; unsure && known && again != 0 {
+					// Not when it was stopped before that step: a slow machine may not
+					// have begun the turn by then, and nothing is known of it.
+					if known := died && step != "in the turn" && step != "in the check"; unsure && known && again != 0 {
 						t.Error("it may have acted, and was run again")
 					}
 					t.Logf("died %v, again %d, told %d+%d, notes %d", died, again, told, len(h.all())-told, len(notes))
@@ -412,8 +415,10 @@ func TestARestartWhileALateAnswerIsSaidDoesNotRunItAgain(t *testing.T) {
 				defer close(goOn)
 			}
 			s.works()
+			// Both before its turns start: one may be taken up at once.
+			r.noEngine = true
+			r.prepare = func(a *Agent) { a.SetCommsSend(func(_, _, _ string) error { sends.Add(1); return nil }) }
 			r.boot()
-			r.a.SetCommsSend(func(_, _, _ string) error { sends.Add(1); return nil })
 			r.a.SetHarnessBrain(NewHarnessBrain(s, "k", "agent", nil))
 			for range 5 {
 				r.clock.advance(laneProbeMax)
