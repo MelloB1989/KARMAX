@@ -32,6 +32,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -78,6 +79,15 @@ Roster and records (fleetd):
   activity [--since 24h] [--bucket 15m] [--json]
   today [--json]                      tasks closed and spend since local midnight
   archive ls [--since 7d] [--json] | archive show <id> | archive prune --older 180d
+  host ls [--json]                    the build hosts: fleet.yaml's and the temporary ones
+  host add <name> --spec FILE|- --until TIME
+                                      a build host while fleetd runs, until TIME (RFC 3339); the spec is JSON with
+                                      the keys of a build_hosts entry. Without "private": true it gets only the jobs
+                                      of repos in compute.public_repos that carry no secret and no change not
+                                      committed. Kept over a restart. A machine of its own: one that fleetd or
+                                      another host uses already is refused
+  host rm <name> [--drain 60m]        no new job there from now, wait for those that run, then forget it (exit 0;
+                                      4: some still run). --drain 0s stops them and queues them again, once each
   cleanup [--dry-run] [--json]        delete what finished work left unused for cleanup.stale (7d): agents'
                                       checkouts, scratch and caches, the shared code's .worktrees/<agent>, old
                                       archives; never work found nowhere else. fleetd also runs it daily.
@@ -86,7 +96,7 @@ Roster and records (fleetd):
                                       each a last time, then removes it
 
 Work (fleetd):
-  run <brief…|-> [--repo R] [--project P] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
+  run <brief…|-> [--repo R] [--project P] [--kind K] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
                                       pick a free agent, record the task, deliver the brief; prints the
                                       task id and agent. Brief "-" reads stdin. --wait then waits for the
                                       report (exit 0; 3 down/cooling/disabled; 4 timeout); no free agent: exit 5.
@@ -102,14 +112,16 @@ Work (fleetd):
                       task's latest instruction (brief, follow-up), to whomever it was sent, and ends
                       with the exact command that waits for what comes next. --new returns only the
                       messages NAME (this session) has not been handed yet, however often you call it
+  request <role|person> --kind K "<text>"  ask a person of a project; request ls, request answer, request withdraw (request --help);
   answer <task> <text…> [--from NAME]  answer the question the agent is blocked on (its ask returns the text);
                                       with nothing blocked it is sent as a follow-up
   result <task> [--json]   the task's conversation (brief, reports, follow-ups) and its branch's commits
                                       until it reports, its task closes, or it stops
                                       (exit 0; 3 down/cooling/disabled; 4 timeout)
   done <agent> | --task <id> [--task <id>] [--outcome done] [--branch b] [--pr url] [--keep-session]
+                                      [--learned "<fact>"|none]... (a lead says it when it closes a plan task as done)
                                       --keep-session closes the task without archiving or rotating the session
-  followup <task> <text…> [--from <name>] more instructions for the agent on an open task
+  followup <task> <text…> [--from <name>] more instructions for the agent on an open task, or one fleetd closed by itself
   cancel <task> [--from <name>] [--reason <text>] interrupt the agent and close the task as cancelled
   tell <name> <text…> [--from <name>] [--kind report|question|progress]  message a session on another host
   ask <question…> [--timeout 30m]     for agents: ask whoever gave you the task, and block until the answer
@@ -132,6 +144,11 @@ Projects (fleetd):
   project import <id>                 read the plan from its base now
   project dispatch <id> <plan-task>   start a plan task now
   project close <id> [--now]          close a done project after its grace (--now: at once); its lead's conversation is kept
+  project close <id> --outcome shipped|dropped [--merged a,b] [--reason R] [--now]
+                                      close a project that is over: the named plan tasks are merged, the others cancelled
+                                      (shipped without --merged: those in review are merged); open tasks, merges,
+                                      approvals or jobs refuse it, and so does a lead in a turn (--now: not)
+  project lead <id> --restart         give an active project its missing lead back, in its conversation
   project reopen <id>                 reopen a closed project: a new lead token, its conversation resumed
   threads [--project P] [--task T] [--agent A] [--kind K] [--thread N] [--follow] [--json]
                                       messages between agents; --follow keeps printing new ones
@@ -1010,12 +1027,13 @@ func run(cmd string, args []string) error {
 		})
 
 	case "done":
-		var tasks repeated
+		var tasks, learned repeated
 		var outcome, branch, pr string
 		var keep bool
 		_, pos, err := flags(cmd, args, func(fs *flag.FlagSet) {
 			fs.BoolVar(&keep, "keep-session", false, "")
 			fs.Var(&tasks, "task", "")
+			fs.Var(&learned, "learned", "")
 			fs.StringVar(&outcome, "outcome", "done", "")
 			fs.StringVar(&branch, "branch", "", "")
 			fs.StringVar(&pr, "pr", "", "")
@@ -1034,11 +1052,18 @@ func run(cmd string, args []string) error {
 			if err != nil {
 				return err
 			}
-			if err := doAgain(c, "POST", "/v1/done", map[string]any{"agent": agent, "task": tasks.first(), "outcome": outcome, "branch": branch, "pr": pr, "keep_session": keep}, nil); err != nil {
+			in := map[string]any{"agent": agent, "task": tasks.first(), "outcome": outcome, "branch": branch, "pr": pr, "keep_session": keep}
+			if len(learned) > 0 {
+				in["learned"] = learned
+			}
+			if err := doAgain(c, "POST", "/v1/done", in, nil); err != nil {
 				return err
 			}
 			fmt.Println("ok")
 			return nil
+		}
+		if len(learned) > 0 {
+			return errors.New("done with --learned closes one task: what it says is of that step")
 		}
 		// Several tasks: each is closed by its own id, so an agent, branch or PR would apply to all of them.
 		if agent != "" || branch != "" || pr != "" {
@@ -1087,6 +1112,8 @@ func run(cmd string, args []string) error {
 		return askCmd(args)
 	case "answer":
 		return answerCmd(args)
+	case "request":
+		return requestCmd(args)
 	case "secret":
 		return secretCmd(args)
 	case "repo":
@@ -1282,6 +1309,8 @@ func run(cmd string, args []string) error {
 		return projectCmd(cmd, args) // project.go
 	case "job", "jobs", "artifacts":
 		return jobCmd(cmd, args) // job.go
+	case "host":
+		return buildHostCmd(args) // host.go
 	case "diff":
 		return diffCmd(args) // diff.go
 	case "merge":
@@ -1558,6 +1587,12 @@ func table(rows []daemon.Row, orch *outbound.Quota) error {
 	fmt.Fprintln(w, "AGENT\tHOST\tSTATE\tTASK\tIDLE\t5H%\tRESET\t7D%\tWEEK ROOM\tCTX%\tMODELS")
 	for _, r := range rows {
 		state := r.State
+		if w := r.Waits; w != nil {
+			state += ": " + w.Text
+			if !w.Since.IsZero() {
+				state += " " + daemon.Dur(time.Since(w.Since))
+			}
+		}
 		if r.Low {
 			state += ",low"
 		}
@@ -1567,12 +1602,17 @@ func table(rows []daemon.Row, orch *outbound.Quota) error {
 		if r.Reason != "" {
 			state += " (" + r.Reason + ")"
 		}
+		five, seven, room := fmt.Sprintf("%.0f", r.FiveHour), fmt.Sprintf("%.0f", r.SevenDay), fmt.Sprintf("%.0f%%/day", r.WeekRoom)
+		if !r.SignedOut.IsZero() { // its quota is from before
+			state = r.State + ": " + fleetapi.SignedOutNote(r.SignedOut)
+			five, seven, room, r.FiveResets = "-", "-", "-", time.Time{}
+		}
 		name := r.Agent
 		if r.Slot > 1 {
 			name = "  " + name // under its agent's slot 1
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%.0f\t%s\t%.0f\t%.0f%%/day\t%.0f\t%s\n", name, r.Host, state, dash(r.Task), dash(r.Idle),
-			r.FiveHour, clock(r.FiveResets), r.SevenDay, r.WeekRoom, r.Context, strings.Join(r.Models, ","))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.0f\t%s\n", name, r.Host, state, dash(r.Task), dash(r.Idle),
+			five, clock(r.FiveResets), seven, room, r.Context, strings.Join(r.Models, ","))
 	}
 	if orch != nil {
 		now := time.Now()

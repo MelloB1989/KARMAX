@@ -115,7 +115,7 @@ func (s *sight) task(id string) error {
 		if err != nil {
 			return err
 		}
-		if in == p || in == "" && t.Assigner == "lead-"+p {
+		if in == p || in == "" && t.Assigner == leadName(s.r) {
 			return nil
 		}
 		return notYours("task", id)
@@ -321,7 +321,7 @@ func (s *sight) seesEvent(e ledger.Event) bool {
 	if s.all() {
 		return true
 	}
-	p, lead := leadOf(s.r)
+	_, lead := leadOf(s.r)
 	if !lead && (e.Agent == "" || !mayUseAgent(s.r, e.Agent)) {
 		return false
 	}
@@ -337,7 +337,7 @@ func (s *sight) seesEvent(e ledger.Event) bool {
 		return s.seesTask(d.Task) && (e.Kind != "fleet.superseded" || d.By == "" || s.seesTask(d.By))
 	case d.Project != "":
 		return s.see(subject{Project: d.Project}) == nil
-	case lead && e.Agent == "lead-"+p:
+	case lead && e.Agent == leadName(s.r):
 		return true
 	case e.Agent == "":
 		return false
@@ -454,6 +454,16 @@ func (s *sight) history(agent string, n int) ([]ledger.Session, error) {
 	}
 }
 
+// waitsReader is what the caller may know of why an agent waits whose task they
+// see, or do not. A lead is the operator's side in what it sees.
+func (s *sight) waitsReader(sees bool) fleetapi.WaitsReader {
+	_, lead := leadOf(s.r)
+	return fleetapi.WaitsReader{All: s.all() || lead && sees, Task: sees, Own: func(who string) bool {
+		c := callerOf(s.r)
+		return c != nil && ledger.OwnedBy(who, c.Login)
+	}}
+}
+
 // blank is the workers' rows with nothing of a task the caller may not see:
 // that a worker is busy shows (whom to pick), what it does there does not.
 func (s *sight) blank(rows []daemon.Row) []daemon.Row {
@@ -462,7 +472,9 @@ func (s *sight) blank(rows []daemon.Row) []daemon.Row {
 	}
 	out := slices.Clone(rows)
 	for i := range out {
-		if !s.seesWork(out[i]) {
+		sees := s.seesWork(out[i])
+		out[i].Waits = out[i].Waits.For(s.waitsReader(sees))
+		if !sees {
 			out[i].Task, out[i].Session, out[i].Alerts = "", "", []string{}
 		}
 	}

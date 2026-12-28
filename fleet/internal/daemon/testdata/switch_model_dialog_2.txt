@@ -1,0 +1,29 @@
+ ▐▛███▛█   Claude Code v2.1.356
+▝▜██████▀  Sonnet 5.6 · Claude subscription
+ ▝▝   ▝▝   /work
+
+
+❯ /model sonnet
+  ⎿  Set model to Sonnet 5.6 and saved as your default for new sessions
+
+● ok
+
+✻ Brewed for 3s · done 4:47 PM
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Switch model?
+  Your next response will be slower and use more tokens
+
+  This conversation is cached for the current model. Switching to Opus 5.6 means the full history gets re-read.
+
+  ❯ 1. Yes, switch to Opus 5.6
+    2. No, go back
+
+  enter to confirm · esc to cancel

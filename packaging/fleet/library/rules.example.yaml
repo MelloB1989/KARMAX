@@ -1,0 +1,71 @@
+# Which work gets which skills, and what it must pass. An example with made-up
+# repositories: copy it as rules.yaml into a directory of your own and list
+# that directory and this one in fleet.yaml:
+#
+#   skills:
+#     library: [~/.karmax/fleet/library, /path/to/KARMAX/packaging/fleet/library]
+#
+# A rule is about every task in its repos, unless it names kinds (what
+# `fleetctl run --kind` or a plan task's `kind:` says) or paths (what the
+# change touches). A rule with checks needs one of the two. Checks: tests,
+# report, job, browser.
+#
+# `commands` names what counts as proof for a rule's job and browser checks:
+# the exact text of the job's command, or, under `command_patterns`, a regular
+# expression for the whole of it. Any one of them is enough, so a second
+# command that must run too needs a rule of its own. Without them a job of any
+# command counts, and the report is marked "command not checked". Leave no
+# choice in a pattern that lets a run test less: one with an optional list of
+# spec files also matches a run of the easiest one.
+rules:
+  - name: every-task
+    skills: [repo-map, done-evidence]
+    core:
+      - The repo's own rules come first; take build and test commands from its CI, never guess one.
+      - Every claim in your report has its command, result and commit; say what you did not run.
+
+  - name: code
+    kinds: [backend, frontend, migration]
+    paths: ["**/*.go", "**/*.ts", "**/*.tsx", "**/*.py"]
+    skills: [write-tests, build-hosts]
+    core:
+      - Write the test first and see it fail; never skip or loosen one.
+      - Commit, then run the full tests as a job (fleetctl job run) and name its id in the report.
+    checks: [tests, report]
+
+  - name: orchard-api-tests
+    repos: ["orchard-api"]
+    kinds: [backend, migration]
+    paths: ["**/*.go"]
+    checks: [job]
+    commands: ["go test -race ./..."]
+
+  - name: orchard-web-tests
+    repos: ["orchard-web", "orchard-admin"]
+    kinds: [frontend]
+    paths: ["src/**"]
+    checks: [job]
+    commands: ["npm test", "npm ci && npm test"]
+
+  - name: screens
+    repos: ["orchard-web", "orchard-admin"]
+    kinds: [frontend]
+    paths: ["src/pages/**", "src/components/**"]
+    skills: [browser-tests]
+    core:
+      - Prove it in a real browser, and look at the screenshot yourself.
+    checks: [browser]
+    commands: ["PLAYWRIGHT_JSON_OUTPUT_NAME=browser-results.json npx playwright test --reporter=json"]
+
+  - name: rights-and-data
+    repos: ["orchard-*"]
+    paths: ["**/auth/**", "**/migrations/**", "**/upload*/**"]
+    skills: [secure-change]
+    core:
+      - Check the right to each object on the server; test that a stranger and another customer are refused.
+
+  - name: pull-requests
+    kinds: [pr]
+    skills: [pr-nursing]
+    core:
+      - Read the pull request's state from the forge; answer every finding; never merge.

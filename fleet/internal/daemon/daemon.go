@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -26,6 +28,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
@@ -88,6 +91,7 @@ type Fleet struct {
 	box    func(name string) Box
 	push   Pusher
 	notify Notifier
+	assist assistantDesk // assistant.go
 
 	// One lock per worker, held for a whole tick of that worker and for
 	// every API call that changes it: an assignment must not land between a
@@ -101,6 +105,9 @@ type Fleet struct {
 	held map[string]heldWork
 
 	lastRetain time.Time
+	// Facts for the memory all share (projectnotes.go): one is proposed, and one pass hands them on, at a time.
+	proposing, sharing sync.Mutex
+	sharedAt           time.Time // the tick's last pass
 	// The cleanup pass (cleanup.go): one at a time, the scheduled one's
 	// last start, and where its script runs (tests replace both).
 	cleanMu     sync.Mutex
@@ -122,6 +129,9 @@ type Fleet struct {
 	// holdAfter is how long a message that must not be lost (send) is tried
 	// before it is held for later.
 	holdAfter time.Duration
+	// quietWait is how long a follow-up that opens a task again waits for a
+	// session that was just written to (reserveReopened).
+	quietWait time.Duration
 	// rights is RightsChanged's (access.go).
 	rights struct {
 		mu      sync.Mutex
@@ -171,6 +181,9 @@ type Fleet struct {
 	// BriefNotes, when set, is what the shared memory has beside the brief of a
 	// task that a person or a project's lead gave.
 	BriefNotes func(ctx context.Context, t ledger.Task, brief string) string
+	// Spread is the time a tick starts its looks over, evenly; 0 is all at
+	// once. Set it between ticks only.
+	Spread time.Duration
 	// HostStats, when set, samples container resource use per host.
 	HostStats func(ctx context.Context, host string) ([]ledger.HostSample, error)
 	// Karmax, when set, is the KARMAX gateway's door to KARMAX's tools.
@@ -183,6 +196,8 @@ type Fleet struct {
 	quotas map[string]reconcile.Quota
 	// Log receives fleetd's own diagnostics.
 	Log func(format string, args ...any)
+	// startLog is Log for what New itself has to say, before Log is set.
+	startLog func(format string, args ...any)
 	// vault seals the secrets the operator hands agents (secrets.go).
 	vault *vault.Vault
 
@@ -195,14 +210,24 @@ type Fleet struct {
 	Started  time.Time
 
 	// Big projects (big.go): each part keeps its state in its own type, in its own file.
-	proj   projState
-	views  viewRuns // view commands run, by hash (viewrun.go)
-	sched  schedState
-	wake   wakeState // wake.go: stopped build hosts
-	snaps  snapState
-	merges mergeState
-	bg     bgState // the passes running beside the tick (big.go)
+	proj  projState
+	views viewRuns // view commands run, by hash (viewrun.go)
+	sched schedState
+	wake  wakeState // wake.go: stopped build hosts
+	temps tempHosts // buildhosts.go: build hosts added while fleetd runs
+	// hostPoll is how often a removal looks whether a host's jobs have ended; hostLook spaces the looks at a machine
+	// that may be shutting down.
+	hostPoll, hostLook time.Duration
+	downWait           time.Duration                                            // how long a tick waits for the build hosts that did not answer the last time
+	fleetID            string                                                   // marks the job containers this fleetd starts
+	dockerEndpoint     func(ctx context.Context, exec []string) (string, error) // machines.go
+	sshAddr            func(ctx context.Context, target string) string
+	logsTail           time.Duration // how long a job's log may go on after the job has ended
+	snaps              snapState
+	merges             mergeState
+	bg                 bgState // the passes running beside the tick (big.go)
 
+	ruling   rulingState  // rules.go
 	refusals refusalState // gitrefusals.go: refused repos not told yet
 
 	chats       *agentchat.Manager // agentchats.go; nil without a tailnet
@@ -211,6 +236,17 @@ type Fleet struct {
 
 	watchOnce sync.Once // agentwatch.go
 	watching  *agentwatch.Manager
+
+	stand standState // standing.go: idle agents' open tasks
+	// beforeStandingClose, when set by a test, runs between the last look at a
+	// task reported done and its close.
+	beforeStandingClose func()
+
+	dead     map[string]reconcile.DeadLogin // signedout.go: account → its login that does not work; under mu
+	logins   map[string]*loginWatch         // signedout.go: account → what was heard of its login lately; under mu
+	loginWG  sync.WaitGroup                 // the tries of logins under way (checkLogins)
+	outage   outage                         // signedout.go; under mu
+	attached sync.Map                       // task → its RunRequest, while its brief waits for its files (Brief)
 
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
 }
@@ -232,15 +268,23 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		return box(name)
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
-		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {},
-		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
+		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, dead: map[string]reconcile.DeadLogin{}, logins: map[string]*loginWatch{}, Log: func(string, ...any) {}, startLog: log.Printf,
+		waitEvery: 500 * time.Millisecond, hostPoll: time.Second, hostLook: 10 * time.Second, logsTail: time.Minute, downWait: 5 * time.Second,
+		dockerEndpoint: dockerEndpoint, sshAddr: sshAddr, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
 		vault: vault.New(filepath.Join(cfg.StateDir, vault.KeyFile)), watch: newStream(), hosts: newHostSeries(),
 		modelPoll: modelPoll, modelWait: modelWait, sessionWait: sessionWait, orchestratorAskPoll: orchestratorAskPoll,
 		leadBriefTries: leadBriefTries, leadBriefEvery: leadBriefEvery, jobBoardLimit: jobBoardLimit,
 		sudoCheck: sudoCheck, rescueHere: rescueHere, hostRun: HostRun, hostDocker: HostDocker}
+	f.quietWait = f.holdAfter + 2*cfg.Thresholds.Tick
 	configureGit(f.gitOptions())
+	if err := f.loadTempHosts(); err != nil {
+		return nil, err
+	}
+	if f.fleetID, err = db.FleetID(); err != nil {
+		return nil, err
+	}
 	f.hostExec = f.readHost
 	f.cleanLock = cleanLock
 	f.cleanIn, f.cleanHere, f.lastCleanup = f.cleanBox, cleanup.Local, lastCleanupAt(db)
@@ -249,6 +293,9 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 	}
 	// What the last fleetd was sending when it stopped is sent again, once
 	// its receiver is up (resend).
+	if err := f.oneLeadNames(); err != nil { // leadname.go
+		return nil, err
+	}
 	if _, err := db.InterruptRelays(); err != nil {
 		return nil, err
 	}
@@ -260,10 +307,18 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		if _, ok := quotas[w.Account]; ok {
 			st = f.withQuota(st, f.learnQuota(w.Account, st.Quota, time.Now()))
 		}
+		if st.DeadLogin != (reconcile.DeadLogin{}) {
+			f.dead[w.Account] = st.DeadLogin
+		}
 		f.states[w.Name] = st
 		f.locks[w.Name] = &sync.Mutex{}
 		_ = db.UpsertAgent(ledger.Agent{Name: w.Name, Host: w.Host, Account: w.Account, Models: w.Models,
 			Container: w.Container, Image: cfg.Image, Enabled: st.Phase != reconcile.Disabled, Reason: st.DisabledReason})
+	}
+	if cfg.Tasks.CloseAfter() > 0 {
+		if err := f.settleTasks(time.Now()); err != nil { // reopen_task.go
+			return nil, err
+		}
 	}
 	return f, nil
 }
@@ -308,16 +363,25 @@ func clip(s string, n int) string {
 
 func (f *Fleet) archiveRoot() string { return f.cfg.StateDir + "/archive" }
 
-// State is a worker's current state.
+// State is a worker's current state. Its map is the caller's own: a tick
+// changes one while others read theirs. (Its slices are replaced, never
+// written to in place.)
 func (f *Fleet) State(name string) reconcile.State {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.states[name]
+	st := f.states[name]
+	st.Alerted = maps.Clone(st.Alerted)
+	return st
 }
 
 func (f *Fleet) setState(st reconcile.State) {
+	kept := st
+	kept.Alerted = maps.Clone(st.Alerted) // st stays the caller's to change
 	f.mu.Lock()
-	f.states[st.Name] = st
+	st.DeadLogin = f.dead[f.worker(st.Name).Account]
+	st.SignedOut = st.DeadLogin.Since()
+	kept.DeadLogin, kept.SignedOut = st.DeadLogin, st.SignedOut
+	f.states[st.Name] = kept
 	f.mu.Unlock()
 	if err := f.db.SaveState(st); err != nil {
 		f.Log("ledger: save state of %s: %v", st.Name, err)
@@ -343,15 +407,28 @@ func (f *Fleet) event(name, kind, session string, detail any) {
 func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	began := time.Now()
 	f.tickStarted()
-	defer func() { f.tickEnded(now, time.Since(began)) }()
+	names := f.cfg.WorkerNames()
+	var last time.Duration // when the last look starts
+	if n := len(names); n > 0 {
+		last = f.Spread * time.Duration(n-1) / time.Duration(n)
+	}
+	defer func() { f.tickEnded(now, max(time.Since(began)-last, 0)) }() // the waiting is no work
 	f.probeDue(now)
+	f.checkLogins(now) // signedout.go
 	var wg sync.WaitGroup
-	for _, name := range f.cfg.WorkerNames() {
+	for i, name := range names {
 		wg.Add(1)
-		go func(name string) {
+		go func(name string, wait time.Duration, now time.Time) {
 			defer wg.Done()
-			f.tickOne(ctx, name, now)
-		}(name)
+			if wait > 0 {
+				select {
+				case <-time.After(wait):
+				case <-ctx.Done():
+					return
+				}
+			}
+			f.tickOne(ctx, name, now.Add(wait))
+		}(name, f.Spread*time.Duration(i)/time.Duration(len(names)), now)
 	}
 	if o := f.cfg.Orchestrator.Name; o != "" {
 		wg.Add(1)
@@ -361,6 +438,8 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 			f.resend(ctx, o, f.box(o), now)            // agents' reports cut short on their way
 		}()
 	}
+	var statsMu sync.Mutex
+	var stats []ledger.HostSample
 	if f.HostStats != nil {
 		for _, h := range f.cfg.HostNames() {
 			wg.Add(1)
@@ -371,10 +450,9 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 					f.tickErr(fmt.Sprintf("docker stats on %s: %v", h, err))
 					return
 				}
-				for _, s := range samples {
-					_ = f.db.AddHostSample(s)
-				}
-				f.containerSamples(samples)
+				statsMu.Lock()
+				stats = append(stats, samples...)
+				statsMu.Unlock()
 			}(h)
 		}
 	}
@@ -386,9 +464,17 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 		}(h)
 	}
 	wg.Wait()
+	now = now.Add(last)       // what follows is never earlier than what the looks found
+	for i, s := range stats { // once every agent's counter has been read
+		stats[i] = f.hosts.withCPU(s, now, 2*f.cfg.Thresholds.Tick)
+		_ = f.db.AddHostSample(stats[i])
+	}
+	f.containerSamples(stats)
 	f.recordQuota(now)
 	f.forgetTools(now)
 	f.escalate(ctx, now)
+	f.tendShared(now)        // projectnotes.go
+	f.tendStanding(ctx, now) // standing.go
 	f.alertHeld(ctx, now)
 	f.probeSandboxes(ctx, now)
 	if now.Sub(f.lastRetain) > 24*time.Hour {
@@ -411,6 +497,7 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	b := f.box(name)
 	w := f.worker(name)
 	o, err := b.Observe(ctx, now)
+	f.hosts.readCPU(f.cfg.Agents[w.Agent].Container, o.CPU, now)
 	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
 		return // fleetd is stopping: the look was cut short, nothing failed
 	}
@@ -459,7 +546,13 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 			f.Log("ack events %s: %v", name, err)
 		}
 	}
-	old := f.State(name)
+	old := f.tickLogin(ctx, name, b, o, now)
+	if old.Task == "" && !old.DialogSince.IsZero() { // is anyone waiting for it? (reconcile: deaf)
+		if o.Asking, err = f.db.OpenQuestion(name, now.Add(-openQuestionFor)); err != nil {
+			f.Log("ledger: questions of %s: %v", name, err)
+			o.Asking = true
+		}
+	}
 	if old.Task != "" {
 		if o.Owes, err = f.db.Owes(old.Task); err != nil {
 			f.Log("ledger: owes %s: %v", old.Task, err)
@@ -473,6 +566,10 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 		_, blocked := f.asks[old.Task]
 		f.askMu.Unlock()
 		o.Asking = o.Asking || blocked
+		if !o.Asking && f.cfg.Tasks.CloseAfter() > 0 { // a report that needs something is reminded of (standing.go)
+			s := f.standingOf(name, old, now)
+			o.Asking = s != nil && s.why == fleetapi.WaitAsks
+		}
 	}
 	o.Sibling = w.Slot > 1
 	next, acts := reconcile.Decide(f.cfg.Thresholds, f.sharedQuota(f.sharedCooling(old, now), now), o)
@@ -641,7 +738,7 @@ func (f *Fleet) recordQuota(now time.Time) {
 		f.mu.Lock()
 		q := f.quotas[acct].Aged(now)
 		f.mu.Unlock()
-		if q.Source() == reconcile.SourceProbe && now.Sub(q.At) > ProbeLive {
+		if q.Source() == reconcile.SourceProbe && now.Sub(q.At) > ProbeLive || !f.signedOutSince(acct).IsZero() {
 			continue
 		}
 		if err := f.db.AddQuota(ledger.Quota{Account: acct, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
@@ -695,7 +792,15 @@ func (f *Fleet) deliverOutbox(ctx context.Context, name string, b Box, msgs []re
 		if at.IsZero() || at.After(now) {
 			at = now
 		}
-		err := f.deliverMsg(ctx, name, m.To, m.Text, "", m.Kind, at, true)
+		text := m.Text
+		if m.Kind == "" || m.Kind == ledger.KindReport { // its agent has gone on, so there is no one to send it back to: only noted
+			note, err := f.checkReport(ctx, name, m.To, text, false, now) // rules.go
+			if err != nil {
+				f.Log("outbox %s → %s: its report was not checked: %v", name, m.To, err)
+			}
+			text += own(note)
+		}
+		err := f.deliverMsg(ctx, name, m.To, text, "", m.Kind, at, true)
 		var held *Held
 		f.event(name, "fleet.outbox", "", map[string]any{"to": m.To, "queued_at": at, "delivered": err == nil, "held": errors.As(err, &held)})
 		key := name + "/" + m.File
@@ -850,6 +955,12 @@ func (f *Fleet) resend(ctx context.Context, name string, b Box, now time.Time) {
 		return // a send to it is under way, and sends what is pending first
 	}
 	defer mu.Unlock()
+	if !f.signedOutSince(f.worker(name).Account).IsZero() {
+		return // nothing gets through: kept until its login works
+	}
+	if f.reopeningOn(name) != "" {
+		return // its session is about to be replaced (reopen_task.go)
+	}
 	f.mu.Lock()
 	failed, fails := f.resendFailed[name], f.resendFails[name]
 	f.mu.Unlock()
@@ -915,6 +1026,7 @@ func (f *Fleet) flush(ctx context.Context, name string, b Box, now time.Time) er
 		}
 		err := hand(rctx, b, name, r.From, line, sealed(note)+text)
 		cancel()
+		f.relayLogin(ctx, name, err, now)
 		if errors.Is(err, agent.ErrUnsent) {
 			f.logErr("relay to "+name, f.db.CountUnsent(r.ID))
 			if n := r.Unsent + 1; n >= unsentTries {
@@ -1279,6 +1391,9 @@ func (f *Fleet) assign(name, task, from string, now time.Time) error {
 	defer f.locks[name].Unlock()
 	defer f.heldChanged(name) // held.go: once the ledger has it
 	st := f.State(name)
+	if !st.SignedOut.IsZero() {
+		return fmt.Errorf("%w: %s is %s", ErrConflict, name, fleetapi.SignedOutNote(st.SignedOut))
+	}
 	if st.Phase == reconcile.Disabled {
 		return fmt.Errorf("%s is disabled (%s)", name, st.DisabledReason)
 	}
@@ -1319,6 +1434,15 @@ func (f *Fleet) Done(name, task, outcome, branch, pr string, now time.Time) erro
 	}
 	if err := f.parkedErr(name, task); err != nil { // projects.go
 		return err
+	}
+	if t, err := f.db.Task(task); err == nil && t.AutoClosed && !t.Closed.IsZero() {
+		// Closed by itself already (standing.go): its agent has been let go, and
+		// what it does now is not this task's to end. Only the record changes.
+		if err := f.db.CloseTask(task, t.Closed, cmp.Or(outcome, "done"), branch, pr); err != nil {
+			return err
+		}
+		f.planTaskClosed(task, cmp.Or(outcome, "done"), now)
+		return nil
 	}
 	for _, n := range f.syncBack(context.Background(), name, cmp.Or(task, f.State(name).Task), branch) { // syncback.go
 		f.Log("done %s: %s", name, n)
@@ -1412,6 +1536,7 @@ func (f *Fleet) closeTask(name, task, outcome, branch, pr string, goesOn bool, n
 	if goesOn {
 		return f.db.PassTask(task, now)
 	}
+	f.attached.Delete(task)
 	f.event(name, "fleet.close", st.SessionID, map[string]string{"task": task, "outcome": outcome})
 	if err := f.db.CloseTask(task, now, outcome, branch, pr); err != nil {
 		return err
@@ -1426,6 +1551,7 @@ func (f *Fleet) Enable(name string) error {
 	if err := f.known(name); err != nil {
 		return err
 	}
+	f.liftLogin(f.worker(name).Account)
 	for _, n := range append([]string{name}, f.cfg.Siblings(name)...) {
 		f.enable(n)
 	}
@@ -1467,10 +1593,16 @@ func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now t
 			return err
 		}
 	}
-	if _, ok := f.cfg.Worker(from); ok && kind == "" {
+	if _, ok := f.cfg.Worker(from); ok && (kind == "" || kind == ledger.KindReport) {
+		said := text
 		for note := range strings.Lines(withSyncNotes("", f.syncBack(ctx, from, f.reportTask(from, now), branchesIn(text, from)...))) { // syncback.go: the agent's commits reach canonical first
 			text += own(note)
 		}
+		note, err := f.checkReport(ctx, from, to, said, true, now) // rules.go: one that lacks what its task owes goes back
+		if err != nil {
+			return err
+		}
+		text += own(note)
 	}
 	return f.deliverMsg(ctx, from, to, text, "", kind, now, true)
 }
@@ -1484,7 +1616,7 @@ func (f *Fleet) inbox(name string) bool {
 	if _, ok := f.cfg.Worker(name); ok || name == f.cfg.Orchestrator.Name {
 		return false
 	}
-	return f.db.IsSession(name)
+	return f.db.IsSession(f.addressee(name))
 }
 
 // CanAnswer says a reply can reach a name: an agent, the orchestrator, a person or a session with an inbox.
@@ -1520,10 +1652,15 @@ func (f *Fleet) reportTask(agent string, now time.Time) string {
 type Held struct {
 	To    string
 	Cause error
+	Note  string // what else its sender is told, "" for nothing
 }
 
 func (h *Held) Error() string {
-	return fmt.Sprintf("queued: %s cannot take it now (%v); fleetd delivers it when %s is back. Do not send it again.", h.To, h.Cause, h.To)
+	s := fmt.Sprintf("queued: %s cannot take it now (%v); fleetd delivers it when %s is back. Do not send it again.", h.To, h.Cause, h.To)
+	if h.Note != "" {
+		s += " Note: " + h.Note
+	}
+	return s
 }
 
 func (h *Held) Unwrap() error { return h.Cause }
@@ -1556,6 +1693,11 @@ func (f *Fleet) unable(to string) error {
 		return fmt.Errorf("its host %s does not answer", a.Host)
 	case st.Phase == reconcile.Down:
 		return fmt.Errorf("its container is down")
+	case !st.SignedOut.IsZero():
+		return errors.New(fleetapi.SignedOutNote(st.SignedOut))
+	}
+	if t := f.reopeningOn(to); t != "" {
+		return fmt.Errorf("its session of task %s is being brought back", t)
 	}
 	return nil
 }
@@ -1570,6 +1712,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	if !who.OneLine(from) {
 		return 0, fmt.Errorf("%w: nobody writes as %q", ErrBadInput, from)
 	}
+	to = f.addressee(to)
 	msg := f.seal(text)
 	if from != fleetdAgent && from != ledger.Operator {
 		if rt := f.reviewing(to); rt != "" {
@@ -1629,6 +1772,9 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		f.Log("ledger: relay to %s: %v", to, berr)
 	} else {
 		msg = f.threadStarted(id, r, peer) // threads.go
+		if peer {
+			f.notePeerAnswer(id, r, now) // projectnotes.go
+		}
 	}
 	var err error
 	if hold && berr == nil {
@@ -1706,7 +1852,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, line string, text se
 	}
 	err := try()
 	for _, d := range f.relayBackoff {
-		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) || errors.Is(err, errNoBox) || lost(err) {
+		if errors.Is(err, ErrRefused) || errors.Is(err, errOvertaken) || errors.Is(err, errNoBox) || errors.Is(err, agent.ErrSignedOut) || lost(err) {
 			break
 		}
 		if err == nil || ctx.Err() != nil {
@@ -1723,6 +1869,7 @@ func (f *Fleet) relay(ctx context.Context, b Box, to, from, line string, text se
 		}
 		err = try()
 	}
+	f.relayLogin(ctx, to, err, time.Now())
 	return err
 }
 
@@ -1732,7 +1879,7 @@ func (f *Fleet) Inbox(after int64) ([]ledger.Relay, error) { return f.db.Inbox(a
 
 // InboxOf is Inbox of a session's, or a person's: what was sent to them.
 func (f *Fleet) InboxOf(to string, after int64) ([]ledger.Relay, error) {
-	return f.db.InboxOf(to, after)
+	return f.db.InboxOf(f.addressee(to), after)
 }
 
 // WaitResult is why a Wait returned: "message" (the agent wrote to the
@@ -1873,6 +2020,9 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 		// after; restoring would overwrite that with the older copy.
 		return fmt.Errorf("%s is already running session %s; nothing to restore", name, cur)
 	}
+	if on := f.reopeningOn(name); on != "" && on == task && st.Task != task {
+		return fmt.Errorf("%w: %s was given other work meanwhile", ErrConflict, name)
+	}
 	if st.Phase == reconcile.Working {
 		return fmt.Errorf("%s is mid-turn; restore when it is idle", name)
 	}
@@ -1895,7 +2045,10 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 	if curM != nil {
 		_ = b.DeleteTranscript(ctx, cur)
 	}
-	st.SessionID, st.Task, st.Done, st.Phase = m.SessionID, task, false, reconcile.Standby
+	if task == "" || st.Phase == reconcile.Waiting {
+		st.Phase = reconcile.Standby
+	} // else a look changed it since the worker was reserved (rate-limited, refused): it stays
+	st.SessionID, st.Task, st.Done = m.SessionID, task, false
 	st.LastBusy, st.NudgedAt, st.CompactedAt = now, time.Time{}, 0
 	st.TurnOpen = false           // that turn was the replaced session's
 	st.Model, st.ModelID = "", "" // and so was that model
@@ -1935,10 +2088,14 @@ type Row struct {
 	Session  string    `json:"session,omitempty"`
 	Reason   string    `json:"disabled_reason,omitempty"`
 	Cooling  time.Time `json:"cooling_until,omitzero"`
+	// SignedOut is since when its account's login does not work (signedout.go).
+	SignedOut time.Time `json:"signed_out,omitzero"`
 	// Unreachable: its host did not answer the last tick.
 	Unreachable bool `json:"unreachable,omitempty"`
 	// Rotating: its task is done, and its fresh session is not up yet.
 	Rotating bool `json:"rotating,omitempty"`
+	// Waits is why it is idle with a task open (state waiting).
+	Waits *fleetapi.Waits `json:"waits,omitempty"`
 }
 
 // activeAlerts is the alerts fired and not yet cleared: reconcile keeps a
@@ -1974,6 +2131,10 @@ func (f *Fleet) Status(now time.Time) []Row {
 		if task != "" && phase == reconcile.Standby {
 			phase = reconcile.Waiting // assigned since the last tick
 		}
+		var waits *fleetapi.Waits
+		if phase == reconcile.Waiting && st.UnreachableSince.IsZero() {
+			waits = f.waits(f.standingOf(name, st, now))
+		}
 		if st.OutOfReach(now) {
 			phase = reconcile.Unreachable // shown, not stored: the phase is kept for its return
 		}
@@ -1985,8 +2146,8 @@ func (f *Fleet) Status(now time.Time) []Row {
 		rows = append(rows, Row{Agent: name, SlotOf: a.Agent, Slot: a.Slot, Host: a.Host, Account: a.Account, State: string(phase), Task: task,
 			Idle: idle, IdleS: idleS, Model: st.Model, Alerts: activeAlerts(st), RecordedAt: st.RecordedAt, FiveHour: q.FiveHour, SevenDay: q.SevenDay, FiveResets: q.FiveHourResets,
 			SevenResets: q.SevenDayResets, QuotaAt: q.At, WeekRoom: WeekRoom(q.SevenDay, q.SevenDayResets, now), Context: st.ContextPct, Low: low,
-			Reserved: reserved, Models: a.Models, Session: st.SessionID, Reason: st.DisabledReason, Cooling: st.CoolingUntil,
-			Unreachable: !st.UnreachableSince.IsZero(), Rotating: st.Done})
+			Reserved: reserved, Models: a.Models, Session: st.SessionID, Reason: st.DisabledReason, Cooling: st.CoolingUntil, SignedOut: st.SignedOut,
+			Unreachable: !st.UnreachableSince.IsZero(), Rotating: st.Done, Waits: waits})
 	}
 	return rows
 }

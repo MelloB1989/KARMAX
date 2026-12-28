@@ -61,10 +61,16 @@ type State struct {
 	// WaitingSince is when the session started waiting on something only a
 	// person at its terminal can answer (a dialog).
 	WaitingSince time.Time `json:"waiting_since,omitzero"`
+	// DialogSince is when a session without a task was first seen on a dialog
+	// fleetd does not get past, with nobody at its pane.
+	DialogSince time.Time `json:"dialog_since,omitzero"`
 	// PaneOrphanSince is when the pane was first seen alive with no session
 	// registered for it: starting, or wedged.
 	PaneOrphanSince time.Time `json:"pane_orphan_since,omitzero"`
 	DisabledReason  string    `json:"disabled_reason,omitempty"`
+	// SignedOut is since when its account's login does not work; fleetd sets it (daemon/signedout.go).
+	SignedOut time.Time `json:"signed_out,omitzero"`
+	DeadLogin DeadLogin `json:"dead_login,omitzero"`
 	// APIError is the temporary API error that ended the session's last turn, and APIErrorAt when: its StopFailure
 	// hook wakes it. Alerted shows it ("api_error") until a turn gets somewhere.
 	APIError   string    `json:"api_error,omitempty"`
@@ -84,6 +90,9 @@ type State struct {
 	Proc     string `json:"proc,omitempty"`
 	TurnOpen bool   `json:"turn_open,omitempty"`
 	TurnProc string `json:"turn_proc,omitempty"`
+	// Prompted is the session that was given a prompt and has not ended its
+	// turn, by its hooks alone: a dialog can make a session look busy.
+	Prompted string `json:"prompted,omitempty"`
 	// StartTried is when fleetd last started the container Docker had left
 	// stopped, and StartFailing since when it has been failing to start.
 	StartTried   time.Time `json:"start_tried,omitzero"`
@@ -302,9 +311,17 @@ func (q Quota) Aged(now time.Time) Quota {
 	return q
 }
 
+// CPUCounter is a container's CPU counter as one look found it.
+type CPUCounter struct {
+	Usage  time.Duration // CPU time used since the container started
+	Uptime time.Duration // the host's uptime at the reading
+	Cores  float64       // what it may use at once; 0 is no limit
+}
+
 // Obs is one tick's observation of an agent.
 type Obs struct {
 	Now         time.Time
+	CPU         *CPUCounter // nil when it could not be read
 	ContainerUp bool
 	// ContainerFailed is Docker's error when the container is stopped because
 	// Docker could not start it, which its restart policy never retries.
@@ -325,6 +342,9 @@ type Obs struct {
 	// Taken says which of them holds back a /model, "" for neither.
 	Attached, Draft bool
 	Taken           string
+	// StaleVoice: the pane's session was started in another voice than
+	// fleet.yaml now gives the agent.
+	StaleVoice bool
 	// CurrentSession is the session agent-run last started (/work/.fleet/current).
 	CurrentSession  string
 	Sessions        []observe.Agent // interactive sessions in the container
@@ -335,7 +355,8 @@ type Obs struct {
 	// Owes: the agent owes its open task the next word (the ledger's last
 	// message on the task was to it), so it was still working on it.
 	Owes bool
-	// Asking: the agent has a question out under its task that nobody has
+	// Asking: the agent has a question out under its task (without a task: any
+	// question to or from it, lately) that nobody has
 	// answered (it is blocked in fleetctl ask, or waits for an answer): it is
 	// not idle, only waiting on someone else, and is not nudged to report or
 	// archived for it. AnsweredAt is when its latest question was answered:
@@ -401,6 +422,16 @@ func Dialog(screen string) string {
 
 // SwitchDialog is Blocking's name for the dialog a /model opens, the one fleetd answers itself.
 const SwitchDialog = "the model switch dialog"
+
+// otherDialog is Blocking's name for a dialog fleetd has no name for.
+const otherDialog = "a dialog"
+
+// dialogWait is how long a session without a task may show a dialog fleetd does not get past before a fresh one takes
+// its place.
+const dialogWait = 2 * time.Minute
+
+// leftWait is how long after a person left its pane a session at a dialog is still theirs.
+const leftWait = 10 * time.Minute
 
 // pickedOption is a dialog's selected numbered option.
 var pickedOption = regexp.MustCompile(`^❯ \d+\. `)
@@ -468,7 +499,7 @@ func Blocking(screen string) string {
 	case strings.Contains(foot, "enter to select"):
 		return "a question"
 	}
-	return "a dialog"
+	return otherDialog
 }
 
 // turnEvents are the hooks of a turn that gets somewhere.
@@ -543,6 +574,41 @@ func resumeText(task string) string {
 // carry on: fleetd adds what it knows (resumeNote) to its Text.
 const PromptResume = "resume"
 
+// DeadLogin is what fleetd knows of an account whose login was refused. The
+// quota probe and the containers may log in with different tokens, so what is
+// known of each is kept apart.
+type DeadLogin struct {
+	// Probe and Session are since when the account is held because the quota
+	// probe's login was refused, and because one of its containers' was.
+	Probe   time.Time `json:"probe,omitzero"`
+	Session time.Time `json:"session,omitzero"`
+	// Began is when the refusals that led to the hold began.
+	Began time.Time `json:"began,omitzero"`
+	// ProbeTold and SessionTold outlive the hold: you were told, and that login has not worked since.
+	ProbeTold   bool `json:"probe_told,omitempty"`
+	SessionTold bool `json:"session_told,omitempty"`
+	// On is the worker whose container's login was refused, Refused when, and
+	// Print tells that login from the next one (a hash).
+	On      string    `json:"on,omitempty"`
+	Refused time.Time `json:"refused,omitzero"`
+	Print   string    `json:"print,omitempty"`
+}
+
+// Since is since when the account is held, or zero.
+func (d DeadLogin) Since() time.Time {
+	if d.Probe.IsZero() || !d.Session.IsZero() && d.Session.Before(d.Probe) {
+		return d.Session
+	}
+	return d.Probe
+}
+
+// Told says you know of a login that has not worked since.
+func (d DeadLogin) Told() bool { return d.ProbeTold || d.SessionTold }
+
+// ReasonAuth is the StopFailure of a session whose login was refused, and the
+// DisabledReason an older fleetd gave for it.
+const ReasonAuth = "authentication_failed"
+
 // Reasons a session ends.
 const (
 	ReasonTaskDone = "task_done"
@@ -550,6 +616,8 @@ const (
 	ReasonCrashed  = "crashed"
 	ReasonStray    = "stray"
 	ReasonRestored = "restored"
+	ReasonDialog   = "dialog" // no task, and a dialog on its screen that fleetd does not get past
+	ReasonVoice    = "voice"  // a standby session in the voice before the one in fleet.yaml
 )
 
 // Action is one thing for fleetd to do.
@@ -642,7 +710,7 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			continue
 		}
 		switch kind := e.ErrorType(); kind {
-		case "authentication_failed", "billing_error", "account_on_hold":
+		case "billing_error", "account_on_hold": // a refused login is fleetd's to judge (daemon/signedout.go)
 			// Only the agent's own session speaks for its subscription: a
 			// claude it runs in a tool call has no login there, and fails.
 			if st.SessionID != "" && e.Session != "" && e.Session != st.SessionID {
@@ -767,12 +835,13 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		switch e.Event {
 		case "UserPromptSubmit":
 			st.TurnOpen, st.TurnProc = true, firstOf(st.Proc, o.Proc)
+			st.Prompted = e.Session
 			st.HookIdle = false
 		case "PreToolUse", "PostToolUse", "PostToolUseFailure":
-			st.HookIdle = false
+			st.HookIdle, st.Prompted = false, e.Session
 		case "Stop", "StopFailure":
 			st.TurnOpen = false
-			st.HookIdle = true
+			st.HookIdle, st.Prompted = true, ""
 		}
 	}
 
@@ -870,6 +939,7 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		st.CarriedOn = false
 	}
 
+	inTurn := st.TurnOpen && !st.HookIdle // before this look: a dialog looks busy by itself
 	if busy {
 		st.TurnOpen, st.TurnProc = true, o.Proc
 	} else {
@@ -886,7 +956,10 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			st.LastBusy, idle = o.Now, 0
 		}
 		if cut || (st.TurnOpen && idle > turnSettle) {
-			st.TurnOpen = false // over; with no Stop when a person pressed Escape
+			st.TurnOpen = false                  // over; with no Stop when a person pressed Escape
+			if cut || Blocking(o.Screen) == "" { // at a dialog the turn waits
+				st.Prompted = ""
+			}
 		}
 	}
 
@@ -902,8 +975,38 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 	// command it left keeps the session busy (one that never ends would keep
 	// the agent out of the pool for good) — and after doneGrace, regardless.
 	doneNow := st.Done && (st.HookIdle || (!st.DoneAt.IsZero() && o.Now.Sub(st.DoneAt) >= doneGrace))
-	if busy && !doneNow {
+	blocked := Blocking(o.Screen)
+	if st.Task != "" {
+		delete(st.Alerted, "dialog")
+	}
+	if st.Task != "" || blocked == "" {
+		delete(st.Alerted, "dialog_turn")
+	}
+	if st.Task != "" || o.Attached || o.Taken != "" || blocked != otherDialog && blocked != SwitchDialog {
+		st.DialogSince = time.Time{}
+	} else if st.DialogSince.IsZero() {
+		st.DialogSince = o.Now
+		if inTurn {
+			st.Prompted = st.SessionID
+		}
+	}
+	// A dialog can leave the session busy for ever, so this comes first.
+	// Not while someone may still need the session: a turn it was given, a
+	// question to or from it, a person who has only just left.
+	openTurn := st.Prompted != "" && st.Prompted == st.SessionID
+	needed := o.Asking || !st.AttachedAt.IsZero() && o.Now.Sub(st.AttachedAt) < leftWait
+	stands := !st.DialogSince.IsZero() && o.Now.Sub(st.DialogSince) >= dialogWait && !needed
+	if stands && openTurn && !doneNow {
+		alertOnce("dialog_turn", fmt.Sprintf("%s has stood in the middle of a turn at %s fleetd does not know for %s: its session is kept, and hears nothing until someone answers: fleetctl attach %s", st.Name, blocked, round(dialogWait), st.Name))
+	}
+	deaf := stands && !openTurn
+	if busy && !doneNow && !deaf {
 		st.NudgedAt = time.Time{}
+		return st, acts
+	}
+
+	if !st.SignedOut.IsZero() && !st.Done { // it can do nothing: that is not idleness, and its task is kept
+		st.IdleAway = max(o.Now.Sub(idleSince), 0)
 		return st, acts
 	}
 
@@ -915,13 +1018,21 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		st.NudgedAt, st.CompactedAt, st.LastBusy = time.Time{}, 0, o.Now
 		st.Model, st.ModelID = "", "" // the last session's, not the fresh one's
 		st.IdleBase, st.IdleAway = time.Time{}, 0
+		st.DialogSince = time.Time{}
 	}
 	switch {
 	case st.Done:
 		rotate(ReasonTaskDone)
 		return st, acts
+	case deaf:
+		rotate(ReasonDialog)
+		alertOnce("dialog", fmt.Sprintf("%s had no task and stood at %s fleetd does not know for %s: its session was archived and a fresh one started", st.Name, blocked, round(dialogWait)))
+		return st, acts
 	case st.Task == "" && idle > th.StandbyIdle && o.TranscriptSize >= th.StandbyMinTranscript:
 		rotate(ReasonStale)
+		return st, acts
+	case st.Task == "" && o.StaleVoice && o.Taken == "" && !st.TurnOpen:
+		rotate(ReasonVoice)
 		return st, acts
 	case st.Task != "" && o.Asking:
 		// Waiting on an answer is someone else's to give (fleetd escalates it):

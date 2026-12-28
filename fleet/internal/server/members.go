@@ -137,7 +137,7 @@ func (m members) roster(_ http.ResponseWriter, r *http.Request, c *Caller) (any,
 			continue
 		}
 		rows = append(rows, fleetapi.RosterRow{Agent: row.Agent, SlotOf: row.SlotOf, Slot: row.Slot, State: row.State,
-			Busy: row.Task != "", Models: row.Models, Unreachable: row.Unreachable, Rotating: row.Rotating})
+			Busy: row.Task != "", Models: row.Models, Unreachable: row.Unreachable, Rotating: row.Rotating, Waits: row.Waits.Bare()})
 	}
 	return map[string]any{"agents": rows}, nil
 }
@@ -360,9 +360,9 @@ func cmpErr(was, is error) error {
 
 func (m members) run(w http.ResponseWriter, r *http.Request, c *Caller) (any, error) {
 	var in struct {
-		Brief, Repo, Agent, From, Task, Queue, Model, Project string
-		Attach                                                bool
-		Skills                                                []string
+		Brief, Repo, Agent, From, Task, Queue, Model, Project, Kind string
+		Attach                                                      bool
+		Skills                                                      []string
 	}
 	if err := body(r, &in); err != nil {
 		return nil, err
@@ -372,7 +372,7 @@ func (m members) run(w http.ResponseWriter, r *http.Request, c *Caller) (any, er
 		return nil, badRequest{fmt.Errorf("run needs a brief")}
 	case in.Repo != "" && !repoPath.MatchString(in.Repo):
 		return nil, badRequest{fmt.Errorf("repo %q: want a relative path of plain names under the code directory", in.Repo)}
-	case in.Project != "" || len(in.Skills) > 0:
+	case in.Project != "" || in.Kind != "" || len(in.Skills) > 0:
 		return nil, forbidden{fmt.Errorf("a task's skills and a project's library are the operator's side's to give")}
 	case in.Attach:
 		return nil, forbidden{fmt.Errorf("a group's member cannot attach files to a task")}
@@ -475,7 +475,21 @@ func (m members) followup(_ http.ResponseWriter, r *http.Request, _ *Caller) (an
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
-	return map[string]bool{"ok": true}, m.ops.Followup(ctx, r.PathValue("id"), from, text, time.Now())
+	return followup(ctx, m.ops, r.PathValue("id"), from, text)
+}
+
+// followup sends one, and answers with what its sender is told besides.
+func followup(ctx context.Context, ops Ops, task, from, text string) (any, error) {
+	var rep daemon.FollowReply
+	err := ops.Followup(daemon.WithFollowReply(ctx, &rep), task, from, text, time.Now())
+	out := map[string]any{"ok": true}
+	if rep.Warning != "" {
+		out["warning"] = rep.Warning
+		if h := (*daemon.Held)(nil); errors.As(err, &h) {
+			h.Note = rep.Warning
+		}
+	}
+	return out, err
 }
 
 func (m members) answer(_ http.ResponseWriter, r *http.Request, _ *Caller) (any, error) {
@@ -608,7 +622,7 @@ func memberErr(r *http.Request, err error) error {
 	}
 	if h := (*daemon.Held)(nil); errors.As(err, &h) { // it is delivered when the agent is back; why it is away is the log's
 		chatLog("groups: %s %q: %v", r.Method, r.URL.Path, err)
-		return &daemon.Held{To: h.To, Cause: errors.New("it does not answer")}
+		return &daemon.Held{To: h.To, Cause: errors.New("it does not answer"), Note: h.Note}
 	}
 	if errors.Is(err, errDraining) || r.Context().Err() != nil {
 		return err

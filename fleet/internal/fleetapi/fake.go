@@ -160,6 +160,7 @@ func (f *Fake) snapshot() *Snapshot {
 				w.Task = open[name]
 				if strings.HasPrefix(w.Task, "20261025-access") {
 					w.State, w.Activity = "waiting", Activity{Kind: ActWaiting, Since: now.Add(-time.Minute)}
+					w.Waits = &Waits{Why: WaitAsks, Since: now.Add(-time.Minute), Of: "operator", Text: "asks you"}
 				} else {
 					act := fakeActs[(i+f.step)%len(fakeActs)]
 					w.State, w.Activity = "working", Activity{Kind: act, Tool: fakeTools[act], Since: now.Add(-time.Duration(5+i) * time.Second)}
@@ -178,7 +179,7 @@ func (f *Fake) snapshot() *Snapshot {
 			hosts[a.host] = h
 		}
 		c := Container{Name: cont, Agent: a.agent, Running: a.state != "down", CPU: float64((i*17+f.step*5)%90) + 3,
-			Mem: int64(900+i*60) << 20, MemLimit: 2560 << 20, At: now}
+			Cores: 2, Mem: int64(900+i*60) << 20, MemLimit: 2560 << 20, At: now}
 		if a.sandbox {
 			c.MemLimit = 1536 << 20
 			c.Mem = min(c.Mem, c.MemLimit*7/10)

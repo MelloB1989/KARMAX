@@ -69,6 +69,9 @@ type Config struct {
 	// Slots is how many sessions each agent runs at once, each a worker of
 	// its own (Workers); agents.<name>.slots overrides it. Default 2.
 	Slots int `yaml:"slots"`
+	// Voice is what agents write in their own terminal: VoiceMegacave (the
+	// default) or VoiceEnglish; agents.<name>.voice overrides it. Never a lead's.
+	Voice string `yaml:"voice"`
 
 	Hosts        map[string]Host  `yaml:"hosts"`
 	Orchestrator Orchestrator     `yaml:"orchestrator"`
@@ -92,6 +95,8 @@ type Config struct {
 	// Notifications pushes people's notifications to their phones; without it
 	// they are in the app's inbox alone.
 	Notifications Notifications `yaml:"notifications"`
+	// Requests is how long people have to answer what the fleet asks them.
+	Requests Requests `yaml:"requests"`
 	// HideFromAgents are names at the top of Code the agents do not see: each
 	// is covered by an empty read-only tmpfs in their containers.
 	HideFromAgents []string `yaml:"hide_from_agents"`
@@ -118,6 +123,7 @@ type Config struct {
 	Compute    Compute              `yaml:"compute"`
 	Cache      Cache                `yaml:"cache"`
 	Projects   Projects             `yaml:"projects"`
+	Tasks      Tasks                `yaml:"tasks"`
 	Merge      Merge                `yaml:"merge"`
 	Leads      Leads                `yaml:"leads"`
 	Snapshots  Snapshots            `yaml:"snapshots"`
@@ -174,6 +180,17 @@ type Skills struct {
 	// Except are names never published; default the three fleetctl writes
 	// itself (`skill install`) and Claude Code's own synced folder.
 	Except []string `yaml:"except"`
+	// Library are directories of skills with a rules.yaml that says which work
+	// gets which (internal/rules); fleetd gives them itself. Default none.
+	Library []string `yaml:"library"`
+}
+
+// LibraryDirs are the library's directories, ~ and all.
+func (s Skills) LibraryDirs(home string) []string {
+	if len(s.Library) == 0 {
+		return nil
+	}
+	return Skills{Dirs: s.Library}.SkillDirs(home)
 }
 
 // On reports whether fleetd publishes skills.
@@ -414,10 +431,27 @@ type Agent struct {
 	// Slots is how many sessions the agent runs at once; 0 is the top-level
 	// slots. Each needs about 1.25 GB of the container's memory.
 	Slots int `yaml:"slots"`
+	// Voice overrides the top-level voice for this agent.
+	Voice string `yaml:"voice"`
 	// Sandbox makes the agent one that can be lent to a guest device: none
 	// of the operator's code, accounts or credentials in its container
 	// (docs/superpowers/specs/2026-10-25-fleetctl-tui-access-design.md, 2).
 	Sandbox bool `yaml:"sandbox"`
+}
+
+// The voices of an agent's own terminal text. What leaves a session (messages,
+// reports, files, commits) is in English in both.
+const (
+	VoiceMegacave = "megacave" // classical Chinese, the caveman plugin's megacave mode
+	VoiceEnglish  = "english"  // terse English, the plugin's caveman mode
+)
+
+// checkVoice refuses a voice that is neither.
+func checkVoice(at, v string) error {
+	if v != VoiceMegacave && v != VoiceEnglish {
+		return fmt.Errorf("%svoice: %q: want megacave or english", at, v)
+	}
+	return nil
 }
 
 // maxSlots bounds an agent's slots: past it one container is a host.
@@ -461,6 +495,7 @@ type Worker struct {
 	Models    []string
 	Model     string
 	Sandbox   bool
+	Voice     string
 }
 
 // WorkerName is the name of an agent's slot.
@@ -572,6 +607,10 @@ type Karmax struct {
 	// approval, a deny is refused. Unlisted tools are classed by name
 	// (ToolClass); a few are always denied, whatever this says.
 	Tools map[string]string `yaml:"tools"`
+	// WatchedTools are the names of the only tools an agent may call on a task of the operator's side that anybody
+	// but an operator may watch: what a tool answers there, others can read. None by
+	// default: a tool uses the operator's own accounts, and one that reads a code host shows their private repositories.
+	WatchedTools []string `yaml:"watched_tools"`
 	// SkillNotes is a markdown file of the operator's own that the karmax
 	// skill carries on their side: their machines and what each is for,
 	// their accounts, their rules. It is private and never part of
@@ -580,6 +619,17 @@ type Karmax struct {
 	SkillNotes string `yaml:"skill_notes"`
 	// Asks, when set, carries project approvals (merge, plan, spec) to the operator's chats as KARMAX asks.
 	Asks *KarmaxAsks `yaml:"asks"`
+	// Approvals, when set, has KARMAX's own approvals on the list of approvals: for admins, and for the groups that
+	// name the kind assistant.
+	Approvals *KarmaxApprovals `yaml:"approvals"`
+}
+
+// KarmaxApprovals is where fleetd reads and decides KARMAX's own approvals.
+type KarmaxApprovals struct {
+	// URL is KARMAX's API; default api_url.
+	URL string `yaml:"url"`
+	// TokenEnv names the env var with the token that KARMAX has for this alone; default KARMAX_FLEET_APPROVALS_TOKEN.
+	TokenEnv string `yaml:"token_env"`
 }
 
 // KarmaxAsks is KARMAX's asks API as fleetd uses it: the first answer, in a chat or in fleetd, wins.
@@ -751,6 +801,10 @@ func (c *Config) defaults() {
 		or(&a.TokenEnv, "KARMAX_API_TOKEN")
 		or(&a.CallbackListen, "api")
 	}
+	if a := c.Karmax.Approvals; a != nil {
+		or(&a.URL, c.Karmax.APIURL)
+		or(&a.TokenEnv, "KARMAX_FLEET_APPROVALS_TOKEN")
+	}
 	if c.Orchestrator.Name == "" {
 		c.Orchestrator.Name = "karmax"
 	}
@@ -759,6 +813,9 @@ func (c *Config) defaults() {
 	}
 	if c.Slots == 0 {
 		c.Slots = 2
+	}
+	if c.Voice == "" {
+		c.Voice = VoiceMegacave
 	}
 	if c.SandboxNet.Subnet == "" {
 		c.SandboxNet.Subnet = "172.30.250.0/24"
@@ -772,6 +829,9 @@ func (c *Config) defaults() {
 		}
 		if a.Slots == 0 {
 			a.Slots = c.Slots
+		}
+		if a.Voice == "" {
+			a.Voice = c.Voice
 		}
 		if a.Container == "" {
 			a.Container = name
@@ -841,8 +901,17 @@ func (c *Config) validate() error {
 	if err := c.ChatFetch.validate(); err != nil {
 		return err
 	}
+	if err := c.Tasks.validate(); err != nil {
+		return err
+	}
 	if err := c.Notifications.check(); err != nil {
 		return err
+	}
+	if err := c.Requests.check(); err != nil {
+		return err
+	}
+	if c.Requests.Chat && c.Karmax.Asks == nil {
+		return fmt.Errorf("requests.chat needs karmax.asks: its url, token and callback_url reach KARMAX")
 	}
 	if c.Desk.AlertAfter() < 0 {
 		return fmt.Errorf("desk.question_alert must not be negative (0 turns it off)")
@@ -910,6 +979,9 @@ func (c *Config) validate() error {
 	if c.Slots < 1 || c.Slots > maxSlots {
 		return fmt.Errorf("slots: %d: want 1 to %d", c.Slots, maxSlots)
 	}
+	if err := checkVoice("", c.Voice); err != nil {
+		return err
+	}
 	if _, slot := SplitWorker(c.Orchestrator.Name); slot != 1 {
 		return fmt.Errorf("orchestrator: name %q: a name with \":\" in it is an agent's slot", c.Orchestrator.Name)
 	}
@@ -934,6 +1006,9 @@ func (c *Config) validate() error {
 		}
 		if a.Slots < 1 || a.Slots > maxSlots {
 			return fmt.Errorf("agent %q: slots: %d: want 1 to %d", name, a.Slots, maxSlots)
+		}
+		if err := checkVoice(fmt.Sprintf("agent %q: ", name), a.Voice); err != nil {
+			return err
 		}
 		if b, ok := memoryBytes(a.Memory); ok && b < int64(a.Slots)*slotMemory {
 			c.Warnings = append(c.Warnings, fmt.Sprintf("agent %q: memory %s is under %d slots × 1.25 GiB: its sessions may be OOM-killed", name, a.Memory, a.Slots))
@@ -1090,7 +1165,7 @@ func (c *Config) Workers() []Worker {
 		a := c.Agents[n]
 		for k := 1; k <= max(a.Slots, 1); k++ {
 			out = append(out, Worker{Name: WorkerName(n, k), Agent: n, Slot: k, Host: a.Host,
-				Container: a.Container, Account: a.Account, Models: a.Models, Model: a.Model, Sandbox: a.Sandbox})
+				Container: a.Container, Account: a.Account, Models: a.Models, Model: a.Model, Sandbox: a.Sandbox, Voice: a.Voice})
 		}
 	}
 	return out
@@ -1114,7 +1189,7 @@ func (c *Config) Worker(name string) (Worker, bool) {
 		return Worker{}, false
 	}
 	return Worker{Name: WorkerName(agent, slot), Agent: agent, Slot: slot, Host: a.Host,
-		Container: a.Container, Account: a.Account, Models: a.Models, Model: a.Model, Sandbox: a.Sandbox}, true
+		Container: a.Container, Account: a.Account, Models: a.Models, Model: a.Model, Sandbox: a.Sandbox, Voice: a.Voice}, true
 }
 
 // Siblings is the other workers of a worker's agent, in slot order.

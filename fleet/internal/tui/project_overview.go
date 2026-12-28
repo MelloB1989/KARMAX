@@ -277,9 +277,14 @@ func (o *projOverview) panel(c *Ctx, w int, short bool) []string {
 	queue, appr := rolling(c, "count/queue", s.Queue), rolling(c, "count/approvals", s.Approvals)
 	jobs, waiting := rolling(c, "count/jobs", s.Jobs), rolling(c, "count/waiting", s.JobsQueued)
 	if short {
-		return append(out, Fit(t.Muted.Render("lead ")+lipgloss.NewStyle().Foreground(t.Text).Render(cmpStr(s.Lead, "none"))+" "+lead+t.Muted.Render(" · ")+
-			count(t, queue, "queued to merge")+t.Muted.Render(" · ")+count(t, appr, "approvals")+t.Muted.Render(" · ")+
-			count(t, jobs, "jobs")+t.Muted.Render(" + ")+count(t, waiting, "waiting"), w))
+		who := t.Muted.Render("lead ") + lipgloss.NewStyle().Foreground(t.Text).Render(cmpStr(s.Lead, "none")) + " "
+		rest := lead + t.Muted.Render(" · ") +
+			count(t, queue, "queued to merge") + t.Muted.Render(" · ") + count(t, appr, "approvals") + t.Muted.Render(" · ") +
+			count(t, jobs, "jobs") + t.Muted.Render(" + ") + count(t, waiting, "waiting")
+		if lipgloss.Width(who+rest) > w && lipgloss.Width(s.Lead) > 16 { // a long name would hide the counts; the header has the project's
+			who = t.Muted.Render("lead ")
+		}
+		return append(out, Fit(who+rest, w))
 	}
 	out = append(out, section(t, "Lead", w),
 		Fit(lipgloss.NewStyle().Foreground(t.Text).Render(cmpStr(s.Lead, "no lead"))+" "+lead, w),

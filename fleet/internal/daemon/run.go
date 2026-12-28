@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
@@ -248,6 +250,9 @@ func (f *Fleet) lastRepo(agent string) string {
 // of a task it still holds, so an open task — in its state or in the ledger —
 // excludes it too.
 func (f *Fleet) ineligible(r Row) string {
+	if !r.SignedOut.IsZero() {
+		return fleetapi.SignedOutNote(r.SignedOut)
+	}
 	switch reconcile.Phase(r.State) {
 	case reconcile.Disabled:
 		return "disabled (" + r.Reason + ")"
@@ -323,12 +328,55 @@ type RunRequest struct {
 	// task's are cleared.
 	Skills  []string
 	Project string
+	// Kind is what the fleet's rules know the work as (rules.go).
+	Kind string
 	// Milestone and Item are the plan task a dispatch runs, filed with Project in place.
 	Milestone, Item string
 
 	// next: a pane taken before the brief sends the run to the next agent;
 	// otherwise it waits for the pane.
 	next bool
+	// ruled: the fleet's rules apply to it (rules.go).
+	ruled bool
+	// passed are the agents the run could not start on.
+	passed []passedOn
+}
+
+// passedOn is an agent a run could not start on, and why.
+type passedOn struct {
+	agent string
+	err   error
+}
+
+// maxPassed is how many agents a run may fail to start on and still go to another one.
+const maxPassed = 2
+
+// cannotStart says err is the agent's trouble, not the run's: its session could
+// not be put on the run's model, or its login is dead. Another agent may do.
+func cannotStart(err error) bool {
+	return errors.As(err, new(*notSwitched)) || errors.Is(err, agent.ErrSignedOut)
+}
+
+// goesOn says a run whose brief did not go in for err goes to another agent.
+func (in RunRequest) goesOn(err error) bool {
+	return in.next && errors.As(err, new(*paneTaken)) || in.Agent == "" && len(in.passed) < maxPassed && cannotStart(err)
+}
+
+// passedNote tells the giver where the run could not start, and why; "" when nowhere.
+func (in RunRequest) passedNote() string {
+	var b strings.Builder
+	for _, p := range in.passed {
+		fmt.Fprintf(&b, "; %s was passed over: %v", p.agent, p.err)
+	}
+	return b.String()
+}
+
+// notStarted is a run's error with the agents passed over before it.
+func (in RunRequest) notStarted(err error) error {
+	if note := in.passedNote(); err != nil && note != "" {
+		return fmt.Errorf("%w%s", err, note)
+	}
+	return err
 }
 
 // RunReply is where a run went.
@@ -339,6 +387,7 @@ type RunReply struct {
 	// placed: the task was already open on Agent — this run is a retry of
 	// one whose answer was lost — and nothing was assigned or sent.
 	placed bool
+	held   *Held  // the brief waits for its named agent's login
 	token  uint64 // this run's entry in starting
 }
 
@@ -385,7 +434,11 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	// Checked before anything is placed; again once the agent is known, as
 	// the operator's published skills never go to a sandbox.
 	admin := in.AdminWork && f.OperatorAssigner(in.From)
-	want, err := f.taskSkills(in.Project, in.From, in.Skills, f.givesSkills(in, admin), admin && (in.Agent == "" || !f.Sandbox(in.Agent)))
+	names, err := f.ruledSkills(&in, f.givesSkills(in, admin), in.Agent != "" && f.Sandbox(in.Agent)) // rules.go
+	if err != nil {
+		return RunReply{}, err
+	}
+	want, err := f.taskSkills(in.Project, in.From, names, f.givesSkills(in, admin), admin && (in.Agent == "" || !f.Sandbox(in.Agent)))
 	if err != nil {
 		return RunReply{}, err
 	}
@@ -402,35 +455,42 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 		in.next = in.Agent == "" && passed < len(f.cfg.Workers())
 		if in.Project != "" { // a project may close while the run waits
 			if err := f.ProjectWritable(in.Project); err != nil {
-				return RunReply{}, err
+				return RunReply{}, in.notStarted(err)
 			}
 		}
 		rep, err := f.place(in, want, now.Add(time.Since(start)))
-		agent := rep.Agent
+		name := rep.Agent
 		if err == nil {
 			passedBy = ""
 		}
+		rep.Why += in.passedNote()
 		if err == nil && rep.placed {
 			if rep, err = f.retried(ctx, in, rep, admin, now); err == nil {
 				return rep, nil
 			}
-			if !errors.As(err, new(*paneTaken)) {
-				return RunReply{}, err
+			if !errors.As(err, new(*paneTaken)) && !in.goesOn(err) {
+				return RunReply{}, in.notStarted(err)
 			}
 		} else if err == nil {
 			task := rep.Task
 			if rep, err = f.start(ctx, in, rep, admin, now); err == nil {
+				if why := f.noRule(in.Repo, in.Kind); why != "" && in.ruled {
+					rep.Why += "; " + why + ": what no rule covers is not checked by rule"
+				}
 				return rep, nil
 			}
 			in.Task = task // waited for, it is the same run
 		}
-		if errors.As(err, new(*paneTaken)) && in.next {
+		if in.goesOn(err) {
 			passed++
-			passedBy = agent
+			passedBy = name
+			if cannotStart(err) {
+				in.passed = append(slices.Clone(in.passed), passedOn{name, err})
+			}
 			continue // place passes over it now
 		}
 		if !errors.Is(err, ErrConflict) || errors.Is(err, errOvertaken) || !time.Now().Add(f.waitEvery).Before(deadline) {
-			return RunReply{}, err
+			return RunReply{}, in.notStarted(err)
 		}
 		select {
 		case <-ctx.Done():
@@ -463,14 +523,18 @@ func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bo
 	defer starting.CompareAndDelete(skillKey{f, rep.Task}, rep.token)
 	// The brief never goes in on another model. Before the skills and the files: until then another agent can take it.
 	if err := f.briefModel(ctx, rep.Agent, in.Model, !in.next); err != nil {
-		if errors.As(err, new(*paneTaken)) && in.next {
+		if in.goesOn(err) {
 			f.passOver(rep.Agent, rep.Task, in.From, now)
 		} else {
 			f.closeUndelivered(rep.Agent, rep.Task, in.From, now)
 		}
 		return rep, err
 	}
-	want, err := f.taskSkills(in.Project, in.From, in.Skills, f.givesSkills(in, admin), admin && !f.Sandbox(rep.Agent))
+	names, err := f.ruledSkills(&in, f.givesSkills(in, admin), f.Sandbox(rep.Agent))
+	var want []taskSkill
+	if err == nil {
+		want, err = f.taskSkills(in.Project, in.From, names, f.givesSkills(in, admin), admin && !f.Sandbox(rep.Agent))
+	}
 	if err == nil {
 		err = f.giveSkills(ctx, rep.Agent, rep.Task, want)
 	}
@@ -479,6 +543,7 @@ func (f *Fleet) start(ctx context.Context, in RunRequest, rep RunReply, admin bo
 		return rep, err
 	}
 	if in.Attach {
+		f.attached.Store(rep.Task, in)
 		return rep, nil
 	}
 	return f.deliver(ctx, in, rep, in.From, now)
@@ -559,6 +624,16 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 		}
 		p = among1(p, in.Among)
 	}
+	if len(in.passed) > 0 {
+		p.Agent, p.Why = "", ""
+		for i, c := range p.Candidates { // in the order they were ranked
+			if slices.ContainsFunc(in.passed, func(p passedOn) bool { return p.agent == c.Agent }) {
+				p.Candidates[i].Eligible, p.Candidates[i].Why = false, "this run could not start there"
+			} else if c.Eligible && p.Agent == "" {
+				p.Agent, p.Why = c.Agent, "next in line"
+			}
+		}
+	}
 	rep := RunReply{Agent: p.Agent, Why: p.Why}
 	if in.Agent != "" {
 		rep = RunReply{Agent: in.Agent, Why: "named"}
@@ -587,6 +662,13 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 		return RunReply{}, err
 	}
 	if err := f.db.SetTaskModel(rep.Task, in.Model); err != nil {
+		return RunReply{}, err
+	}
+	if in.ruled && !f.Sandbox(rep.Agent) {
+		if err := f.db.SetTaskKind(rep.Task, in.Kind); err != nil {
+			return RunReply{}, err
+		}
+	} else if err := f.db.ClearTaskKind(rep.Task); err != nil { // of the agent it was passed on from
 		return RunReply{}, err
 	}
 	// Filed before the brief, so the task's first secret exec sees its project.
@@ -625,10 +707,27 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 		text += own("\n\n[fleetd] " + note)
 	}
 	if err == nil {
+		var rules string
+		if rules, err = f.rulesBrief(rep.Task); rules != "" {
+			text += own("\n\n" + rules)
+		}
+	}
+	if err == nil {
 		if n := f.briefNotes(ctx, rep.Task, in.Brief); n != "" {
 			text += "\n\n" + n // memory's words, not fleetd's: quoted like the brief
 		}
 		err = f.tell(asBrief(ctx, giver), in.From, rep.Agent, text, rep.Task, now)
+	}
+	if in.goesOn(err) {
+		f.passOver(rep.Agent, rep.Task, giver, now)
+		return RunReply{}, err
+	}
+	if err != nil && in.Agent != "" && errors.Is(err, agent.ErrSignedOut) {
+		// Meant for this agent: it stays its task, and the brief waits for the login.
+		held := (*Held)(nil)
+		if err = f.send(asBrief(ctx, giver), in.From, rep.Agent, text, rep.Task, now); errors.As(err, &held) {
+			rep.Why, rep.held, err = strings.TrimPrefix(rep.Why+"; ", "; ")+held.Error(), held, nil
+		}
 	}
 	if err != nil {
 		f.closeUndelivered(rep.Agent, rep.Task, giver, now)

@@ -55,6 +55,14 @@ type Extension struct {
 	// tells nobody which name is one they may not read. who has no Name and no
 	// Device.
 	MayRead func(ctx context.Context, h Host, who Person, repos []string) (map[string]bool, error)
+	// AsksOfLead, when there is one, says that the extension itself asks people
+	// what becomes of an open project whose lead was ended by somebody: fleetd
+	// then does not tell the operator of it. It is asked again and
+	// again while the lead is gone, and has five seconds. After a
+	// no fleetd asks again for twenty minutes before it tells the operator;
+	// with an error or no answer it tells at once, and after six hours of yes
+	// anyway.
+	AsksOfLead func(ctx context.Context, h Host, project string) (bool, error)
 }
 
 // API is one right that a group can be given in customize.yaml.
@@ -86,6 +94,15 @@ type Host interface {
 	// assistant. Who the fleet does not know, or who may not use the
 	// extension, is left out. What they read is asked of Reads each time.
 	Notify(n Notice) error
+	// Request asks people something, or tells them, as Notify does and under the
+	// same rules, Reads too. It stays open until somebody answers it in the
+	// fleet, or Settle says how it ended elsewhere. A Key that was used is not
+	// sent again. With nobody to ask it is ErrNobodyAsked. fleetd does not tell the extension of an answer in the fleet.
+	Request(r Request) error
+	// Settle ends what Request or Notify told under a key, for everybody: it is
+	// read, and a request shows who decided and where. Doing it
+	// again is no error; a key that nothing was told under is ErrUnknownKey.
+	Settle(key string, a Answer) error
 	// Reads sets what says which notices somebody may still read, by their
 	// keys: f returns those of keys that p may. fleetd asks when it pushes and
 	// each time p looks into their inbox, and shows none of the others. Set it
@@ -107,6 +124,58 @@ type Notice struct {
 	// Key names what is told: "7:approved". It is required, and told to a
 	// person once.
 	Key string
+}
+
+// Error is a code of what Request and Settle refuse, for errors.Is: the words
+// around it may change, the code does not.
+type Error string
+
+func (e Error) Error() string { return string(e) }
+
+const (
+	// ErrNobodyAsked is a request that nobody may read who was to be asked, nor
+	// an operator: nothing was filed.
+	ErrNobodyAsked Error = "nobody_asked"
+	// ErrUnknownKey is a key to settle under which nothing was told, or so long
+	// ago that it is forgotten. A Request that comes later is not settled by it.
+	ErrUnknownKey Error = "unknown_key"
+)
+
+// Request is one thing to ask people.
+type Request struct {
+	Notice
+	// Kind is question, approval, uat, review or blocked, which wait for an
+	// answer; or update, deploy or live, which do not.
+	Kind string
+	// Project, when set, asks that project's contacts, one after the other:
+	// those of Role, their backup, then who is asked about Topic or the kind.
+	// Who may not use the extension is left out, and with nobody left the
+	// operators are asked. Logins in To, which may be empty then, come first.
+	Project, Role, Topic string
+
+	Choices []Choice
+	About   About
+	// Authority is where it is decided: github, karmax, or fleet for here.
+	Authority string
+	Deadline  time.Time // zero for fleet.yaml's requests.expire
+	Urgent    bool      // it is not held back at night
+}
+
+// Choice is one answer that a request offers.
+type Choice struct {
+	ID, Label   string
+	NeedsReason bool
+	Danger      bool // it cannot be undone (delete, deploy, send, pay, merge): refused in a question, ask for an approval
+}
+
+// About is what a request is about: a type, its name and e.g. a head commit.
+type About struct{ Type, Ref, Version string }
+
+// Answer is how a request ended: what By chose on a Surface ("github").
+// Withdrawn says that nobody has to answer any more.
+type Answer struct {
+	Choice, Text, By, Surface string
+	Withdrawn                 bool
 }
 
 // Person is who made a request, or whose device a notice is for.

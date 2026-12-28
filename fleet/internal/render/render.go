@@ -84,7 +84,7 @@ func Brief(c *config.Config, name string) (string, error) {
 	}
 	if a.Sandbox {
 		var b strings.Builder
-		err := sandboxBrief.Execute(&b, map[string]any{"Agent": name, "Host": a.Host, "Slots": max(a.Slots, 1)})
+		err := sandboxBrief.Execute(&b, map[string]any{"Agent": name, "Host": a.Host, "Slots": max(a.Slots, 1), "Voice": a.Voice})
 		return b.String(), err
 	}
 	var local, remote []string
@@ -104,9 +104,17 @@ func Brief(c *config.Config, name string) (string, error) {
 		"Agent": name, "Host": a.Host, "Code": c.Code, "Orchestrator": c.Orchestrator.Name,
 		"OrchestratorLocal": c.Orchestrator.Host == a.Host, "Local": local, "Remote": remote,
 		"BuildHost": buildHost(c.Build.DockerHost), "GitHubOwners": c.GitHub.OwnerNames(),
-		"GitHubPackages": c.GitHub.PackagesTokenEnv != "", "Slots": max(a.Slots, 1),
+		"GitHubPackages": c.GitHub.PackagesTokenEnv != "", "Slots": max(a.Slots, 1), "Voice": a.Voice,
 	})
 	return b.String(), err
+}
+
+// voiceEnv tells agent-run a voice that is not the default: the default's
+// compose file stays as it was, so nothing is recreated for it.
+func voiceEnv(env map[string]string, a config.Agent) {
+	if a.Voice != "" && a.Voice != config.VoiceMegacave {
+		env["FLEET_VOICE"] = a.Voice
+	}
 }
 
 // buildHost is the machine in a DOCKER_HOST like ssh://user@host:port.
@@ -406,6 +414,7 @@ func Compose(c *config.Config, host, dir string) ([]byte, error) {
 		env["FLEET_AGENT"] = name
 		env["FLEET_SLOTS"] = strconv.Itoa(max(a.Slots, 1)) // agent-run runs one session per slot
 		env["FLEET_CLAUDE_MD"] = base64.StdEncoding.EncodeToString([]byte(b))
+		voiceEnv(env, a)
 		if c.Build.DockerHost != "" {
 			env["DOCKER_HOST"], env["FLEET_BUILD_IMAGE"] = c.Build.DockerHost, c.Image
 		}

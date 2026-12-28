@@ -77,6 +77,23 @@ func (t *Theme) Phase(state string, alerts []string) (color.Color, string) {
 	return t.Dim, state
 }
 
+// Worker is Phase of a worker, which says why one with a task open is idle.
+func (t *Theme) Worker(w fleetapi.Worker) (color.Color, string) {
+	c, label := t.Phase(w.State, w.Alerts)
+	if w.Waits == nil || label != "waiting" {
+		return c, label
+	}
+	switch w.Waits.Why {
+	case fleetapi.WaitAsks:
+		return t.Cyan, "asks"
+	case fleetapi.WaitReported:
+		return t.Green, "reported"
+	case fleetapi.WaitSilent:
+		return t.Alert, "silent"
+	}
+	return c, label
+}
+
 // Activity is an activity's color.
 func (t *Theme) Activity(k fleetapi.ActivityKind) color.Color {
 	switch k {

@@ -44,6 +44,7 @@ type queueDesk struct {
 	died     chan struct{}    // closed when Say was cut off
 	hold     context.Context  // a Say that was cut off returns when it ends
 	mayAt    func(who string) // right before the paste
+	goes     func()           // when Say may paste, and has not yet
 	unsure   string           // the next Enter's outcome is not known: "lost", or it "went" all the same
 
 	answering sync.Mutex
@@ -140,6 +141,12 @@ func (d *queueDesk) Say(ctx context.Context, name, text string, may func() error
 	}
 	if err := may(); err != nil {
 		return err
+	}
+	d.mu.Lock()
+	goes := d.goes
+	d.mu.Unlock()
+	if goes != nil {
+		goes()
 	}
 	time.Sleep(time.Millisecond)
 	d.mu.Lock()

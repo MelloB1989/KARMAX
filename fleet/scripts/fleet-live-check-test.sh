@@ -92,7 +92,8 @@ case $1 in
           live-check-env)
             [ "$5" != main-3 ] || [ "$ctr" = fleet-agent-02 ] || exit 3
             printf 'HOME=/home/op\nANTHROPIC_BASE_URL=http://127.0.0.1:8787\n' | grep '^ANTHROPIC_BASE_URL=' ;;
-          live-check-settings) echo '{"env":{"CAVEMAN_DEFAULT_MODE":"megacave","CLAUDE_CODE_OAUTH_TOKEN":"secret-oauth-value"}}' ;;
+          live-check-voice) printf '%s' "${FAKE_SLOT_VOICE:-}" ;;
+          live-check-settings) echo '{"env":{"CAVEMAN_DEFAULT_MODE":"'"${FAKE_MODE:-megacave}"'","CLAUDE_CODE_OAUTH_TOKEN":"secret-oauth-value"}}' ;;
           *) echo "unexpected sh: $*" >&2; exit 9 ;;
         esac ;;
       *) echo "unexpected exec: $*" >&2; exit 9 ;;
@@ -216,6 +217,24 @@ has mac-base-url "$out" "FAIL  lead lead-p1                 CAVEMAN_DEFAULT_MODE
 out=$(FLEET_LIVE_PROC="$t/proc-mac" FAKE_PS_ENV="CAVEMAN_DEFAULT_MODE=offline" lc); rc=$?
 rc_is mac-exact "$rc" 1
 has mac-exact "$out" "FAIL  lead lead-p1                 CAVEMAN_DEFAULT_MODE=offline; want"
+
+# the voice in fleet.yaml: for the fleet, for one agent, and while it is being switched
+sed 's/^home:/voice: english  # for all\nhome:/' "$t/fleet.yaml" >"$t/english.yaml"
+sed 's/memory: 4g}/memory: 4g, voice: english}/' "$t/fleet.yaml" >"$t/one.yaml"
+out=$(FLEET_CONFIG="$t/english.yaml" FAKE_MODE=caveman lc); rc=$?
+rc_is english "$rc" 0
+has english "$out" "PASS  caveman agent-01             plugin, caveman skill, CAVEMAN_DEFAULT_MODE=caveman (voice: english)"
+has english "$out" "PASS  caveman agent-02             plugin, caveman skill, CAVEMAN_DEFAULT_MODE=caveman (voice: english)"
+out=$(FLEET_CONFIG="$t/one.yaml" lc); rc=$?
+rc_is english-waits "$rc" 0
+has english-waits "$out" "WARN  caveman agent-01             CAVEMAN_DEFAULT_MODE=megacave, want caveman (voice: english): its next new session switches it"
+has english-waits "$out" "PASS  caveman agent-02             plugin, megacave skill, CAVEMAN_DEFAULT_MODE=megacave"
+out=$(FAKE_MODE=caveman FAKE_SLOT_VOICE=english lc); rc=$?
+rc_is way-back "$rc" 0
+has way-back "$out" "WARN  caveman agent-01             CAVEMAN_DEFAULT_MODE=caveman, want megacave (voice: megacave): its next new session switches it"
+out=$(FAKE_MODE=off lc); rc=$?
+rc_is mode-off "$rc" 1
+has mode-off "$out" "FAIL  caveman agent-01             settings env CAVEMAN_DEFAULT_MODE=off, want megacave"
 
 out=$(FAKE_NO_CLAUDE=1 lc); rc=$?
 rc_is no-claude "$rc" 0

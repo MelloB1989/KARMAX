@@ -44,6 +44,8 @@ func (f *Fleet) chatFree(agent string) (why string, held bool) {
 	}
 	st := f.State(agent)
 	switch {
+	case !st.SignedOut.IsZero():
+		return "the agent's account is signed out and needs a login", false
 	case st.Phase == reconcile.Cooling || st.Low || st.Reserved:
 		return "the agent's account is held back for its quota", true
 	case st.Phase == reconcile.Disabled || st.Phase == reconcile.Down || st.Phase == reconcile.Unreachable || !st.UnreachableSince.IsZero():

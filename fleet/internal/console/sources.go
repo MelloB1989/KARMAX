@@ -253,7 +253,7 @@ func (s *Sources) Fill(snap *Snapshot) {
 	for _, c := range confs {
 		a := Agent{ID: c.Name, SlotOf: c.Of(), Slot: c.SlotNo(), Host: c.Host, Live: c.Live, Alerts: []string{}, Models: []string{}}
 		if r, ok := rows[c.Name]; ok {
-			a.Phase, a.Task, a.IdleS, a.Session = r.State, r.Task, r.IdleS, r.Session
+			a.Phase, a.Task, a.IdleS, a.Session, a.Waits = r.State, r.Task, r.IdleS, r.Session, r.Waits
 			if r.Alerts != nil {
 				a.Alerts = r.Alerts
 			}

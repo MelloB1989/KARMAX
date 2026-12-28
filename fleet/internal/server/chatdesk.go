@@ -38,7 +38,7 @@ var deskAPI = map[custom.Access]string{
 // fleetd starts one (daemon.leadSession), and never one a member started.
 func ledProject(s fleetapi.DeskSession) string {
 	p, ok := strings.CutPrefix(s.Label, "lead ")
-	if !ok || s.Owner != "" || !strings.HasPrefix(s.Name, "lead-") {
+	if !ok || s.Owner != "" || !strings.HasPrefix(s.Name, fleetapi.LeadPrefix) {
 		return ""
 	}
 	return strings.TrimSpace(p)
@@ -236,7 +236,7 @@ func (c chatRights) named(in fleetapi.ChatCreate, all []fleetapi.DeskSession) (f
 }
 
 // nameMost is how long the desk lets a name be.
-const nameMost = 40
+const nameMost = fleetapi.MaxSessionName
 
 var (
 	notName    = regexp.MustCompile(`[^a-z0-9]+`)

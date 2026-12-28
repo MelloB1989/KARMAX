@@ -34,7 +34,7 @@ func packLocal(ctx context.Context, argv []string) packer {
 	return func(w io.Writer) (target.Result, error) {
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		var stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = w, &stderr
+		cmd.Stdout, cmd.Stderr, cmd.WaitDelay = w, &stderr, target.WaitDelay
 		err := cmd.Run()
 		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
 			return target.Result{Exit: ee.ExitCode(), Stderr: stderr.String()}, nil
@@ -221,13 +221,20 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 		return shipped{}, fmt.Errorf("pack %s in %s: %w", dir, agent, err)
 	}
 	out := shipped{Skipped: u.Skipped}
-	// rsync's rules are fleetd's own, never a file of the tree's.
-	filter := stage + ".filter"
-	if err := os.WriteFile(filter, []byte(rsyncFilter(cp.ShipDeny)), 0o600); err != nil {
+	j, err := d.f.db.GetJob(jobID)
+	if err != nil {
 		return out, err
 	}
-	defer os.Remove(filter)
-	argv, err := sc.RsyncTo(h, jobID, stage, filter)
+	sent, err := dropDepDirs(stage)
+	if err != nil {
+		return out, err
+	}
+	// From here on only stage counts, fleetd's own copy: what becomes of the worktree meanwhile changes nothing.
+	out.From = d.f.shippedFrom(pctx, agent, dir, j.Repo, stage, cp.ShipDeny)
+	if !d.f.takesPrivate(h.Name) && (len(j.Secrets) > 0 || !out.From.Only || !slices.Contains(cp.PublicRepos, out.From.Repo)) {
+		return out, errPrivateCode
+	}
+	argv, err := sc.RsyncTo(h, jobID, stage)
 	if err != nil {
 		return out, err
 	}
@@ -235,6 +242,21 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 	defer rcancel()
 	if _, err := run(rctx, argv, nil); err != nil {
 		return out, fmt.Errorf("ship to %s: %w", h.Name, err)
+	}
+	// The record speaks of the files the job has, so they are counted there, whatever rsync says of itself.
+	if argv, err = sc.CountArgs(h, jobID); err != nil {
+		return out, err
+	}
+	said, err := run(rctx, argv, nil)
+	if err != nil {
+		return out, fmt.Errorf("count the files shipped to %s: %w", h.Name, err)
+	}
+	if got := strings.TrimSpace(string(said)); got != strconv.Itoa(sent) {
+		why := fmt.Sprintf("the host has %s files, and %d were sent", clip(got, 20), sent)
+		d.f.Log("job %s on %s: %s", jobID, h.Name, why)
+		if out.From.Clean == nil || *out.From.Clean { // files that differ stay the agent's to put right
+			out.From.Clean, out.From.NotCompared = nil, why
+		}
 	}
 	if !d.f.cfg.Cache.On() {
 		return out, nil
@@ -256,63 +278,25 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 	return out, nil
 }
 
-// rsyncFilter is the rsync rules a ship goes by: no .git and nothing the deny-list names, at any depth, in any case.
-func rsyncFilter(deny []string) string {
-	var b strings.Builder
-	b.WriteString("- .git\n")
-	for _, p := range deny {
-		if p != "" && !strings.ContainsAny(p, "\n\r") {
-			b.WriteString("- " + foldCase(p) + "\n")
+// dropDepDirs removes the dependency dirs at any depth of dir, which come from the cache, and counts the files and links left.
+func dropDepDirs(dir string) (files int, err error) {
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-	}
-	return b.String()
-}
-
-// foldCase makes a glob match either case: each letter outside a [class] becomes [xX].
-func foldCase(p string) string {
-	var b strings.Builder
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		switch {
-		case c == '\\' && i+1 < len(p):
-			i++
-			if l, u := lowerUpper(p[i]); l != u {
-				b.WriteString("[" + string(l) + string(u) + "]")
-			} else {
-				b.WriteString(p[i-1 : i+1])
-			}
-		case c == '[':
-			end := strings.IndexByte(p[i+1:], ']')
-			if end < 0 {
-				b.WriteString(p[i:])
-				return b.String()
-			}
-			if end == 0 { // []] holds a ]
-				if e := strings.IndexByte(p[i+2:], ']'); e >= 0 {
-					end = e + 1
-				}
-			}
-			b.WriteString(p[i : i+end+2])
-			i += end + 1
-		default:
-			if l, u := lowerUpper(c); l != u {
-				b.WriteString("[" + string(l) + string(u) + "]")
-			} else {
-				b.WriteByte(c)
-			}
+		if !d.IsDir() {
+			files++
+			return nil
 		}
-	}
-	return b.String()
-}
-
-func lowerUpper(c byte) (byte, byte) {
-	switch {
-	case 'a' <= c && c <= 'z':
-		return c, c - 'a' + 'A'
-	case 'A' <= c && c <= 'Z':
-		return c - 'A' + 'a', c
-	}
-	return c, c
+		if p != dir && sched.InDepDir(d.Name()+"/") {
+			if err := os.RemoveAll(p); err != nil {
+				return err
+			}
+			return fs.SkipDir
+		}
+		return nil
+	})
+	return files, err
 }
 
 // untarLimits cap what one tar may unpack; zero is no cap. Deny are names
@@ -330,18 +314,29 @@ type untarred struct {
 }
 
 // shipDenied reports whether a clean relative path has a .git or a denied name
-// in it, ignoring case; a pattern's trailing / is dropped.
+// in it, ignoring case; a pattern's trailing / is dropped, one with n names is held against each n in a row, and what
+// one with ! matches is not denied, unless a directory above it is.
 func shipDenied(name string, pats []string) (git, deny bool) {
-	for _, e := range strings.Split(name, "/") {
+	es := strings.Split(strings.ToLower(name), "/")
+	for i, e := range es {
 		if e == ".git" {
 			return true, false
 		}
-		e = strings.ToLower(e)
+		hit, but := false, false
 		for _, p := range pats {
-			if ok, _ := path.Match(strings.ToLower(strings.TrimSuffix(p, "/")), e); ok {
-				deny = true
+			p, not := strings.CutPrefix(p, "!")
+			p = strings.ToLower(strings.TrimSuffix(p, "/"))
+			at := e
+			if n := strings.Count(p, "/"); n > i {
+				continue
+			} else if n > 0 {
+				at = strings.Join(es[i-n:i+1], "/")
+			}
+			if ok, _ := path.Match(p, at); ok {
+				hit, but = hit || !not, but || not
 			}
 		}
+		deny = deny || hit && !but
 	}
 	return false, deny
 }
@@ -545,12 +540,17 @@ func (d *dockerHosts) Start(ctx context.Context, h sched.Host, sc sched.Config, 
 var followBackoff = [2]time.Duration{time.Second, 30 * time.Second}
 
 func (d *dockerHosts) Follow(ctx context.Context, h sched.Host, sc sched.Config, jobID string, stdout, stderr io.Writer) (int, error) {
-	logs := exec.CommandContext(ctx, h.Exec[0], append(slices.Clone(h.Exec[1:]), "logs", "-f", sched.ContainerName(jobID))...)
-	logs.Stdout, logs.Stderr = stdout, stderr
+	lctx, stop := context.WithCancel(ctx)
+	defer stop()
+	logs := exec.CommandContext(lctx, h.Exec[0], append(slices.Clone(h.Exec[1:]), "logs", "-f", sched.ContainerName(jobID))...)
+	logs.Stdout, logs.Stderr, logs.WaitDelay = stdout, stderr, target.WaitDelay // a child of it may keep the output open
 	if err := logs.Start(); err != nil {
 		return 0, err
 	}
-	defer logs.Wait()
+	defer func() {
+		defer time.AfterFunc(d.f.logsTail, stop).Stop() // the exit code is known: a log that does not end must not hold it
+		_ = logs.Wait()
+	}()
 	return waitExit(ctx, followBackoff, func(ctx context.Context) ([]byte, error) { return run(ctx, sched.WaitArgs(h, jobID), nil) },
 		func(ctx context.Context) ([]byte, error) { return run(ctx, sched.InspectArgs(h, jobID), nil) },
 		func(ctx context.Context) ([]byte, error) {
@@ -683,9 +683,10 @@ func run(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 	}
 	var out, stderr bytes.Buffer
 	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	c.Stdin, c.Stdout, c.Stderr = stdin, &out, &stderr
+	c.Stdin, c.Stdout, c.Stderr, c.WaitDelay = stdin, &out, &stderr, target.WaitDelay
 	start := time.Now()
-	if err := c.Run(); err != nil {
+	// ErrWaitDelay: it succeeded, and something it left (a shared ssh connection) still holds its output.
+	if err := c.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = noAnswer{time.Since(start)}
 		}

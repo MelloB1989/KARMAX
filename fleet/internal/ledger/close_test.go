@@ -279,3 +279,42 @@ func TestTheQuestionsQueryUsesAnIndex(t *testing.T) {
 		}
 	}
 }
+
+// A ledger from before the lead's session and the outcome opens with its projects as they were.
+func TestAnOlderLedgersProjectsOpen(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "fleet.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutProject(Project{ID: "shop", Repo: "shop", PlanPath: "p", Base: "main", Lead: "lead-shop", State: ProjectActive, Created: t0, Updated: t0}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"lead_session", "outcome", "close_reason"} {
+		if _, err := db.sql.Exec(`ALTER TABLE projects DROP COLUMN ` + c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	if db, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p, err := db.Project("shop")
+	if err != nil || p.Lead != "lead-shop" || p.LeadSession != "" || p.Outcome != "" {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if moved, err := db.SetLeadSession("shop", "s1"); err != nil || !moved {
+		t.Fatal(moved, err)
+	}
+	if moved, err := db.SetLeadSession("shop", "s1"); err != nil || moved {
+		t.Fatal(moved, err)
+	}
+	if err := db.PutProject(*p); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ = db.Project("shop"); p.LeadSession != "s1" {
+		t.Fatal("PutProject lost the lead's session")
+	}
+}

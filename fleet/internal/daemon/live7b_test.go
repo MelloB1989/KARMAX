@@ -170,7 +170,7 @@ func TestSwitchDialogOnlyAtTheFootOfTheScreen(t *testing.T) {
 		if got := showsSwitch(c.screen); got != c.shows {
 			t.Errorf("%s: showsSwitch = %v, want %v", c.name, got, c.shows)
 		}
-		if key, ok := switchYes(c.screen); ok != c.yes || ok && key != "1" {
+		if key, ok := switchYes(c.screen, "claude-sonnet-5-5"); ok != c.yes || ok && key != "1" {
 			t.Errorf("%s: switchYes = %q %v, want %v", c.name, key, ok, c.yes)
 		}
 	}
@@ -220,7 +220,7 @@ func TestSetModelNowAlertsOnceForAnUnknownDialog(t *testing.T) {
 		t.Fatalf("%d alerts, want 1", n)
 	}
 	for _, c := range b.snapshotCalls() {
-		if strings.HasPrefix(c, "keys ") {
+		if strings.HasPrefix(c, "keys ") && c != "keys Escape" { // it leaves the dialog, never confirms it
 			t.Fatalf("pressed %s", c)
 		}
 	}

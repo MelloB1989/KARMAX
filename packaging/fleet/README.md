@@ -18,6 +18,7 @@ session runs by itself no longer stalls it or reaches the next caller.
 | `agent-run` | inside each agent: keeps `claude --name agent-NN` alive in tmux |
 | `home/settings.json` | fleet-managed Claude Code settings: inbound messages, status line, hooks |
 | `skills/<name>/SKILL.md` | skills copied into `~/.claude/skills` by `agent-run` on every start (`fleet-memory` must equal `fleetctl skill install`'s; a test checks) |
+| `library/` | general skills fleetd gives by rule, and `rules.example.yaml` (docs/AGENT-FLEET.md, Skills and checks by rule) |
 | `home/status.sh`, `home/event.sh` | the status-line and hook taps fleetd reads |
 | `host-bootstrap.sh` | Phase 1: `kali` and `pc2` host setup |
 | `fleet.yaml.example` | the fleet; copy to `~/.karmax/fleet/fleet.yaml` |
@@ -341,7 +342,7 @@ JSON object.
 | `fleetd` | `fleetctl status --json` answers; the version is from `/healthz`; each status warning is a WARN line |
 | `engine <agent>` | `fleetctl engine status` in the container is up, and `/work/.caveman` is mode 0700. SKIP when turned off (`FLEET_ENGINE=off` or `/work/.engine-off`) |
 | `pane <agent>/main-k` | each slot's claude has `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` while the engine is up, and none while it is down or off. Only that variable is printed. A FAIL with the engine down means the pane started before it went down: restart the pane |
-| `caveman <agent>` | the `caveman@fleet-tools` plugin is installed, the megacave skill is in `/opt/fleet/plugins`, and the settings env has `CAVEMAN_DEFAULT_MODE=megacave` |
+| `caveman <agent>` | the `caveman@fleet-tools` plugin is installed, the skill of its mode is in `/opt/fleet/plugins`, and the settings env has that mode: `CAVEMAN_DEFAULT_MODE=megacave`, or `caveman` for an agent whose `voice:` in fleet.yaml is `english`. WARN while a changed voice waits for the agent's next new session |
 | `slots <agent>` | `fleetctl ls` shows as many workers as the configured slots |
 | `memory <agent>` | the container's memory limit. WARN under slots × 1.25 GiB (`fleetctl render` and `up` warn of it too) |
 | `plan <host>` | `fleetctl up --plan` would recreate or create nothing |

@@ -92,6 +92,8 @@ func (f *Fleet) probeAll(ctx context.Context, now time.Time) {
 	p := f.qprobe
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
+	var deniedMu sync.Mutex
+	var denied []string // accounts whose login this round refused
 	for acct, tokFn := range p.tokens {
 		wg.Add(1)
 		sem <- struct{}{}
@@ -112,6 +114,14 @@ func (f *Fleet) probeAll(ctx context.Context, now time.Time) {
 					f.Log("quota probe %s: %v", acct, err)
 				}
 				p.mu.Unlock()
+				if errors.Is(err, quotaprobe.ErrDenied) {
+					f.noteRefusal(acct, "", now)
+					deniedMu.Lock()
+					denied = append(denied, acct)
+					deniedMu.Unlock()
+				} else {
+					f.probeUnclear(acct)
+				}
 				return
 			}
 			delete(p.fails, acct)
@@ -125,10 +135,12 @@ func (f *Fleet) probeAll(ctx context.Context, now time.Time) {
 			}
 			p.got[acct] = q
 			p.mu.Unlock()
+			f.probeWorked(ctx, acct, now)
 			f.learnQuota(acct, q, now) // the tick writes it to the ledger (recordQuota)
 		}()
 	}
 	wg.Wait()
+	f.judgeLogins(ctx, denied, now) // the whole round is in: all of them refused is no dead login
 	f.touch()
 }
 

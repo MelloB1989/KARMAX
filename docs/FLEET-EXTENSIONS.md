@@ -155,6 +155,8 @@ the extension and its APIs. The other way round, before going back to a fleetd w
 | `Who(r)` | who asks: login, name, device, admin or not, groups |
 | `Projects(ctx)` | the open projects, their leads, their plans' tasks, and who works on what since when |
 | `Notify(notice)` | tell people (logins) that something of theirs changed: in their inbox, and on their phones as they set it ([FLEET-ACCESS.md](FLEET-ACCESS.md#notifications)). Who the fleet does not know, or who has none of the extension's APIs now, is left out; the same `Key` is told once, and every notice needs one. It wakes no agent |
+| `Request(request)` | ask people something, or tell them, as `Notify` does and under the same rules, `Reads` too: with a kind, choices, what it is about and where it is decided ([FLEET-ACCESS.md](FLEET-ACCESS.md#requests)). With `Project`, that project's contacts are asked one after the other: of `Role`, its backup, then who is asked about `Topic`; who may not use the extension is left out, and with nobody left the operators are asked, and without one it is `ext.ErrNobodyAsked` (code `nobody_asked`, for `errors.Is`). The extension is not told of an answer given in the fleet |
+| `Settle(key, answer)` | end what `Request` or `Notify` told under a key, for everybody: a request shows who decided and where, a notice is read. Again is no error; a key that nothing was told under is `ext.ErrUnknownKey` (code `unknown_key`), and settles no request that comes later |
 | `Reads(f)` | set in `Start`: `f` says which notices, by their `Key`, somebody may still read. fleetd asks it as it pushes and each time an inbox is read, and shows none of the others. Without an answer in two seconds, or without `f`, a notice is only "Something changed" |
 | `Go(what, f)` | background work, started again 10 seconds after a panic |
 | `Log(format, ...)` | fleetd's log |
@@ -192,6 +194,20 @@ MayRead: func(ctx context.Context, h ext.Host, who ext.Person, repos []string) (
   extension that is starting or failed to start is not asked: the chats wait and lose nothing. So have `Start` fail when it cannot
   answer for the rights.
 - A yes or no is kept for 5 minutes for the person, a failure for 20 seconds.
+
+## Ask about a lead that was ended
+
+When somebody ends the lead of an open project, fleetd tells the operator once. An extension that asks people itself
+what becomes of the project says so with `AsksOfLead`, and fleetd is silent while the answer is yes. After a no
+fleetd asks again for 20 minutes before it tells the operator, so that a question may be filed late. With an error or no
+answer within five seconds it tells at once, and after six hours of yes anyway. A lead that went with a dead tmux server or a
+reboot is not asked about: the desk brings it back.
+
+```go
+AsksOfLead: func(ctx context.Context, h ext.Host, project string) (bool, error) {
+	return isMine(project), nil
+},
+```
 
 ## The screen
 

@@ -82,11 +82,20 @@ func At(path, content string, score float64, updated time.Time) Memory {
 	return Memory{Path: path, Content: content, Score: score, Updated: wireTime(updated)}
 }
 
+// Which memory a caller has.
+const (
+	AskedOperator = "operator" // the operator's own
+	AskedShared   = "shared"   // what the fleet's company shares
+	AskedProject  = "project"  // the notes of the project whose task an agent has, alone
+)
+
 // Result is a search's answer.
 type Result struct {
-	Namespace string   `json:"namespace"`
-	Query     string   `json:"query"`
-	Memories  []Memory `json:"memories"`
+	Namespace string `json:"namespace"`
+	// Asked is AskedShared where the fleet has only the shared memory, else "".
+	Asked    string   `json:"asked,omitempty"`
+	Query    string   `json:"query"`
+	Memories []Memory `json:"memories"`
 	// Support is the answer's as a whole (Support*): an empty answer with
 	// SupportNone was judged and found empty, not merely unmatched.
 	Support string `json:"support,omitempty"`

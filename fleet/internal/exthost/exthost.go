@@ -40,7 +40,7 @@ var (
 	deadline = 90 * time.Second
 	// restart is how long after a panic a background loop starts again.
 	restart = 10 * time.Second
-	// askTime is how long MayRead may take: an answer of a chat waits for it.
+	// askTime is how long MayRead and AsksOfLead may take: an answer of a chat waits for the first.
 	askTime = 5 * time.Second // less in tests
 )
 
@@ -54,18 +54,20 @@ type Fleet interface {
 // Hosts are the extensions that run in this fleetd.
 type Hosts struct {
 	tell atomic.Pointer[func(from string, n ext.Notice) error] // see Tell
+	asks atomic.Pointer[Asks]                                  // see Ask
 	by   map[string]*host
 }
 
 type host struct {
-	ext  ext.Extension
-	conf custom.Config
-	dir  string
-	log  func(format string, a ...any)
-	of   Fleet
-	all  *Hosts
-	ctx  context.Context
-	open chan struct{} // a place for each request that is running
+	ext    ext.Extension
+	conf   custom.Config
+	dir    string
+	log    func(format string, a ...any)
+	of     Fleet
+	all    *Hosts
+	ctx    context.Context
+	open   chan struct{} // a place for each request that is running
+	asking sync.Mutex    // held while AsksOfLead runs
 
 	mu       sync.Mutex
 	handlers map[string]http.Handler // by route; nil until it has started
@@ -290,29 +292,66 @@ func (hs *Hosts) MayRead(ctx context.Context, name string, who ext.Person, repos
 	if h.ext.MayRead == nil {
 		return nil, errors.New("the extension does not say who may read a repo")
 	}
+	return asked(ctx, hs, h, "MayRead", func(ctx context.Context) (map[string]bool, error) {
+		who.Groups = slices.Clone(who.Groups)
+		may, err := h.ext.MayRead(ctx, h, who, slices.Clone(repos))
+		return maps.Clone(may), err
+	})
+}
+
+// AsksOfLead says whether an extension asks people itself what becomes of a project whose lead was ended. notYet is a
+// plain no of those that could: with an error, a hang or no such extension both are false.
+func (hs *Hosts) AsksOfLead(ctx context.Context, project string) (asks, notYet bool) {
+	failed := false
+	for _, name := range slices.Sorted(maps.Keys(hs.by)) {
+		h := hs.by[name]
+		if h.ext.AsksOfLead == nil {
+			continue
+		}
+		yes, err := asked(ctx, hs, h, "AsksOfLead", func(ctx context.Context) (bool, error) {
+			if !h.asking.TryLock() { // one that never returns takes one place, not one more each time
+				return false, ErrBusy
+			}
+			defer h.asking.Unlock()
+			return h.ext.AsksOfLead(ctx, h, project)
+		})
+		switch {
+		case err != nil:
+			failed = true
+		case yes:
+			return true, false
+		default:
+			notYet = true
+		}
+	}
+	return false, notYet && !failed
+}
+
+// asked runs one of an extension's functions, named what, once it has started and for askTime at most.
+func asked[T any](ctx context.Context, hs *Hosts, h *host, what string, f func(ctx context.Context) (T, error)) (none T, _ error) {
 	ctx, cancel := context.WithTimeout(ctx, askTime)
 	defer cancel()
 	for { // fleetd has just started: a no now would cost chats their sessions
-		err := hs.Runs(name)
+		err := hs.Runs(h.ext.Name)
 		if err == nil {
 			break
 		}
 		if !errors.Is(err, ErrStarting) {
-			return nil, err
+			return none, err
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ErrStarting
+			return none, ErrStarting
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
 	select {
 	case h.open <- struct{}{}:
 	default:
-		return nil, ErrBusy
+		return none, ErrBusy
 	}
 	type said struct {
-		may map[string]bool
+		v   T
 		err error
 	}
 	done := make(chan said, 1)
@@ -320,22 +359,21 @@ func (hs *Hosts) MayRead(ctx context.Context, name string, who ext.Person, repos
 		defer func() { <-h.open }()
 		defer func() {
 			if p := recover(); p != nil {
-				h.log("panic in MayRead: %s\n%s", quoted(fmt.Sprint(p)), debug.Stack())
-				done <- said{nil, ErrPanicked}
+				h.log("panic in %s: %s\n%s", what, quoted(fmt.Sprint(p)), debug.Stack())
+				done <- said{none, ErrPanicked}
 			}
 		}()
-		who.Groups = slices.Clone(who.Groups)
-		may, err := h.ext.MayRead(ctx, h, who, slices.Clone(repos))
-		done <- said{maps.Clone(may), err}
+		v, err := f(ctx)
+		done <- said{v, err}
 	}()
 	select {
 	case s := <-done:
 		if s.err != nil {
-			return nil, s.err
+			return none, s.err
 		}
-		return s.may, nil
+		return s.v, nil
 	case <-ctx.Done():
-		return nil, ErrSlow
+		return none, ErrSlow
 	}
 }
 
@@ -425,6 +463,31 @@ func (h *host) Notify(n ext.Notice) error {
 		return errors.New("this fleetd sends no notifications")
 	}
 	return (*f)(h.ext.Name, n)
+}
+
+// Asks takes the extensions' requests.
+type Asks interface {
+	ExtRequest(from string, r ext.Request) error
+	ExtSettle(from, key string, a ext.Answer) error
+}
+
+// Ask sets what takes the extensions' requests; until then they are refused.
+func (hs *Hosts) Ask(a Asks) { hs.asks.Store(&a) }
+
+func (h *host) Request(r ext.Request) error {
+	a := h.all.asks.Load()
+	if a == nil {
+		return errors.New("this fleetd takes no requests")
+	}
+	return (*a).ExtRequest(h.ext.Name, r)
+}
+
+func (h *host) Settle(key string, answer ext.Answer) error {
+	a := h.all.asks.Load()
+	if a == nil {
+		return errors.New("this fleetd takes no requests")
+	}
+	return (*a).ExtSettle(h.ext.Name, key, answer)
 }
 
 func (h *host) Reads(f func(ctx context.Context, p ext.Person, keys []string) ([]string, error)) {

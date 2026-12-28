@@ -2,10 +2,13 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,15 +23,24 @@ import (
 // leadCloser is a lead desk that can keep a lead's conversation and end its session (*desk.Manager).
 type leadCloser interface {
 	Screen(ctx context.Context, name string, lines int) (string, error)
-	Transcript(ctx context.Context, user, id string) ([]byte, error)
-	Resumable(user, id string) bool
+	CopyTranscript(ctx context.Context, user, id string, w io.Writer) error
+	Resumable(user, id string) (bool, error)
 	End(ctx context.Context, name string) error
 	Running(ctx context.Context, name string) bool
 }
 
 // closeNow closes an active project and finishes the close; the caller holds projLock(p.ID).
 func (f *Fleet) closeNow(ctx context.Context, p ledger.Project, now time.Time) error {
-	ok, err := f.db.CloseProject(p.ID, now)
+	ok, err := f.db.CloseProject(p.ID, now, leadNames(p)...)
+	return f.closed(ctx, p, ok, err, now)
+}
+
+// closed finishes a close whose state the ledger moved, or not.
+func (f *Fleet) closed(ctx context.Context, p ledger.Project, ok bool, err error, now time.Time) error {
+	var open ledger.StillOpen
+	if errors.As(err, &open) {
+		return fmt.Errorf("%w: project %s %v", ErrConflict, p.ID, open)
+	}
 	if err != nil {
 		return err
 	}
@@ -61,7 +73,8 @@ func (f *Fleet) finishClose(ctx context.Context, p ledger.Project, now time.Time
 }
 
 // finishCloseLocked runs the steps after the closed state: the token revoked, the conversation kept, lead-<id> ended.
-// Each step is skipped once done, so a pass repeats it safely.
+// A pass repeats them safely until the lead is ended and stamped so. A lead whose conversation could not be kept is
+// not ended, and one left running is not stamped: the operator is told once, and the next pass tries again.
 func (f *Fleet) finishCloseLocked(ctx context.Context, p ledger.Project, now time.Time) {
 	a, err := f.db.LeadArchiveOf(p.ID)
 	if err != nil {
@@ -78,51 +91,64 @@ func (f *Fleet) finishCloseLocked(ctx context.Context, p ledger.Project, now tim
 		f.Log("project %s: revoking its lead's token: %v", p.ID, err)
 		return
 	}
-	if a == nil {
-		k, err := f.keepLead(ctx, p, now)
-		if err != nil {
+	lc, _ := f.leadDesk().(leadCloser)
+	var s *fleetapi.DeskSession
+	kind, why := "", "" // what keeps the lead from being ended
+	if lc == nil && p.Lead != "" {
+		// No desk to look at (yet): nothing says the lead is gone, so the close is not stamped.
+		if _, _, err := f.keepLead(ctx, p, a, nil, ""); err != nil {
 			f.Log("project %s: keeping its lead: %v", p.ID, err)
-			return
 		}
-		a = &k
+		return
 	}
-	if lc, ok := f.leadDesk().(leadCloser); ok && p.Lead != "" {
-		s, foreign, err := f.leadSession(ctx, p)
-		switch {
-		case err != nil:
+	if p.Lead != "" {
+		var foreign string
+		if s, foreign, err = f.leadSession(ctx, p); err != nil {
 			f.Log("project %s: the desk: %v", p.ID, err)
 			return
+		}
+		switch {
 		case foreign != "":
 			// Never end a session fleetd cannot prove is this lead: the desk also hosts the operator's own.
-			if !strings.Contains(a.Error, foreign) {
-				if err := f.db.SetLeadArchiveError(a.ID, strings.TrimPrefix(a.Error+"; "+foreign, "; ")); err != nil {
-					f.Log("ledger: lead archive %s: %v", p.ID, err)
-					return
-				}
-			}
-			f.alert(ctx, p.Lead, fmt.Sprintf("project %s closed, but fleetd left desk session %s running: %s", p.ID, p.Lead, foreign))
-		case s != nil:
-			if err := lc.End(ctx, p.Lead); err != nil && !errors.Is(err, desk.ErrNoSession) {
-				f.Log("project %s: ending %s: %v", p.ID, p.Lead, err)
-				return
-			}
-		case lc.Running(ctx, p.Lead):
-			// The desk lost its record but tmux still runs the session: nothing proves it is this lead, so it is not
-			// ended, and the close stays unfinished until it is gone.
-			why := fmt.Sprintf("the desk has no record of %s but tmux still runs it: fleetd did not end it", p.Lead)
-			if !strings.Contains(a.Error, why) {
-				if err := f.db.SetLeadArchiveError(a.ID, strings.TrimPrefix(a.Error+"; "+why, "; ")); err != nil {
-					f.Log("ledger: lead archive %s: %v", p.ID, err)
-				}
-			}
-			if text := fmt.Sprintf("project %s closed, but %s; end that tmux session by hand and the next pass finishes the close", p.ID, why); f.firstAlert(text, now) {
-				f.alert(ctx, p.Lead, text)
-			}
+			kind, why = "foreign", fmt.Sprintf("fleetd left desk session %s running: %s", p.Lead, foreign)
+		case s == nil && lc.Running(ctx, p.Lead):
+			// The desk lost its record but tmux still runs the session: nothing proves it is this lead.
+			kind, why = "orphan", fmt.Sprintf("the desk has no record of %s but tmux still runs it: fleetd did not end it", p.Lead)
+		}
+	}
+	id, lost, err := f.keepLead(ctx, p, a, s, why)
+	if err != nil {
+		f.Log("project %s: keeping its lead: %v", p.ID, err)
+		f.tellClose(ctx, p, "unarchived", fmt.Sprintf("project %s closed, but its lead could not be archived (%v), so fleetd did not end %s; fleetd tries again", p.ID, err, firstNonEmpty(p.Lead, "it")), now)
+		return
+	}
+	if why == "" && lost != nil && s != nil { // with the lead gone the archive says what is missing
+		kind, why = "unkept", fmt.Sprintf("its lead's conversation could not be kept (%v), so fleetd did not end %s", lost, p.Lead)
+	}
+	if why != "" {
+		f.tellClose(ctx, p, kind, fmt.Sprintf("project %s closed, but %s; fleetd tries again until that session is ended: end it by hand to finish the close as it is", p.ID, why), now)
+		return
+	}
+	if s != nil {
+		if err := lc.End(ctx, p.Lead); err != nil && !errors.Is(err, desk.ErrNoSession) {
+			f.Log("project %s: ending %s: %v", p.ID, p.Lead, err)
 			return
 		}
 	}
-	if err := f.db.SetLeadArchiveEnded(a.ID, now); err != nil {
+	if err := f.db.SetLeadArchiveEnded(id, now); err != nil {
 		f.Log("ledger: lead archive %s ended: %v", p.ID, err)
+	}
+}
+
+// tellClose alerts of what keeps a close from its end, once per close and kind.
+func (f *Fleet) tellClose(ctx context.Context, p ledger.Project, kind, text string, now time.Time) {
+	first, err := f.db.Told(p.ID, fmt.Sprintf("close:%d:%s", p.ClosedAt.Unix(), kind), now)
+	if err != nil { // a full disk takes no record either: then not more often than every alert
+		f.Log("ledger: project %s: %v", p.ID, err)
+		first = f.firstAlert(text, now)
+	}
+	if first {
+		f.alert(ctx, p.Lead, text)
 	}
 }
 
@@ -150,16 +176,23 @@ func (f *Fleet) leadArchiveDir(project string, closed time.Time) string {
 	return filepath.Join(f.cfg.StateDir, "lead-archive", project, strconv.FormatInt(closed.Unix(), 10))
 }
 
-// keepLead copies the lead's transcript and last screen into the lead archive and records it; what fails is in Error.
-func (f *Fleet) keepLead(ctx context.Context, p ledger.Project, now time.Time) (ledger.LeadArchive, error) {
-	a := ledger.LeadArchive{Project: p.ID, Lead: p.Lead, User: f.cfg.Leads.User, Dir: filepath.Join(f.cfg.Code, p.Repo),
-		Kept: f.leadArchiveDir(p.ID, p.ClosedAt), Closed: p.ClosedAt}
-	if err := os.MkdirAll(a.Kept, 0o700); err != nil {
-		return a, err
+// keepLead copies the lead's transcript and last screen into the lead archive and records it, in a's row when an
+// earlier pass made one. s is the lead's desk session, nil when it has none; why is what else stops the close. lost says
+// why the conversation is not kept, os.ErrNotExist when there is none; without s, what an earlier pass kept is enough.
+func (f *Fleet) keepLead(ctx context.Context, p ledger.Project, a *ledger.LeadArchive, s *fleetapi.DeskSession, why string) (id int64, lost, _ error) {
+	k := ledger.LeadArchive{Project: p.ID, Lead: p.Lead, User: f.cfg.Leads.User, Dir: filepath.Join(f.cfg.Code, p.Repo),
+		Kept: f.leadArchiveDir(p.ID, p.ClosedAt), Closed: p.ClosedAt, Session: p.LeadSession}
+	if a != nil {
+		k = *a
+		k.Session = firstNonEmpty(k.Session, p.LeadSession)
+	}
+	if err := os.MkdirAll(k.Kept, 0o700); err != nil {
+		return 0, nil, err
 	}
 	var errs []string
-	var screen string
-	var transcript []byte
+	if why != "" {
+		errs = append(errs, why)
+	}
 	d := f.leadDesk()
 	lc, ok := d.(leadCloser)
 	switch {
@@ -169,47 +202,124 @@ func (f *Fleet) keepLead(ctx context.Context, p ledger.Project, now time.Time) (
 		errs = append(errs, "this fleetd's desk cannot keep a conversation")
 	case p.Lead == "":
 		errs = append(errs, "the project has no lead")
+	case s == nil && why == "":
+		errs = append(errs, "no desk session "+p.Lead)
+	}
+	if s != nil {
+		k.Session, k.Dir = firstNonEmpty(s.Claude, k.Session), firstNonEmpty(s.Dir, k.Dir)
+		if screen, err := lc.Screen(ctx, p.Lead, screenLines); err != nil {
+			errs = append(errs, "the screen: "+err.Error())
+		} else if err := os.WriteFile(filepath.Join(k.Kept, "screen.txt"), []byte(screen), 0o600); err != nil {
+			return 0, nil, err
+		}
+	}
+	file := filepath.Join(k.Kept, "transcript.jsonl")
+	fi, err := os.Stat(file)
+	switch had := err == nil && fi.Size() > 0; {
+	case !ok || s == nil && had:
+	case k.Session == "":
+		lost = fmt.Errorf("no Claude Code session in %s is known: %w", p.Lead, os.ErrNotExist)
 	default:
-		s, foreign, err := f.leadSession(ctx, p)
-		switch {
-		case err != nil:
-			errs = append(errs, "the desk: "+err.Error())
-		case foreign != "":
-			errs = append(errs, foreign)
-		case s == nil:
-			errs = append(errs, "no desk session "+p.Lead)
+		lost = copyWhole(file, func(w io.Writer) error { return lc.CopyTranscript(ctx, k.User, k.Session, w) })
+		if !errors.Is(lost, os.ErrNotExist) {
+			break
 		}
-		if s != nil {
-			a.Session = s.Claude
-			if s.Dir != "" {
-				a.Dir = s.Dir
-			}
-			var err error
-			if screen, err = lc.Screen(ctx, p.Lead, screenLines); err != nil {
-				errs = append(errs, "the screen: "+err.Error())
-			}
-			if a.Session == "" {
-				errs = append(errs, "no Claude Code session in "+p.Lead)
-			} else if transcript, err = lc.Transcript(ctx, a.User, a.Session); err != nil {
-				errs = append(errs, "the transcript: "+err.Error())
+		// As after a /clear with nothing said since: the conversation before it is kept, and named.
+		before := ""
+		if had && a != nil && a.Session != k.Session {
+			before = a.Session // by an earlier pass
+		} else {
+			for _, id := range f.leadBefore(p, k.Session) {
+				if copyWhole(file, func(w io.Writer) error { return lc.CopyTranscript(ctx, k.User, id, w) }) == nil {
+					before = id
+					break
+				}
 			}
 		}
+		if before != "" {
+			lost = fmt.Errorf("%w; the conversation before it, session %s, is kept instead", lost, before)
+			k.Session = before
+		}
 	}
-	if err := os.WriteFile(filepath.Join(a.Kept, "transcript.jsonl"), transcript, 0o600); err != nil {
-		return a, err
+	if lost != nil {
+		errs = append(errs, "the transcript: "+lost.Error())
 	}
-	if err := os.WriteFile(filepath.Join(a.Kept, "screen.txt"), []byte(screen), 0o600); err != nil {
-		return a, err
+	screen, _ := os.ReadFile(filepath.Join(k.Kept, "screen.txt"))
+	turns, _ := keptTurns(file)
+	k.LastLine, k.Error = lastLine(turns, string(screen)), strings.Join(errs, "; ")
+	if a == nil {
+		id, err := f.db.AddLeadArchive(k)
+		return id, lost, err
 	}
-	turns, _ := parseTranscript(transcript, maxTurns)
-	a.LastLine = lastLine(turns, screen)
-	a.Error = strings.Join(errs, "; ")
-	id, err := f.db.AddLeadArchive(a)
+	if k != *a {
+		return a.ID, lost, f.db.KeepLeadArchive(k)
+	}
+	return a.ID, lost, nil
+}
+
+// leadBefore are the Claude Code sessions a project's lead was seen in before session, newest first, a few at most.
+func (f *Fleet) leadBefore(p ledger.Project, session string) []string {
+	evs, err := f.db.EventsWhere(ledger.EventQuery{Kinds: []string{"fleet.lead_session"}, Limit: 500, Newest: true})
 	if err != nil {
-		return a, err
+		f.Log("ledger: project %s: the lead's sessions: %v", p.ID, err)
 	}
-	a.ID = id
-	return a, nil
+	ids := []string{p.LeadSession}
+	for _, e := range slices.Backward(evs) {
+		var d struct{ Project, Session string }
+		if json.Unmarshal([]byte(e.Detail), &d) == nil && d.Project == p.ID {
+			ids = append(ids, d.Session)
+		}
+	}
+	var out []string
+	for _, id := range ids {
+		if id != session && resumeID.MatchString(id) && !slices.Contains(out, id) && len(out) < 5 {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// copyWhole writes a file through copy, whole or not at all: a copy that fails leaves what was there.
+func copyWhole(file string, copy func(io.Writer) error) error {
+	out, err := os.OpenFile(file+".new", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file + ".new") // once renamed there is none
+	if err = copy(out); err == nil {
+		err = out.Sync()
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(file+".new", file)
+}
+
+// maxKeptRead is how much of a kept transcript's end is read to show it.
+const maxKeptRead = 32 << 20
+
+// keptTurns are the last turns of a kept transcript; cut says there are earlier ones.
+func keptTurns(file string) (turns []fleetapi.ConversationTurn, cut bool) {
+	in, err := os.Open(file)
+	if err != nil {
+		return nil, false
+	}
+	defer in.Close()
+	if fi, err := in.Stat(); err == nil && fi.Size() > maxKeptRead {
+		if _, err := in.Seek(-maxKeptRead, io.SeekEnd); err != nil {
+			return nil, false
+		}
+		cut = true
+	}
+	b, err := io.ReadAll(io.LimitReader(in, maxKeptRead))
+	if err != nil {
+		return nil, false
+	}
+	turns, more := parseTranscript(b, maxTurns) // a first line cut in two is no JSON: it is left out
+	return turns, cut || more
 }
 
 // LeadConversation is a project's kept lead conversation, from its latest close.
@@ -225,9 +335,7 @@ func (f *Fleet) LeadConversation(id string) (*fleetapi.LeadConversation, error) 
 		return nil, fmt.Errorf("%w: project %s has no kept lead", ErrNoTask, id)
 	}
 	c := &fleetapi.LeadConversation{Project: a.Project, Lead: a.Lead, Session: a.Session, Kept: a.Kept, Error: a.Error, ClosedAt: a.Closed}
-	if b, err := os.ReadFile(filepath.Join(a.Kept, "transcript.jsonl")); err == nil {
-		c.Turns, c.Truncated = parseTranscript(b, maxTurns)
-	}
+	c.Turns, c.Truncated = keptTurns(filepath.Join(a.Kept, "transcript.jsonl"))
 	if b, err := os.ReadFile(filepath.Join(a.Kept, "screen.txt")); err == nil {
 		if s := strings.TrimSpace(ansi.Strip(string(b))); s != "" {
 			c.Turns = append(c.Turns, fleetapi.ConversationTurn{Role: fleetapi.TurnScreen, Text: s, At: a.Closed})
@@ -414,7 +522,26 @@ func (f *Fleet) CloseProject(ctx context.Context, id string, in fleetapi.Project
 	if err := f.closeByHand(ctx, id, in, now); err != nil {
 		return nil, err
 	}
-	return f.projectSummary(ctx, id)
+	s, err := f.projectSummary(ctx, id)
+	if err == nil && s.State == ledger.ProjectClosed {
+		s.Note = f.closeNote(id)
+	}
+	return s, err
+}
+
+// closeNote says what a close could not do for the lead, "" when its conversation is kept and it is ended.
+func (f *Fleet) closeNote(id string) string {
+	a, err := f.db.LeadArchiveOf(id)
+	switch {
+	case err != nil || a == nil:
+		return "its lead is not ended yet: fleetd tries again"
+	case a.Ended.IsZero():
+		return "its lead is not ended yet: " + firstNonEmpty(a.Error, "fleetd tries again")
+	}
+	if fi, err := os.Stat(filepath.Join(a.Kept, "transcript.jsonl")); err != nil || fi.Size() == 0 {
+		return "there was no conversation of its lead to keep: " + a.Error
+	}
+	return ""
 }
 
 func (f *Fleet) closeByHand(ctx context.Context, id string, in fleetapi.ProjectClose, now time.Time) error {
@@ -429,8 +556,15 @@ func (f *Fleet) closeByHand(ctx context.Context, id string, in fleetapi.ProjectC
 	case ledger.ProjectClosed:
 		return fmt.Errorf("%w: project %s is already closed", ErrConflict, id)
 	case ledger.ProjectActive:
+	case ledger.ProjectDone, ledger.ProjectCancelled: // ended by another tool: only an outcome closes it
+		if in.Outcome == "" {
+			return fmt.Errorf("%w: project %s is %s: close it with an outcome", ErrConflict, id, p.State)
+		}
 	default:
 		return fmt.Errorf("%w: project %s is %s", ErrConflict, id, p.State)
+	}
+	if in.Outcome != "" || in.Reason != "" || in.Merged != nil {
+		return f.closeWithOutcome(ctx, *p, in, now)
 	}
 	f.settleMilestones(id, now)
 	if done, why, w := f.doneWork(*p); !done && !(in.Now && w.OnlyQuestions()) {
@@ -448,6 +582,65 @@ func (f *Fleet) closeByHand(ctx context.Context, id string, in fleetapi.ProjectC
 	return nil
 }
 
+// maxReason bounds a close's reason.
+const maxReason = 500
+
+// closeWithOutcome closes a project the operator says is over, at once: the plan tasks in.Merged are merged and every
+// other unfinished one is cancelled. Without a list, shipped takes what is in review as merged, and refuses a plan with
+// work that never got there. Open tasks, merges, approvals or jobs refuse it, and so does a lead in a turn, without
+// Now. An unanswered question does not: the operator has decided.
+func (f *Fleet) closeWithOutcome(ctx context.Context, p ledger.Project, in fleetapi.ProjectClose, now time.Time) error {
+	reason := strings.TrimSpace(in.Reason)
+	switch {
+	case in.Outcome != ledger.OutcomeShipped && in.Outcome != ledger.OutcomeDropped:
+		return fmt.Errorf("%w: outcome %q: want %s or %s", ErrBadInput, in.Outcome, ledger.OutcomeShipped, ledger.OutcomeDropped)
+	case len(reason) > maxReason:
+		return fmt.Errorf("%w: the reason has %d bytes: at most %d are allowed", ErrBadInput, len(reason), maxReason)
+	}
+	w, err := f.db.ProjectOpenWork(p.ID, leadNames(p))
+	if err != nil {
+		return err
+	}
+	w.Questions, w.QuestionAt = 0, time.Time{}
+	if !w.None() {
+		return fmt.Errorf("%w: project %s still has work: %s", ErrConflict, p.ID, w)
+	}
+	ts, err := f.db.PlanTasks(p.ID, "")
+	if err != nil {
+		return err
+	}
+	for _, id := range in.Merged {
+		if !slices.ContainsFunc(ts, func(t ledger.PlanTask) bool { return t.ID == id }) {
+			return fmt.Errorf("%w: no plan task %q in project %s", ErrBadInput, id, p.ID)
+		}
+	}
+	merged := in.Merged
+	if in.Outcome == ledger.OutcomeShipped && in.Merged == nil {
+		for _, t := range ts {
+			switch t.State {
+			case ledger.PlanReview:
+				merged = append(merged, t.ID)
+			case ledger.PlanMerged, ledger.PlanCancelled:
+			default:
+				return fmt.Errorf("%w: project %s has unfinished work: plan task %s is %s; name the merged ones, and the others are cancelled", ErrConflict, p.ID, t.ID, t.State)
+			}
+		}
+	}
+	if f.leadDesk() != nil && !in.Now {
+		switch s, _, err := f.leadSession(ctx, p); {
+		case err != nil || s != nil && s.Unseen:
+			return fmt.Errorf("%w: whether project %s's lead is in a turn is not known now: try again, or close it with --now", ErrConflict, p.ID)
+		case s != nil && s.Running && s.Busy:
+			return fmt.Errorf("%w: project %s's lead is in a turn: try again when it is idle, or close it with --now", ErrConflict, p.ID)
+		}
+	}
+	ok, err := f.db.CloseProjectAs(p.ID, in.Outcome, reason, merged, leadNames(p), now)
+	if ok && err == nil {
+		f.event(p.Lead, "fleet.project_outcome", "", map[string]string{"project": p.ID, "outcome": in.Outcome, "reason": reason, "merged": strings.Join(merged, ",")})
+	}
+	return f.closed(ctx, p, ok, err, now)
+}
+
 // leadNames are the names a project's lead goes by: its desk session's, and leadName, which its token acts as.
 func leadNames(p ledger.Project) []string {
 	if p.Lead == "" || p.Lead == leadName(p.ID) {
@@ -462,7 +655,8 @@ func thisClose(a *ledger.LeadArchive, p ledger.Project) bool {
 }
 
 // leadSession is the desk session p.Lead names, nil when there is none. foreign says why one by that name is
-// not this project's lead (startLeadWith labels it "lead <id>"); fleetd neither reads nor ends such a session.
+// not this project's lead (startLeadWith labels it "lead <id>", and one relabelled still runs the conversation last
+// seen in it); fleetd neither reads nor ends such a session.
 func (f *Fleet) leadSession(ctx context.Context, p ledger.Project) (_ *fleetapi.DeskSession, foreign string, _ error) {
 	l, err := f.leadDesk().List(ctx, 0)
 	if err != nil {
@@ -477,7 +671,7 @@ func (f *Fleet) leadSession(ctx context.Context, p ledger.Project) (_ *fleetapi.
 			if s.Owner != "" {
 				return nil, fmt.Sprintf("desk session %s is %s's: not this project's lead", p.Lead, s.Owner), nil
 			}
-			if strings.TrimSpace(s.Label) != strings.TrimSpace(string(want)) {
+			if strings.TrimSpace(s.Label) != strings.TrimSpace(string(want)) && (p.LeadSession == "" || s.Claude != p.LeadSession) {
 				return nil, fmt.Sprintf("desk session %s is labelled %q, not %q: not this project's lead", p.Lead, s.Label, string(want)), nil
 			}
 			return s, "", nil

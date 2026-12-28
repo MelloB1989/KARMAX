@@ -33,7 +33,7 @@ export function AgentCard({
   // Another host's quota is fleetd's (statusline_at is when fleetd knew it).
   const lineStale = remote ? fleetdStale || !isKnown(a.statusline_at) : sourceStale(s, "statusline", now);
   const dockerStale = remote || sourceStale(s, "docker", now);
-  const look = phaseLook(a.phase, a.alerts);
+  const look = phaseLook(a.phase, a.alerts, a.waits);
   const flash = useFlash(a.phase);
   const toolSecs = a.current_tool ? ageOf(a.current_tool.since, now) : 0;
   const doing =
@@ -139,7 +139,7 @@ export function SlotsCard({
   const remote = isRemote(lead, s);
   const fleetdStale = sourceStale(s, "fleetd", now);
   const dockerStale = remote || sourceStale(s, "docker", now);
-  const look = phaseLook(lead.phase, lead.alerts);
+  const look = phaseLook(lead.phase, lead.alerts, lead.waits);
   // The quota is the account's: the freshest slot's reading of it.
   const q = [...g.slots].sort((a, b) => Date.parse(b.statusline_at ?? "") - Date.parse(a.statusline_at ?? ""))[0];
   const box = g.slots.find((a) => a.container)?.container;
@@ -160,7 +160,7 @@ export function SlotsCard({
       </div>
       <div className="slots-lines">
         {g.slots.map((a) => {
-          const l = phaseLook(a.phase, a.alerts);
+          const l = phaseLook(a.phase, a.alerts, a.waits);
           return (
             <button
               type="button"

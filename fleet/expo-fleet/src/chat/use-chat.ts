@@ -159,11 +159,11 @@ export function useChat(options: ChatOptions) {
     said.current = said.current.filter((old) => old.id !== id);
     setState((now) => ({ ...now, entries: said.current }));
   }, []);
-  /** A message of an earlier run that did not go: it stands there as one that failed. `at` is when it was first sent. */
-  const unsent = useCallback((id: string, text: string, files: FleetFile[], at?: number) => {
-    if (line.current) return line.current.unsent(id, text, files, at);
+  /** A message of an earlier run that did not go: it stands there as one that failed. `at` is when it was first sent, `ahead` what `state.ahead` was then. */
+  const unsent = useCallback((id: string, text: string, files: FleetFile[], at?: number, ahead?: number) => {
+    if (line.current) return line.current.unsent(id, text, files, at, ahead);
     if (latest.current.session || said.current.some((old) => old.id === id)) return;
-    said.current = [...said.current, unsentEntry(id, text, files, at)];
+    said.current = [...said.current, unsentEntry(id, text, files, at, ahead)];
     setState((now) => ({ ...now, entries: said.current }));
   }, []);
   const wake = useCallback(() => line.current?.wake(), []);

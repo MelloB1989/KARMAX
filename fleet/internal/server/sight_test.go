@@ -535,6 +535,7 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/karmax/tools":                {no, no, noTasks}, // operatorWork decides
 	"GET /v1/approvals/{id}":              {no, no, noTasks}, // operatorWork decides
 	"GET /v1/karmax/notes":                {no, no, no},
+	"GET /v1/hosts":                       {no, no, no},
 	"GET /v1/archives/{id...}":            {no, no, no},
 	"GET /v1/approvals":                   {no, no, no},
 	"GET /v1/approvals/board":             {no, no, no}, // an admin's, or approvals.view: approvals_test.go
@@ -542,6 +543,8 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/devices":                     {no, noTasks, no}, // one's own alone: notifications_test.go
 	"GET /v1/notifications":               {no, noTasks, no},
 	"GET /v1/notifications/settings":      {no, noTasks, no},
+	"GET /v1/requests":                    {noTasks, noTasks, no}, // requests_test.go: a lead its project's, a person their own
+	"GET /v1/requests/{id}":               {noTasks, noTasks, no},
 	"GET /v1/secrets":                     {no, no, no},
 	"GET /v1/secrets/audit":               {no, no, no},
 	"GET /v1/access":                      {no, no, no},
@@ -601,7 +604,7 @@ func (a aim) unnamed(rec *httptest.ResponseRecorder) string {
 // body is what a write names, each id where some route takes it.
 func (a aim) body() string {
 	b, _ := json.Marshal(map[string]any{"task": a.task, "agent": a.agent, "to": a.agent, "project": a.project, "on": a.task,
-		"text": "x", "brief": "x", "reason": "x", "view": "x", "argv": []string{"x"}})
+		"text": "x", "brief": "x", "reason": "x", "view": "x", "argv": []string{"x"}, "learned": []string{"none"}})
 	return string(b)
 }
 
@@ -994,6 +997,8 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/quota/refresh":                             {no, no, no, ""},
 	"POST /v1/prompt":                                    {no, no, no, ""},
 	"DELETE /v1/archives":                                {no, no, no, ""},
+	"POST /v1/hosts":                                     {no, no, no, ""},
+	"DELETE /v1/hosts/{name}":                            {no, no, no, ""},
 	"POST /v1/cleanup":                                   {no, no, no, ""},
 	"POST /v1/cleanup/release":                           {no, no, no, ""},
 	"POST /v1/secrets":                                   {no, no, no, ""},
@@ -1010,6 +1015,11 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/notifications/read":                        {no, itself, no, ""},
 	"PUT /v1/notifications/settings":                     {no, itself, no, ""},
 	"POST /v1/approvals/{id}/callback":                   {no, no, no, ""},
+	"POST /v1/requests":                                  {itself, no, no, ""}, // requests_test.go: for its own project alone
+	"POST /v1/requests/{id}/answer":                      {no, itself, no, ""},
+	"POST /v1/requests/{id}/withdraw":                    {itself, no, no, ""},
+	"POST /v1/requests/{id}/chat":                        {no, no, no, ""},
+	"PUT /v1/projects/{id}/contacts":                     {no, no, no, "project"},
 	"POST /v1/access":                                    {no, no, no, ""},
 	"POST /v1/access/check":                              {no, no, no, ""},
 	"POST /v1/up":                                        {no, no, no, ""},
@@ -1032,6 +1042,7 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/projects":                                  {no, no, no, ""},
 	"POST /v1/projects/{id}/close":                       {no, no, no, ""},
 	"POST /v1/projects/{id}/reopen":                      {no, no, no, ""},
+	"POST /v1/projects/{id}/lead":                        {no, no, no, ""},
 	"POST /v1/chat/sessions":                             {no, no, no, ""},
 	"POST /v1/files":                                     {no, no, no, ""}, // chatfiles_test.go
 	"POST /v1/files/{id}/done":                           {no, no, no, ""},
@@ -1102,7 +1113,7 @@ func TestEveryWriteIsDecidedForALeadAGuestAndAnAgent(t *testing.T) {
 			switch c.rule {
 			case no:
 				for _, a := range append(c.far, c.mine) {
-					if rec, calls := ask(a); rec.Code != 403 && rt.Route != "POST /v1/approvals/{id}/callback" || rec.Code == 200 || len(calls) > 0 { // the callback is a 404 off its listener
+					if rec, calls := ask(a); rec.Code != 403 && rt.Route != "POST /v1/approvals/{id}/callback" && rt.Route != "POST /v1/requests/{id}/chat" || rec.Code == 200 || len(calls) > 0 { // the callbacks are a 404 off their listener
 						t.Errorf("%s as the %s: %d, did %q, want 403", rt.Route, c.who, rec.Code, calls)
 					}
 				}
@@ -1319,7 +1330,7 @@ func TestARefusalNamesNobodyElsesTask(t *testing.T) {
 	t.Parallel()
 	h := Handler(takenFake{newSightFake()}, Tokens{Full: "full", Leads: func(tok string) (string, bool) { return "shop", tok == "lead-token" }}, nil)
 	for _, p := range []string{"/v1/run", "/v1/assign", "/v1/projects/shop/dispatch", "/v1/merges"} {
-		rec := do(t, h, "POST", p, "lead-token", `{"brief":"x","agent":"agent-05","task":"T-shop","project":"shop"}`)
+		rec := do(t, h, "POST", p, "lead-token", `{"brief":"x","agent":"agent-05","task":"T-shop","project":"shop","learned":["none"]}`)
 		if b := rec.Body.String(); rec.Code != 409 || strings.Contains(b, "T-web") || !strings.Contains(b, "working on (not yours)") || !strings.Contains(b, "open task T-shop") {
 			t.Errorf("%s: %d %s", p, rec.Code, b)
 		}
