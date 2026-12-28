@@ -21,7 +21,7 @@ HTTP cache for `fetch` (below). Everything else it needs is a peer dependency. I
 | `createGitHubSignIn(options)` | Sign-in with the device flow of a GitHub App, renewal, and the pair of tokens behind a face or a passcode. |
 | `<SessionRow>`, `<GroupHead>`, `<FilterRow>` | The pieces of that list. The app brings the list view itself. |
 | `<SessionList>`, `<AgentList>`, `<AgentRow>` | Lead sessions and agents. They need a `<FleetThemeProvider>` above them. |
-| `<SlideToConfirm>` | Slide to say yes; a plain button for a screen reader. The app draws the knob. |
+| `<SlideToConfirm>` | Slide to say yes; a button for VoiceOver, TalkBack and Switch Control, a named action for Voice Control, and nothing for a key of full keyboard access. The app draws the knob. |
 
 ## A chat is there when it is opened
 

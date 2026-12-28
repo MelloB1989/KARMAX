@@ -1,12 +1,36 @@
 import ExpoModulesCore
+import GameController
+import UIKit
 
-/// The contract is src/files/device.ts, src/on-mac.ts and src/keys.tsx.
+/// The contract is src/files/device.ts, src/on-mac.ts, src/keys.tsx, src/press.ts and src/tint.ts.
 public class KarmaxFleetModule: Module {
   public func definition() -> ModuleDefinition {
     Name("KarmaxFleet")
 
     Constant("onMac") { ProcessInfo.processInfo.isiOSAppOnMac }
     Constant("hasKeys") { true }
+
+    // The first question is what makes the system look for keyboards; its answer may come too early.
+    OnCreate { _ = GCKeyboard.coalesced }
+
+    // Both are on the main queue, which is the main actor's.
+    AsyncFunction("ways") { () -> [String: Bool] in
+      MainActor.assumeIsolated {
+        [
+          "voiceOver": UIAccessibility.isVoiceOverRunning,
+          "switchControl": UIAccessibility.isSwitchControlRunning,
+          "keyboard": GCKeyboard.coalesced != nil,
+        ]
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("tintWindows") { (colour: UIColor) in
+      MainActor.assumeIsolated {
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+          for window in scene.windows { window.tintColor = colour }
+        }
+      }
+    }.runOnQueue(.main)
 
     View(KeysView.self) {
       ViewName("Keys")

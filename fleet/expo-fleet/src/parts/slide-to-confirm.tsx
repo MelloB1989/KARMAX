@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, Platform, StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedStyle,
@@ -9,6 +9,8 @@ import Animated, {
   type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import { waysNow } from '../press';
+import { mayConfirm } from '../press-rule';
 import { SLIDER_SCALE } from './text-scale';
 
 /** How far the finger has to go before letting go means yes. */
@@ -32,9 +34,8 @@ export type SlideLook = {
  * Slide to say yes. The app draws the knob, from how far it has gone (0 to 1).
  * Letting go early takes it back.
  *
- * With a screen reader it is a plain button: a double tap confirms. On an iPad and a Mac the keys
- * of the system's full keyboard access press a button the same way, and one Space would be the
- * yes: there only a tap with the screen reader on counts.
+ * Who cannot slide presses it: a double tap of VoiceOver or TalkBack, or Switch Control. On iOS a
+ * key of full keyboard access presses the same way and is no yes: see press-rule.ts.
  */
 export function SlideToConfirm({
   label,
@@ -99,14 +100,16 @@ export function SlideToConfirm({
     latest.current = confirm;
     return () => void (latest.current = undefined);
   });
-  const tapped =
-    confirm && Platform.OS === 'ios' && Platform.isPad
-      ? () =>
-          void AccessibilityInfo.isScreenReaderEnabled().then(
-            (isOn) => isOn && latest.current?.(),
-            () => undefined,
-          )
-      : confirm;
+  // Asked at the press itself, and answered with what is true by then.
+  const without = (how: 'press' | 'action') =>
+    confirm &&
+    (() =>
+      void waysNow().then(
+        (ways) => mayConfirm(ways, how) && latest.current?.(),
+        () => undefined,
+      ));
+  const isIos = Platform.OS === 'ios';
+  const byAction = isIos ? without('action') : confirm;
 
   const knobStyle = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() }] }));
   const labelStyle = useAnimatedStyle(() => ({ opacity: 1 - Math.min(1, (x.get() / way) * 2) }));
@@ -127,12 +130,15 @@ export function SlideToConfirm({
         accessibilityRole="button"
         accessibilityLabel={locked ?? label}
         accessibilityState={{ busy, disabled: busy || Boolean(locked) }}
-        onAccessibilityTap={tapped}
-        // Android knows no onAccessibilityTap: there TalkBack's double tap is this action.
+        onAccessibilityTap={isIos ? without('press') : confirm}
+        // Android knows no onAccessibilityTap: there TalkBack's double tap is this action. On iOS
+        // it is what Voice Control offers for "Show actions".
         accessibilityActions={
-          Platform.OS === 'android' && confirm ? [{ name: 'activate', label }] : undefined
+          confirm && Platform.OS !== 'web'
+            ? [{ name: isIos ? 'confirm' : 'activate', label }]
+            : undefined
         }
-        onAccessibilityAction={confirm}
+        onAccessibilityAction={byAction}
         testID="slide-to-confirm"
       >
         <Animated.View style={[styles.label, labelStyle]}>
