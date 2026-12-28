@@ -152,7 +152,8 @@ func TestWhatALeadLearnedIsAskedFor(t *testing.T) {
 		"nothing": {nil, false}, "none": {[]string{"none"}, true}, "two": {[]string{"a", "b"}, true},
 		"empty": {[]string{" "}, false}, "four": {[]string{"a", "b", "c", "d"}, false}, "long": {[]string{strings.Repeat("a", 501)}, false},
 	} {
-		if err := CheckLearned(c.facts); (err == nil) != c.ok || err != nil && !strings.Contains(err.Error(), "--learned none") {
+		if err := CheckLearned(c.facts); (err == nil) != c.ok || err != nil && (!strings.Contains(err.Error(), "--learned none") ||
+			!strings.Contains(err.Error(), "it is too old: have it updated, or ask an operator to close the task. Do not use another --outcome.")) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -353,7 +354,7 @@ func TestAWatchedTaskCallsOnlyNamedTools(t *testing.T) {
 	g := &gateFake{}
 	f.Karmax, f.cfg.Karmax.Gateway = g, ptr(true)
 	ctx, now := context.Background(), time.Now()
-	watched, alone := Requester{Name: "agent-03", Task: "T1", Watched: true}, Requester{Name: "agent-03", Task: "T1"}
+	watched, alone := Requester{Name: "agent-03", Task: "T1", Watched: func() (bool, error) { return true, nil }}, Requester{Name: "agent-03", Task: "T1"}
 	for _, tool := range []string{"google.mail.read", "mem_search", "whatsapp.read", "slack.history", "comms.send", "shell.exec", "github.merge"} {
 		if _, err := f.KarmaxCall(ctx, watched, tool, nil, "why", time.Minute, now); !errors.Is(err, ErrRefused) ||
 			!strings.Contains(err.Error(), "people who are not operators can watch this task; ask the operator's own session for this") {
@@ -379,5 +380,56 @@ func TestAWatchedTaskCallsOnlyNamedTools(t *testing.T) {
 	}
 	if _, err := f.AwaitApproval(ctx, watched, id); !errors.Is(err, ErrRefused) || len(g.ran) != 2 {
 		t.Errorf("approved before: %v, ran %v", err, g.ran)
+	}
+}
+
+// Somebody begins to watch while a call waits for its yes: it does not run, and neither does one of which it is not known.
+func TestWatchedIsAskedAgainAfterTheWait(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		watched bool
+		err     error
+		ran     int
+	}{"nobody came": {false, nil, 1}, "somebody watches": {true, nil, 0}, "it is not known": {false, errors.New("tmux is gone"), 0}} {
+		f, _, _, _ := projectFleet(t, shopPlan)
+		g := &gateFake{}
+		f.Karmax, f.cfg.Karmax.Gateway, f.waitEvery = g, ptr(true), time.Millisecond
+		now := time.Now()
+		id := addApproval(t, f, ledger.Approval{Agent: "agent-03", Task: "T1", Tool: "comms.send", Kind: ledger.ApprovalKarmax, At: now, Expires: now.Add(time.Hour)})
+		asked := 0
+		who := Requester{Name: "agent-03", Task: "T1", Watched: func() (bool, error) {
+			if asked++; asked > 1 {
+				return c.watched, c.err
+			}
+			if _, err := f.Decide(id, "operator", true, true, "", now); err != nil { // the yes comes after the first look
+				t.Error(err)
+			}
+			return false, nil
+		}}
+		_, err := f.AwaitApproval(context.Background(), who, id)
+		if len(g.ran) != c.ran || (err == nil) != (c.ran == 1) || asked != 2 {
+			t.Errorf("%s: ran %v, %v, asked %d times", name, g.ran, err, asked)
+		}
+		if a, err := f.db.GetApproval(id); err != nil || (a.State == ledger.Ran) != (c.ran == 1) {
+			t.Errorf("%s: %+v %v", name, a, err)
+		}
+	}
+}
+
+// Merged outside of fleetd, and closed as that: a step as well.
+func TestATaskClosedAsMergedIsAStep(t *testing.T) {
+	t.Parallel()
+	f, _, _, _ := projectFleet(t, shopPlan)
+	for _, outcome := range []string{"cancelled", "merged"} {
+		if err := f.db.OpenTask("T-"+outcome, "agent-03", "lead-shop", t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.SetTaskPlan("T-"+outcome, "shop", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		f.noteDone("T-"+outcome, outcome, t0)
+	}
+	if got := notesText(t, f, "shop"); strings.Count(got, "step by") != 1 || !strings.Contains(got, "T-merged is done") {
+		t.Fatalf("notes:\n%s", got)
 	}
 }

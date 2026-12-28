@@ -56,7 +56,7 @@ func (f *Fleet) lastReport(t *ledger.Task) string {
 
 // noteDone files a project's task that ended as done; a merge takes the note's place (noteMerged), and stays.
 func (f *Fleet) noteDone(task, outcome string, now time.Time) {
-	if outcome != "done" {
+	if !StepDone(outcome) {
 		return
 	}
 	project, ok := f.db.TaskProject(task)
@@ -78,7 +78,10 @@ func (f *Fleet) noteDone(task, outcome string, now time.Time) {
 	f.note(project, ledger.NoteStep, task, t.Agent, fmt.Sprintf("%s is done.%s", what, f.lastReport(t)), now)
 }
 
-// EndsStep says that a task is a run of a plan task: a lead that closes it as done says what it learned.
+// StepDone says that an outcome is that of finished work: done, or merged outside of fleetd.
+func StepDone(outcome string) bool { return outcome == "done" || outcome == "merged" }
+
+// EndsStep says that a task is a run of a plan task: a lead that closes it as finished says what it learned.
 func (f *Fleet) EndsStep(task string) (bool, error) {
 	pt, err := f.db.PlanTaskOf(task)
 	return pt != nil, err
@@ -172,7 +175,8 @@ const (
 // CheckLearned is what is wrong with what a lead says it learned from a step: fleetd asks for it with each merge.
 func CheckLearned(facts []string) error {
 	const how = `say with the merge, or the done, what is worth keeping of this step, one or two facts the project will need again: ` +
-		`--learned "<fact>" (twice for two), or --learned none. What other projects should know goes to fleetctl memory suggest`
+		`--learned "<fact>" (twice for two), or --learned none. What other projects should know goes to fleetctl memory suggest. ` +
+		`If your fleetctl does not know --learned, it is too old: have it updated, or ask an operator to close the task. Do not use another --outcome.`
 	if len(facts) == 0 || len(facts) > learnedMost {
 		return fmt.Errorf("%w: %s", ErrBadInput, how)
 	}
