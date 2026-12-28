@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/term"
@@ -472,16 +473,29 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 		return fleetapi.DeskSession{}, err
 	}
 	name := c.Name
-	if strings.TrimSpace(name) == "" && !c.Exact {
+	made := strings.TrimSpace(name) == "" && !c.Exact // named after its folder, which may be cut to fit
+	if made {
 		name = filepath.Base(dir)
 	}
-	switch clean := cleanName(name); {
+	clean := cleanName(name)
+	if n := len(clean); n > fleetapi.MaxSessionName {
+		if !made {
+			return fleetapi.DeskSession{}, tooLong(name, utf8.RuneCountInString(name))
+		}
+		clean = shortName(clean, fleetapi.MaxSessionName)
+	}
+	switch {
 	case c.Exact && clean != name:
-		return fleetapi.DeskSession{}, invalidf("name %q: want at most 40 letters, digits, single - and _", name)
+		return fleetapi.DeskSession{}, invalidf("name %q: want at most %d letters, digits, single - and _", name, fleetapi.MaxSessionName)
 	case c.Exact && m.unique(name, live) != name:
 		return fleetapi.DeskSession{}, fmt.Errorf("%w: %q", ErrTaken, name)
 	default:
-		name = m.unique(clean, live)
+		if name = m.unique(clean, live); len(name) > fleetapi.MaxSessionName {
+			if !made {
+				return fleetapi.DeskSession{}, fmt.Errorf("%w: %q, and %q has %d characters: at most %d are allowed", ErrTaken, clean, name, len(name), fleetapi.MaxSessionName)
+			}
+			name = m.unique(shortName(clean, fleetapi.MaxSessionName-4), live) // room for -2 to -999
+		}
 	}
 	ws := c.Workspace
 	if ws == "" {
@@ -545,13 +559,19 @@ func cleanName(s string) string {
 		n = strings.ReplaceAll(n, "--", "-")
 	}
 	n = strings.Trim(n, "-_")
-	if len(n) > 40 {
-		n = strings.Trim(n[:40], "-_")
-	}
 	if n == "" {
 		return "desk"
 	}
 	return n
+}
+
+// shortName is the start of a clean name that fits in n letters.
+func shortName(clean string, n int) string {
+	return strings.Trim(clean[:min(len(clean), n)], "-_")
+}
+
+func tooLong(name string, n int) error {
+	return invalidf("name %q has %d characters: at most %d are allowed", name, n, fleetapi.MaxSessionName)
 }
 
 // unique is name, or name-2, name-3…: one no session has, recorded or on

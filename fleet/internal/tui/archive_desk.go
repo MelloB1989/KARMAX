@@ -217,13 +217,17 @@ func (t *archiveTab) View(c *Ctx, w, h int) string {
 		return centerNote(th, "no closed projects", w, h)
 	}
 	t.sel = max(0, min(t.sel, len(rows)-1))
+	wide := 16 // the longest id whole, as in the project picker
+	for _, p := range rows {
+		wide = max(wide, lipgloss.Width(p.ID))
+	}
 	for i, p := range rows {
 		mark, name := "  ", lipgloss.NewStyle().Foreground(th.Text).Render(p.ID)
 		if i == t.sel {
 			mark, name = th.Selected.Render("▸ "), th.Selected.Render(p.ID)
 		}
 		when := "closed " + p.ClosedAt.Local().Format("15:04") + " (" + Since(c.Now, p.ClosedAt) + " ago)"
-		lines = append(lines, Fit(mark+Fit(name, 16)+"  "+th.Muted.Render(when)+"  "+p.LastLine, w))
+		lines = append(lines, Fit(mark+Fit(name, wide)+"  "+th.Muted.Render(when)+"  "+p.LastLine, w))
 	}
 	if t.confirm != "" {
 		lines = append(lines, "", th.Danger.Render("reopen "+t.confirm+"? y/n"))

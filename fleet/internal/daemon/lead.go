@@ -60,7 +60,7 @@ func (f *Fleet) leadDesk() LeadDesk {
 }
 
 // leadName is the desk session a project's lead runs in.
-func leadName(project string) string { return "lead-" + project }
+func leadName(project string) string { return fleetapi.LeadPrefix + project }
 
 // leadStart is how a lead starts: Resume is a Claude Code session to resume, Note a message sent after the brief.
 type leadStart struct{ Resume, Note string }
@@ -388,12 +388,10 @@ func (f *Fleet) leadProject(from string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, q := range all {
-		if leadOf(q) == from {
-			return q.ID, nil
-		}
+	if q := leadCalled(all, from); q != nil {
+		return q.ID, nil
 	}
-	if p, ok := strings.CutPrefix(from, "lead-"); ok && p != "" {
+	if p, ok := strings.CutPrefix(from, fleetapi.LeadPrefix); ok && p != "" {
 		return p, nil
 	}
 	return "", nil

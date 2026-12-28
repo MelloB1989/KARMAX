@@ -255,6 +255,9 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 	}
 	// What the last fleetd was sending when it stopped is sent again, once
 	// its receiver is up (resend).
+	if err := f.oneLeadNames(); err != nil { // leadname.go
+		return nil, err
+	}
 	if _, err := db.InterruptRelays(); err != nil {
 		return nil, err
 	}
@@ -1510,7 +1513,7 @@ func (f *Fleet) inbox(name string) bool {
 	if _, ok := f.cfg.Worker(name); ok || name == f.cfg.Orchestrator.Name {
 		return false
 	}
-	return f.db.IsSession(name)
+	return f.db.IsSession(f.addressee(name))
 }
 
 // CanAnswer says a reply can reach a name: an agent, the orchestrator, a person or a session with an inbox.
@@ -1604,6 +1607,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	if !who.OneLine(from) {
 		return 0, fmt.Errorf("%w: nobody writes as %q", ErrBadInput, from)
 	}
+	to = f.addressee(to)
 	msg := f.seal(text)
 	if from != fleetdAgent && from != ledger.Operator {
 		if rt := f.reviewing(to); rt != "" {
@@ -1766,7 +1770,7 @@ func (f *Fleet) Inbox(after int64) ([]ledger.Relay, error) { return f.db.Inbox(a
 
 // InboxOf is Inbox of a session's, or a person's: what was sent to them.
 func (f *Fleet) InboxOf(to string, after int64) ([]ledger.Relay, error) {
-	return f.db.InboxOf(to, after)
+	return f.db.InboxOf(f.addressee(to), after)
 }
 
 // WaitResult is why a Wait returned: "message" (the agent wrote to the
