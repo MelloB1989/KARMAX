@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/observe"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
@@ -68,6 +69,9 @@ type Agent struct {
 	// LockDir is where reads are locked in the container; "" is /tmp, which
 	// no other container shares.
 	LockDir string
+	// Voice is the agent's voice in fleet.yaml, and Brief its CLAUDE.md in
+	// that voice: a fresh session starts in them. "" leaves both alone.
+	Voice, Brief string
 }
 
 // PaneOf is the tmux session a slot's claude runs in.
@@ -147,6 +151,8 @@ echo ==screen==
 tmux capture-pane -p -t "=$1:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 40
 echo ==current==
 cat "$W/current" 2>/dev/null; echo
+echo ==voice==
+cat "$W/voice" 2>/dev/null; echo
 echo ==agents==
 ` + sessionsScript + `echo
 echo ==owners==
@@ -196,6 +202,11 @@ func (a *Agent) Observe(ctx context.Context, now time.Time) (reconcile.Obs, erro
 	}
 	o, err := parseSnapshot(a.Name, out, now)
 	o.ContainerUp = true
+	was := strings.TrimSpace(sections(out)["voice"])
+	if was == "" {
+		was = config.VoiceMegacave // never switched
+	}
+	o.StaleVoice = a.Voice != "" && a.Voice != was
 	return o, err
 }
 
@@ -323,10 +334,37 @@ for f in "$@"; do case "$f" in */*|.*) ;; *) rm -f -- "$f" ;; esac; done`, a.slo
 	return err
 }
 
+// voiceScript puts the container in the voice the next session starts in ($5,
+// its plugin mode $6, its brief $7) and notes it as the slot's. The files are
+// the container's, not its image's or its environment's, so nothing is
+// recreated; they are written only when the mode is not already the one
+// wanted. Slots share them: a sibling's open session keeps the brief it read
+// and the mode the plugin noted for it. The settings go last: they say the
+// brief is in place.
+const voiceScript = `if [ "$3" = fresh ] && [ -n "${5:-}" ]; then
+  C="$HOME/.claude"
+  if [ -f "$C/settings.json" ] && [ "$(jq -r '.env.CAVEMAN_DEFAULT_MODE // ""' "$C/settings.json")" != "$6" ]; then
+    printf '%s' "$7" > "$C/CLAUDE.md.$$" && mv "$C/CLAUDE.md.$$" "$C/CLAUDE.md" &&
+      jq --arg m "$6" '.env.CAVEMAN_DEFAULT_MODE = $m' "$C/settings.json" > "$C/settings.json.$$" &&
+      mv "$C/settings.json.$$" "$C/settings.json" || exit 1
+  fi
+  printf '%s\n' "$5" > "$W/voice" || exit 1
+fi
+`
+
+// pluginMode is the caveman plugin's CAVEMAN_DEFAULT_MODE in a voice.
+func pluginMode(voice string) string {
+	if voice == config.VoiceEnglish {
+		return "off"
+	}
+	return "megacave"
+}
+
 // next writes the slot's next and kills its pane, so agent-run starts the
 // next session. mode ($3) is resume (with a session id, $4), fresh, or
 // continue. A sibling slot's pane is not touched.
 const nextScript = slotDirs + `mkdir -p "$W"
+` + voiceScript + `
 case "$3" in
   resume) printf '%s' "$4" > "$W/next" ;;
   fresh) : > "$W/next" ;;
@@ -378,9 +416,13 @@ func (a *Agent) KillSessionProcs(ctx context.Context, sid string) (int, error) {
 // container's, so fleetd has slot 1 do it.
 func (a *Agent) Start(ctx context.Context) error { return a.C.Start(ctx) }
 
-// Fresh restarts the pane on a brand-new session.
+// Fresh restarts the pane on a brand-new session, in the agent's voice.
 func (a *Agent) Fresh(ctx context.Context) error {
-	_, err := a.C.Sh(ctx, nextScript, a.slotArgs("fresh", "")...)
+	args := []string{"fresh", ""}
+	if a.Voice != "" {
+		args = append(args, a.Voice, pluginMode(a.Voice), a.Brief)
+	}
+	_, err := a.C.Sh(ctx, nextScript, a.slotArgs(args...)...)
 	return err
 }
 

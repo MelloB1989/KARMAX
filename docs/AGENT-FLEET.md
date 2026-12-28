@@ -183,6 +183,45 @@ make your own Kali sessions messageable, but every agent runs in bypass mode as 
 then read `/proc/<pid>/environ` of KARMAX and your shell — their secrets. The anchor keeps agents
 walled off from the host.
 
+### The agents' voice
+
+`voice:` at the top of `fleet.yaml` says what agents write in their own terminal;
+`agents.<name>.voice` overrides it for one agent.
+
+| | the brief's Voice paragraph | the caveman plugin (`CAVEMAN_DEFAULT_MODE`) |
+|---|---|---|
+| `megacave` (the default) | classical Chinese, at most two lines | `megacave` |
+| `english` | short plain English, at most two lines at the end of a turn, no recap | `off` |
+
+What leaves a session (messages, reports, files, commits) is in English in both. Any other value is
+an error. Leads and the orchestrator have no voice: the setting does not reach them.
+
+**Changing it on a running fleet** recreates no container and interrupts no turn:
+
+1. Set `voice:` in `fleet.yaml`.
+2. `fleetd -check` reads the file and changes nothing.
+3. `systemctl --user restart fleetd`. fleetd reads `fleet.yaml` only when it starts. The agents'
+   sessions run in their containers and go on meanwhile.
+
+From then on, each time fleetd starts a **new session** in a slot, it first writes the brief and the
+plugin's mode into that container. That new session is the step that makes the voice true:
+
+- A session on a task keeps its voice until the task ends. The next task's session has the new one.
+- A standby session with no task is archived and replaced within a few ticks (reason `voice` in the
+  event log), unless a person is at its pane.
+- A slot's open session is not touched when its sibling switches, though they share the files: the
+  plugin keeps its mode per session. Only a session that compacts in between may read the new brief.
+
+Do not run `fleetctl up` for this. The brief is also in each container's environment, so `fleetctl up
+--plan` and the live check's `plan` row show a pending "brief changed" once `fleetctl render` has
+run. `fleetctl up --when-idle` settles it whenever recreating suits you; an image built with this
+setting then starts in the right voice by itself. Until then a container that restarts comes up with
+its old files, and the next new session fleetd starts there puts them right.
+
+**The way back** is the same three steps with `voice: megacave`, or without the key. Do it before
+going back to a fleetd that does not know the setting: that one ignores the key and leaves the
+containers' files as they are.
+
 ## Subscriptions — one per agent
 
 - `fleet.yaml` binds each agent to a subscription: `agent-03: { host: kali, token_env:

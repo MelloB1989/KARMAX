@@ -69,6 +69,9 @@ type Config struct {
 	// Slots is how many sessions each agent runs at once, each a worker of
 	// its own (Workers); agents.<name>.slots overrides it. Default 2.
 	Slots int `yaml:"slots"`
+	// Voice is what agents write in their own terminal: VoiceMegacave (the
+	// default) or VoiceEnglish; agents.<name>.voice overrides it. Never a lead's.
+	Voice string `yaml:"voice"`
 
 	Hosts        map[string]Host  `yaml:"hosts"`
 	Orchestrator Orchestrator     `yaml:"orchestrator"`
@@ -415,10 +418,27 @@ type Agent struct {
 	// Slots is how many sessions the agent runs at once; 0 is the top-level
 	// slots. Each needs about 1.25 GB of the container's memory.
 	Slots int `yaml:"slots"`
+	// Voice overrides the top-level voice for this agent.
+	Voice string `yaml:"voice"`
 	// Sandbox makes the agent one that can be lent to a guest device: none
 	// of the operator's code, accounts or credentials in its container
 	// (docs/superpowers/specs/2026-10-25-fleetctl-tui-access-design.md, 2).
 	Sandbox bool `yaml:"sandbox"`
+}
+
+// The voices of an agent's own terminal text. What leaves a session (messages,
+// reports, files, commits) is in English in both.
+const (
+	VoiceMegacave = "megacave" // classical Chinese, the caveman plugin's megacave mode
+	VoiceEnglish  = "english"  // short plain English, the plugin off
+)
+
+// checkVoice refuses a voice that is neither.
+func checkVoice(at, v string) error {
+	if v != VoiceMegacave && v != VoiceEnglish {
+		return fmt.Errorf("%svoice: %q: want megacave or english", at, v)
+	}
+	return nil
 }
 
 // maxSlots bounds an agent's slots: past it one container is a host.
@@ -462,6 +482,7 @@ type Worker struct {
 	Models    []string
 	Model     string
 	Sandbox   bool
+	Voice     string
 }
 
 // WorkerName is the name of an agent's slot.
@@ -761,6 +782,9 @@ func (c *Config) defaults() {
 	if c.Slots == 0 {
 		c.Slots = 2
 	}
+	if c.Voice == "" {
+		c.Voice = VoiceMegacave
+	}
 	if c.SandboxNet.Subnet == "" {
 		c.SandboxNet.Subnet = "172.30.250.0/24"
 	}
@@ -773,6 +797,9 @@ func (c *Config) defaults() {
 		}
 		if a.Slots == 0 {
 			a.Slots = c.Slots
+		}
+		if a.Voice == "" {
+			a.Voice = c.Voice
 		}
 		if a.Container == "" {
 			a.Container = name
@@ -914,6 +941,9 @@ func (c *Config) validate() error {
 	if c.Slots < 1 || c.Slots > maxSlots {
 		return fmt.Errorf("slots: %d: want 1 to %d", c.Slots, maxSlots)
 	}
+	if err := checkVoice("", c.Voice); err != nil {
+		return err
+	}
 	if _, slot := SplitWorker(c.Orchestrator.Name); slot != 1 {
 		return fmt.Errorf("orchestrator: name %q: a name with \":\" in it is an agent's slot", c.Orchestrator.Name)
 	}
@@ -938,6 +968,9 @@ func (c *Config) validate() error {
 		}
 		if a.Slots < 1 || a.Slots > maxSlots {
 			return fmt.Errorf("agent %q: slots: %d: want 1 to %d", name, a.Slots, maxSlots)
+		}
+		if err := checkVoice(fmt.Sprintf("agent %q: ", name), a.Voice); err != nil {
+			return err
 		}
 		if b, ok := memoryBytes(a.Memory); ok && b < int64(a.Slots)*slotMemory {
 			c.Warnings = append(c.Warnings, fmt.Sprintf("agent %q: memory %s is under %d slots × 1.25 GiB: its sessions may be OOM-killed", name, a.Memory, a.Slots))
@@ -1094,7 +1127,7 @@ func (c *Config) Workers() []Worker {
 		a := c.Agents[n]
 		for k := 1; k <= max(a.Slots, 1); k++ {
 			out = append(out, Worker{Name: WorkerName(n, k), Agent: n, Slot: k, Host: a.Host,
-				Container: a.Container, Account: a.Account, Models: a.Models, Model: a.Model, Sandbox: a.Sandbox})
+				Container: a.Container, Account: a.Account, Models: a.Models, Model: a.Model, Sandbox: a.Sandbox, Voice: a.Voice})
 		}
 	}
 	return out
@@ -1118,7 +1151,7 @@ func (c *Config) Worker(name string) (Worker, bool) {
 		return Worker{}, false
 	}
 	return Worker{Name: WorkerName(agent, slot), Agent: agent, Slot: slot, Host: a.Host,
-		Container: a.Container, Account: a.Account, Models: a.Models, Model: a.Model, Sandbox: a.Sandbox}, true
+		Container: a.Container, Account: a.Account, Models: a.Models, Model: a.Model, Sandbox: a.Sandbox, Voice: a.Voice}, true
 }
 
 // Siblings is the other workers of a worker's agent, in slot order.

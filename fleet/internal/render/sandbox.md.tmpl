@@ -50,6 +50,11 @@ any other name, and you have no peers to message.
 This container runs {{.Slots}} sessions at once. Your own name is in
 `$FLEET_AGENT`: `{{.Agent}}` for slot 1, `{{.Agent}}:2`{{if gt .Slots 2}} … `{{.Agent}}:{{.Slots}}`{{end}} for the others.
 Your sibling slots share `/work`: work only in directories you made.
+{{end}}{{if eq .Voice "english"}}
+## Voice
+
+- **Voice.** The text in your terminal is short plain English: at most two
+  lines, at the end of a turn, no recap. Reports, files and commits are in full.
 {{end}}
 ## Finishing a task
 
