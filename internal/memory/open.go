@@ -52,8 +52,12 @@ type OpenLine struct {
 	Older bool `json:"older,omitempty"`
 }
 
+// JudgeByWords is what whoever reads a list has to know of its From.
+const JudgeByWords = "From says where a note was written, not that it was never said in a direct chat: judge each line by what it says."
+
 // Proposal is what could be opened. Only Lines are of the organisation.
 type Proposal struct {
+	Read            string     `json:"read"` // JudgeByWords, for whoever reads the list
 	Lines           []OpenLine `json:"lines"`
 	Private, Unsure int
 	Unknown         int  // where some of it is from was never recorded: left out, or with OnlyUnknown looked at
@@ -116,6 +120,7 @@ func openTrail(boundary, id string) string { return openPrefix + boundary + ":" 
 type whyNot string
 
 const (
+	notHowto    whyNot = "it is a how-to, and those are never shared"
 	notPrivate  whyNot = "it is private: a person's page, a direct chat's, or it has a secret"
 	notUnknown  whyNot = "where some of it is from was never recorded, so it may be from a direct chat"
 	notSchedule whyNot = "a scheduled run wrote some of it down, and may have read it in a direct chat"
@@ -147,6 +152,9 @@ func (m *Manager) closedToAll(ctx context.Context, e MemoryEntry, only []string,
 	if len(only) > 0 {
 		facts = only
 		text = strings.Join(slices.DeleteFunc(textsOf(e.Content), func(t string) bool { return !slices.Contains(only, factHash(t)) }), "\n")
+	}
+	if isHowto(e) || strings.HasPrefix(at, skillsTier+"/") {
+		return notHowto, "", nil // a later telling takes the place of an earlier one, and its record too
 	}
 	if personal(e, at) || isRule(e) || isRulesPath(at) || isNote(e.ID) || IsLoopLog(e) || len(safety.Secrets(text)) > 0 || len(safety.Suspected(text)) > 0 {
 		return notPrivate, "", nil
@@ -262,7 +270,7 @@ func (s *Scopes) ProposeOf(ctx context.Context, boundary string, judge ShareJudg
 	for _, a := range answers {
 		judged[a.Key] = NoteKind(a.Value)
 	}
-	out := Proposal{OnlyUnknown: o.WithUnknown}
+	out := Proposal{Read: JudgeByWords, OnlyUnknown: o.WithUnknown}
 	var lines []OpenLine // to be judged
 	put := func(l OpenLine, k NoteKind) {
 		switch {
@@ -287,7 +295,7 @@ func (s *Scopes) ProposeOf(ctx context.Context, boundary string, judge ShareJudg
 		switch {
 		case err != nil:
 			return Proposal{}, err
-		case why == notPrivate:
+		case why == notPrivate, why == notHowto:
 			out.Private++
 			continue
 		case why == notUnknown:

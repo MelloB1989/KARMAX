@@ -123,23 +123,31 @@ func (k *codeKeeper) asks(id, text string) {
 }
 
 // whose is the approval that own answers with its code, "" when it answers none
-// so or names more than one. A code in other words is passed over (answersWith).
+// so. A code in other words is passed over (answersWith). Of two codes only the
+// first can answer, and two are refused there (anotherIn).
 func (k *codeKeeper) whose(own string) string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	found := ""
 	for id, g := range k.by {
-		if _, _, ok := codeSpan(own, map[string]bool{strings.ToLower(g.code): true}); ok {
-			if found != "" {
-				return ""
-			}
-			found = id
+		if answersWith(own, g.code) {
+			return id
 		}
 	}
-	if found == "" || !answersWith(own, k.by[found].code) {
-		return ""
+	return ""
+}
+
+// anotherIn reports the code of an approval other than id in own. It is asked
+// only of a yes with the code of id and more, where a wrong code beside it
+// closes id: so nobody learns from it for free that a code is right.
+func (k *codeKeeper) anotherIn(own, id string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for other, g := range k.by {
+		if _, _, ok := codeSpan(own, map[string]bool{strings.ToLower(g.code): true}); ok && other != id {
+			return true
+		}
 	}
-	return found
+	return false
 }
 
 // sentAs records the id of a message that asks for an approval.
