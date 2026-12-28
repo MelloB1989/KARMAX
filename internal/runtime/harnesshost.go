@@ -402,6 +402,7 @@ func (rt *KarmaxRuntime) startHarnessReaper(ctx context.Context) {
 			case now := <-t.C:
 				rt.harness.Reap(now)
 				rt.circles.reap()
+				rt.checkOperatorSet()
 				rt.harness.ReviveResident(ctx)
 			}
 		}

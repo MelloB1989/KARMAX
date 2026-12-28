@@ -125,3 +125,27 @@ func holdScopes(f *memory.ManagerFactory, chats []operatorChannel, people *ident
 	log.Error(noOperatorForScopes.title, zap.String("why", noOperatorForScopes.body))
 	return true
 }
+
+// operatorGone is told when the last operator was taken out while KARMAX runs.
+var operatorGone = setupNotice{key: "memory-scopes:operator-gone", title: "Nobody is set as the operator any more",
+	body: "KARMAX_PEOPLE=on and the last operator was taken out, so KARMAX takes nobody's messages as yours and tells nobody all of memory. " +
+		"Set one with `karmax people set-operator <channel> <your id there>`. Until then the rule stays in force: it is not lifted by itself, as everybody would then be told everything."}
+
+// checkOperatorSet tells once when no operator is left, and forgets it when one
+// is set again.
+func (rt *KarmaxRuntime) checkOperatorSet() {
+	if rt.store == nil || rt.people.Mode() != identity.ModeOn {
+		return
+	}
+	switch set, err := rt.people.OperatorSet(); {
+	case err != nil:
+		rt.log.Warn("people: could not look for an operator", zap.Error(err))
+	case set:
+		_ = rt.store.KVDelete(setupGroup, operatorGone.key)
+	default:
+		if _, told, err := rt.store.KVGet(setupGroup, operatorGone.key); err == nil && !told {
+			rt.log.Error(operatorGone.title, zap.String("why", operatorGone.body))
+		}
+		tellSetup(rt.store, rt.loopDefaultAgent, operatorGone)
+	}
+}
