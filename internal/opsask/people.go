@@ -601,7 +601,7 @@ func (p *People) take(ctx context.Context, asks []store.PeopleAsk, ms []gchat.Me
 		case len(named(asks, m)) == 1:
 			err = p.answer(asks[about[0]], m)
 		default:
-			err = p.bareAnswer(ctx, asks[about[0]], m)
+			err = p.bareAnswer(ctx, asks, asks[about[0]], m)
 		}
 		if errors.Is(err, store.ErrPeopleMessageTaken) {
 			continue
@@ -685,16 +685,47 @@ func only(a store.PeopleAsk, text string) (Choice, bool) {
 // bareAnswer takes a message without a code when it is the next thing said
 // after the ask: as the answer if it is one and does no harm, else the person
 // is told, once, what to send. Said later it may mean anything, and is not ours.
-func (p *People) bareAnswer(ctx context.Context, a store.PeopleAsk, m gchat.Message) error {
+// What KARMAX itself wrote there meanwhile, as lines about other asks, is not
+// something said.
+func (p *People) bareAnswer(ctx context.Context, asks []store.PeopleAsk, a store.PeopleAsk, m gchat.Message) error {
 	ms, err := p.chat.Messages(ctx, a.Space, a.CreatedAt.Add(-clockSkew), readPage)
 	if err != nil {
 		return err
 	}
-	asked, next := false, ""
+	var others []store.PeopleAsk
+	for _, o := range asks {
+		if o.ID != a.ID && o.PersonUser == a.PersonUser && o.Message != "" {
+			others = append(others, o)
+		}
+	}
+	asked, next, unsure := false, "", false
+	over := map[string]bool{} // the others the person was told are over
 	for _, o := range ms {
 		if o.Name == a.Message {
 			asked = true
-		} else if own := o.Sender != a.PersonUser && strings.HasPrefix(o.Text, a.Code+": "); asked && !own && o.SenderType != "BOT" {
+			continue
+		}
+		if o.SenderType == "BOT" {
+			continue
+		}
+		if o.Sender != a.PersonUser {
+			producer, own, err := p.repo.OwnSend(gchat.SourceName, o.Name, o.Text, o.Created)
+			if err != nil {
+				return err
+			}
+			for _, b := range others {
+				if b.ClosedAt != nil && o.Text == b.Code+": "+plain(b.CloseText) {
+					over[b.ID] = true
+				}
+			}
+			if own && producer == comms.ProducerNotice || strings.HasPrefix(o.Text, a.Code+": ") {
+				continue
+			}
+		} else if asked && o.Name != m.Name && len(named(others, o)) > 0 {
+			unsure = true // an answer to another ask: this may be more of it
+			continue
+		}
+		if asked {
 			next = o.Name
 			break
 		}
@@ -702,8 +733,14 @@ func (p *People) bareAnswer(ctx context.Context, a store.PeopleAsk, m gchat.Mess
 	if next != m.Name {
 		return nil
 	}
+	for _, b := range others {
+		// Still open to the person's eyes when they wrote.
+		if b.ClosedAt != nil && b.ClosedAt.After(a.CreatedAt) && answerable(b) && !over[b.ID] {
+			unsure = true
+		}
+	}
 	c, clear := only(a, m.Text)
-	if a.Harmless && clear {
+	if a.Harmless && clear && !unsure {
 		return p.answer(a, m)
 	}
 	about := fmt.Sprintf("%q", clip(strings.SplitN(a.Text, "\n", 2)[0], 120))
