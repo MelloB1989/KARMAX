@@ -34,7 +34,7 @@ func packLocal(ctx context.Context, argv []string) packer {
 	return func(w io.Writer) (target.Result, error) {
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		var stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = w, &stderr
+		cmd.Stdout, cmd.Stderr, cmd.WaitDelay = w, &stderr, target.WaitDelay
 		err := cmd.Run()
 		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
 			return target.Result{Exit: ee.ExitCode(), Stderr: stderr.String()}, nil
@@ -221,11 +221,15 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 		return shipped{}, fmt.Errorf("pack %s in %s: %w", dir, agent, err)
 	}
 	out := shipped{Skipped: u.Skipped}
-	repo := ""
-	if j, err := d.f.db.GetJob(jobID); err == nil {
-		repo = j.Repo
+	j, err := d.f.db.GetJob(jobID)
+	if err != nil {
+		return out, err
 	}
-	out.From = d.f.shippedFrom(pctx, agent, dir, repo, stage, u.Skipped)
+	// From here on only stage counts, fleetd's own copy: what becomes of the worktree meanwhile changes nothing.
+	out.From = d.f.shippedFrom(pctx, agent, dir, j.Repo, stage)
+	if !d.f.takesPrivate(h.Name) && (len(j.Secrets) > 0 || !out.From.Only || !slices.Contains(cp.PublicRepos, out.From.Repo)) {
+		return out, errPrivateCode
+	}
 	// rsync's rules are fleetd's own, never a file of the tree's.
 	filter := stage + ".filter"
 	if err := os.WriteFile(filter, []byte(rsyncFilter(cp.ShipDeny)), 0o600); err != nil {

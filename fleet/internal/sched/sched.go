@@ -75,6 +75,7 @@ const (
 	LabelJob   = "fleet.job"
 	LabelTask  = "fleet.task"
 	LabelAgent = "fleet.agent"
+	LabelOwner = "fleet.owner"
 )
 
 // Active reports whether a job holds, or is about to hold, a host's resources.
@@ -91,6 +92,7 @@ type Config struct {
 	PlaceGrace  time.Duration // a placing job with no container after this is lost; 0 means 10m
 	OrphanAfter int           // consecutive reconcile ticks without a live container before a job is orphaned; 0 means 2
 
+	Owner         string   // the fleetd that starts jobs, unique to it: Reconcile kills only its containers
 	Image         string   // helper image for rsync, cache copies and cleanup on the host
 	Network       string   // docker --network for jobs; empty leaves docker's default
 	User          string   // uid[:gid] jobs and helpers run as
@@ -99,6 +101,14 @@ type Config struct {
 	SecretDir     string   // tmpfs dir on the host for env files; empty means /dev/shm/fleet
 	CacheHardlink bool     // save cache entries with hardlinks instead of reflinks; jobs always get their own copy
 	EnvAllow      []string // env names a job may pass through from fleetd's environment
+}
+
+// OwnerOn is the owner label of a container this fleetd starts on a host; "" without an Owner.
+func (c Config) OwnerOn(host string) string {
+	if c.Owner == "" {
+		return ""
+	}
+	return c.Owner + "/" + host
 }
 
 func (c Config) overcommit() float64 { return orF(c.Overcommit, 1.0) }

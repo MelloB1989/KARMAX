@@ -79,14 +79,14 @@ func (h *fakeHosts) Ship(ctx context.Context, agent, dir string, host sched.Host
 	return shipped{Skipped: u.Skipped}, nil
 }
 
-func (h *fakeHosts) Start(_ context.Context, host sched.Host, _ sched.Config, j sched.Job, _ string, _ []sched.CacheMount, env []byte) error {
+func (h *fakeHosts) Start(_ context.Context, host sched.Host, sc sched.Config, j sched.Job, _ string, _ []sched.CacheMount, env []byte) error {
 	h.log("start " + j.ID + " " + strings.Join(j.Cmd, " "))
 	h.mu.Lock()
 	if h.env == nil {
 		h.env = map[string]string{}
 	}
 	h.env[j.ID] = string(env)
-	h.containers[host.Name] = append(h.containers[host.Name], sched.Container{ID: "c-" + j.ID, Job: j.ID, Task: j.Task, Agent: j.Agent, State: "running"})
+	h.containers[host.Name] = append(h.containers[host.Name], sched.Container{ID: "c-" + j.ID, Job: j.ID, Task: j.Task, Agent: j.Agent, State: "running", Owner: sc.OwnerOn(host.Name)})
 	h.mu.Unlock()
 	return nil
 }
@@ -321,7 +321,7 @@ func TestTheOperatorIsToldOnceWhenAJobWaitsForCapacity(t *testing.T) {
 func TestContainersOfJobsFleetdDoesNotKnowAreReaped(t *testing.T) {
 	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
-	hosts.containers["build-1"] = []sched.Container{{ID: "c-ghost", Job: "j-ghost", State: "running"}}
+	hosts.containers["build-1"] = []sched.Container{{ID: "c-ghost", Job: "j-ghost", State: "running", Owner: f.schedConfig().OwnerOn("build-1")}}
 	f.tickJobs(context.Background(), t0)
 	if hosts.did("kill c-ghost") != 1 {
 		t.Fatalf("calls: %v", hosts.calls)

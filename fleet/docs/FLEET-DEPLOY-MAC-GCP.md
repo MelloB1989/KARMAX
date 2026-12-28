@@ -211,7 +211,7 @@ compute:
   default: {cpu: 2, mem_gb: 4}
   timeout: 1h
   alert_after: 10m              # a job that waited this long (e.g. builder stopped): tell the operator
-  # public_repos: [wordcount]   # only these repos' jobs, without secrets, may run on a `fleetctl host add` host
+  # public_repos: [wordcount]   # only these repos' jobs, committed and without secrets, may run on a `fleetctl host add` host
                                 # whose spec has no `private: true`
 
 projects:

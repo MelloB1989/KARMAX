@@ -100,7 +100,8 @@ type Compute struct {
 	// StartTimeout bounds writing a job's env file and starting its container; default 15m.
 	StartTimeout time.Duration `yaml:"start_timeout"`
 	// PublicRepos are the repos (their directory under code) whose jobs may run on a host not marked private.
-	// Every other repo's jobs, and every job that carries a secret, run only where private code may go.
+	// Every other repo's jobs, and every job that carries a secret, run only where private code may go; so does a
+	// job of theirs whose files are not all its commit's, for fleetd cannot tell where the others are from.
 	PublicRepos []string `yaml:"public_repos"`
 	// OrphanGrace is how long a running job's container may be missing while fleetd still follows it; default 2m.
 	OrphanGrace time.Duration `yaml:"orphan_grace"`

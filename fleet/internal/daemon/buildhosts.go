@@ -29,6 +29,9 @@ const (
 
 var errHostGone = errors.New("its build host is gone")
 
+// errPrivateCode is a Ship of code or secrets that may not go to its host.
+var errPrivateCode = errors.New("the build host is not marked private, and the job's code or secrets are")
+
 // ErrHostBusy is a host that still runs jobs after its drain: it stays, without new ones.
 var ErrHostBusy = fmt.Errorf("%w: jobs still run there", ErrConflict)
 
@@ -41,8 +44,9 @@ type tempHost struct {
 
 // tempHosts are the temporary build hosts. A placement holds mu to read, so once draining is set none is under way.
 type tempHosts struct {
-	mu sync.RWMutex
-	m  map[string]tempHost
+	mu  sync.RWMutex
+	m   map[string]tempHost
+	add sync.Mutex // one AddHost at a time: each looks at the hosts there are
 }
 
 func (t *tempHosts) get(name string) (tempHost, bool) {
@@ -113,7 +117,7 @@ func (f *Fleet) buildHostNames() []string {
 // schedConfig is what sched goes by for the whole fleet, whichever hosts there are.
 func (f *Fleet) schedConfig() sched.Config {
 	cp := f.cfg.Compute
-	return sched.Config{MaxPerAgent: cp.PerAgent, StuckAfter: cp.AlertAfter, Image: cp.Image}
+	return sched.Config{MaxPerAgent: cp.PerAgent, StuckAfter: cp.AlertAfter, Image: cp.Image, Owner: f.fleetID}
 }
 
 // takesPrivate reports whether a build host may have a private repo's code: marked so, or fleet.yaml's and not marked.
@@ -155,6 +159,8 @@ func (f *Fleet) AddHost(ctx context.Context, r fleetapi.HostRequest, now time.Ti
 	if err := f.freeHostName(r.Name); err != nil {
 		return nil, err
 	}
+	f.temps.add.Lock()
+	defer f.temps.add.Unlock()
 	taken := fmt.Errorf("%w: %s: %v", ErrRefused, r.Name, ledger.ErrHostTaken)
 	if _, ok := f.temps.get(r.Name); ok {
 		return nil, taken
@@ -164,6 +170,9 @@ func (f *Fleet) AddHost(ctx context.Context, r fleetapi.HostRequest, now time.Ti
 		return nil, err
 	} else if n > 0 {
 		return nil, fmt.Errorf("%w: %s: %d jobs of the last host of this name have not ended yet", ErrRefused, r.Name, n)
+	}
+	if err := f.ownMachine(ctx, h); err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", ErrRefused, r.Name, err)
 	}
 	s := f.schedInit()
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
@@ -361,23 +370,42 @@ func (f *Fleet) rerunJob(j ledger.Job, now time.Time) bool {
 	return false
 }
 
+// moveBack says that a job's runner is about to put it back in the queue: from here on a cancel ends the job itself
+// (CancelJob). It reports false when a cancel came first.
+func (s *schedState) moveBack(ctx context.Context, id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if context.Cause(ctx) == errJobCancelled {
+		return false
+	}
+	s.moving[id] = true
+	return true
+}
+
+// keepPrivate puts a job whose code turned out private back in the queue, for the hosts that may have it.
+func (f *Fleet) keepPrivate(ctx context.Context, j ledger.Job) bool {
+	if !f.sched.moveBack(ctx, j.ID) {
+		return false
+	}
+	ok, err := f.db.KeepPrivate(j.ID, j.Host)
+	if err != nil {
+		f.Log("ledger: job %s: %v", j.ID, err)
+	}
+	if ok {
+		f.Log("job %s: nothing went to %s: %v; it waits for a host that is", j.ID, j.Host, errPrivateCode)
+		f.event(j.Agent, "fleet.job.requeued", "", map[string]string{"job": j.ID, "host": j.Host, "why": errPrivateCode.Error()})
+		f.touch()
+	}
+	return ok
+}
+
 // hostLeft reports whether a job that failed on a temporary host failed because the machine went away: told so, or no
 // longer answering. A machine being shut down kills its containers first (exit 137 or 143), so those are looked at for
 // a while. The host then takes no job until it answers again.
 func (f *Fleet) hostLeft(ctx context.Context, id string, h sched.Host, exit int) bool {
 	s := &f.sched
-	// From here on a cancel ends the job itself (CancelJob); one that came first stands.
-	move := func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if context.Cause(ctx) == errJobCancelled {
-			return false
-		}
-		s.moving[id] = true
-		return true
-	}
 	if context.Cause(ctx) == errHostGone {
-		return move()
+		return s.moveBack(ctx, id)
 	}
 	if _, static := f.cfg.BuildHosts[h.Name]; static {
 		return false
@@ -397,7 +425,7 @@ func (f *Fleet) hostLeft(ctx context.Context, id string, h sched.Host, exit int)
 			s.mu.Lock()
 			s.down[h.Name] = true
 			s.mu.Unlock()
-			return move()
+			return s.moveBack(ctx, id)
 		}
 	}
 	return false

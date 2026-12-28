@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,6 +91,11 @@ const spotSpec = `{"exec":["docker","--context","spot-1"],"ssh":"ubuntu@spot-1",
 
 func spec(more string) json.RawMessage { return json.RawMessage(fmt.Sprintf(spotSpec, more)) }
 
+// specOf is spec for the machine called name.
+func specOf(name, more string) json.RawMessage {
+	return json.RawMessage(strings.ReplaceAll(string(spec(more)), "spot-1", name))
+}
+
 // spotFleet is jobFleet whose own build-1 takes no jobs until opened, so all go to temporary hosts.
 func spotFleet(t *testing.T) (*Fleet, *comeAndGo) {
 	t.Helper()
@@ -100,6 +106,18 @@ func spotFleet(t *testing.T) (*Fleet, *comeAndGo) {
 	})
 	h := &comeAndGo{fakeHosts: fake, dead: map[string]bool{}, exit: map[string]int{}}
 	f.sched.hosts = h
+	f.dockerEndpoint = func(_ context.Context, exec []string) (string, error) {
+		if len(exec) == 1 {
+			return "unix:///var/run/docker.sock", nil
+		}
+		if exec[1] == "-H" {
+			return exec[2], nil
+		}
+		return "ssh://ubuntu@" + strings.TrimPrefix(exec[2], "alias-of-"), nil
+	}
+	f.sshAddr = func(_ context.Context, target string) string {
+		return target[strings.LastIndex(target, "@")+1:] + ":22"
+	}
 	f.hostPoll, f.hostLook = 5*time.Millisecond, time.Millisecond
 	t.Cleanup(func() {
 		f.schedInit()
@@ -115,7 +133,7 @@ func spotFleet(t *testing.T) (*Fleet, *comeAndGo) {
 
 func addSpot(t *testing.T, f *Fleet, name, more string, until, now time.Time) {
 	t.Helper()
-	if _, err := f.AddHost(context.Background(), fleetapi.HostRequest{Name: name, Spec: spec(more), Until: until}, now); err != nil {
+	if _, err := f.AddHost(context.Background(), fleetapi.HostRequest{Name: name, Spec: specOf(name, more), Until: until}, now); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -175,21 +193,35 @@ func TestAddHostRefusals(t *testing.T) {
 	f, h := spotFleet(t)
 	addSpot(t, f, "spot-1", "", t0.Add(time.Hour), t0)
 	h.die("spot-9", true)
-	ok := string(spec(""))
+	ok := string(specOf("spot-2", ""))
 	for name, r := range map[string]fleetapi.HostRequest{
 		"taken":               {Name: "spot-1", Spec: spec(""), Until: t0.Add(time.Hour)},
 		"fleet.yaml's":        {Name: "build-1", Spec: spec(""), Until: t0.Add(time.Hour)},
 		"an agent host":       {Name: slices.Sorted(maps.Keys(f.cfg.Hosts))[0], Spec: spec(""), Until: t0.Add(time.Hour)},
-		"no until":            {Name: "spot-2", Spec: spec("")},
-		"until is past":       {Name: "spot-2", Spec: spec(""), Until: t0},
+		"no until":            {Name: "spot-2", Spec: specOf("spot-2", "")},
+		"until is past":       {Name: "spot-2", Spec: specOf("spot-2", ""), Until: t0},
 		"no host_key":         {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, "ssh-ed25519 AAAA", "", 1)), Until: t0.Add(time.Hour)},
-		"a shell in exec":     {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `["docker","--context","spot-1"]`, `["sh","-c","id"]`, 1)), Until: t0.Add(time.Hour)},
-		"an option in exec":   {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `"--context","spot-1"`, `"-H","ssh://-oProxyCommand=id"`, 1)), Until: t0.Add(time.Hour)},
-		"another transport":   {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `"--context","spot-1"`, `"-H","tcp://192.0.2.1:2375"`, 1)), Until: t0.Add(time.Hour)},
-		"wake":                {Name: "spot-2", Spec: spec(`,"wake":["id"]`), Until: t0.Add(time.Hour)},
-		"trust on first use":  {Name: "spot-2", Spec: spec(`,"trust_first_use":true`), Until: t0.Add(time.Hour)},
-		"an unknown key":      {Name: "spot-2", Spec: spec(`,"privat":true`), Until: t0.Add(time.Hour)},
-		"it does not answer":  {Name: "spot-9", Spec: spec(""), Until: t0.Add(time.Hour)},
+		"a shell in exec":     {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `["docker","--context","spot-2"]`, `["sh","-c","id"]`, 1)), Until: t0.Add(time.Hour)},
+		"an option in exec":   {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `"--context","spot-2"`, `"-H","ssh://-oProxyCommand=id"`, 1)), Until: t0.Add(time.Hour)},
+		"another transport":   {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `"--context","spot-2"`, `"-H","tcp://192.0.2.1:2375"`, 1)), Until: t0.Add(time.Hour)},
+		"wake":                {Name: "spot-2", Spec: specOf("spot-2", `,"wake":["id"]`), Until: t0.Add(time.Hour)},
+		"trust on first use":  {Name: "spot-2", Spec: specOf("spot-2", `,"trust_first_use":true`), Until: t0.Add(time.Hour)},
+		"an unknown key":      {Name: "spot-2", Spec: specOf("spot-2", `,"privat":true`), Until: t0.Add(time.Hour)},
+		"it does not answer":  {Name: "spot-9", Spec: specOf("spot-9", ""), Until: t0.Add(time.Hour)},
+		"the default context": {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `"--context","spot-2"`, `"--context","default"`, 1)), Until: t0.Add(time.Hour)},
+
+		"a permanent host's context": {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `"--context","spot-2"`, `"--context","build-1"`, 1)), Until: t0.Add(time.Hour)},
+
+		"its machine under an alias": {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `"--context","spot-2"`, `"--context","alias-of-build-1"`, 1)), Until: t0.Add(time.Hour)},
+
+		"its machine by -H": {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `"--context","spot-2"`, `"-H","ssh://other@build-1"`, 1)), Until: t0.Add(time.Hour)},
+
+		"its ssh target": {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `ubuntu@spot-2`, `ubuntu@build-1`, 1)), Until: t0.Add(time.Hour)},
+
+		"another temporary host's machine": {Name: "spot-2", Spec: spec(""), Until: t0.Add(time.Hour)},
+
+		"fleetd's own machine": {Name: "spot-2", Spec: json.RawMessage(strings.Replace(ok, `"--context","spot-2"`, `"-H","ssh://ram@localhost"`, 1)), Until: t0.Add(time.Hour)},
+
 		"a name with a slash": {Name: "a/b", Spec: spec(""), Until: t0.Add(time.Hour)},
 	} {
 		if _, err := f.AddHost(context.Background(), r, t0); err == nil {
@@ -476,23 +508,6 @@ func TestPrivateCodeGoesOnlyToHostsMarkedForIt(t *testing.T) {
 	}
 }
 
-// The worktree of a queued public job is another repo's by the time it ships: it does not leave.
-func TestAJobThatTurnedPrivateDoesNotShip(t *testing.T) {
-	t.Parallel()
-	f, h := spotFleet(t)
-	f.cfg.Code, f.cfg.Compute.PublicRepos = "/code", []string{"shop"}
-	box, git := f.box, "/code/shop/.git\n"+strings.Repeat("a", 40)
-	f.box = func(n string) Box { return gitBox{box(n), git} }
-	addSpot(t, f, "spot-1", "", t0.Add(8*time.Hour), t0)
-	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
-	git = strings.Replace(git, "shop", "bank", 1)
-	f.tickJobs(context.Background(), t0.Add(time.Second))
-	f.sched.wg.Wait()
-	if got := jobState(t, f, j.ID); got.State != ledger.JobFailed || h.did("ship") != 0 {
-		t.Fatalf("%+v, calls %v", got, h.calls)
-	}
-}
-
 // Placing, removing and dying at once, under the race detector: each job ends once and is started at most twice.
 func TestHostsComeAndGoUnderLoad(t *testing.T) {
 	t.Parallel()
@@ -508,7 +523,7 @@ func TestHostsComeAndGoUnderLoad(t *testing.T) {
 	for i := range 6 {
 		name := fmt.Sprint("spot-", i%2+1)
 		if _, ok := f.buildHostCfg(name); !ok {
-			if _, err := f.AddHost(ctx, fleetapi.HostRequest{Name: name, Spec: spec(private), Until: now.Add(8 * time.Hour)}, now); err != nil {
+			if _, err := f.AddHost(ctx, fleetapi.HostRequest{Name: name, Spec: specOf(name, private), Until: now.Add(8 * time.Hour)}, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -580,13 +595,12 @@ func TestSameTree(t *testing.T) {
 	git("add", "-A")
 	git("commit", "-qm", "x")
 	tree := git("ls-tree", "-r", "-z", "--full-tree", "HEAD")
-	held := []string{".env.example"}
 	for name, tc := range map[string]struct {
 		edit func(dir string)
 		want bool
 	}{
 		"the commit's":        {func(string) {}, true},
-		"held back":           {func(d string) { os.Remove(filepath.Join(d, ".env.example")) }, true},
+		"held back":           {func(d string) { os.Remove(filepath.Join(d, ".env.example")) }, false},
 		"changed":             {func(d string) { write(d, "main.go", "package other\n", 0o644) }, false},
 		"one more":            {func(d string) { write(d, "new.go", "", 0o644) }, false},
 		"one less":            {func(d string) { os.Remove(filepath.Join(d, "main.go")) }, false},
@@ -596,12 +610,9 @@ func TestSameTree(t *testing.T) {
 		dir := t.TempDir()
 		fill(dir)
 		tc.edit(dir)
-		h := held
-		if name != "held back" {
-			h = nil
-		}
-		if got, err := sameTree(context.Background(), dir, tree, h); err != nil || got != tc.want {
-			t.Errorf("%s: %v, %v", name, got, err)
+		got, only, err := sameTree(context.Background(), dir, tree)
+		if missing := name == "held back" || name == "one less"; err != nil || got != tc.want || only != (tc.want || missing) {
+			t.Errorf("%s: same %v, only %v, %v", name, got, only, err)
 		}
 	}
 }
@@ -619,7 +630,7 @@ func TestACommittedDependencyDirIsNeverClean(t *testing.T) {
 		}
 		sum := sha1.Sum([]byte("blob 2\x00hi"))
 		tree := "100644 blob " + hex.EncodeToString(sum[:]) + "\t" + name + "\x00"
-		if got, err := sameTree(context.Background(), dir, tree, nil); err != nil || got != want {
+		if got, _, err := sameTree(context.Background(), dir, tree); err != nil || got != want {
 			t.Errorf("%s: %v, %v", name, got, err)
 		}
 	}
@@ -644,9 +655,34 @@ shift
 exec "$@"
 `
 
-// The whole way of a worktree: git and tar in the agent's place, rsync to the host, and what fleetd says it sent.
-func TestShipSaysWhatItSent(t *testing.T) {
-	t.Parallel()
+// shipFleet is spotFleet with the real way of a worktree to host spot-1, a directory here: git and tar in the agent's
+// place, rsync to the host. Its repos shop (public) and bank have a worktree each, of agent-03.
+type shipFleet struct {
+	*Fleet
+	host, shop, bank string // the host's directory, and the worktrees
+	head             string // shop's commit
+	h                sched.Host
+	real             *dockerHosts
+}
+
+func (s *shipFleet) git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	linkGit(t, dir, args...)
+}
+
+func putFile(t *testing.T, dir, name, body string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newShipFleet(t *testing.T) *shipFleet {
+	t.Helper()
 	for _, bin := range []string{"rsync", "git", "tar"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skip("needs " + bin)
@@ -663,57 +699,334 @@ func TestShipSaysWhatItSent(t *testing.T) {
 	}
 	f.cfg.Code, f.cfg.StateDir = real(t.TempDir()), t.TempDir()
 	f.cfg.Compute.ShipTimeout, f.cfg.Compute.ShipMBps = time.Minute, 10
+	f.cfg.Compute.ShipDeny, f.cfg.Compute.PublicRepos = config.DefaultShipDeny, []string{"shop"}
 	f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
 		out, err := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Output()
 		return string(out), err
 	}
 	f.box = func(string) Box { return localBox{} }
-	host := real(t.TempDir())
-	docker := filepath.Join(host, "docker")
+	s := &shipFleet{Fleet: f, host: real(t.TempDir()), real: &dockerHosts{f}}
+	docker := filepath.Join(s.host, "docker")
 	if err := os.WriteFile(docker, []byte(shipDocker), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	repo := filepath.Join(f.cfg.Code, "shop")
-	if err := os.MkdirAll(filepath.Join(repo, "cmd"), 0o755); err != nil {
+	s.h = sched.Host{Name: "spot-1", Exec: []string{docker}}
+	tree := func(name, body string) (wt, head string) {
+		repo := filepath.Join(f.cfg.Code, name)
+		putFile(t, repo, "cmd/main.go", body)
+		putFile(t, repo, "bad_test.go", "package cmd // fails\n")
+		putFile(t, repo, ".gitignore", "out\n")
+		linkGit(t, repo, "init", "-q")
+		linkGit(t, repo, "config", "user.name", "ram")
+		linkGit(t, repo, "config", "user.email", "ram@example.com")
+		linkGit(t, repo, "add", "-A")
+		head = linkCommit(t, repo, "one")
+		wt = filepath.Join(f.cfg.Code, ".worktrees/agent-03", name+".x")
+		linkGit(t, repo, "worktree", "add", "-q", "-b", "x", wt)
+		putFile(t, wt, "out", "ignored")
+		return wt, head
+	}
+	s.shop, s.head = tree("shop", "package main\n")
+	s.bank, _ = tree("bank", "package secret\n")
+	return s
+}
+
+// ship ships dir as a job's, and returns where its code is on the host.
+func (s *shipFleet) ship(t *testing.T, id, dir string) (shipped, string, error) {
+	t.Helper()
+	if err := s.db.AddJob(ledger.Job{ID: id, Task: "T1", Agent: "agent-03", Kind: "build", Cmd: "make", Queued: t0, Dir: dir}); err != nil {
 		t.Fatal(err)
 	}
-	put := func(dir, name, body string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	put(repo, "cmd/main.go", "package main\n")
-	put(repo, ".gitignore", "out\n")
-	linkGit(t, repo, "init", "-q")
-	linkGit(t, repo, "config", "user.name", "ram")
-	linkGit(t, repo, "config", "user.email", "ram@example.com")
-	linkGit(t, repo, "add", "-A")
-	head := linkCommit(t, repo, "one")
-	wt := filepath.Join(f.cfg.Code, ".worktrees/agent-03/shop.x")
-	linkGit(t, repo, "worktree", "add", "-q", "-b", "x", wt)
-	put(wt, "out", "ignored")
+	sc := s.schedConfig()
+	sc.JobRoot, sc.CacheRoot = filepath.Join(s.host, "jobs"), filepath.Join(s.host, "cache")
+	sh, err := s.real.Ship(context.Background(), "agent-03", dir, s.h, sc, id, "fleet-image")
+	return sh, filepath.Join(sc.JobDir(id), "src"), err
+}
 
-	h := sched.Host{Name: "spot-1", Exec: []string{docker}}
-	ship := func(id, agent string) shippedFrom {
+func TestShipSaysWhatItSent(t *testing.T) {
+	t.Parallel()
+	f := newShipFleet(t)
+	addSpot(t, f.Fleet, "spot-1", private, t0.Add(8*time.Hour), t0)
+	ship := func(id string) shippedFrom {
 		t.Helper()
-		sc := f.schedConfig()
-		sc.JobRoot, sc.CacheRoot = filepath.Join(host, "jobs"), filepath.Join(host, "cache")
-		sh, err := (&dockerHosts{f}).Ship(context.Background(), agent, wt, h, sc, id, "fleet-image")
+		sh, src, err := f.ship(t, id, f.shop)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if b, err := os.ReadFile(filepath.Join(sc.JobDir(id), "src/cmd/main.go")); err != nil || string(b) != "package main\n" {
+		if b, err := os.ReadFile(filepath.Join(src, "cmd/main.go")); err != nil || string(b) != "package main\n" {
 			t.Fatalf("on the host: %q, %v", b, err)
 		}
 		return sh.From
 	}
-	if got := ship("j-1", "agent-03"); !reflect.DeepEqual(got, shippedFrom{"shop", head, ptr(true)}) {
+	if got := ship("j-1"); !reflect.DeepEqual(got, shippedFrom{"shop", f.head, ptr(true), true}) {
 		t.Errorf("a clean worktree: %+v", got)
 	}
-	put(wt, "new.go", "package shop\n")
-	if got := ship("j-2", "agent-03"); !reflect.DeepEqual(got, shippedFrom{"shop", head, ptr(false)}) {
+	putFile(t, f.shop, "new.go", "package shop\n")
+	if got := ship("j-2"); !reflect.DeepEqual(got, shippedFrom{"shop", f.head, ptr(false), false}) {
 		t.Errorf("with a file more: %+v", got)
+	}
+}
+
+// A committed test made a hard link to a denied file is kept back, so the job runs without it: that is not the commit.
+func TestAFileHeldBackByAHardLinkIsNotClean(t *testing.T) {
+	t.Parallel()
+	f := newShipFleet(t)
+	addSpot(t, f.Fleet, "spot-1", private, t0.Add(8*time.Hour), t0)
+	putFile(t, f.shop, ".env", "x\n")
+	f.git(t, f.shop, "add", "-f", ".env")
+	if err := os.Remove(filepath.Join(f.shop, "bad_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(f.shop, ".env"), filepath.Join(f.shop, "bad_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	sh, src, err := f.ship(t, "j-1", f.shop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(src, "bad_test.go")); !os.IsNotExist(err) {
+		t.Fatalf("the test is there: %v", err)
+	}
+	if sh.From.Commit != f.head || sh.From.Clean == nil || *sh.From.Clean {
+		t.Errorf("shipped %+v", sh.From)
+	}
+}
+
+// To a host not marked private goes only what is a public repo's commit, by fleetd's own copy of it.
+func TestOnlyAPublicCommitShipsToAHostNotMarkedPrivate(t *testing.T) {
+	t.Parallel()
+	f := newShipFleet(t)
+	addSpot(t, f.Fleet, "spot-1", "", t0.Add(8*time.Hour), t0)
+	if _, _, err := f.ship(t, "j-public", f.shop); err != nil {
+		t.Fatalf("a public commit: %v", err)
+	}
+	if _, src, err := f.ship(t, "j-bank", f.bank); !errors.Is(err, errPrivateCode) {
+		t.Errorf("a private repo: %v", err)
+	} else if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Errorf("a private repo left something on the host: %v", err)
+	}
+	// An agent that keeps swapping what the job's directory is.
+	dir := filepath.Join(f.cfg.Code, ".worktrees/agent-03/swap")
+	if err := os.Symlink(f.shop, dir); err != nil {
+		t.Fatal(err)
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			to := []string{f.shop, f.bank}[i%2]
+			_ = os.Symlink(to, dir+".new")
+			_ = os.Rename(dir+".new", dir)
+			time.Sleep(time.Duration(i%7) * time.Millisecond)
+		}
+	}()
+	shippedN := 0
+	for i := range 25 {
+		_, src, err := f.ship(t, fmt.Sprint("j-swap-", i), dir)
+		b, _ := os.ReadFile(filepath.Join(src, "cmd/main.go"))
+		if strings.Contains(string(b), "secret") {
+			t.Errorf("try %d: private code on the host (%v)", i, err)
+		}
+		if err == nil {
+			shippedN++
+		}
+	}
+	close(stop)
+	<-done
+	t.Logf("%d of 25 shipped", shippedN)
+	// Private files copied into the public worktree.
+	putFile(t, f.shop, "copied.go", "package secret\n")
+	if _, _, err := f.ship(t, "j-copied", f.shop); !errors.Is(err, errPrivateCode) {
+		t.Errorf("a private file in a public worktree: %v", err)
+	}
+}
+
+// A public job whose code turned out private, or whose repo is no longer listed, waits for a host that may have it.
+func TestAJobThatTurnedPrivateGoesToAPermanentHost(t *testing.T) {
+	t.Parallel()
+	f, h := spotFleet(t)
+	f.cfg.Code, f.cfg.Compute.PublicRepos = "/code", []string{"shop"}
+	box := f.box
+	f.box = func(n string) Box { return gitBox{box(n), "/code/shop/.git\n" + strings.Repeat("a", 40)} }
+	addSpot(t, f, "spot-1", "", t0.Add(8*time.Hour), t0)
+	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
+	f.sched.hosts = &refusesPrivate{h}
+	ctx := context.Background()
+	f.tickJobs(ctx, t0.Add(time.Second))
+	f.sched.wg.Wait()
+	if got := jobState(t, f, j.ID); got.State != ledger.JobQueued || got.Host != "" || len(h.starts()) != 0 {
+		t.Fatalf("%+v, starts %v", got, h.starts())
+	}
+	b := f.cfg.BuildHosts["build-1"]
+	b.Disabled = false
+	f.cfg.BuildHosts["build-1"] = b
+	f.tickJobs(ctx, t0.Add(10*time.Second))
+	f.sched.wg.Wait()
+	if got := jobState(t, f, j.ID); got.State != ledger.JobDone || got.Host != "build-1" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+type refusesPrivate struct{ *comeAndGo }
+
+func (h *refusesPrivate) Ship(ctx context.Context, agent, dir string, host sched.Host, sc sched.Config, id, image string) (shipped, error) {
+	if host.Name != "build-1" {
+		return shipped{}, errPrivateCode
+	}
+	return h.comeAndGo.Ship(ctx, agent, dir, host, sc, id, image)
+}
+
+// sameMachine answers for spot-1 with what runs on build-1.
+type sameMachine struct{ *comeAndGo }
+
+func (h *sameMachine) Containers(ctx context.Context, host sched.Host) ([]sched.Container, error) {
+	if host.Name == "spot-1" {
+		host.Name = "build-1"
+	}
+	return h.comeAndGo.Containers(ctx, host)
+}
+
+// However a second name of a machine got in, its tick stops nothing there.
+func TestATickStopsNothingItDidNotStartOnThatHost(t *testing.T) {
+	t.Parallel()
+	f, h := spotFleet(t)
+	b := f.cfg.BuildHosts["build-1"]
+	b.Disabled = false
+	f.cfg.BuildHosts["build-1"] = b
+	h.hold = make(chan struct{})
+	ctx := context.Background()
+	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
+	f.tickJobs(ctx, t0.Add(time.Second))
+	running(t, f, j.ID, "build-1")
+	h.mu.Lock()
+	h.containers["build-1"] = append(h.containers["build-1"], sched.Container{ID: "c-other", Job: "j-other", State: "running", Owner: "another/build-1"},
+		sched.Container{ID: "c-unsaid", Job: "j-unsaid", State: "running"})
+	h.mu.Unlock()
+	addSpot(t, f, "spot-1", private, t0.Add(8*time.Hour), t0)
+	f.sched.hosts = &sameMachine{h}
+	for i := range 5 {
+		f.tickJobs(ctx, t0.Add(time.Duration(i+1)*10*time.Second))
+	}
+	if h.did("kill") != 0 || h.did("cleanup") != 0 || jobState(t, f, j.ID).State != ledger.JobRunning {
+		t.Errorf("job %+v, calls %v", jobState(t, f, j.ID), h.calls)
+	}
+}
+
+// fleetd stopped after it had stopped the job of a host being taken away, and before it said so.
+func TestAJobStoppedWithItsHostBeforeARestartIsQueuedAgain(t *testing.T) {
+	t.Parallel()
+	f, h := spotFleet(t)
+	ctx := context.Background()
+	addSpot(t, f, "spot-1", private, t0.Add(8*time.Hour), t0)
+	if err := f.db.AddJob(ledger.Job{ID: "j-left", Task: "T1", Agent: "agent-03", Kind: "build", Cmd: "make", CPU: 1, MemGB: 1, DiskGB: 1,
+		Timeout: time.Hour, Queued: t0, Dir: "/work/wt/shop"}); err != nil {
+		t.Fatal(err)
+	}
+	st, host := ledger.JobRunning, "spot-1"
+	if err := f.db.UpdateJob("j-left", ledger.JobUpdate{State: &st, Host: &host, Started: &t0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.drainHost("spot-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.tickJobs(ctx, t0.Add(time.Second))
+	if got := jobState(t, f, "j-left"); got.State != ledger.JobQueued {
+		t.Fatalf("%+v", got)
+	}
+	addSpot(t, f, "spot-2", private, t0.Add(8*time.Hour), t0)
+	f.tickJobs(ctx, t0.Add(10*time.Second))
+	f.sched.wg.Wait()
+	if got := jobState(t, f, "j-left"); got.State != ledger.JobDone || got.Host != "spot-2" || len(h.starts()) != 1 {
+		t.Fatalf("%+v, starts %v", got, h.starts())
+	}
+}
+
+// hangs is comeAndGo whose dead hosts hang until the probe gives up.
+type hangs struct {
+	*comeAndGo
+	out map[string]*atomic.Int32
+}
+
+func (h *hangs) Containers(ctx context.Context, host sched.Host) ([]sched.Container, error) {
+	if h.gone(host.Name) != nil {
+		if n := h.out[host.Name]; n.Add(1) > 1 {
+			return nil, errors.New("two probes at once")
+		}
+		defer h.out[host.Name].Add(-1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return h.fakeHosts.Containers(ctx, host)
+}
+
+func TestHostsThatHangDoNotHoldEveryTick(t *testing.T) {
+	t.Parallel()
+	f, fake := spotFleet(t)
+	f.downWait = 100 * time.Millisecond
+	h := &hangs{fake, map[string]*atomic.Int32{}}
+	f.sched.hosts = h
+	for _, n := range []string{"spot-1", "spot-2", "spot-3", "spot-4"} {
+		addSpot(t, f, n, private, t0.Add(8*time.Hour), t0)
+		h.out[n] = &atomic.Int32{}
+	}
+	f.schedInit()
+	f.sched.mu.Lock()
+	for _, n := range []string{"spot-1", "spot-2", "spot-3"} { // the first tick after they went found it out
+		f.sched.down[n] = true
+	}
+	f.sched.mu.Unlock()
+	for _, n := range []string{"spot-1", "spot-2", "spot-3"} {
+		h.die(n, true)
+	}
+	t.Cleanup(func() { f.bgCtx(); f.bg.cancel() })
+	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
+	start := time.Now()
+	for i := range 3 {
+		ctx, cancel := context.WithCancel(context.Background()) // as fleetd's ticks: each has its own
+		f.tickJobs(ctx, t0.Add(time.Duration(i+1)*5*time.Second))
+		cancel()
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("3 ticks took %s", took)
+	}
+	f.sched.wg.Wait()
+	if got := jobState(t, f, j.ID); got.State != ledger.JobDone || got.Host != "spot-4" {
+		t.Errorf("%+v", got)
+	}
+	for n, c := range h.out {
+		if c.Load() > 1 {
+			t.Errorf("%s: %d probes at once", n, c.Load())
+		}
+	}
+}
+
+// The real docker CLI and ssh are asked where a host is; here stand-ins say it as they do.
+func TestDockerEndpoint(t *testing.T) {
+	t.Parallel()
+	docker := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(docker, []byte("#!/bin/sh\n[ \"$3 $4\" = 'context inspect' ] && [ \"$1\" = --context ] && echo ssh://ubuntu@$2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for want, exec := range map[string][]string{"ssh://ubuntu@spot-1": {docker, "--context", "spot-1"}, "ssh://a@b": {"docker", "-H", "ssh://a@b"}} {
+		if got, err := dockerEndpoint(context.Background(), exec); got != want || err != nil {
+			t.Errorf("%v: %q, %v", exec, got, err)
+		}
+	}
+	if _, err := dockerEndpoint(context.Background(), []string{"ssh", "h", "docker"}); err == nil {
+		t.Error("a wrapper has an endpoint")
+	}
+	if _, err := exec.LookPath("ssh"); err != nil {
+		return
+	}
+	for target, want := range map[string]string{"ram@192.0.2.7": "192.0.2.7:22", "192.0.2.7:2222": "192.0.2.7:2222"} {
+		if got := sshAddr(context.Background(), target); got != want {
+			t.Errorf("%s: %s, want %s", target, got, want)
+		}
 	}
 }
 
@@ -742,15 +1055,15 @@ func TestShippedFromIsCheckedByFleetd(t *testing.T) {
 	}
 	box := f.box
 	for said, want := range map[string]shippedFrom{
-		"/code/shop/.git\n" + good:                    {"shop", good, ptr(true)},
-		"/code/shop/.git\n" + other:                   {"shop", other, ptr(false)},
+		"/code/shop/.git\n" + good:                    {"shop", good, ptr(true), true},
+		"/code/shop/.git\n" + other:                   {"shop", other, ptr(false), false},
 		"/code/shop/.git\n" + strings.Repeat("c", 40): {},
 		"/code/shop/.git\n--output=/x":                {},
 		"/work/shop/.git\n" + good:                    {},
 		"":                                            {},
 	} {
 		f.box = func(n string) Box { return gitBox{box(n), said} }
-		if got := f.shippedFrom(context.Background(), "agent-03", "/work/wt/shop", "", stage, nil); !reflect.DeepEqual(got, want) {
+		if got := f.shippedFrom(context.Background(), "agent-03", "/work/wt/shop", "", stage); !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: %+v, want %+v", said, got, want)
 		}
 	}
