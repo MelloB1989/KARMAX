@@ -7,9 +7,10 @@ import (
 )
 
 // Reading a choice out of what a person wrote. A decision nobody made is worse
-// than a question asked again, so only two shapes are one: the choice alone,
-// or the choice, a separator and a comment that casts no doubt on it. The
-// ask's code may stand before the choice or right after it.
+// than a question asked again, and no list of words can tell "ok, thanks" from
+// "ok, let me check". So a choice counts only alone, with the ask's code before
+// or right after it. Two may carry a comment: one that holds back (refuses), as
+// its reason, and any choice of a harmless ask.
 
 type verdict int
 
@@ -23,14 +24,6 @@ const (
 	quoteMarks = "\"'*_`()[]“”‘’"
 	nameSplits = " \t-–—_/.,:;!?()[]\"'“”‘’*"
 )
-
-// doubtWords turn a choice into something else, or put it off. Lower case, in
-// English and in what Hindi and Telugu speakers write in Latin letters.
-var doubtWords = wordSet(`not no but except later wait dont cant cannot wont shouldnt isnt never nor neither without
-unless until till if once after before when only first instead rather however though although maybe perhaps almost
-nearly partly hold stop pause tomorrow undo cancel revert reject rejected deny denied fail failed nope
-nahi nahin nahee nhi mat lekin magar ruko ruk baad kal
-kaadu kadu vaddu oddu kani kaani aagu aagandi agandi tarvata taruvata repu`)
 
 func wordSet(s string) map[string]bool {
 	out := map[string]bool{}
@@ -65,6 +58,9 @@ func cutWord(s, w string) (string, bool) {
 
 // cutName cuts a name off the front of s, however its words are joined.
 func cutName(s, name string) (string, bool) {
+	if rest, ok := cutWord(s, name); ok {
+		return rest, true // to the letter, with whatever marks it ends in
+	}
 	words := nameWords(name)
 	for i, w := range words {
 		if i > 0 {
@@ -109,12 +105,23 @@ func cutChoice(choices []Choice, s string) (c Choice, rest, word string, ok bool
 	return c, rest, word, ok
 }
 
+const (
+	skinTones = "\U0001F3FB\U0001F3FC\U0001F3FD\U0001F3FE\U0001F3FF"
+	// joints may stand between a choice and the code, endings after both.
+	joints  = " \t\r\n:,-–—.!" + skinTones
+	endings = " \t\r\n.!👍" + skinTones
+)
+
 // readChoice reads text as an answer to an ask with these choices and code.
-func readChoice(choices []Choice, code, text string) (Choice, string, verdict) {
+func readChoice(choices []Choice, code, text string, harmless bool) (Choice, string, verdict) {
+	text = strings.ReplaceAll(text, "\uFE0F", "") // an emoji's own colour mark
 	s := strings.TrimLeft(text, quoteMarks+" \t\r\n")
+	marks := text[:len(text)-len(s)] // all that is neither choice, code nor comment
 	s, led := cutWord(s, code)
 	if led {
-		s = strings.TrimLeft(s, quoteMarks+" \t\r\n:,-–—")
+		t := strings.TrimLeft(s, quoteMarks+joints)
+		marks += s[:len(s)-len(t)]
+		s = t
 	}
 	c, rest, word, ok := cutChoice(choices, s)
 	if !ok {
@@ -122,19 +129,26 @@ func readChoice(choices []Choice, code, text string) (Choice, string, verdict) {
 	}
 	coded := false
 	if !led {
-		if after, ok := cutWord(strings.TrimLeft(rest, quoteMarks+" \t\r\n:,-–—"), code); ok {
+		t := strings.TrimLeft(rest, quoteMarks+joints)
+		if after, ok := cutWord(t, code); ok {
+			marks += rest[:len(rest)-len(t)]
 			rest, coded = after, true
 		}
 	}
 
-	const closers = quoteMarks + " \t\r\n:,-–—.!"
-	comment := strings.TrimLeft(rest, closers)
+	if !harmless && !refuses(c) {
+		if strings.Trim(marks, joints) != "" || strings.Trim(rest, endings) != "" || strings.Contains(marks+" "+rest, "..") {
+			return c, "", inDoubt
+		}
+		return c, "", taken
+	}
+	comment := strings.TrimLeft(rest, quoteMarks+endings+":,-–—")
 	between := rest[:len(rest)-len(comment)]
 	comment = strings.TrimSpace(comment)
 	if comment != "" && !led && !coded {
-		comment = withoutCode(comment, code) // "approve: fine, A7K2"
+		comment = withoutCode(comment, code) // "reject: too early, A7K2"
 	}
-	if strings.Contains(rest, "..") || strings.ContainsAny(rest, "…~") {
+	if strings.Contains(marks+" "+between, "..") || strings.ContainsAny(rest, "…~") {
 		return c, comment, inDoubt // trailing off, or struck through
 	}
 	if comment == "" {
@@ -142,16 +156,12 @@ func readChoice(choices []Choice, code, text string) (Choice, string, verdict) {
 	}
 	spaced := strings.ContainsAny(between, " \t\n")
 	separated := strings.ContainsAny(between, ":,\n") || spaced && strings.ContainsAny(between, "-–—")
-	if refuses(c) {
-		_, _, _, other := cutChoice(without(choices, c), comment)
-		// "no" with more after it is often no refusal: "no, all good".
-		plainNo := map[string]bool{"no": true, "n": true, "nope": true, "👎": true, "❌": true}[word]
-		if !separated && !(coded && spaced) || other || plainNo || strings.HasPrefix(comment, "?") {
-			return c, comment, inDoubt
-		}
-		return c, comment, taken
-	}
-	if !separated || doubtful(choices, c, comment) {
+	_, left, _, other := cutChoice(without(choices, c), comment)
+	other = other && strings.Trim(left, quoteMarks+endings) == "" // "reject, approve"
+	// "no" with more after it is often no refusal: "no, all good".
+	plainNo := refuses(c) && map[string]bool{"no": true, "n": true, "nope": true, "👎": true, "❌": true}[word]
+	if !separated && !(refuses(c) && coded && spaced) || other || plainNo || strings.HasPrefix(comment, "?") ||
+		!refuses(c) && strings.ContainsAny(comment, "?？") {
 		return c, comment, inDoubt
 	}
 	return c, comment, taken
@@ -165,37 +175,6 @@ func without(choices []Choice, c Choice) []Choice {
 		}
 	}
 	return out
-}
-
-// doubtful reports whether a comment asks, holds back or names another choice.
-func doubtful(choices []Choice, c Choice, comment string) bool {
-	if strings.ContainsAny(comment, "?？👎❌") {
-		return true
-	}
-	mine := map[string]bool{}
-	for _, w := range nameWords(strings.ToLower(c.ID + " " + c.Label)) {
-		mine[w] = true
-	}
-	others := map[string]bool{}
-	for _, o := range without(choices, c) {
-		for _, name := range append([]string{o.ID, o.Label}, synonyms[fold(o.ID)]...) {
-			words := nameWords(strings.ToLower(name))
-			for _, w := range words {
-				// Of a longer name only the words that carry it.
-				if !mine[w] && (len(words) == 1 || utf8.RuneCountInString(w) > 3) {
-					others[w] = true
-				}
-			}
-		}
-	}
-	words := strings.FieldsFunc(strings.ToLower(strings.ReplaceAll(comment, "’", "'")), func(r rune) bool { return !isWord(r) && r != '\'' })
-	for _, w := range words {
-		w = strings.Trim(w, "'")
-		if strings.HasSuffix(w, "n't") || doubtWords[strings.ReplaceAll(w, "'", "")] || others[w] {
-			return true
-		}
-	}
-	return false
 }
 
 // names reports whether text has the code as a word of its own.
