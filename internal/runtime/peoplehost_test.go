@@ -103,7 +103,7 @@ func TestARoleApprovalReachesTheMembersSlackID(t *testing.T) {
 	if err := rt.store.MapMember(store.Member{ExternalKind: "slack", ExternalID: "U0ASHA", Member: "asha"}); err != nil {
 		t.Fatal(err)
 	}
-	rt.askRole(context.Background(), "lead", []store.OrgMember{{Member: "asha"}}, "p1", "Leave", "two days")
+	rt.askRole(context.Background(), "lead", []store.OrgMember{{Member: "asha"}}, "p1", "Leave", "two days", nil)
 	if len(slack.targets) != 1 || slack.targets[0] != "U0ASHA" || len(wa.targets) != 0 {
 		t.Errorf("slack got %v, whatsapp got %v", slack.targets, wa.targets)
 	}

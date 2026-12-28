@@ -148,6 +148,30 @@ func TestSentSinceFindsWhatReachedTheChat(t *testing.T) {
 	}
 }
 
+// The list breaks off at an older row: the send that came before it still counts,
+// and what was not found is still not known to have been sent.
+func TestSentSinceLooksThroughAListThatBreaksOff(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.SaveChannelMessage(StoredChannelMessage{ID: "m1", ChannelID: "chat-7", ChannelType: "whatsapp",
+		Direction: "outbound", Content: "Here is the deck."}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO channel_messages (id, channel_id, channel_type, direction, content, reply_to_id, created_at)
+VALUES ('spoilt', 'chat-7', 'whatsapp', 'inbound', 'x', NULL, datetime('now', '-1 hour'))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ListChannelMessages("chat-7", 50); err == nil {
+		t.Fatal("the list can be read, so this shows nothing")
+	}
+	before := time.Now().Add(-time.Minute)
+	if !s.SentSince("chat-7", "Here is the deck.", before) {
+		t.Error("the send was read before the list broke off, and would go out again")
+	}
+	if s.SentSince("chat-7", "Something else", before) {
+		t.Error("nothing shows that this was sent")
+	}
+}
+
 // At start every task marked working belongs to a process that is gone, so
 // it is due again now — not half an hour after the round began.
 func TestATaskClaimedBeforeAStartIsDueAgainAtOnce(t *testing.T) {

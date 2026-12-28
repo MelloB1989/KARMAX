@@ -67,6 +67,9 @@ func (s Source) origin() origin {
 // AfterFact is s, the source of a new text that also says what a fact of the
 // source old says: it is no better known, and no less apart, than that.
 func (s Source) AfterFact(old Source) Source {
+	if s.SaysNoMore(old) {
+		return s
+	}
 	switch old.origin() {
 	case originDirect:
 		s.Apart = true

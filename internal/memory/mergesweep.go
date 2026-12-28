@@ -220,6 +220,8 @@ func (m *Manager) mergeRecords(n *MergeNote) error {
 	n.Source = Source{Audience: AudienceOperator}
 	if len(of) > 0 {
 		n.Source = Narrowest(of...)
+	} else if slices.ContainsFunc(rows, isDirect) {
+		n.Source.Apart = true // it may be what a direct chat said, reworded in the store
 	}
 	marked, err := m.db.MarksOn([]string{doc})
 	if err != nil {

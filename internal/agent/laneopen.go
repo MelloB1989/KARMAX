@@ -151,12 +151,19 @@ func openNote(open []*turnDid, all, here int, direct bool) string {
 	return s.String()
 }
 
+// WorkflowTurn begins the id of a turn that is a workflow's question.
+const WorkflowTurn = "workflow-ask:"
+
 // laneTurnKey carries the lane's turn a context is of (laneContext).
 type laneTurnKey struct{}
 
 // FromSession gives ctx, a call by a session an agent's turns run in, the turn
-// that session is on. turn is that turn's context. Without lanes it has none.
+// that session is on. turn is that turn's context. Without lanes it has none,
+// but for a workflow's question, whose sends the workflow must know of.
 func FromSession(ctx, turn context.Context) context.Context {
+	if id := comms.TurnOf(turn); strings.HasPrefix(id, WorkflowTurn) {
+		ctx = comms.WithTurn(ctx, id)
+	}
 	if b, _ := turn.Value(laneTurnKey{}).(*turnBatch); b != nil {
 		return context.WithValue(ctx, laneTurnKey{}, b)
 	}

@@ -69,7 +69,7 @@ func (rt *KarmaxRuntime) postToCase(ctx context.Context, channel, thread, text s
 // The proposal is already stored; this is only the asking. Whoever answers
 // first settles it, which is what stops an approval waiting on one person's
 // return from leave.
-func (rt *KarmaxRuntime) askRole(ctx context.Context, role string, members []store.OrgMember, id, title, summary string) {
+func (rt *KarmaxRuntime) askRole(ctx context.Context, role string, members []store.OrgMember, id, title, summary string, sends *runSends) {
 	body := fmt.Sprintf("*%s*\n%s\n\n_approval %s — first answer decides_", title, summary, id)
 	for _, m := range members {
 		target := m.Member
@@ -84,7 +84,13 @@ func (rt *KarmaxRuntime) askRole(ctx context.Context, role string, members []sto
 				target = slack + ":" + id
 			}
 		}
-		if err := rt.sendToChannel(ctx, target, "", body); err != nil {
+		came := func(error) {}
+		if _, _, err := rt.routeChannel(target); err == nil { // else it goes nowhere
+			came = sends.sending("a request for approval to", []string{m.Member}, title)
+		}
+		err = rt.sendToChannel(ctx, target, "", body)
+		came(err)
+		if err != nil {
 			rt.log.Warn("could not ask a role member for approval",
 				zap.String("role", role), zap.String("member", m.Member), zap.Error(err))
 		}

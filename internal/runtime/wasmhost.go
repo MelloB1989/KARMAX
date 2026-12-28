@@ -12,8 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/broker"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/loopinstall"
 	"github.com/MelloB1989/karmax/internal/safety"
@@ -107,38 +109,7 @@ func (rt *KarmaxRuntime) startWasmLoops(ctx context.Context) map[bus.EventKind][
 			Webhook: a.Manifest.Webhook,
 			Events:  a.Manifest.Events,
 			Run: func(c context.Context, kit loopkit.Kit) error {
-				// The kit carries WHY this run happened. Dropping it and calling
-				// Run() meant every signed loop read its trigger as "manual"
-				// with an empty payload — so an event-driven loop, which starts
-				// by checking for "event", returned immediately on every real
-				// message and logged nothing. It looked like a loop choosing
-				// silence; it was a loop that never saw the message.
-				t := kit.Trigger()
-				kind := t.Kind
-				if kind == "" {
-					kind = loopkit.TriggerManual
-				}
-				wk.outbound.Store(0)
-				wk.run.Store(&loopRunState{})
-				wk.setTrigger(loopkit.Trigger{Kind: kind, Payload: t.Payload})
-				err := runner.RunTriggered(c, loopRunTimeout, kind, t.Payload)
-				// What this run settled about its request ends with it: a host
-				// call outside a run (a provided tool the agent invokes) is not
-				// bound by it.
-				wk.run.Store(nil)
-				// A failure after the run has already messaged somebody is not
-				// retryable: the retry re-composes and re-sends. Observed as
-				// "call Quinn until he responds" being carried out three
-				// times across the retry ladder, each attempt worded
-				// differently — the caller got three calls and the group three
-				// progress reports, because a timeout at minute twelve threw
-				// away the knowledge that minute one had already acted.
-				if err != nil {
-					if n := wk.outbound.Load(); n > 0 {
-						err = &partialWorkFailure{err: err, sends: int(n)}
-					}
-				}
-				return err
+				return wk.runGuest(c, kit, runner.RunTriggered)
 			},
 		}
 		if a.Manifest.Schedule != "" {
@@ -248,6 +219,49 @@ type wasmKit struct {
 	// run is what the current run has settled about the request behind it
 	// (loopask.go). Replaced at run start.
 	run atomic.Pointer[loopRunState]
+
+	// sends notes what the current run puts in front of people (loopsent.go).
+	sends atomic.Pointer[runSends]
+}
+
+// runGuest is one run of the workflow: guest runs its module.
+func (w *wasmKit) runGuest(c context.Context, kit loopkit.Kit, guest func(ctx context.Context, timeout time.Duration, kind string, payload map[string]any) error) error {
+	// The kit carries WHY this run happened. Dropping it and calling
+	// Run() meant every signed loop read its trigger as "manual"
+	// with an empty payload — so an event-driven loop, which starts
+	// by checking for "event", returned immediately on every real
+	// message and logged nothing. It looked like a loop choosing
+	// silence; it was a loop that never saw the message.
+	t := kit.Trigger()
+	kind := t.Kind
+	if kind == "" {
+		kind = loopkit.TriggerManual
+	}
+	w.outbound.Store(0)
+	w.run.Store(&loopRunState{})
+	if k, ok := kit.(*loopKit); ok {
+		w.sends.Store(k.sends)
+	}
+	w.setTrigger(loopkit.Trigger{Kind: kind, Payload: t.Payload})
+	err := guest(c, loopRunTimeout, kind, t.Payload)
+	// What this run settled about its request ends with it: a host
+	// call outside a run (a provided tool the agent invokes) is not
+	// bound by it.
+	w.run.Store(nil)
+	w.sends.Store(nil)
+	// A failure after the run has already messaged somebody is not
+	// retryable: the retry re-composes and re-sends. Observed as
+	// "call Quinn until he responds" being carried out three
+	// times across the retry ladder, each attempt worded
+	// differently — the caller got three calls and the group three
+	// progress reports, because a timeout at minute twelve threw
+	// away the knowledge that minute one had already acted.
+	if err != nil {
+		if n := w.outbound.Load(); n > 0 {
+			err = &partialWorkFailure{err: err, sends: int(n)}
+		}
+	}
+	return err
 }
 
 func (w *wasmKit) setTrigger(t loopkit.Trigger) {
@@ -269,6 +283,7 @@ func (w *wasmKit) base() *loopKit {
 		namespace: w.rt.loopNamespace(), rt: w.rt,
 		trigger: w.currentTrigger(),
 		run:     w.run.Load(),
+		sends:   w.sends.Load(),
 	}
 }
 
@@ -370,6 +385,7 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 	if !ok {
 		return "", fmt.Errorf("no tool named %q", name)
 	}
+	came := func(error) {}
 	if outboundTools[tools.CanonicalName(name)] {
 		// One owner per request: once a task owns the run's request (or the
 		// full agent gave up on it and the operator was told), this run says
@@ -398,19 +414,31 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 		// Durable too: a crash after this must not replay the message into a
 		// second, differently worded send (looptrigger.go).
 		w.rt.markTriggerActed(w.loop, trig)
+		if sends := w.sends.Load(); sends != nil {
+			came = sends.sending(toolSend(name, input))
+			if strings.HasPrefix(comms.TurnOf(ctx), agent.WorkflowTurn) {
+				ctx = comms.WithTurn(ctx, "") // noted here, so not again as the agent's
+			}
+		}
 	}
 	if input == nil {
 		input = map[string]any{}
 	}
 	res, err := tools.Run(ctx, t, input)
 	if err != nil {
+		came(err)
 		return "", err
 	}
 	out := renderToolOutput(res.Output)
 	if res.IsError {
-		return out, fmt.Errorf("%s", res.Error)
+		err = fmt.Errorf("%s", res.Error)
+		if cause := res.Cause(); cause != nil {
+			came(cause) // it says whether anything went; the words alone do not
+			return out, err
+		}
 	}
-	return out, nil
+	came(err)
+	return out, err
 }
 
 // renderToolOutput flattens a tool result for a guest that wants text.

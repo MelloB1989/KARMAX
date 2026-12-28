@@ -135,9 +135,8 @@ func TestWrongCodesVoidIt(t *testing.T) {
 	c := newChat(t)
 	p := c.pending("p1", "delete the old bucket", time.Hour)
 	code := shownCode(c, p)
-	wrong := strings.ReplaceAll(codeLetters, code[:1], "")
-	for i := range wrongCodesMost {
-		if ok, _ := c.says(p, fmt.Sprintf("yes %c%s", wrong[i], code[1:])); ok {
+	for _, wrong := range wrongOnes(code, wrongCodesMost) {
+		if ok, _ := c.says(p, "yes "+wrong); ok {
 			t.Fatal("a wrong code approved it")
 		}
 	}

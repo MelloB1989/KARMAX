@@ -64,6 +64,9 @@ UPDATE agent_turns SET status = 'handed_off', finished_at = ?, error = ? WHERE e
 		time.Now(), note, t.RequestID); err != nil {
 		return Task{}, false, err
 	}
+	if _, err = tx.Exec(`DELETE FROM kv_memory WHERE grp = ? AND key = ?`, turnNotesGroup, t.RequestID); err != nil {
+		return Task{}, false, err
+	}
 	if err = tx.Commit(); err != nil {
 		return Task{}, false, err
 	}
@@ -225,10 +228,8 @@ func (s *Store) SentSince(target, text string, since time.Time) bool {
 	if strings.TrimSpace(target) == "" || text == "" {
 		return false
 	}
-	msgs, err := s.ListChannelMessages(target, 50)
-	if err != nil {
-		return false
-	}
+	// A list that broke off may still hold the send.
+	msgs, _ := s.ListChannelMessages(target, 50)
 	floor := since.Truncate(time.Second)
 	for _, m := range msgs {
 		if m.Direction != "outbound" || m.CreatedAt.Before(floor) {

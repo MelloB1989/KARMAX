@@ -53,10 +53,17 @@ type Outgoing struct {
 	// once more): one sent before within the window goes out again, and
 	// so does one whose outcome is unknown. WithRepeat sets it for a path.
 	Repeat bool
+	// call: a call (Door). The same one through another line is the double too,
+	// so the ledger's key does not hold which line it was (Service).
+	call bool
 }
 
 // howToRepeat ends the refusal of a repeat: what to do when it is wanted.
 const howToRepeat = "; if the person asked for it again, send it once more marked as a repeat (repeat: true)"
+
+// howToRingAgain is howToRepeat for a call: that one was placed does not say
+// that anybody picked up.
+const howToRingAgain = "; if nobody picked up, or the person asked for it again, call once more marked as a repeat (repeat: true)"
 
 // SendState is what became of a send written down in the ledger.
 type SendState string
@@ -451,7 +458,11 @@ func (m *Manager) Begin(ctx context.Context, o Outgoing) (*Pending, error) {
 	if words == "" || strings.TrimSpace(o.Target) == "" {
 		return &Pending{}, nil
 	}
-	id := strings.ToLower(o.Service) + "\x00" + strings.ToLower(o.Account) + "\x00" +
+	service, again := strings.ToLower(o.Service), howToRepeat
+	if o.call {
+		service, again = "call", howToRingAgain
+	}
+	id := service + "\x00" + strings.ToLower(o.Account) + "\x00" +
 		o.Target + "\x00" + o.Thread + "\x00" + words + "\x00" + o.Key
 	if o.Hidden != "" {
 		id += "\x00" + o.Hidden
@@ -495,7 +506,7 @@ claim:
 	for try := 0; ; try++ {
 		won, _, err := m.store.KVClaim(sendsGroup, key, string(raw), unsettledKept)
 		if err != nil {
-			return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
+			return refuse(NotSent(fmt.Errorf("the send could not be written down, so it was not made: %w", err)))
 		}
 		if won {
 			break
@@ -512,7 +523,7 @@ claim:
 			// past the door's answer check): nothing went, whether the run left
 			// it pending or its Done wrote it unknown, so it is ours to send.
 			if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
-				return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
+				return refuse(NotSent(fmt.Errorf("the send could not be written down, so it was not made: %w", err)))
 			} else if ok {
 				break
 			}
@@ -538,13 +549,13 @@ claim:
 				p.record.Before = prev.State
 				raw, _ = json.Marshal(p.record)
 				if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
-					return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
+					return refuse(NotSent(fmt.Errorf("the send could not be written down, so it was not made: %w", err)))
 				} else if ok {
 					break claim
 				}
 				continue
 			}
-			return refuse(fmt.Errorf("%w: an identical message went to %s %s ago%s", ErrDuplicateSend, o.Target, humanAge(time.Since(prev.At)), howToRepeat))
+			return refuse(fmt.Errorf("%w: an identical message went to %s %s ago%s", ErrDuplicateSend, o.Target, humanAge(time.Since(prev.At)), again))
 		case SendPending:
 			return refuse(fmt.Errorf("%w: an identical message to %s is being sent by another process; do not send it again yet",
 				ErrUnknownOutcome, o.Target))
@@ -588,7 +599,7 @@ claim:
 		// The provider does not have it, or the operator wants it all the
 		// same: this send takes the earlier one's place.
 		if ok, err := m.store.KVReplaceIf(sendsGroup, key, prev.Claim, string(raw), unsettledKept); err != nil {
-			return refuse(fmt.Errorf("the send could not be written down, so it was not made: %w", err))
+			return refuse(NotSent(fmt.Errorf("the send could not be written down, so it was not made: %w", err)))
 		} else if ok {
 			break
 		}
@@ -915,6 +926,23 @@ func (m *Manager) lookUp(ctx context.Context, o Outgoing, at time.Time) (deliver
 		return false, false
 	}
 	return sent, true
+}
+
+// Sends is every send in a store's ledger, whichever turn made it. It is empty
+// while sends are not written down (SendOnce).
+func Sends(s *store.Store) ([]SendRecord, error) {
+	rows, err := s.KVList(sendsGroup)
+	if err != nil {
+		return nil, err
+	}
+	var out []SendRecord
+	for _, row := range rows {
+		var r SendRecord
+		if json.Unmarshal([]byte(row.Value), &r) == nil {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 // SendsOfTurn is every send the turn wrote down, in the ledger's order.

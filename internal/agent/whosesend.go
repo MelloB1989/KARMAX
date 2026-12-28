@@ -163,8 +163,10 @@ func (a *Agent) ownSends(b *turnBatch, since time.Time, rows []store.StoredChann
 	if b == nil || l == nil || len(rows) == 0 {
 		return rows, nil
 	}
-	own, err := l.st.TurnSends(b.id)
-	others, oerr := l.st.OtherSends(b.id, since.Truncate(time.Second).Add(-time.Second)) // recorded just before it is made
+	own, err := store.ReadTwice(func() ([]store.TurnSend, error) { return l.st.TurnSends(b.id) })
+	others, oerr := store.ReadTwice(func() ([]store.TurnSend, error) {
+		return l.st.OtherSends(b.id, since.Truncate(time.Second).Add(-time.Second))
+	}) // recorded just before it is made
 	if err = errors.Join(err, oerr); err != nil {
 		a.log.Warn("could not read whose the sends on record are", zap.String("turn", b.id), zap.Error(err))
 		return rows, err

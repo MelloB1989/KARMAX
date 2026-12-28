@@ -1232,6 +1232,11 @@ var migrations = []string{
 		event_id TEXT NOT NULL,
 		at       DATETIME NOT NULL
 	)`,
+
+	// 047_loop_run_sent — what a loop run put in front of people, written
+	// before each send, so that a run cut off after one is not started again.
+	// NULL for a run that sent nothing, and for those of an older release.
+	`ALTER TABLE loop_runs ADD COLUMN sent TEXT`,
 }
 
 // schema is the translated form of `migrations` for the backend in use, built

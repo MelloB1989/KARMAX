@@ -2,6 +2,7 @@ package wasmloop
 
 import (
 	"context"
+	"errors"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"os"
 	"os/exec"
@@ -172,6 +173,32 @@ func TestAGuestThatRunsTooLongIsStopped(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "limit") && !strings.Contains(err.Error(), "context") {
 		t.Errorf("the timeout was not reported as one: %v", err)
+	}
+}
+
+// A stop of the daemon is not the loop's limit: the record would blame the loop.
+func TestAGuestCutOffByAStopDoesNotBlameItsLimit(t *testing.T) {
+	packedBytes, _ := Pack(Manifest{Name: "cut", Version: "1.0.0", Host: []string{FnLog}, MemoryMB: 32}, buildGuest(t), nil)
+	a, _ := Unpack(packedBytes)
+	brk := broker.New(nil, zap.NewNop())
+	brk.SetTrust(broker.LoopSubject("cut"), broker.Ungated)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	// The daemon stops as the guest says its first word.
+	core, _ := observer.New(zapcore.InfoLevel)
+	r, err := NewRunner(context.Background(), a, Options{Namespace: "test", Kit: nullKit{},
+		Grants: brk.For(broker.LoopSubject("cut")),
+		Log:    zap.New(core, zap.Hooks(func(zapcore.Entry) error { stop(); return nil }))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close(context.Background())
+	err = r.Run(ctx, time.Minute)
+	if err == nil {
+		t.Fatal("a guest cut off by a stop was allowed to finish")
+	}
+	if strings.Contains(err.Error(), "limit") || !errors.Is(err, context.Canceled) {
+		t.Errorf("a stop was reported as %q", err)
 	}
 }
 

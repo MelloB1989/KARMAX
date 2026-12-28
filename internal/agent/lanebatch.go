@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -52,6 +53,8 @@ type turnInput struct {
 	outlived bool
 	// work is what is known of a turn without lanes while it is at work.
 	work *turnWork
+	// idle: it ended well and is known to have run no tool, so it sent nothing.
+	idle bool
 }
 
 // lead is the event a turn answers and is named after. One event is its own.
@@ -472,8 +475,10 @@ func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, res
 	}
 	p := a.operatingPolicy()
 	var sent []string
+	var unread bool
 	if p.ToWhatsApp(policy.Sent) {
-		recorded, dests, _ := a.listSentBy(in, since)
+		recorded, dests, err := a.listSentBy(in, since)
+		unread = errors.Is(err, errSentUnread)
 		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
 	}
 	var heads []string
@@ -518,6 +523,9 @@ func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, res
 		for _, s := range sent {
 			b.WriteString("• " + s + "\n")
 		}
+	}
+	if unread && !in.idle {
+		b.WriteString("\n" + sentUnreadLine)
 	}
 	text := strings.TrimSpace(b.String())
 	for _, page := range pages {

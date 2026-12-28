@@ -102,7 +102,7 @@ func TestASendToldOfBeforeIsNotForgottenWithoutLanes(t *testing.T) {
 	began := time.Now()
 	_ = r.a.commsSend("wa", "a-client", quoteSent)
 	r.a.sentSince(began, nil)
-	if done, known := r.a.doneDuring(began, errors.New("down"), nil); known {
+	if done, known := r.a.doneBy(turnInput{}, began, errors.New("down")); known {
 		t.Errorf("it knows of all it did, which is %q", done)
 	}
 }
