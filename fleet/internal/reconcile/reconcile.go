@@ -325,6 +325,9 @@ type Obs struct {
 	// Taken says which of them holds back a /model, "" for neither.
 	Attached, Draft bool
 	Taken           string
+	// StaleVoice: the pane's session was started in another voice than
+	// fleet.yaml now gives the agent.
+	StaleVoice bool
 	// CurrentSession is the session agent-run last started (/work/.fleet/current).
 	CurrentSession  string
 	Sessions        []observe.Agent // interactive sessions in the container
@@ -550,6 +553,7 @@ const (
 	ReasonCrashed  = "crashed"
 	ReasonStray    = "stray"
 	ReasonRestored = "restored"
+	ReasonVoice    = "voice" // a standby session in the voice before the one in fleet.yaml
 )
 
 // Action is one thing for fleetd to do.
@@ -922,6 +926,9 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		return st, acts
 	case st.Task == "" && idle > th.StandbyIdle && o.TranscriptSize >= th.StandbyMinTranscript:
 		rotate(ReasonStale)
+		return st, acts
+	case st.Task == "" && o.StaleVoice && o.Taken == "" && !st.TurnOpen:
+		rotate(ReasonVoice)
 		return st, acts
 	case st.Task != "" && o.Asking:
 		// Waiting on an answer is someone else's to give (fleetd escalates it):

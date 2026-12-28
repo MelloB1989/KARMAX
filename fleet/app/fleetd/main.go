@@ -45,6 +45,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/otlp"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
+	"github.com/MelloB1989/karmax/fleet/internal/render"
 	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
@@ -184,7 +185,11 @@ func run(cfgPath string, once bool) error {
 		if reads[w.Agent] == nil {
 			reads[w.Agent] = &agent.Reads{}
 		}
-		boxes[w.Name] = &agent.Agent{Name: w.Name, Slot: w.Slot, Reads: reads[w.Agent], C: target.Container{Exec: cfg.Hosts[w.Host].Exec, Name: w.Container}}
+		brief, err := render.Brief(cfg, w.Agent)
+		if err != nil {
+			return err
+		}
+		boxes[w.Name] = &agent.Agent{Name: w.Name, Slot: w.Slot, Voice: w.Voice, Brief: brief, Reads: reads[w.Agent], C: target.Container{Exec: cfg.Hosts[w.Host].Exec, Name: w.Container}}
 	}
 	o := cfg.Orchestrator
 	oc := target.Container{Exec: cfg.Hosts[o.Host].Exec, Name: o.Container}

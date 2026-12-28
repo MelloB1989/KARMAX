@@ -74,6 +74,11 @@ chmod 700 "${FLEET_WORK:-/work}"
 # an existing volume. The agent's brief arrives in its env (rendered by
 # fleetctl), which is how it reaches another host's docker daemon too.
 cp /opt/fleet/settings.json "$C/settings.json"
+# fleet.yaml's voice: english turns the caveman plugin off; the image's
+# settings are megacave. fleetd switches a running container the same way.
+if [ "${FLEET_VOICE:-}" = english ]; then
+  jq '.env.CAVEMAN_DEFAULT_MODE = "off"' "$C/settings.json" > "$C/settings.json.tmp" && mv "$C/settings.json.tmp" "$C/settings.json"
+fi
 # The fleet's skills (fleet-agent, fleet-memory), refreshed the same way.
 mkdir -p "$C/skills" && cp -R "${FLEET_OPT:-/opt/fleet}/skills/." "$C/skills/"
 if [ -n "${FLEET_CLAUDE_MD:-}" ]; then

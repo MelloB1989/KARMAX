@@ -93,6 +93,12 @@ orchestrator:
 # container's memory (memory: below). agents.<name>.slots overrides it for one agent.
 slots: 2
 
+# What agents write in their own terminal: megacave (the default: classical Chinese) or
+# english (short plain English, at most two lines at the end of a turn). What leaves a
+# session is in English either way. agents.<name>.voice overrides it for one agent. To
+# change it on a running fleet: docs/AGENT-FLEET.md, "The agents' voice".
+# voice: english
+
 agents:
   agent-01: {host: kali, token_env: CLAUDE_TOKEN_AGENT_01, models: [sonnet, opus], cpus: "2", memory: 4g}
   agent-02: {host: kali, token_env: CLAUDE_TOKEN_AGENT_02, models: [sonnet, opus], cpus: "2", memory: 4g}
