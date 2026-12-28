@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -50,6 +51,8 @@ type Session struct {
 	// OnlyMCPConfig is Config.OnlyMCPConfig, fixed at spawn: when set, the
 	// session runs these MCP servers (plus MCPConfig's) and no others.
 	OnlyMCPConfig string
+	// MemoryServer is Config.MemoryServer, fixed at spawn like OnlyMCPConfig.
+	MemoryServer string
 	// SystemPrompt is passed as --append-system-prompt, fixed at spawn like
 	// the rest. It is part of the process, so a changed value needs a respawn
 	// (needsRespawn); --resume keeps the transcript, not the old prompt.
@@ -1162,15 +1165,29 @@ func firstNonEmpty(vals ...string) string {
 var readsNothing = map[string]bool{"TodoWrite": true, "ToolSearch": true, "Write": true, "Edit": true, "MultiEdit": true,
 	"NotebookEdit": true, "ExitPlanMode": true, "KillShell": true, "KillBash": true}
 
+// notesItself reports a tool of KARMAX's own servers, and any server's
+// save_memory: that one shows a session nothing but that it saved.
+func (s *Session) notesItself(tool string) bool {
+	server, name, ok := strings.Cut(strings.TrimPrefix(tool, "mcp__"), "__")
+	if !ok || !strings.HasPrefix(tool, "mcp__") {
+		return false
+	}
+	return server == circle.ServerName || s.MemoryServer != "" && server == notInToolName.ReplaceAllString(s.MemoryServer, "_") || name == "save_memory"
+}
+
+// notInToolName is what Claude Code writes as _ when it names a server's tools.
+var notInToolName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+
 // noteReads notes for the turn that the session uses a tool which can read
 // something of somebody's and does not say what: a shell, a file, the web,
-// another server's. KARMAX's own go through tools.Run, which asks them.
+// another server's. KARMAX's own note themselves what they show, also under the
+// name of the server they stand in for.
 func (s *Session) noteReads(ev event) {
 	if ev.Type != "assistant" {
 		return
 	}
 	for _, c := range ev.Message.Content {
-		if c.Type == "tool_use" && !readsNothing[c.Name] && !strings.HasPrefix(c.Name, "mcp__"+circle.ServerName+"__") {
+		if c.Type == "tool_use" && !readsNothing[c.Name] && !s.notesItself(c.Name) {
 			if ctx := s.turnContext(); ctx != nil {
 				memory.Saw(ctx, memory.Source{})
 			}

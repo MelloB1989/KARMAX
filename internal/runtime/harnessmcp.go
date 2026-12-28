@@ -36,6 +36,25 @@ func (rt *KarmaxRuntime) harnessMCPConfig() string {
 	return cfg
 }
 
+// standsInFor is the server of mcp_servers that KARMAX's own memory server takes
+// the place of, "" for none.
+func (rt *KarmaxRuntime) standsInFor() string {
+	h := rt.cfg.Harness
+	theirs, named := h.MCPServers[h.MemoryServer]
+	if !named || rt.apiBaseURL == "" {
+		return ""
+	}
+	switch rt.scopes() {
+	case memory.ScopesOn:
+		return h.MemoryServer
+	case memory.ScopesCount:
+		if _, ok := circle.RawServerOf(theirs); ok {
+			return h.MemoryServer
+		}
+	}
+	return ""
+}
+
 // memoryServer is KARMAX's memory server and its name, nil when sessions get none.
 func (rt *KarmaxRuntime) memoryServer() (string, map[string]any) {
 	h, bin := rt.cfg.Harness, hostpaths.KarmaxBin()

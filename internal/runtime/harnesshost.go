@@ -125,6 +125,7 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		CheapModel:    cheap,
 		FallbackModel: strings.TrimSpace(hc.FallbackModel),
 		OnlyMCPConfig: rt.harnessMCPConfig(),
+		MemoryServer:  rt.standsInFor(),
 		Plugins:       harnessPluginRefs(hc.Plugins),
 		Skills:        harnessSkillDirs(hc.Skills),
 		Settings:      hc.Settings,

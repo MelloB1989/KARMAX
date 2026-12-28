@@ -126,6 +126,9 @@ type Config struct {
 	// session also starts every MCP server in the operator's own Claude
 	// config and plugins — processes per session that KARMAX never calls.
 	OnlyMCPConfig string
+	// MemoryServer is the name in OnlyMCPConfig that KARMAX's memory server has
+	// when it stands in for another; see Session.notesItself.
+	MemoryServer string
 	// Plugins are the Claude Code plugins a session loads, and the only ones:
 	// an installed plugin's id (name@marketplace), or a plugin's directory.
 	// Sessions do not load the operator's own plugins, skills or hooks (see
@@ -593,11 +596,11 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		sess := &Session{Key: key, Kind: kind, ID: id, Model: wantModel, Pinned: requested != "",
 			Effort: wantEffort, Thinking: opt.Thinking, MCPConfig: opt.MCPConfig, SystemPrompt: opt.SystemPrompt,
 			Name: pol.Name, Launch: pol.Launch, InheritMCP: pol.InheritMCP, Ephemeral: pol.Ephemeral,
-			OnlyMCPConfig: s.cfg.OnlyMCPConfig, Limit: limit, Unit: unit, stopUnit: s.stopUnit}
+			OnlyMCPConfig: s.cfg.OnlyMCPConfig, MemoryServer: s.cfg.MemoryServer, Limit: limit, Unit: unit, stopUnit: s.stopUnit}
 		s.customise(sess, pol)
 		if opt.Confine != nil {
 			// Nothing of the operator's: no plugins, skills, settings or servers.
-			sess.Confine, sess.MCPConfig, sess.OnlyMCPConfig = opt.Confine, "", ""
+			sess.Confine, sess.MCPConfig, sess.OnlyMCPConfig, sess.MemoryServer = opt.Confine, "", "", ""
 			sess.Settings, sess.PluginDirs, sess.SkillsDir = "", nil, ""
 			sess.InheritMCP, sess.InheritUserConfig, sess.Launch = false, false, nil
 		}
