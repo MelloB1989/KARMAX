@@ -71,7 +71,7 @@ func (s Source) AfterFact(old Source) Source {
 	if s.SaysNoMore(old) {
 		return s
 	}
-	switch old.origin() {
+	switch s.own(old).origin() {
 	case originDirect:
 		s.Apart = true
 	case originUnknown, originScheduled:
@@ -175,7 +175,7 @@ func (m *Manager) shown(ctx context.Context, all []MemoryEntry) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, s := range slices.Concat(of...) {
-		t.seen = t.seen.AfterFact(s)
+		t.seen = t.seen.AfterFact(SourceFrom(ctx).own(s))
 	}
 }
 
