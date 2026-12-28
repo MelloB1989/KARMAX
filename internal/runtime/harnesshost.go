@@ -36,6 +36,20 @@ func (h harnessStore) SaveHarnessSession(r harness.SessionRecord) error {
 func (h harnessStore) RecordHarnessTurn(key string, cost float64, in, out, cr int64, at time.Time) error {
 	return h.s.RecordHarnessTurn(key, cost, in, out, cr, at)
 }
+
+// notedStore is harnessStore for a runtime that notes what its sessions are
+// shown: it keeps how far each has come.
+type notedStore struct {
+	harnessStore
+	went func(key string)
+}
+
+func (n notedStore) RecordHarnessTurn(key string, cost float64, in, out, cr int64, at time.Time) error {
+	err := n.harnessStore.RecordHarnessTurn(key, cost, in, out, cr, at)
+	n.went(key)
+	return err
+}
+
 func (h harnessStore) SetHarnessState(key, state, lastErr string, at time.Time) error {
 	return h.s.SetHarnessState(key, state, lastErr, at)
 }
@@ -144,7 +158,7 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 		OnTurn: rt.brainWatch.onTurn,
 		// The CLI deletes old transcripts; a session whose transcript is gone starts over.
 		TranscriptGone: harness.TranscriptGoneIn(harnessEnviron()),
-	}, harnessStore{rt.store}, breaker, harnessLog{rt.log}, rt.auditHarnessTool)
+	}, notedStore{harnessStore{rt.store}, rt.conversations().Went}, breaker, harnessLog{rt.log}, rt.auditHarnessTool)
 
 	// The brief every session inherits, at the DATA ROOT rather than the
 	// sessions directory. CLAUDE.md merges upward from the working directory,

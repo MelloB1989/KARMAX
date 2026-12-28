@@ -200,7 +200,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 	}
 
 	ctx = memory.InTurn(ctx, memory.TurnFrom(ctx)) // again: its source may have been set since
-	memory.TurnFrom(ctx).In(m.shown.Of("main/"+m.agentID, "", len(m.session.GetHistory().Messages) > 0))
+	memory.TurnFrom(ctx).In(m.shown.Of(memory.APISession(m.agentID), "", len(m.session.GetHistory().Messages) > 0))
 	userMessage = karmahelper.CleanContent(userMessage)
 	m.log.Info("calling main model",
 		zap.Int("message_len", len(userMessage)),
@@ -277,6 +277,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 		m.log.Error("failed to persist assistant message", zap.Error(persistErr))
 	}
 
+	m.shown.Went(memory.APISession(m.agentID))
 	m.totalTokens += int64(userTokens + assistantTokens)
 	m.history = m.session.GetHistory()
 
@@ -380,6 +381,7 @@ func (m *MainModelSession) GetHistory() *models.AIChatHistory {
 func (m *MainModelSession) SetHistory(h models.AIChatHistory) {
 	m.history = h
 	m.session.SetHistory(h)
+	m.shown.Went(memory.APISession(m.agentID)) // a compaction writes every message anew
 }
 
 // ResetTokenCount zeroes the accumulated token count (typically after compaction).
