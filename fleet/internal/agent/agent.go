@@ -284,10 +284,11 @@ func cpuCounter(s string) *reconcile.CPUCounter {
 	c := &reconcile.CPUCounter{Usage: time.Duration(usage) * time.Microsecond, Uptime: time.Duration(up * float64(time.Second))}
 	if f[2] != "max" {
 		quota, err := strconv.ParseFloat(f[2], 64)
-		if err != nil {
+		c.Cores = quota / period
+		// A guest's container may print anything, and JSON has no NaN or Inf.
+		if err != nil || !(c.Cores > 0 && c.Cores < 1e6) {
 			return nil
 		}
-		c.Cores = quota / period
 	}
 	return c
 }

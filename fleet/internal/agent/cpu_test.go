@@ -16,6 +16,9 @@ func TestTheSnapshotsCPUCounterIsRead(t *testing.T) {
 		"1500000 1030.25 max 100000":    "1.5s 17m10.25s 0",
 		"1500000 1030.25 ":              "", // no cpu.max: the host's own cgroup, not a container's
 		" 1030.25 200000 100000":        "",
+		"1500000 1030.25 NaN 100000":    "",
+		"1500000 1030.25 inf 100000":    "",
+		"1500000 1030.25 200000 NaN":    "",
 		"":                              "",
 	} {
 		o, err := parseSnapshot("agent-03", []byte("==cpu==\n"+in+"\n==agents==\n[]\n"), time.Now())
