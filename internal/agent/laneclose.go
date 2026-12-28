@@ -272,10 +272,11 @@ func (l *lanes) closeEnded(b *turnBatch, in turnInput, lead bus.Event, started t
 	left := a.leftLines(a.unanswered(in.events, did))
 	l.leaveOpen(b, did, left)
 	l.remember(b, did)
-	if done, _ := a.doneDuring(started, failed, in.older); end.mute && len(a.withSent(done, did)) == 0 {
+	if done, known := a.doneBy(in, started, failed); end.mute && known && !did.Unread && len(a.withSent(done, did)) == 0 {
 		l.tellActed(in, lead, "I have no answer to this, and nothing was done for it:\n• "+strings.Join(left, "\n• ")+
 			"\nSay \"do it\" and I'll try it again.")
 	} else {
+		in.unsure = in.unsure || !known
 		l.tellActed(in, lead, l.actedText(in, started, did, failed))
 	}
 	return cause

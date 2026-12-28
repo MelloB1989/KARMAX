@@ -350,6 +350,7 @@ type lanes struct {
 	leased    bool
 	lost      bool                // another process took them while this one had them
 	atWork    map[*turnBatch]bool // turns begun and not yet returned
+	holds     []*sessionHold      // who had the session, oldest first (whosesend.go)
 	heldUntil time.Time           // how long the hold lasts at least, by this process's own clock
 	leaseTime func() (time.Time, error)
 	refused   bool
@@ -1011,7 +1012,9 @@ func (l *lanes) run(b *turnBatch) {
 	l.mu.Lock()
 	b.over = true
 	delete(l.atWork, b)
+	left := l.endHolds(b)
 	l.mu.Unlock()
+	l.a.tellLeft(left)
 	l.at("turn-over")
 	switch {
 	case errors.Is(err, errCut):

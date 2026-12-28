@@ -383,8 +383,10 @@ const lateAnswerGrace = 10 * time.Second
 
 // readerGrace is how long a caller that gave up on a turn waits for the reader
 // of its closed session to end. It ends with the session's processes, unless one
-// that got away holds their output open; a stopping process has 5s for its turns
-// (internal/agent, turnsEndWithin), so this and killGrace fit in it.
+// that got away holds their output open. It comes on top of what Close takes, and
+// the two can be longer than a stopping process waits for its turns
+// (internal/agent, turnsEndWithin): a turn still at work then is written down as
+// one that acted, and is not run again (stillAtWork).
 const readerGrace = 2 * time.Second
 
 // afterClose is the aftermath of the turn given up on last, once Close has

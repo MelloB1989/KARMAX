@@ -1670,7 +1670,6 @@ func (a *Agent) handleTurn(in turnInput) error {
 				toolCalls = tc2
 			}
 		}
-		in.byEnd = a.sentByEnd(in.batch, turnStart)
 		a.leaveSession(in.batch)
 		in.work.modelDone()
 		a.saidAll(evt, in.events)

@@ -414,8 +414,8 @@ func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []s
 	return a.listSentBy(turnInput{older: older}, since)
 }
 
-// listSentBy is listSent for a turn that may have let the next one have the
-// session already (sentByEnd): what that one sends is its own to tell of.
+// listSentBy is listSent for a turn: what is shown to be another turn's is left
+// to that one (whosesend.go), and an error may come with sends that are good.
 func (a *Agent) listSentBy(in turnInput, since time.Time) (out, dests []string, err error) {
 	if a.store == nil {
 		return nil, nil, nil
@@ -425,7 +425,27 @@ func (a *Agent) listSentBy(in turnInput, since time.Time) (out, dests []string, 
 		a.log.Warn("could not list what this turn sent", zap.Error(err))
 		return nil, nil, err
 	}
-	rows = a.ownSends(in, rows)
+	rows = slices.DeleteFunc(rows, func(r store.StoredChannelMessage) bool { return in.older[r.ID] || !a.reportable(r) })
+	rows, err = a.ownSends(in.batch, since, rows)
+	out, dests = a.reportRows(rows)
+	if err == nil && len(out) < len(rows) {
+		err = errToldBefore
+	}
+	return out, dests, err
+}
+
+// reportable reports whether a send is one a turn tells the operator of.
+func (a *Agent) reportable(r store.StoredChannelMessage) bool {
+	// A send seen only by its echo cannot be told apart from a workflow's own
+	// send in the same minutes, so it is not reported as this turn's: it is
+	// recorded so nothing says it twice, not so a turn takes credit for it.
+	return comms.IsAnswerProducer(r.SenderID) && strings.TrimSpace(r.Content) != ackMessage && r.SenderID != comms.ProducerWacli &&
+		!a.IsOperatorChat("", r.ChannelType, r.ChannelID)
+}
+
+// reportRows words the rows nobody was told of yet, and marks them as told: the
+// caller tells of them.
+func (a *Agent) reportRows(rows []store.StoredChannelMessage) (out, dests []string) {
 	a.ops.mu.Lock()
 	defer a.ops.mu.Unlock()
 	if a.ops.reported == nil {
@@ -437,17 +457,7 @@ func (a *Agent) listSentBy(in turnInput, since time.Time) (out, dests []string, 
 		}
 	}
 	for _, r := range rows {
-		if !comms.IsAnswerProducer(r.SenderID) || strings.TrimSpace(r.Content) == ackMessage {
-			continue
-		}
-		// A send seen only by its echo cannot be told apart from a
-		// workflow's own send in the same minutes, so it is not reported as
-		// this turn's: it is recorded so nothing says it twice, not so a
-		// turn takes credit for it.
-		if r.SenderID == comms.ProducerWacli {
-			continue
-		}
-		if in.older[r.ID] || a.IsOperatorChat("", r.ChannelType, r.ChannelID) || a.ops.reported[r.ID] != (time.Time{}) {
+		if a.ops.reported[r.ID] != (time.Time{}) {
 			continue
 		}
 		a.ops.reported[r.ID] = time.Now()
@@ -466,11 +476,12 @@ func (a *Agent) listSentBy(in turnInput, since time.Time) (out, dests []string, 
 		// the name without it, and the dedupe must still see one send.
 		dests = append(dests, r.ChannelID, to, strings.TrimSuffix(to, store.DeviceNameMarker))
 	}
-	return out, dests, nil
+	return out, dests
 }
 
 // sentInSecond is the ids of what is on record as sent in the second at falls
-// in, or since: at a turn's start, what is not that turn's.
+// in, or since: at a turn's start, what is not that turn's. It is nil when that
+// could not be read.
 func (a *Agent) sentInSecond(at time.Time) map[string]bool {
 	ids := map[string]bool{}
 	if a.store == nil {
@@ -479,48 +490,12 @@ func (a *Agent) sentInSecond(at time.Time) map[string]bool {
 	rows, err := a.store.ListOutboundSince(at, 200)
 	if err != nil {
 		a.log.Warn("could not list what was sent as a turn began", zap.Error(err))
+		return nil
 	}
 	for _, r := range rows {
 		ids[r.ID] = true
 	}
 	return ids
-}
-
-// sentByEnd is the ids of what is on record as sent since a lane turn began, taken
-// when its model is done and before the next turn may have the session. It is
-// nil when there are no lanes, or the record cannot be read.
-func (a *Agent) sentByEnd(b *turnBatch, since time.Time) map[string]bool {
-	if b == nil || a.store == nil {
-		return nil
-	}
-	rows, err := a.store.ListOutboundSince(since, 200)
-	if err != nil {
-		a.log.Warn("could not list what a turn had sent when it ended", zap.Error(err))
-		return nil
-	}
-	ids := map[string]bool{}
-	for _, r := range rows {
-		ids[r.ID] = true
-	}
-	return ids
-}
-
-// ownSends drops from rows what was sent after the turn's model was done, but for
-// the chats the turn is on record as sending to: its answer goes out after that.
-// When the turn's own record cannot be relied on nothing is dropped, for a send
-// told of twice is better than one nobody tells of.
-func (a *Agent) ownSends(in turnInput, rows []store.StoredChannelMessage) []store.StoredChannelMessage {
-	if in.byEnd == nil || in.batch.unrecorded.Load() {
-		return rows
-	}
-	own, err := a.store.TurnSends(in.batch.id)
-	if err != nil {
-		a.log.Warn("could not read what a turn is on record as sending", zap.String("turn", in.batch.id), zap.Error(err))
-		return rows
-	}
-	return slices.DeleteFunc(rows, func(r store.StoredChannelMessage) bool {
-		return !in.byEnd[r.ID] && !slices.ContainsFunc(own, func(s store.TurnSend) bool { return s.Chat == r.ChannelID })
-	})
 }
 
 // newDeclarations drops the SENT: lines that name somewhere a recorded send

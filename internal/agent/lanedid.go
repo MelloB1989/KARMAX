@@ -87,12 +87,18 @@ func (l *lanes) whatItDid(b *turnBatch, started time.Time, older map[string]bool
 		if older[r.ID] {
 			continue
 		}
-		if confirmed, _ := made.confirm(r); !confirmed {
-			made.sends = append(made.sends, sendOf(r))
+		if confirmed, _ := made.confirm(r); confirmed {
+			continue
 		}
+		if l.cameToAnother(b, r) {
+			did.Unread = true // the other turn names it; nothing proves this one did not send it
+			continue
+		}
+		made.sends = append(made.sends, sendOf(r))
 	}
 	did.Sent = made.sends
-	return did, len(did.Sent) > 0 || !l.a.onlyRead(calls)
+	did.Unread = did.Unread || (b.unrecorded.Load() && len(did.Sent) == 0) // what it did may be on no record
+	return did, did.Unread || len(did.Sent) > 0 || !l.a.onlyRead(calls)
 }
 
 // aboutTurn is the record of a turn: what it was about.
@@ -438,7 +444,8 @@ func writeDid(s *strings.Builder, d *turnDid) {
 // can say "do it" for them.
 func (l *lanes) actedText(in turnInput, started time.Time, did *turnDid, cause error) string {
 	a := l.a
-	done, known := a.doneDuring(started, cause, in.older)
+	done, known := a.doneBy(in, started, cause)
+	in.unsure = in.unsure || (did != nil && did.Unread)
 	return actedNotice(rootCause(cause), a.withSent(done, did), in.unsure || !known, len(in.events), a.leftLines(a.unanswered(in.events, did)))
 }
 

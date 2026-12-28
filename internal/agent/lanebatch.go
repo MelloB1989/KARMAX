@@ -40,9 +40,10 @@ type turnInput struct {
 	unsure bool
 	// older is what was on record as sent when the turn began (sentInSecond).
 	older map[string]bool
-	// byEnd is what was on record when its model was done (sentByEnd); nil
-	// when that is not known.
-	byEnd map[string]bool
+	// did is what the lanes found it had done before it failed (whatItDid).
+	did *turnDid
+	// done is what the caller has listed already (doneBy), which marks it as told.
+	done []string
 	// told: the operator is told of its failure by the lanes, and not again.
 	told bool
 	// acted: a lane turn that did something before it failed.
