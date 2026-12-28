@@ -841,7 +841,7 @@ the tools for them, under the operator's rules:
     fleetctl karmax call <tool> k=v … --reason "<why>"   # k:=<json> for numbers and lists; --json-args '{}'
 
 - **A read runs at once.** A tool is a read when fleet.yaml's `karmax.tools` says so, else when a word
-  of its name after the first (words split on dots and underscores) is a read verb (`list`, `get`,
+  of its name after the first (words split on dots, underscores and hyphens) is a read verb (`list`, `get`,
   `read`, `search`, `view`, `show`, `find`, `recall`, `retrieve`, `monitored`, `lookup`, `query`,
   `history`, `status`, …) and none is a write verb (`send`, `set`, `delete`, `create`, `edit`, `add`,
   `update`, `sync`, …): `google.mail.search`, `notion.query_database`, `whatsapp.monitored`,
@@ -862,6 +862,14 @@ the tools for them, under the operator's rules:
   for what is pending. The agent's `call` blocks until then (`--timeout`, 30m by default; a request
   nobody decides expires), runs the tool once, and prints the result — or exits 1 with the refusal.
   Nobody decides on their own request, and an agent cannot decide at all (the routes are full scope).
+- **A tool nobody listed is classed by its name, and may run at once.** When no entry of `karmax.tools` fits a name, fleetd looks at its
+  words (split at dots, underscores and hyphens, in any case, the first one left out): a read verb such as `list`, `get` or `status` and no
+  write verb it knows make it a read, which runs without an approval. That is a guess from a word, not knowledge of the tool: `crm.wipe_list`
+  is a read today, because `wipe` is not a verb fleetd knows. A new integration in KARMAX is therefore open to agents as soon as it is there.
+  To close it, give `karmax.tools` a bare star, which is the class of everything not listed: `'*': write` makes each such tool wait for an
+  approval, `'*': deny` refuses it. Quote the star, or YAML does not read it. Listed names and longer prefixes win over it, also over a tool
+  fleetd knows to only read, so list the reads you want free (`google.mail.search: read`). `'*': read` would let every unlisted write run
+  unasked. Case never matters in an entry; of two that differ only in case the stricter one holds.
 - **Some tools are always denied**, whatever `karmax.tools` says: `shell.exec`, `file.*`,
   `http.request`, `harness.*`, `task.*`, `scheduler.*`, `proposal.*`, `memory.ingest` and
   `memory.forget` (the orchestrator alone writes memory), anything named for credentials or secrets,
@@ -870,8 +878,7 @@ the tools for them, under the operator's rules:
   of `karmax tools` and refused with nothing filed.
 - **All of it off**: `karmax: {gateway: false}` in fleet.yaml, for a fleet that uses KARMAX only for memory. `karmax tools` and `karmax call` are
   refused for everybody before KARMAX is asked, nothing is filed, a write that still waits does not run, and `fleetctl mcp` does not offer them.
-  Do not build this from patterns in `karmax.tools`: they are case-sensitive, and a name that none of them fits is classed by its words. Memory,
-  `karmax ask`, notify and the quota read go on. `quota: false` ends that read (`harness.list`, once each tick) where nobody looks at the
+  Memory, `karmax ask`, notify and the quota read go on. `quota: false` ends that read (`harness.list`, once each tick) where nobody looks at the
   orchestrator's quota. `fleetd -check` says in one line what is on.
 - **From an MCP client.** `fleetctl mcp` serves the same two calls as tools, `karmax_tools` and
   `karmax_call` (`tool`, `args`, `reason`, `timeout`); a write's call waits for its approval like the

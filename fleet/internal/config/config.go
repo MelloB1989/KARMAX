@@ -567,8 +567,8 @@ type Karmax struct {
 	// Quota reads the orchestrator's own windows from KARMAX each tick, for the
 	// status and the dashboard. On unless set false.
 	Quota *bool `yaml:"quota"`
-	// Tools is the gateway's policy, tool name (or prefix*) → read, write or
-	// deny. A read runs at once, a write waits for the orchestrator's
+	// Tools is the gateway's policy, tool name (or prefix*, or a bare * for
+	// every tool not listed) → read, write or deny, in any case. A read runs at once, a write waits for the orchestrator's
 	// approval, a deny is refused. Unlisted tools are classed by name
 	// (ToolClass); a few are always denied, whatever this says.
 	Tools map[string]string `yaml:"tools"`

@@ -108,23 +108,46 @@ func AlwaysDenied(name string) bool {
 	return false
 }
 
+// stricter is the class of the two that lets less through.
+func stricter(a, b string) string {
+	if a == ToolDeny || b == ToolDeny {
+		return ToolDeny
+	}
+	if a == ToolWrite || b == ToolWrite {
+		return ToolWrite
+	}
+	return ToolRead
+}
+
 // ToolClass is what the gateway does with a call to the named tool: the
 // always-denied list first, then the most specific karmax.tools entry (an
-// exact name, else the longest prefix*), then the known reads, then the name
-// itself — a read verb in it and no write verb reads, anything else writes.
-// A name that is not a tool's is denied.
+// exact name, else the longest prefix*, a bare * last), then the known reads,
+// then the name itself — a read verb in it and no write verb reads, anything
+// else writes. Case never matters; of two entries that differ only in case the
+// stricter holds. A name that is not a tool's is denied.
 func (k Karmax) ToolClass(name string) string {
 	if !ValidToolName(name) || AlwaysDenied(name) {
 		return ToolDeny
 	}
-	if c, ok := k.Tools[name]; ok {
-		return c
-	}
-	best, class := -1, ""
+	name = strings.ToLower(name)
+	exact, best, class := "", -1, ""
 	for p, c := range k.Tools {
-		if strings.HasSuffix(p, "*") && globMatch(p, name) && len(p) > best {
+		p = strings.ToLower(p)
+		switch {
+		case p == name:
+			if exact != "" {
+				c = stricter(exact, c)
+			}
+			exact = c
+		case strings.HasSuffix(p, "*") && globMatch(p, name) && len(p) >= best:
+			if len(p) == best {
+				c = stricter(class, c)
+			}
 			best, class = len(p), c
 		}
+	}
+	if exact != "" {
+		return exact
 	}
 	if best >= 0 {
 		return class
@@ -132,9 +155,9 @@ func (k Karmax) ToolClass(name string) string {
 	if knownReads[name] {
 		return ToolRead
 	}
-	// Words split on dots and underscores alike, so wacli's whatsapp_list_chats
+	// Words split on dots, underscores and hyphens alike, so wacli's whatsapp_list_chats
 	// reads as KARMAX's own google.mail.search does; the first is the namespace.
-	words := strings.FieldsFunc(name, func(r rune) bool { return r == '.' || r == '_' })
+	words := strings.FieldsFunc(name, func(r rune) bool { return r == '.' || r == '_' || r == '-' })
 	read := false
 	for i, w := range words {
 		if i == 0 {
@@ -151,8 +174,8 @@ func (k Karmax) ToolClass(name string) string {
 	return ToolWrite
 }
 
-// validateTools checks karmax.tools: each key a tool name or prefix*, each
-// class read, write or deny, and no entry that would open an always-denied
+// validateTools checks karmax.tools: each key a tool name, prefix* or a bare *,
+// each class read, write or deny, and no entry that would open an always-denied
 // tool.
 func (k Karmax) validateTools() error {
 	for p, c := range k.Tools {
@@ -160,8 +183,8 @@ func (k Karmax) validateTools() error {
 			return fmt.Errorf("karmax: tools: %s: %q is not read, write or deny", p, c)
 		}
 		name := strings.TrimSuffix(p, "*")
-		if name == "" || !ValidToolName(strings.TrimSuffix(name, ".")) {
-			return fmt.Errorf("karmax: tools: %q is not a tool name or a prefix ending in *", p)
+		if p != "*" && !ValidToolName(strings.TrimSuffix(name, ".")) {
+			return fmt.Errorf("karmax: tools: %q is not a tool name, a prefix ending in * or a bare *", p)
 		}
 		if c != ToolDeny && !strings.HasSuffix(p, "*") && AlwaysDenied(p) {
 			return fmt.Errorf("karmax: tools: %s is always denied to agents; no entry opens it", p)

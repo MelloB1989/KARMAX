@@ -151,6 +151,7 @@ karmax:
   #   linkedin.post: deny
   #   github.*: write
   #   x.post: deny
+  #   '*': write           # every tool not listed asks (or deny); without it a name with a read verb in it runs at once
 
 thresholds:                 # every default shown
   tick: 30s

@@ -388,6 +388,70 @@ func TestNoToolsEntryOpensAnAlwaysDeniedTool(t *testing.T) {
 	}
 }
 
+func TestABareStarIsTheClassOfEveryToolNotListed(t *testing.T) {
+	c, err := Parse([]byte(example + "karmax:\n  tools: {'*': deny, 'google.*': write, google.mail.search: read}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"google.mail.search": "read", "google.calendar.list": "write",
+		"slack.history": "deny", "slack.channels": "deny", "1password.item_get": "deny", "_x.list": "deny",
+		"Crm.contacts_list": "deny", "-x.list": "deny", "list": "deny",
+	} {
+		if got := c.Karmax.ToolClass(name); got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+	}
+	// No class of it opens an always-denied tool.
+	for _, class := range []string{"read", "write"} {
+		k := Karmax{Tools: map[string]string{"*": class}}
+		if got := k.ToolClass("shell.exec"); got != ToolDeny {
+			t.Errorf("shell.exec under *: %s = %s", class, got)
+		}
+		if got := k.ToolClass("crm.anything"); got != class {
+			t.Errorf("crm.anything under *: %s = %s", class, got)
+		}
+	}
+	for _, entry := range []string{"'**': deny", "'*.list': deny", "'': deny", "'.*': deny"} {
+		if _, err := Parse([]byte(example + "karmax:\n  tools: {" + entry + "}\n")); err == nil {
+			t.Errorf("tools %s was accepted", entry)
+		}
+	}
+}
+
+func TestToolNamesAreClassedWithoutRegardToCase(t *testing.T) {
+	k := Karmax{Tools: map[string]string{"slack.*": "deny", "Notion.*": "deny", "Google.Mail.Send": "read"}}
+	for name, want := range map[string]string{
+		"Slack.history": "deny", "SLACK.HISTORY": "deny", "notion.search": "deny", "google.mail.send": "read",
+		"Activity.Recent": "read", "x.LIST": "read", "crm.SEND_status": "write", "crm.list_Delete": "write",
+	} {
+		if got := k.ToolClass(name); got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+	}
+	// Two entries that differ only in case: the stricter one, every time.
+	k = Karmax{Tools: map[string]string{"crm.list": "read", "CRM.list": "deny", "Crm.LIST": "write", "hr.*": "read", "HR.*": "write"}}
+	for range 50 {
+		if got := k.ToolClass("crm.list"); got != ToolDeny {
+			t.Fatalf("crm.list = %s, want deny", got)
+		}
+		if got := k.ToolClass("hr.list"); got != ToolWrite {
+			t.Fatalf("hr.list = %s, want write", got)
+		}
+	}
+}
+
+func TestAHyphenSplitsAToolsWords(t *testing.T) {
+	var k Karmax
+	for name, want := range map[string]string{
+		"crm.list_send-now": "write", "crm.get-and-delete": "write", "crm.contacts-list": "read", "crm.wipe-now": "write",
+	} {
+		if got := k.ToolClass(name); got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+	}
+}
+
 func TestToolsThatRunCodeOrStartAgentsAreAlwaysDenied(t *testing.T) {
 	k := Karmax{Tools: map[string]string{"build.*": "read", "saw.*": "write"}}
 	for _, name := range []string{"claude_code.call", "subagent.spawn", "orchestrator.send",
