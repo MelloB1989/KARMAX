@@ -123,6 +123,8 @@ func TestEverythingOffIsAsIntegrationWas(t *testing.T) {
 // routing-3 brings (settle), the two of the memory marks and the two that settle a job on one date, that the runtime registers whatever its switches say. With them off each answers
 // that it is off or not wired, and changes nothing (see the report).
 var mergedRoutes = []string{
+	// The approvals for a fleetd: 404 without KARMAX_FLEET_APPROVALS_TOKEN.
+	"GET /api/fleet/approvals", "POST /api/fleet/approvals/{id}/decision",
 	"GET /api/jev",                // the decision model's statistics, read only
 	"GET /api/memory/marks",       // memory marks: the operator's list, empty when none was ever made
 	"POST /api/memory/marks/undo", // memory marks: takes one back, 404 when there is none; the operator's token only
