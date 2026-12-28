@@ -260,6 +260,16 @@ export class ChatLine {
     return outcome;
   }
 
+  /**
+   * Takes a message with `out` out of the session's input box, where it stands unsent. When it
+   * cannot be, `text` says why: somebody is at the terminal, or something stands beside it.
+   */
+  async takeOut(id: string): Promise<Outcome> {
+    const outcome = await this.post(`/messages/${encodeURIComponent(id)}/out`, {});
+    if (outcome.ok) this.waits((this.state.queue ?? []).filter((one) => one.id !== id));
+    return outcome;
+  }
+
   async answer(question: string, answers: FleetAnswer[]): Promise<Outcome> {
     const outcome = await this.post('/answer', {
       question,
@@ -884,9 +894,9 @@ export class ChatLine {
     const again = ({ client, state }: QueuedMessage) =>
       !!client && !['waiting', 'going', 'sent'].includes(state) && this.sentOf(client) === 'sending';
     const queue = all.filter((one) => !there(one) && !again(one));
-    // It went in, and its message is a moment behind.
+    // It went in, and its message is a moment behind. Of one that stood in the box nobody knows: it may have been taken out.
     for (const [n, one] of (this.state.queue ?? []).entries())
-      if (['going', 'sent'].includes(one.state) && !there(one) && !all.some(({ id }) => id === one.id)) {
+      if (['going', 'sent'].includes(one.state) && one.why !== 'stands' && !there(one) && !all.some(({ id }) => id === one.id)) {
         queue.splice(n, 0, { ...one, state: 'sent', why: undefined, place: undefined });
         setTimeout(() => this.gone(one.id), LINGER_MS);
       }

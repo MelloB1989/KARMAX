@@ -306,6 +306,8 @@ type deskLooker interface {
 	Typed(ctx context.Context, name, text string) (desk.Typed, error)
 	// Enter sends a text that stands in the input box, and never pastes it.
 	Enter(ctx context.Context, name, text string, may func() error) error
+	// TakeOut empties the input box of a text that stands there, all of it and alone.
+	TakeOut(ctx context.Context, name, text string, may func() error) error
 }
 
 // errQueueOut is a message that was taken out before its paste.
@@ -321,13 +323,7 @@ func (q *ChatQueue) held(ctx context.Context, look deskLooker, session, why stri
 		}
 		if len(all) > 0 {
 			x := all[0]
-			q.mu.Lock()
-			text, known := q.stood[x.ID]
-			q.mu.Unlock()
-			if !known { // before a restart: with files its words were others
-				text = x.By.Sign(x.Text)
-			}
-			if queueSum(text) == x.Sum {
+			if text, known := q.stoodAs(x); known {
 				if typed, err := look.Typed(ctx, session, text); err == nil && typed == desk.TypedStands {
 					holder = x
 				}
@@ -346,6 +342,85 @@ func (q *ChatQueue) held(ctx context.Context, look deskLooker, session, why stri
 	if was != holder.ID {
 		q.moved()
 	}
+}
+
+// stands notes text as what stands of x in the input box.
+func (q *ChatQueue) stands(x ledger.Queued, text string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.stood == nil || len(q.stood) > 1000 {
+		q.stood = map[string]string{}
+	}
+	q.stood[x.ID] = text
+}
+
+// stoodAs is what was typed in of x; not known when fleetd began anew since, and x has files, whose places were in it.
+func (q *ChatQueue) stoodAs(x ledger.Queued) (text string, known bool) {
+	q.mu.Lock()
+	text, known = q.stood[x.ID]
+	q.mu.Unlock()
+	if !known {
+		text = x.By.Sign(x.Text)
+	}
+	return text, queueSum(text) == x.Sum
+}
+
+// inBox says that x was left standing in the input box, as far as is known.
+func inBox(x ledger.Queued) bool {
+	return x.Why == fleetapi.WhyStands && (x.State == ledger.QueueGoing || x.State == ledger.QueueUnsure)
+}
+
+// out takes message id, which stands in the input box of s, out of it, for its
+// writer or an admin who may write there.
+func (q *ChatQueue) out(r *http.Request, c chatRights, s fleetapi.DeskSession, id string) (any, error) {
+	x, err := q.DB.QueuedByID(id)
+	mine := strings.EqualFold(x.Login, c.login)
+	switch {
+	case errors.Is(err, ledger.ErrNoQueued) || err == nil && (x.Session != s.Name || x.Of != deskAt(s).Of || !mine && !c.admin):
+		return nil, notFound{fmt.Errorf("no message %q of yours stands in the input box of this session", clip(id))}
+	case err != nil:
+		return nil, err
+	case !inBox(x):
+		return nil, conflict{errors.New("the message does not stand in the input box")}
+	}
+	look, ok := q.d.(deskLooker)
+	text, known := q.stoodAs(x)
+	if !ok || !known {
+		return nil, conflict{errors.New("fleetd was started anew and does not know its exact words any more: take it out at the terminal")}
+	}
+	err = look.TakeOut(r.Context(), s.Name, text, func() error {
+		c, err := chatNow(r)
+		if err == nil {
+			err = c.may(custom.ChatSend, s)
+		}
+		if err == nil && !mine && !c.admin {
+			err = forbidden{errors.New("only its writer or an admin takes a message out")}
+		}
+		return err
+	})
+	ctx := context.WithoutCancel(r.Context()) // it is out by now: that is noted also when the client hung up
+	if err != nil {
+		if typed, e := look.Typed(ctx, s.Name, text); e == nil && typed != desk.TypedStands && x.State == ledger.QueueUnsure {
+			if is, _ := q.DB.QueueMove(x.ID, x.State, "", x.Ended, x.State); is { // nobody is offered it again
+				q.moved()
+			}
+		}
+		return nil, err
+	}
+	if _, found, err := q.inTranscript(ctx, s, x); err == nil && found { // an Enter from before was only taken now
+		return nil, conflict{errors.New("the message was sent just before: it is in the chat")}
+	}
+	state, why := ledger.QueueBack, ""
+	if !mine {
+		state, why = ledger.QueueRefused, fleetapi.WhyOut
+	}
+	if _, err := q.DB.QueueOut(x.ID, state, why, time.Now()); err != nil {
+		return nil, err
+	}
+	q.logf("%q took a message of %q out of the input box of session %s", c.login, x.Login, s.Name)
+	q.moved()
+	q.wake(s.Name)
+	return map[string]bool{"ok": true}, nil
 }
 
 // give types x into s, when s takes it now.
@@ -514,13 +589,8 @@ func (q *ChatQueue) enter(ctx context.Context, r *http.Request, look deskLooker,
 		return false, nil
 	}
 	if typed, e := look.Typed(ctx, s.Name, text); e == nil && typed == desk.TypedStands {
+		q.stands(x, text)
 		if q.lacking(x, fleetapi.WhyStands, queueStands/2) >= queueStands {
-			q.mu.Lock()
-			if q.stood == nil || len(q.stood) > 1000 {
-				q.stood = map[string]string{}
-			}
-			q.stood[x.ID] = text
-			q.mu.Unlock()
 			return q.end(x, ledger.QueueUnsure, fleetapi.WhyStands)
 		}
 		_, _ = q.waits(x, fleetapi.WhyStands)
@@ -590,6 +660,7 @@ func (q *ChatQueue) say(ctx context.Context, r *http.Request, s fleetapi.DeskSes
 		_, e := q.end(x, ledger.QueueWaiting, fleetapi.WhyScreen)
 		return false, errors.Join(err, e)
 	case desk.TypedStands:
+		q.stands(x, text)
 		_, e := q.waits(x, fleetapi.WhyStands)
 		return false, errors.Join(err, e)
 	}
@@ -835,6 +906,7 @@ func queueNo(x ledger.Queued) error {
 		fleetapi.WhyDevice:   errDeviceGone.Error(),
 		fleetapi.WhyOver:     "the session is over",
 		fleetapi.WhyFiles:    "a file of it cannot be had",
+		fleetapi.WhyOut:      "an admin took it out of the input box",
 		"restart":            "fleetd was restarted",
 	}[x.Why]
 	switch {
@@ -872,15 +944,26 @@ func (q *ChatQueue) back(c chatRights, session, id string) (any, error) {
 	return map[string]bool{"ok": true}, nil
 }
 
-// shown is s's queue as login sees it.
-func (q *ChatQueue) shown(s fleetapi.DeskSession, login string) ([]fleetapi.QueuedMessage, error) {
+// shown is s's queue as c sees it.
+func (q *ChatQueue) shown(s fleetapi.DeskSession, c chatRights) ([]fleetapi.QueuedMessage, error) {
 	if q == nil {
 		return nil, nil
 	}
 	now := time.Now()
-	all, err := q.DB.QueueShown(s.Name, deskAt(s).Of, login, now.Add(-queueKeeps), now.Add(-queueTells))
+	all, err := q.DB.QueueShown(s.Name, deskAt(s).Of, c.login, now.Add(-queueKeeps), now.Add(-queueTells))
 	q.saw(all)
-	return q.view(all, login), err
+	writes := c.may(custom.ChatSend, s) == nil
+	if err == nil && writes && c.admin { // what another left in the box is theirs to look after
+		var stuck []ledger.Queued
+		if stuck, err = q.DB.QueueStuck(s.Name, now.Add(-queueTells)); len(stuck) > 0 && stuck[0].Of == deskAt(s).Of && !strings.EqualFold(stuck[0].Login, c.login) {
+			all = append(stuck[:1:1], all...)
+		}
+	}
+	out := q.view(all, c.login)
+	for i, x := range all {
+		out[i].Out = writes && inBox(x) && (out[i].Mine || c.admin)
+	}
+	return out, err
 }
 
 // saw notes that login is shown now which of their messages did not go.
@@ -974,11 +1057,11 @@ func queueIn(ctx context.Context) *ChatQueue {
 // streamQueue is what a stream told of the queue.
 type streamQueue struct{ last []byte }
 
-func (t *streamQueue) tell(e *events, q *ChatQueue, s fleetapi.DeskSession, login string) error {
+func (t *streamQueue) tell(e *events, q *ChatQueue, s fleetapi.DeskSession, c chatRights) error {
 	if q == nil {
 		return nil
 	}
-	ms, err := q.shown(s, login)
+	ms, err := q.shown(s, c)
 	if err != nil {
 		q.logf("%v", err)
 		return nil
@@ -995,7 +1078,7 @@ func (t *streamQueue) tell(e *events, q *ChatQueue, s fleetapi.DeskSession, logi
 }
 
 // over tells the end of a session that is gone: the caller's own messages that did not go in, and nothing of others'.
-func (t *streamQueue) over(e *events, q *ChatQueue, s fleetapi.DeskSession, login string) {
+func (t *streamQueue) over(e *events, q *ChatQueue, s fleetapi.DeskSession, c chatRights) {
 	if q == nil {
 		return
 	}
@@ -1007,7 +1090,7 @@ func (t *streamQueue) over(e *events, q *ChatQueue, s fleetapi.DeskSession, logi
 	} else if n > 0 {
 		q.moved()
 	}
-	ms, err := q.shown(s, login)
+	ms, err := q.shown(s, c)
 	ms = slices.DeleteFunc(ms, func(m fleetapi.QueuedMessage) bool { return !m.Mine })
 	if err != nil || len(ms) == 0 {
 		return
@@ -1016,8 +1099,23 @@ func (t *streamQueue) over(e *events, q *ChatQueue, s fleetapi.DeskSession, logi
 	_ = e.flush()
 }
 
-// chatQueueRoute takes a message back.
-func chatQueueRoute(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope), q *ChatQueue) {
+// chatQueueRoute takes a message back, or out of the input box.
+func chatQueueRoute(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope), d ChatDesk, q *ChatQueue) {
+	route("POST "+fleetapi.PathChat+"/{id}"+fleetapi.PathChatMessages+"/{message}"+fleetapi.PathChatOut, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		c, err := chatNow(r)
+		if err != nil {
+			return nil, err
+		}
+		if q == nil || strings.HasPrefix(r.PathValue("id"), agentChatID) {
+			return nil, notFound{errors.New("no messages stand in an input box here")}
+		}
+		s, err := chatFind(r, d, c, custom.ChatSend)
+		if err != nil {
+			return nil, err
+		}
+		v, err := q.out(r, c, s, r.PathValue("message"))
+		return v, chatErr(r, err)
+	}, tailscale)
 	route("DELETE "+fleetapi.PathChat+"/{id}"+fleetapi.PathChatMessages+"/{message}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		c, err := chatNow(r)
 		if err != nil {

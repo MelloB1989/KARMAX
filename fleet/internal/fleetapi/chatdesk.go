@@ -7,6 +7,7 @@ import "time"
 const (
 	// PathChatAnswer, after PathChat + "/{id}": POST answers the open question of a session (ChatAnswer).
 	PathChatAnswer = "/answer"
+	PathChatOut    = "/out" // after a message's id
 	// PathChatFolders: GET is where the caller may start a session of the desk (ChatFolders).
 	PathChatFolders = "/v1/chat/folders"
 	// PathBoard: GET is what the fleet does now (Board).

@@ -261,6 +261,13 @@ func (db *DB) QueueStuck(session string, since time.Time) ([]Queued, error) {
 		QueueUnsure, since.UnixMilli(), session, session, QueueSent)
 }
 
+// QueueOut has a message that stood in the input box, and was taken out of it,
+// be over. Its writer is told anew.
+func (db *DB) QueueOut(id, state, why string, at time.Time) (bool, error) {
+	return moved(db.sql.Exec(`UPDATE chat_queue SET state=?, why=?, ended=?, seen=0, told=0 WHERE id=? AND msg='' AND state IN (?, ?)`,
+		state, why, at.UnixMilli(), id, QueueGoing, QueueUnsure))
+}
+
 // QueueTold notes that the writer of a message that did not go was told.
 func (db *DB) QueueTold(id string) error {
 	_, err := db.sql.Exec(`UPDATE chat_queue SET told=1 WHERE id=?`, id)

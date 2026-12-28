@@ -28,6 +28,9 @@ type QueuedMessage struct {
 	Why   string `json:"why,omitempty"`
 	// Place is 1 for the next one to go in, and absent for one that waits no more.
 	Place int `json:"place,omitempty"`
+	// Out says that the caller may take it out of the session's input box, where it stands and was not sent:
+	// POST …/messages/{id}/out. An admin sees such a message of another's too, also once it is unsure.
+	Out bool `json:"out,omitempty"`
 	// Holds is who wrote the message that stands in the input box and was not sent, so that this one waits.
 	Holds *ChatBy `json:"holds,omitempty"`
 }
@@ -53,6 +56,7 @@ const (
 	WhyRights   = "rights"   // waiting: they cannot be read now; refused: the writer has none here any more
 	WhyOver     = "over"     // refused: the session is over
 	WhyDevice   = "device"   // refused: the tailnet does not know the device it was written on any more
+	WhyOut      = "out"      // refused: an admin took it out of the input box
 	WhyFiles    = "files"    // waits, for 10 minutes at most, then refused: a file of it cannot be had
 	WhyFleet    = "fleet"    // fleetd could not do it, and tries again
 )

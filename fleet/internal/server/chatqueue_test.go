@@ -29,18 +29,20 @@ func init() {
 // queueDesk is a desk with an input box: Say puts what it is given into the transcript.
 type queueDesk struct {
 	*chatFake
-	mu     sync.Mutex
-	box    string           // why it takes nothing now, "" when it does
-	in     []string         // what went in, in order
-	typing int              // how many type at this moment
-	twice  bool             // two did at once
-	dies   string           // where the next Say is cut off, as when fleetd is killed: "before" or "after" its Enter
-	typed  desk.Typed       // Typed's answer
-	stuck  bool             // the text stands in the box: Enter does nothing
-	died   chan struct{}    // closed when Say was cut off
-	hold   context.Context  // a Say that was cut off returns when it ends
-	mayAt  func(who string) // right before the paste
-	unsure string           // the next Enter's outcome is not known: "lost", or it "went" all the same
+	mu       sync.Mutex
+	box      string           // why it takes nothing now, "" when it does
+	in       []string         // what went in, in order
+	typing   int              // how many type at this moment
+	twice    bool             // two did at once
+	dies     string           // where the next Say is cut off, as when fleetd is killed: "before" or "after" its Enter
+	typed    desk.Typed       // Typed's answer
+	watched  bool             // somebody is at the terminal
+	takenOut []string         // by TakeOut
+	stuck    bool             // the text stands in the box: Enter does nothing
+	died     chan struct{}    // closed when Say was cut off
+	hold     context.Context  // a Say that was cut off returns when it ends
+	mayAt    func(who string) // right before the paste
+	unsure   string           // the next Enter's outcome is not known: "lost", or it "went" all the same
 
 	answering sync.Mutex
 }
@@ -75,6 +77,24 @@ func (d *queueDesk) Enter(ctx context.Context, name, text string, may func() err
 		return desk.ErrDoubt
 	}
 	return d.Say(ctx, name, text, func() error { return nil })
+}
+
+// TakeOut empties the box, unless it is refused.
+func (d *queueDesk) TakeOut(_ context.Context, _, text string, may func() error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.typed != desk.TypedStands {
+		return fmt.Errorf("%w: it is not there", desk.ErrNotTaking)
+	}
+	if d.watched {
+		return fmt.Errorf("%w: somebody is at its terminal", desk.ErrNotTaking)
+	}
+	if err := may(); err != nil {
+		return err
+	}
+	d.typed, d.stuck, d.box = desk.TypedNot, false, ""
+	d.takenOut = append(d.takenOut, text)
+	return nil
 }
 
 func (d *queueDesk) blocks(why string) {

@@ -285,15 +285,28 @@ in fleetd's ledger, over a restart too.
 | `going` | it is being typed in. `stands`: it is in the box, and was not sent yet: Enter did nothing, or something may stand beside it. After 3 minutes of that it is `unsure`, and those behind it go on waiting |
 | `sent` | Claude Code has it, and will read it when its turn allows |
 | `expired` | it waited for 6 hours |
-| `refused` | `rights`: you may not write there any more, which is read again right before it goes in; `device`: for a minute the tailnet has not known the device you wrote it on (one that is only switched off is known); `over`: the session ended; `files`: a file is gone, or could not be fetched for 10 minutes |
-| `unsure` | `stands`: it is still in the box, to be sent or taken out at the terminal, and the others wait for the box. Else fleetd stopped, or tmux failed, while it was typed in, or it stood in the box and somebody at the terminal took it out, and neither the box nor the transcript shows it. It is never sent again by itself: look, and write it anew under another `id` |
+| `refused` | `rights`: you may not write there any more, which is read again right before it goes in; `device`: for a minute the tailnet has not known the device you wrote it on (one that is only switched off is known); `over`: the session ended; `files`: a file is gone, or could not be fetched for 10 minutes; `out`: an admin took it out of the input box |
+| `unsure` | `stands`: it is still in the box, to be sent at the terminal or taken out (below), and the others wait for the box. Else fleetd stopped, or tmux failed, while it was typed in, or it stood in the box and somebody at the terminal took it out, and neither the box nor the transcript shows it. It is never sent again by itself: look, and write it anew under another `id` |
 
 ```sh
 curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef/messages/w-0123456789abcdef
 ```
 
 takes back your own message while it waits, and puts away one that did not go. Nobody else can, no admin either (404).
-409: it is on its way in already. Five of one person's may wait for a session, and 20 of all (429).
+409: it is on its way in already.
+
+```sh
+curl -X POST $F/v1/chat/sessions/chat-0123456789abcdef/messages/w-0123456789abcdef/out
+```
+
+takes a message that stands in the input box out of it, unsent, so that the others go on. Its writer may, and an admin who
+may write there; such a message has `"out":true` for them in `queue`, which shows it to these admins even once it is
+`unsure`. Your own is gone then, as if taken back; another's is `refused` with `out`, and its writer gets a notification.
+409, with why, and nothing is changed: somebody is at the terminal who may type, or the box does not show the message
+whole and alone (a long one in a small terminal shows only its end), or it is not there any more, or it has files and
+fleetd was started anew since. Its files stay in the session: attach them anew to a new message.
+
+Five of one person's may wait for a session, and 20 of all (429).
 
 The line is this API's alone. What `fleetctl` and agents tell a session of the desk comes by Claude Code's own socket
 between sessions, not through the input box: it arrives at once, ahead of messages that wait, and never between a

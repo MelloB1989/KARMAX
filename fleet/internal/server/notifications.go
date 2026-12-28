@@ -1088,7 +1088,7 @@ func (x *Notices) stuck(all map[string]known, sessions map[string]fleetapi.DeskS
 func queueEnd(m ledger.Queued) string {
 	switch {
 	case m.State == ledger.QueueUnsure && m.Why == fleetapi.WhyStands:
-		return "It stands in the input box of a session: it can be sent or taken out at the terminal there."
+		return "It stands in the input box of a session: it can be sent at the terminal there, or taken out, in the app too."
 	case m.State == ledger.QueueUnsure:
 		return "Look at the session before you write it again."
 	case m.State == ledger.QueueExpired:
@@ -1097,6 +1097,8 @@ func queueEnd(m ledger.Queued) string {
 		return "You may not write to that session any more."
 	case m.Why == fleetapi.WhyDevice:
 		return "The device you wrote it on is not in the tailnet any more."
+	case m.Why == fleetapi.WhyOut:
+		return "It stood in the input box and could not be sent, and an admin took it out."
 	case m.Why == fleetapi.WhyFiles:
 		return "A file of it cannot be had."
 	}

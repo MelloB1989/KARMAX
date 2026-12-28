@@ -95,6 +95,27 @@ test('one\'s own is taken back; one that goes in already is not', async () => {
   c.line.stop();
 });
 
+test('one that stands in the input box is taken out, and is never shown as sent', async () => {
+  const stands = own({ state: 'going', why: 'stands', out: true });
+  const c = open([], [stands, others]);
+  await c.ready();
+  await c.until('both wait', (s) => s.queue?.length === 2);
+  c.answers.push({ status: 409, body: { error: 'somebody is at its terminal' } });
+  assert.deepEqual(await c.line.takeOut('w-1'), { ok: false, why: 'closed', text: 'somebody is at its terminal' });
+  assert.equal(c.line.state.queue?.length, 2);
+  assert.deepEqual(await c.line.takeOut('w-1'), { ok: true });
+  assert.deepEqual([c.asked.at(-1)?.method, c.asked.at(-1)?.path], ['POST', '/v1/chat/sessions/one/messages/w-1/out']);
+  assert.deepEqual(c.line.state.queue?.map(({ id }) => id), ['w-2']);
+  // Taken out by another, or on another phone.
+  c.tell('queue', { messages: [stands, others] });
+  await c.until('it is there', (s) => s.queue?.length === 2);
+  c.tell('queue', { messages: [others] });
+  const state = await c.until('it is out', (s) => s.queue?.length === 1);
+  assert.equal(state.queue?.[0]?.id, 'w-2');
+  assert.deepEqual(state.entries, []);
+  c.line.stop();
+});
+
 test('one that did not go says so, and sent again it is an entry until the server has it', async () => {
   const c = open([], [own({ state: 'expired', why: undefined, place: undefined })]);
   await c.ready();

@@ -551,7 +551,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	chatAnswerRoute(handle, d, &writes, queue)
 	chatSettingsRoute(handle, d, &writes, ac.last.forget)
 	chatSubjectRoute(handle)
-	chatQueueRoute(route, queue)
+	chatQueueRoute(route, d, queue)
 	watchedRoutes(route, long, ops)
 	handle("DELETE "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatDelete)
@@ -678,7 +678,7 @@ func chatRead(r *http.Request, d ChatDesk, after string, page chatPage, wait tim
 		}
 		q := queueIn(ctx)
 		moves := q.moves()
-		if out.Queue, err = q.shown(s, c.login); err != nil {
+		if out.Queue, err = q.shown(s, c); err != nil {
 			return nil, err
 		}
 		after = out.Cursor

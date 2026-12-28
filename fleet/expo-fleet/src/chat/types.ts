@@ -47,9 +47,11 @@ export type QueuedMessage = {
   /** One's own, and `client` the id it was sent with. Only these can be taken back. */
   mine?: boolean;
   client?: string;
-  /** `waiting` can be taken back; `expired`, `refused` and `unsure` are over, and one's own alone. */
+  /** `waiting` can be taken back; `expired`, `refused` and `unsure` are over, and one's own, or with `out` another's. */
   state: 'waiting' | 'going' | 'sent' | 'expired' | 'refused' | 'unsure' | (string & {});
-  why?: 'behind' | 'box' | 'asks' | 'starting' | 'screen' | 'stands' | 'rights' | 'device' | 'over' | 'files' | 'fleet' | (string & {});
+  why?: 'behind' | 'box' | 'asks' | 'starting' | 'screen' | 'stands' | 'rights' | 'device' | 'out' | 'over' | 'files' | 'fleet' | (string & {});
+  /** It stands in the session's input box, unsent, and one may take it out: `takeOut`. An admin sees another's too. */
+  out?: boolean;
   /** Whose message stands in the input box and was not sent: this one waits for that. Its `why` is `box`. */
   holds?: Writer;
   /** 1 goes in next. */

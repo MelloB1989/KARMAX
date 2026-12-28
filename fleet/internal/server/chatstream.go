@@ -555,7 +555,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 		if !first {
 			was := s
 			if s, err = find(); err != nil {
-				waiting.over(e, queue, was, c.login)
+				waiting.over(e, queue, was, c)
 				return streamed{}, nil
 			}
 		}
@@ -616,7 +616,7 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 			now.Since = time.Now().UTC()
 		}
 		moves := queue.moves()
-		if waiting.tell(e, queue, s, c.login) != nil {
+		if waiting.tell(e, queue, s, c) != nil {
 			return streamed{}, nil
 		}
 		if names.tell(e, queue, s) != nil {

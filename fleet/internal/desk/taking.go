@@ -186,3 +186,50 @@ func (m *Manager) Enter(ctx context.Context, name, text string, may func() error
 	}
 	return fmt.Errorf("%w: its screen keeps changing", ErrNotTaking)
 }
+
+// TakeOut takes text, which stands in session name's input box since a Say that
+// failed, out of it again, and sends nothing. It does so only when the box holds
+// all of it and nothing else, in full sight, and nobody is at the terminal who
+// may type. may is as Say's. An error, ErrNotTaking when it is for one of those
+// reasons, says why it was not taken out, or not all of it.
+func (m *Manager) TakeOut(ctx context.Context, name, text string, may func() error) error {
+	text = plainMessage(text)
+	leave, err := m.saying.enter(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	if _, err := m.takes(ctx, name); err != nil {
+		return err
+	}
+	typed, paste := m.marks(ctx, name)
+	ours := func(box string) bool {
+		b := loose(box)
+		return b != "" && (b == loose(text) || b == paste)
+	}
+	box, _, err := m.inputBox(ctx, name)
+	switch {
+	case err != nil:
+		return err
+	case typed != markOf(text) || box == "":
+		return errNotThere
+	case !ours(box):
+		return fmt.Errorf("%w: the input box does not show just this message, and all of it, so nothing was taken out", ErrNotTaking)
+	case m.writers(ctx, name):
+		return fmt.Errorf("%w: somebody is at its terminal, so nothing was taken out", ErrNotTaking)
+	}
+	if may != nil {
+		if err := may(); err != nil {
+			return err
+		}
+	}
+	seen := false // else somebody was faster, and the box was empty before a key was pressed
+	if !m.unsay(ctx, name, func(box string) bool { seen = ours(box); return seen }) {
+		return fmt.Errorf("%w: the message could not be taken out whole: look at its terminal", ErrNotTaking)
+	}
+	if !seen {
+		return errNotThere
+	}
+	m.touch()
+	return nil
+}
