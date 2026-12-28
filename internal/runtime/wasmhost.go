@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -226,6 +227,42 @@ type wasmKit struct {
 
 	// shown notes what the current run was shown. Replaced at run start.
 	shown atomic.Pointer[memory.Turn]
+
+	// of is the workflow's own kit, when this one is of a call of a tool that
+	// the workflow provides.
+	of *wasmKit
+}
+
+// ForTool is wasmloop.ToolKit.ForTool. What the tool was called with is
+// somebody's, and the run that goes on meanwhile may have read nothing: the call
+// has a state of its own, and settles both. What it sends counts with that run's still.
+// What the call is shown, the run and the turn of ctx that called it were shown
+// too, and what they were shown before or are meanwhile counts for the call.
+func (w *wasmKit) ForTool(ctx context.Context) wasmloop.Kit {
+	k := &wasmKit{rt: w.rt, loop: w.loop, of: w}
+	run := &loopRunState{read: new(memory.Turn), of: w.run.Load()}
+	run.saw()
+	k.run.Store(run)
+	caller, own := memory.TurnFrom(ctx), new(memory.Turn)
+	if caller == nil { // nothing says what whoever wrote the input had read
+		memory.Saw(memory.InTurn(ctx, own), memory.Source{})
+	}
+	k.shown.Store(memory.JoinTurns(own, w.shown.Load(), caller))
+	return k
+}
+
+// whole is the kit that has the trigger and the sends of the current run.
+func (w *wasmKit) whole() *wasmKit {
+	if w.of != nil {
+		return w.of
+	}
+	return w
+}
+
+// unsettled is loopRunState.refusal for what this kit does: of its own state, and
+// of the run that goes on.
+func (w *wasmKit) unsettled(what string) error {
+	return cmp.Or(w.run.Load().refusal(what), w.whole().run.Load().refusal(what))
 }
 
 // runGuest is one run of the workflow: guest runs its module.
@@ -242,7 +279,11 @@ func (w *wasmKit) runGuest(c context.Context, kit loopkit.Kit, guest func(ctx co
 		kind = loopkit.TriggerManual
 	}
 	w.outbound.Store(0)
-	w.run.Store(&loopRunState{})
+	run := &loopRunState{read: new(memory.Turn)}
+	if kind != loopkit.TriggerSchedule && kind != loopkit.TriggerManual || len(t.Payload) > 0 {
+		run.saw() // what started it, say a run before it that read a chat, may have put it in the payload
+	}
+	w.run.Store(run)
 	if k, ok := kit.(*loopKit); ok {
 		w.sends.Store(k.sends)
 	}
@@ -270,6 +311,20 @@ func (w *wasmKit) runGuest(c context.Context, kit loopkit.Kit, guest func(ctx co
 	return err
 }
 
+// showsNothing are the calls of a module that show it nothing somebody wrote.
+var showsNothing = map[string]bool{wasmloop.FnLog: true, wasmloop.FnRemember: true, wasmloop.FnNotify: true,
+	wasmloop.FnTrigger: true, wasmloop.FnConfig: true, wasmloop.FnHostTool: true, wasmloop.FnPropose: true,
+	wasmloop.FnRemind: true, wasmloop.FnShortSet: true, wasmloop.FnChatSave: true, wasmloop.FnRunLoop: true,
+	wasmloop.FnShortForget: true, wasmloop.FnOperators: true, wasmloop.FnDecide: true}
+
+// Calls is wasmloop.Watcher.Calls: any call but those may have shown the run
+// something of somebody's.
+func (w *wasmKit) Calls(name string) {
+	if !showsNothing[name] {
+		w.run.Load().saw()
+	}
+}
+
 func (w *wasmKit) setTrigger(t loopkit.Trigger) {
 	w.trigMu.Lock()
 	w.trigger = t
@@ -277,6 +332,7 @@ func (w *wasmKit) setTrigger(t loopkit.Trigger) {
 }
 
 func (w *wasmKit) currentTrigger() loopkit.Trigger {
+	w = w.whole()
 	w.trigMu.Lock()
 	defer w.trigMu.Unlock()
 	return w.trigger
@@ -289,7 +345,7 @@ func (w *wasmKit) base() *loopKit {
 		namespace: w.rt.loopNamespace(), rt: w.rt,
 		trigger: w.currentTrigger(),
 		run:     w.run.Load(),
-		sends:   w.sends.Load(),
+		sends:   w.whole().sends.Load(),
 		shown:   w.shown.Load(),
 	}
 }
@@ -400,7 +456,7 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 		// "they're away" note to the person who asked.
 		trig := w.currentTrigger()
 		if sendsTo(input, triggerChat(trig)) {
-			if err := w.run.Load().refusal("sending into this chat"); err != nil {
+			if err := w.unsettled("sending into this chat"); err != nil {
 				return "", err
 			}
 			// The operator's own message is never answered as if they were
@@ -417,11 +473,11 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 				}
 			}
 		}
-		w.outbound.Add(1)
+		w.whole().outbound.Add(1)
 		// Durable too: a crash after this must not replay the message into a
 		// second, differently worded send (looptrigger.go).
 		w.rt.markTriggerActed(w.loop, trig)
-		if sends := w.sends.Load(); sends != nil {
+		if sends := w.whole().sends.Load(); sends != nil {
 			came = sends.sending(toolSend(name, input))
 			if strings.HasPrefix(comms.TurnOf(ctx), agent.WorkflowTurn) {
 				ctx = comms.WithTurn(ctx, "") // noted here, so not again as the agent's

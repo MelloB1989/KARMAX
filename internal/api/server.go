@@ -87,6 +87,8 @@ type Server struct {
 	// runApproved carries out an approved proposal's action; nil runs it as
 	// a turn of the default agent (runApproval). A field so a test can watch.
 	runApproved func(ctx context.Context, prompt string) (string, error)
+	// fleet is the door of a fleetd to the approvals: fleetapprovals.go.
+	fleet fleetDoor
 	// See OnApprovals. Nil asks and tells nobody.
 	askAgain     func(store.StoredProposal)
 	tellOperator func(p store.StoredProposal, text string)
@@ -273,6 +275,8 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	mux.HandleFunc("/api/push/register", srv.appAuth(srv.handlePushRegister))
 	mux.HandleFunc("GET /api/proposals", srv.appAuth(srv.handleProposals))
 	mux.HandleFunc("POST /api/proposals/{id}/decision", srv.appAuth(srv.handleProposalDecision))
+	mux.HandleFunc("GET /api/fleet/approvals", srv.fleetAuth(srv.handleFleetApprovals))
+	mux.HandleFunc("POST /api/fleet/approvals/{id}/decision", srv.fleetAuth(srv.handleFleetDecision))
 	mux.HandleFunc("GET /api/notifications", srv.appAuth(srv.handleNotifications))
 	mux.HandleFunc("POST /api/notifications/read-all", srv.appAuth(srv.handleReadAllNotifications))
 	mux.HandleFunc("GET /api/reviews", srv.appAuth(srv.handleListReviews))

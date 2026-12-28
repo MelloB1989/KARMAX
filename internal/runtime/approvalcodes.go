@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +41,11 @@ type codeKeeper struct {
 	by  map[string]*givenCode // by proposal id
 	// carried are the ids of the messages that asked for an approval.
 	carried map[string]bool
+	// listed are the texts that others are shown as they are; a code is in none.
+	listed func() ([]string, error)
+	// drawn are codes on trial against them, and whether one came meanwhile
+	// that has it.
+	drawn map[string]bool
 }
 
 // givenCode is the code of one approval as it was shown.
@@ -50,6 +56,8 @@ type givenCode struct {
 	asks  map[string]bool // the textKeys of the messages that may carry it
 	named time.Time       // when a message that does not ask for it named it
 	wrong int
+	// stands is that a message with it under all of the approval went.
+	stands bool
 }
 
 func newCodeKeeper() *codeKeeper {
@@ -57,7 +65,7 @@ func newCodeKeeper() *codeKeeper {
 	if _, err := rand.Read(key); err != nil {
 		panic("no randomness for the codes of approvals: " + err.Error())
 	}
-	return &codeKeeper{key: key, by: map[string]*givenCode{}, carried: map[string]bool{}}
+	return &codeKeeper{key: key, by: map[string]*givenCode{}, carried: map[string]bool{}, drawn: map[string]bool{}}
 }
 
 // approvalCodes is the process's codes. Every mirror uses it unless a test
@@ -76,19 +84,113 @@ func textOf(p store.StoredProposal) string {
 }
 
 // codeFor is the code of p as it is now: the one given, or a new one when none
-// was given here, it was void, or p's text changed since.
+// was given here, it was void, or p's text changed since. A new one is in none
+// of the listed texts, so that no list has to hide it.
 func (k *codeKeeper) codeFor(p store.StoredProposal, now time.Time) string {
+	text := textOf(p)
+	for n := 0; ; {
+		k.mu.Lock()
+		if g := k.by[p.ID]; g != nil && g.text == text && g.named.IsZero() && g.wrong < wrongCodesMost {
+			k.mu.Unlock()
+			return g.code
+		}
+		var code string
+		code, n = k.draw(text, now, n)
+		k.drawn[code] = false
+		listed := k.listed
+		k.mu.Unlock()
+
+		// Not under the lock: whoever stores a text holds the store and then
+		// asks for it (Listed). A text is either stored by now, and read here,
+		// or Listed after this, and noted in drawn.
+		var texts []string
+		var err error
+		if listed != nil {
+			texts, err = listed()
+		}
+		found := slices.ContainsFunc(texts, func(t string) bool { return hasCode(foldedCode(t), code) })
+
+		k.mu.Lock()
+		found = found || k.drawn[code]
+		delete(k.drawn, code)
+		if g := k.by[p.ID]; found || g != nil && g.text == text && g.named.IsZero() && g.wrong < wrongCodesMost {
+			k.mu.Unlock()
+			continue // drawn again, or given by another call meanwhile
+		}
+		g := &givenCode{code: code, text: text, at: now, asks: map[string]bool{}}
+		if err != nil {
+			g.named = now // nobody knows where else it stands: it is good for nothing
+		}
+		k.by[p.ID] = g
+		k.mu.Unlock()
+		return code
+	}
+}
+
+// foldedCode is text as codes are looked for in it: its letters and digits as
+// they are read, without what is between them.
+func foldedCode(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		if r < utf8.RuneSelf {
+			switch {
+			case r >= 'A' && r <= 'Z':
+				b.WriteByte(byte(r) + 'a' - 'A')
+			case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
+				b.WriteByte(byte(r))
+			}
+		} else if !unicode.IsMark(r) {
+			if l := looksLike(r); l != 0 {
+				b.WriteRune(l)
+			}
+		}
+	}
+	return b.String()
+}
+
+// hasCode reports code anywhere in a foldedCode text.
+func hasCode(folded, code string) bool { return strings.Contains(folded, strings.ToLower(code)) }
+
+// lists sets where the listed texts are read, nil for nowhere.
+func (k *codeKeeper) lists(listed func() ([]string, error)) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	text := textOf(p)
-	if g := k.by[p.ID]; g != nil && g.text == text && g.named.IsZero() && g.wrong < wrongCodesMost {
-		return g.code
+	k.listed = listed
+}
+
+// Listed is withheld.Lister.Listed: a code in texts is void. The operator's chat
+// gets a new one when they answer with it, or when it is asked for.
+func (k *codeKeeper) Listed(texts ...string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.by) == 0 && len(k.drawn) == 0 {
+		return
 	}
-	taken := map[string]bool{}
+	now := time.Now()
+	for _, text := range texts {
+		folded := foldedCode(text)
+		for _, g := range k.by {
+			if g.named.IsZero() && hasCode(folded, g.code) {
+				g.named = now
+			}
+		}
+		for code := range k.drawn {
+			k.drawn[code] = k.drawn[code] || hasCode(folded, code)
+		}
+	}
+}
+
+// draw is a code for text that is no other's, the n-th try or a later one, and
+// the try after it. Call it with k.mu held.
+func (k *codeKeeper) draw(text string, now time.Time, n int) (string, int) {
+	taken := maps.Clone(k.drawn)
+	for code := range taken {
+		taken[code] = true
+	}
 	for _, g := range k.by {
 		taken[g.code] = true
 	}
-	for n := 0; ; n++ {
+	for ; ; n++ {
 		mac := hmac.New(sha256.New, k.key)
 		fmt.Fprintf(mac, "%s|%d|%d", text, now.UnixNano(), n)
 		sum := mac.Sum(nil)
@@ -97,8 +199,7 @@ func (k *codeKeeper) codeFor(p store.StoredProposal, now time.Time) string {
 			code[i] = codeLetters[int(sum[i])%len(codeLetters)]
 		}
 		if !taken[string(code)] && hasDigitAndLetter(string(code)) && !numberWord(string(code)) {
-			k.by[p.ID] = &givenCode{code: string(code), text: text, at: now, asks: map[string]bool{}}
-			return string(code)
+			return string(code), n + 1
 		}
 	}
 }
@@ -148,6 +249,15 @@ func (k *codeKeeper) anotherIn(own, id string) bool {
 		}
 	}
 	return false
+}
+
+// stands records that the code given for id went out under all of it.
+func (k *codeKeeper) stands(id string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if g := k.by[id]; g != nil {
+		g.stands = true
+	}
 }
 
 // sentAs records the id of a message that asks for an approval.
@@ -525,89 +635,4 @@ func (k *codeKeeper) forget() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.by = map[string]*givenCode{}
-}
-
-// Letters that look alike across alphabets can make a command, an address or
-// a path read as another. Such a word is marked where an approval is shown,
-// and a plain yes does not approve it.
-
-// scriptMark stands before a word that mixes alphabets.
-const scriptMark = "⚠"
-
-// scriptNote says what the marks are.
-const scriptNote = "MARKED: words after " + scriptMark + " mix letters of different alphabets, which can look like other letters."
-
-// scripts are the alphabets told apart; a letter of none is "other".
-var scripts = []struct {
-	name  string
-	table *unicode.RangeTable
-}{
-	{"latin", unicode.Latin}, {"cyrillic", unicode.Cyrillic}, {"greek", unicode.Greek}, {"armenian", unicode.Armenian},
-	{"georgian", unicode.Georgian}, {"cherokee", unicode.Cherokee}, {"coptic", unicode.Coptic}, {"devanagari", unicode.Devanagari},
-	{"arabic", unicode.Arabic}, {"hebrew", unicode.Hebrew}, {"han", unicode.Han}, {"hiragana", unicode.Hiragana},
-	{"katakana", unicode.Katakana}, {"hangul", unicode.Hangul}, {"thai", unicode.Thai},
-}
-
-func scriptOf(r rune) string {
-	for _, s := range scripts {
-		if unicode.Is(s.table, r) {
-			return s.name
-		}
-	}
-	return "other"
-}
-
-// oddWord reports a word with letters of more than one alphabet, or a word of
-// a command, an address or a path with a letter that is not plain ASCII.
-func oddWord(w string) bool {
-	technical := strings.ContainsAny(w, "./@:\\=_~$%&|<>") || strings.HasPrefix(w, "-")
-	seen := ""
-	for _, r := range w {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-			continue
-		}
-		if technical && r > unicode.MaxASCII {
-			return true
-		}
-		if !unicode.IsLetter(r) {
-			continue
-		}
-		if s := scriptOf(r); seen == "" {
-			seen = s
-		} else if s != seen {
-			return true
-		}
-	}
-	return false
-}
-
-// oddScript reports whether text has such a word.
-func oddScript(text string) bool {
-	return slices.ContainsFunc(strings.Fields(text), oddWord)
-}
-
-// markScripts marks every such word in text.
-func markScripts(text string) string {
-	var b strings.Builder
-	for i := 0; i < len(text); {
-		j := i
-		for j < len(text) && !unicode.IsSpace(rune(text[j])) {
-			_, n := utf8.DecodeRuneInString(text[j:])
-			if r, _ := utf8.DecodeRuneInString(text[j:]); unicode.IsSpace(r) {
-				break
-			}
-			j += n
-		}
-		if w := text[i:j]; w != "" && oddWord(w) {
-			b.WriteString(scriptMark)
-		}
-		b.WriteString(text[i:j])
-		if j < len(text) {
-			r, n := utf8.DecodeRuneInString(text[j:])
-			b.WriteRune(r)
-			j += n
-		}
-		i = j
-	}
-	return b.String()
 }

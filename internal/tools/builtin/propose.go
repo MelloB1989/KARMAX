@@ -91,7 +91,10 @@ func (t *ProposeTool) Execute(ctx context.Context, input map[string]any) (tools.
 		}), nil
 	}
 
-	id, err := raise(t.Store, store.StoredProposal{AgentID: t.AgentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, Floor: floor, RaisedBy: raiser}, urgency)
+	// Whoever calls this is in a conversation, and what its earlier turns read
+	// is not noted for this one: so its turn is not known to have read nobody's.
+	raisedIn := RaisedIn(memory.InTurn(ctx, nil))
+	id, err := raise(t.Store, store.StoredProposal{AgentID: t.AgentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, Floor: floor, RaisedBy: raiser, RaisedIn: raisedIn}, urgency)
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("create proposal: %w", err)), nil
 	}
@@ -123,6 +126,12 @@ func CreateProposalOnFloor(s *store.Store, agentID, kind, title, summary, action
 	return raise(s, store.StoredProposal{AgentID: agentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, Floor: floor}, urgency)
 }
 
+// CreateProposalFrom is CreateProposal for the work of ctx: its source, and what
+// its turn read, say where it is raised.
+func CreateProposalFrom(ctx context.Context, s *store.Store, agentID, kind, title, summary, action, urgency string) (string, error) {
+	return raise(s, store.StoredProposal{AgentID: agentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, RaisedIn: RaisedIn(ctx)}, urgency)
+}
+
 // raisedBy is the conversation a turn is in, "" when it is in none.
 func raisedBy(ctx context.Context) string {
 	from := memory.SourceFrom(ctx)
@@ -130,6 +139,26 @@ func raisedBy(ctx context.Context) string {
 		return ""
 	}
 	return strings.Join([]string{from.Channel, from.Account, from.Conversation, from.Chat}, "|")
+}
+
+// RaisedIn is whose the place is that a proposal comes from, as far as the
+// source of ctx says. What nobody asked for is KARMAX's own only when its turn
+// is known to have read nobody's chat, mail or ticket: else it may ask for what
+// somebody wrote there.
+func RaisedIn(ctx context.Context) string {
+	from := memory.SourceFrom(ctx)
+	switch {
+	case from.WithTheOperator():
+		return store.RaisedOwn
+	case from.Operator:
+		if memory.ReadNobodys(ctx) {
+			return store.RaisedOwn
+		}
+		return ""
+	case from.Conversation != "" || from.Chat != "":
+		return store.RaisedChat
+	}
+	return ""
 }
 
 func raise(s *store.Store, p store.StoredProposal, urgency string) (string, error) {
@@ -156,6 +185,7 @@ func raise(s *store.Store, p store.StoredProposal, urgency string) (string, erro
 	if dup, _ := s.HasSimilarProposal(p.Title, 12*time.Hour); dup {
 		return "", nil
 	}
+	p = store.CutProposal(p) // told of as it is stored
 	p.ID, p.Status = uuid.New().String(), "pending"
 	if err := s.CreateProposal(p); err != nil {
 		return "", err

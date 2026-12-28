@@ -618,6 +618,7 @@ func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.
 	}
 	asked, ended := k.sends.asking(ctx)
 	out, calls, err := ag.ChatDetailed(asked, k.howtoNote(ctx, task)+prompt, lent)
+	k.run.saw() // it answers from its whole conversation, with what others wrote in it
 	answered(ag.MayHaveActed(calls, err))
 	k.noteOwner(req)
 	ended(err, req != nil && req.TaskID() != "")
@@ -835,6 +836,12 @@ func (k *loopKit) source() memory.Source {
 	return s
 }
 
+// raising is the context of what a run asks an approval for: where the run came
+// from, and what is known of what it read.
+func (k *loopKit) raising() context.Context {
+	return memory.WithSource(memory.InTurn(context.Background(), k.run.turn()), k.source())
+}
+
 // triggerKind is the kind of the event that started the run.
 func (k *loopKit) triggerKind() bus.EventKind {
 	if k.trigger.Kind == loopkit.TriggerTimer {
@@ -881,7 +888,7 @@ func (k *loopKit) Propose(title, summary, action string) error {
 	if strings.TrimSpace(title) == "" || strings.TrimSpace(action) == "" {
 		return fmt.Errorf("propose: title and action are required")
 	}
-	_, err := builtin.CreateProposal(k.rt.store, k.agentID, "task", title, summary, action, "normal")
+	_, err := builtin.CreateProposalFrom(k.raising(), k.rt.store, k.agentID, "task", title, summary, action, "normal")
 	return err
 }
 

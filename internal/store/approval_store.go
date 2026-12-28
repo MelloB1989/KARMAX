@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/withheld"
 )
 
 // OpenProposals are the approvals that waited when a message was written at at,
@@ -46,6 +48,25 @@ const (
 	RunFailed  = "failed"
 	RunUnknown = "unknown" // KARMAX stopped meanwhile: it is not begun again
 )
+
+// Where a proposal was raised.
+const (
+	RaisedOwn  = "own"  // by KARMAX by itself, or in the operator's own chat
+	RaisedChat = "chat" // in a chat with somebody else in it
+)
+
+// ProposalsDecidedWithin are the approvals decided within that time, newest
+// first.
+func (s *Store) ProposalsDecidedWithin(within time.Duration, limit int) ([]StoredProposal, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.query(`SELECT `+proposalCols+` FROM proposals WHERE status <> 'pending' AND decided_at >= datetime('now', ?) ORDER BY decided_at DESC LIMIT ?`,
+		fmt.Sprintf("-%d seconds", int(within.Seconds())), limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanProposals(rows)
+}
 
 // Hash stands for the exact text of a proposal.
 func (p StoredProposal) Hash() string { return p.hashWith(p.ProposedAction) }
@@ -98,10 +119,17 @@ func (s *Store) MoveRun(id, from, to, result string) (bool, error) {
 // again.
 func (s *Store) ReopenProposal(id string) (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return changedOne(s.exec(`
+	won, err := changedOne(s.exec(`
 UPDATE proposals SET status = 'pending', decision_note = '', decided_by = '', decided_at = NULL, run_state = '', run_action = '', agreed_hash = ''
 WHERE id = ? AND status = 'approved' AND run_state = 'agreed'`, id))
+	s.mu.Unlock()
+	if won {
+		// It may have been on no list for long enough to be drawn past.
+		if p, err := s.GetProposal(id); err == nil && p != nil {
+			withheld.Listed(p.Title, p.Summary, p.ProposedAction, p.Floor)
+		}
+	}
+	return won, err
 }
 
 // WithdrawProposal takes back a pending approval, for the conversation that

@@ -191,6 +191,13 @@ type chatOf struct {
 	history []comms.SentText
 }
 
+// listedIn has codes drawn past the texts of db, as in a daemon that has it. A
+// store that another test has closed would leave every code void.
+func listedIn(t testing.TB, db *store.Store) {
+	approvalCodes.lists(db.ListedTexts)
+	t.Cleanup(func() { approvalCodes.lists(nil) })
+}
+
 func newChat(t testing.TB) *chatOf {
 	db, err := store.New(":memory:", zap.NewNop())
 	if err != nil {
@@ -208,6 +215,7 @@ func newChat(t testing.TB) *chatOf {
 	c.m = newOperatorMirror(zap.NewNop(), func(text string) error { _, err := send("", text); return err }, nil, policy.Default())
 	c.m.db, c.m.post = db, send
 	approvalCodes.forget() // what another test was given is not this daemon's
+	listedIn(t, db)
 	return c
 }
 

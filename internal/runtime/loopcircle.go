@@ -59,13 +59,14 @@ func (k *loopKit) whose(ctx context.Context) context.Context {
 // ofTurn is ctx for a question a run puts, which notes for the run what it is
 // shown: what the run writes down or leaves for later may repeat any of it.
 func (k *loopKit) ofTurn(ctx context.Context) context.Context {
-	if memory.TurnFrom(ctx) != nil {
+	t := memory.TurnFrom(ctx)
+	switch {
+	case t == nil && k.shown == nil:
+		return memory.InTurn(ctx, new(memory.Turn))
+	case k.shown == nil:
 		return ctx
 	}
-	if k.shown == nil {
-		return memory.InTurn(ctx, new(memory.Turn))
-	}
-	return memory.InTurn(ctx, k.shown)
+	return memory.InTurn(ctx, memory.JoinTurns(k.shown, t)) // a turn that is not the run's is told as well
 }
 
 type writingKey struct{}

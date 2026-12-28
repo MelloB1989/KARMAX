@@ -189,6 +189,18 @@ Each switch below has the same lines: what it does when on, what must be true fi
 - **Open rows:** When on, one ledger row per send. A send still pending after 15 minutes counts as unknown, and a regular sweep tells you about it. When turned off, the ledger is not read or written; old rows stay, and `karmax sends` still lists them.
 - **Back:** Unset and restart. Ledger rows and spool files stay. A crash in the middle of a send may repeat that send again.
 
+## Approvals
+
+### KARMAX_FLEET_APPROVALS_TOKEN
+
+- **On:** A fleetd that has the same token may list the approvals that wait and those of the last 7 days, and pass on what a person of its own decided. The token opens nothing else. On when set; unset is off. Restart.
+- **First:** Make one of its own (`openssl rand -hex 32`): shorter than 24 characters, or the same as another token of KARMAX, leaves it off. Put it in fleetd's env file too, with `karmax.approvals: {}` in fleet.yaml.
+- **With:** `KARMAX_API_PORT`, where fleetd reaches it.
+- **Check:** With it wrong, the start logs `a fleetd can neither read nor decide the approvals`. fleetd logs `the assistant's approvals are read`. Each decision logs `an approval was decided through a fleetd`.
+- **Limits:** The 200 newest that wait are given out, with the number of the rest. An approval's title, reason and action have at most 20,000 characters together, on every list; the rest is cut with a note when it is raised. An hour has 3 messages to the operator's chat for one person who asks for a code, and 6 for all; the chat's own 10 are apart. Four wrong codes of one person for one approval end their yes to it here, and ten of all together everybody's, kept over a restart (`kv_memory`, groups `approval-fleet-sends` and `approval-fleet-guesses`, the latter also with `:` and a login); the operator's own code stays good. A yes to words that are masked or look like others is given only where the operator sees them.
+- **Open rows:** `decided_by` of such a decision begins with `fleet: `. What was agreed to is carried out, on or off.
+- **Back:** Unset and restart. The decisions stay.
+
 ## Memory
 
 ### KARMAX_MEMORY_AUTOFILES
