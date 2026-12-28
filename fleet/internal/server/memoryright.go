@@ -307,7 +307,7 @@ func (g *Groups) writeAs(is memoryReach, s fleetapi.DeskSession, all []fleetapi.
 func (g *Groups) DeskReach(theirs []Grant, login string, admin bool, admins func(string) bool, s fleetapi.DeskSession) memoryReach {
 	of := aboutSession(s)
 	return g.reach(theirs, login, admin, admins, of, func(gr Grant) bool {
-		if slices.Contains(gr.Access, custom.ChatView) && slices.Contains(s.Groups, gr.Name) && gr.Sessions == "all" {
+		if (slices.Contains(gr.Access, custom.ChatView) || slices.Contains(gr.Access, custom.ChatSend)) && slices.Contains(s.Groups, gr.Name) && gr.Sessions == "all" {
 			return true
 		}
 		return slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {

@@ -107,7 +107,7 @@ chat's messages, with who wrote it; one that is `expired`, `refused` or `unsure`
   writer's own, or for an admin another's. Refused, `text` says why; show that, and the terminal is the way then.
   With `no_out` in place of `out` it cannot be now: show that reason, and no button.
 - One that is `unsure` may have arrived. Do not offer to send it again with one press: its writer has to look first.
-- `state.answered` is the last question that was answered, and `by` whom, when that is known.
+- `state.answered` is the last question that was answered, `by` whom, and the `answer` in short, when that is known.
 
 ## No answer stays in the HTTP cache
 

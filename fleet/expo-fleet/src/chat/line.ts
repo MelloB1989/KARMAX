@@ -901,8 +901,8 @@ export class ChatLine {
         }
         if (this.state.question?.id === question.id) this.set({ question: undefined });
         // Who it was may come a moment later, for the same question.
-        const { id: over, answered, by } = body as { id: string; answered?: boolean; by?: Writer };
-        if (answered && !this.state.question) this.set({ answered: { question: over, ...(by ? { by } : {}) } });
+        const { id: over, answered, by, answer } = body as { id: string; answered?: boolean; by?: Writer; answer?: string };
+        if (answered && !this.state.question) this.set({ answered: { question: over, ...(by ? { by } : {}), ...(answer ? { answer } : {}) } });
       }
     }
   }

@@ -230,7 +230,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 | `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
 | `status` | `{status, since?, why?, place?}`, at the start and when it changes |
 | `thinking` | `{on}`: `true` when a fleet agent thinks, after its tools or before its words, `false` when it goes on or is done. What it thinks is not told |
-| `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over. With `by`, who answered over this API: at once, or in a second event for the same `id`; none for an answer at the terminal |
+| `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over. With `by`, who answered over this API, and `answer`, their words in short (200 characters): at once, or in a second event for the same `id`; none for an answer at the terminal |
 | `queue` | `{messages: [...]}`: all that waits for a session on fleetd's host (**Messages that wait**), at the start when there is any, and whenever it changes |
 | `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
 | `anew` | `{}`: what you have is no longer this session's, or too much came since (above) |
