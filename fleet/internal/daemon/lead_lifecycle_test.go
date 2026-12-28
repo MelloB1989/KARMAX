@@ -33,7 +33,11 @@ func openShop(t *testing.T) (*Fleet, *closeDesk) {
 	return f, d
 }
 
-// lose takes the lead off the desk as a crash does; End is a person's.
+// fail leaves the lead's record on the desk without its session, as when the desk could not bring it back after a
+// reboot or its tmux server's death.
+func (d *closeDesk) fail() { d.set(func() { d.dead = true }) }
+
+// lose takes the lead off the desk, as when its pane ends while the desk runs on; no End was asked for.
 func (d *closeDesk) lose() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -154,16 +158,16 @@ func TestAnEndedLeadComesBackOnlyByTheOperator(t *testing.T) {
 	}
 }
 
-// A lead that vanished is resumed once; gone again, or not to be resumed, it is told once.
+// A lead the desk could not bring back after a reboot or a dead server is resumed once; gone again, or not to be resumed, it is told once.
 func TestAMissingLeadIsResumedOnceThenAlerted(t *testing.T) {
 	t.Parallel()
 	f, d := openShop(t)
-	d.lose()
+	d.fail()
 	watch(f, t0.Add(time.Minute), 3)
 	if _, _, cmd := lastCreated(d); d.starts() != 2 || cmd != "claude --model opus --resume "+sid || leadAlerts(f, "resumed its conversation") != 1 {
 		t.Fatalf("%d starts, %s", d.starts(), cmd)
 	}
-	d.lose()
+	d.fail()
 	watch(f, t0.Add(time.Hour), 30)
 	if n := leadAlerts(f, "gone again"); d.starts() != 2 || n != 1 {
 		t.Fatalf("%d starts, %d alerts", d.starts(), n)
@@ -171,7 +175,7 @@ func TestAMissingLeadIsResumedOnceThenAlerted(t *testing.T) {
 
 	g, e := openShop(t)
 	e.set(func() { e.resumable = false })
-	e.lose()
+	e.fail()
 	watch(g, t0.Add(time.Minute), 3)
 	if n := leadAlerts(g, "cannot be resumed"); e.starts() != 1 || n != 1 {
 		t.Fatalf("%d starts, %d alerts", e.starts(), n)
@@ -187,7 +191,7 @@ func TestAMissingLeadIsResumedOnceThenAlerted(t *testing.T) {
 func TestNeverTwoLeadsOnOneConversation(t *testing.T) {
 	t.Parallel()
 	f, d := openShop(t)
-	d.lose()
+	d.fail()
 	if _, err := d.fakeDesk.Create(context.Background(), fleetapi.DeskCreate{Name: "mine", Label: "mine"}); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +361,7 @@ func TestCloseWithAnOutcome(t *testing.T) {
 func TestRestartsAtOnceStartOneLead(t *testing.T) {
 	t.Parallel()
 	f, d := openShop(t)
-	d.lose()
+	d.fail()
 	var wg sync.WaitGroup
 	var ok atomic.Int32
 	for i := range 8 {
@@ -380,7 +384,7 @@ func TestRestartsAtOnceStartOneLead(t *testing.T) {
 func TestTheTickBringsAMissingLeadBack(t *testing.T) {
 	t.Parallel()
 	f, d := openShop(t)
-	d.lose()
+	d.fail()
 	f.tickPlans(context.Background(), t1)
 	f.Settle()
 	if d.starts() != 2 {
@@ -402,14 +406,14 @@ func TestAnExtensionTakesOverTheQuestionOfAnEndedLead(t *testing.T) {
 		t.Fatalf("%d alerts, %d starts", n, d.starts())
 	}
 	asks.Store(false)
-	watch(f, t1, 5)
+	watch(f, t0.Add(2*time.Hour), 5)
 	if n := leadAlerts(f, "has no lead"); n != 1 || d.starts() != 1 {
 		t.Fatalf("%d alerts, %d starts", n, d.starts())
 	}
 
 	g, e := openShop(t)
 	g.SetAsksOfLead(func(context.Context, string) bool { return true })
-	e.lose()
+	e.fail()
 	watch(g, t0.Add(time.Minute), 1)
 	if e.starts() != 2 {
 		t.Fatal("a lost lead was not resumed")
@@ -444,7 +448,7 @@ func TestWhatTheDeskCannotSayChangesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f, d := openShop(t)
-	d.lose()
+	d.fail()
 	d.set(func() { d.lookErr = errors.New("sudo timed out") })
 	watch(f, t1, 3)
 	if _, err := f.RestartLead(ctx, "shop", t1); !errors.Is(err, ErrConflict) || d.starts() != 1 || projectNow(t, f).LeadSession != sid {
@@ -594,5 +598,170 @@ func TestAnOutcomeClosesWhatAnotherToolEnded(t *testing.T) {
 				t.Fatal("a second close changed something")
 			}
 		}
+	}
+}
+
+// A lead whose pane ends while the desk runs on was ended by somebody: it stays ended, and is told once.
+func TestALeadWhosePaneEndedStaysEnded(t *testing.T) {
+	t.Parallel()
+	f, d := openShop(t)
+	d.lose()
+	watch(f, t0.Add(time.Minute), 30)
+	if n := leadAlerts(f, "was ended"); d.starts() != 1 || n != 1 {
+		t.Fatalf("%d starts, %d alerts", d.starts(), n)
+	}
+	s, err := f.RestartLead(context.Background(), "shop", t1)
+	f.Settle()
+	if err != nil || s.Note != "conversation resumed" {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+// An extension's yes keeps fleetd silent for six hours, not for ever.
+func TestAnExtensionsYesDoesNotHideAnEndedLeadForEver(t *testing.T) {
+	t.Parallel()
+	f, d := openShop(t)
+	f.SetAsksOfLead(func(context.Context, string) bool { return true })
+	d.lose()
+	watch(f, t0, 1)
+	watch(f, t0.Add(leadAskedFor-time.Minute), 1)
+	if n := leadAlerts(f, "has no lead"); n != 0 {
+		t.Fatalf("%d alerts too early", n)
+	}
+	watch(f, t0.Add(leadAskedFor), 5)
+	if n := leadAlerts(f, "has no lead"); n != 1 || d.starts() != 1 {
+		t.Fatalf("%d alerts, %d starts", n, d.starts())
+	}
+}
+
+// A session by the lead's name that is not known as the lead is told once, and again only after it was known.
+func TestASessionNamedLikeTheLeadIsTold(t *testing.T) {
+	t.Parallel()
+	f, d := openShop(t)
+	label := func(l string) {
+		d.fakeDesk.mu.Lock()
+		defer d.fakeDesk.mu.Unlock()
+		d.created[0].Label = l
+	}
+	label("mine")
+	d.set(func() { d.session = "1c2d3e4f-0000-4000-8000-000000000000" }) // as after a /clear
+	watch(f, t0.Add(time.Minute), 5)
+	if n := leadAlerts(f, "no lead that fleetd knows"); n != 1 || d.starts() != 1 {
+		t.Fatalf("%d alerts, %d starts", n, d.starts())
+	}
+	label("lead shop")
+	watch(f, t0.Add(time.Hour), 1)
+	if p := projectNow(t, f); p.LeadSession != "1c2d3e4f-0000-4000-8000-000000000000" {
+		t.Fatalf("%+v", p)
+	}
+}
+
+// A close that cannot archive the lead at all, as on a full disk, tells the operator once and ends nothing.
+func TestACloseThatCannotArchiveTellsOnce(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	d.set(func() { d.session, d.transcript = sid, doneTranscript })
+	dir := filepath.Join(f.cfg.StateDir, "lead-archive")
+	if err := os.WriteFile(dir, nil, 0o600); err != nil { // no directory can be made in it
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := f.closeNow(ctx, *projectNow(t, f), t1); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		f.finishClose(ctx, *projectNow(t, f), t1.Add(time.Duration(i)*time.Minute))
+	}
+	if n := leadAlerts(f, "could not be archived"); n != 1 || len(d.endedNames()) != 0 {
+		t.Fatalf("%d alerts, ended %q", n, d.endedNames())
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	f.finishClose(ctx, *projectNow(t, f), t1.Add(time.Hour))
+	if a := archiveNow(t, f); a.Ended.IsZero() || a.LastLine != "Done here." {
+		t.Fatalf("%+v", a)
+	}
+}
+
+// A close right after a /clear keeps the conversation before it: whoever follows the alert loses nothing.
+func TestACloseAfterAClearKeepsTheConversationBefore(t *testing.T) {
+	t.Parallel()
+	const cleared = "1c2d3e4f-0000-4000-8000-000000000000"
+	for _, seen := range []bool{false, true} { // whether a pass saw the new session before the close
+		f, d, _ := doneShop(t)
+		ctx := context.Background()
+		d.set(func() { d.session, d.transcripts = sid, map[string]string{sid: doneTranscript, cleared: ""} })
+		watch(f, t0, 1)
+		d.set(func() { d.session = cleared })
+		if seen {
+			watch(f, t0.Add(time.Minute), 1)
+		}
+		if err := f.closeNow(ctx, *projectNow(t, f), t1); err != nil {
+			t.Fatal(err)
+		}
+		f.finishClose(ctx, *projectNow(t, f), t1.Add(time.Minute))
+		if a := archiveNow(t, f); !a.Ended.IsZero() || len(d.endedNames()) != 0 || leadAlerts(f, "session "+sid+", is kept instead") != 1 {
+			t.Fatalf("seen=%v: %+v", seen, a)
+		}
+		_ = d.End(ctx, "lead-shop")
+		d.set(func() { d.session, d.resumable = sid, true })
+		f.finishClose(ctx, *projectNow(t, f), t1.Add(2*time.Minute))
+		if a := archiveNow(t, f); a.Ended.IsZero() || a.Session != sid || a.LastLine != "Done here." {
+			t.Fatalf("seen=%v: %+v", seen, a)
+		}
+		s, err := f.ReopenProject(ctx, "shop", t1.Add(time.Hour))
+		f.Settle()
+		if err != nil || s.Note != "conversation resumed" {
+			t.Fatalf("%+v %v", s, err)
+		}
+	}
+}
+
+// A task given after the close looked, while it asks the desk, still refuses it.
+func TestWorkGivenDuringACloseRefusesIt(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	var once sync.Once
+	d.set(func() {
+		d.atList = func() {
+			once.Do(func() {
+				if err := f.db.OpenTask("T-late", "agent-03", leadName("shop"), t0); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	})
+	_, err := f.CloseProject(context.Background(), "shop", fleetapi.ProjectClose{Outcome: "dropped"}, t1)
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "1 task") || projectNow(t, f).State != ledger.ProjectActive {
+		t.Fatal(err)
+	}
+}
+
+// A lead reopened after a dropped project hears what is still cancelled.
+func TestAReopenedLeadHearsWhatStaysCancelled(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	d.set(func() { d.session, d.transcript, d.resumable = sid, doneTranscript, true })
+	ctx := context.Background()
+	if err := f.db.SetMilestoneState("shop", "m1", ledger.MilestoneActive, t0); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"cart", "checkout"} {
+		if err := f.db.UpdatePlanTask("shop", id, ledger.PlanTaskUpdate{State: ptr(ledger.PlanReview)}, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.CloseProject(ctx, "shop", fleetapi.ProjectClose{Outcome: "dropped"}, t1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ReopenProject(ctx, "shop", t1.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	f.Settle()
+	d.fakeDesk.mu.Lock()
+	defer d.fakeDesk.mu.Unlock()
+	if !strings.Contains(strings.Join(d.told, "\n"), "Still cancelled: milestones m1; plan tasks cart, checkout.") {
+		t.Fatalf("%q", d.told)
 	}
 }

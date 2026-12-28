@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -94,36 +95,34 @@ func TestClosedSessionsStayClosedWhateverTheServerDoes(t *testing.T) {
 	}
 }
 
-// An end through the desk is on record until a session by the name is made again; a session lost is not.
-func TestTheDeskKnowsWhatWasEndedByHand(t *testing.T) {
+// The socket's file is gone while the server lives: nothing is made again beside what runs, and nothing is forgotten.
+// Once the server has its socket again, all is as before.
+func TestALivingServerWithoutItsSocketIsNoRestart(t *testing.T) {
 	t.Parallel()
 	d := newTestDesk(t)
-	ctx := context.Background()
-	for _, n := range []string{"lead-a", "lead-b", "lead-c"} {
-		d.create(fleetapi.DeskCreate{Name: n, Dir: "~", Command: "shell"})
-	}
-	ws, err := d.CreateWorkspace(ctx, fleetapi.DeskWorkspaceCreate{Name: "w"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Update(ctx, "lead-b", fleetapi.DeskUpdate{Workspace: &ws.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.End(ctx, "lead-a"); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.DeleteWorkspace(ctx, ws.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	d.tmux("kill-session", "-t", "=lead-c")
+	lead := d.create(fleetapi.DeskCreate{Name: "lead-shop", Dir: "~/code", Command: "claude --model opus"})
+	d.used(lead.Claude)
 	d.list(0)
-	d.restart()
-	if !d.EndedByHand("lead-a") || !d.EndedByHand("lead-b") || d.EndedByHand("lead-c") {
-		t.Fatalf("ended by hand: %v", d.st.Ended)
+	starts := len(d.starts())
+	socket := strings.TrimSpace(d.tmux("display-message", "-p", "#{socket_path}"))
+	pid, _, _ := strings.Cut(d.st.Server, ".")
+	if err := os.Remove(socket); err != nil {
+		t.Fatal(err)
 	}
-	d.create(fleetapi.DeskCreate{Name: "lead-a", Dir: "~", Command: "shell"})
-	if d.EndedByHand("lead-a") {
-		t.Fatal("still on record after it was made again")
+	defer exec.Command("kill", "-USR1", pid).Run() // the test's end finds the server by its socket
+	l, err := d.List(context.Background(), 0)
+	if err != nil || len(l.Sessions) != 1 || !l.Sessions[0].Unseen || !strings.Contains(l.Sessions[0].Error, "kill -USR1 "+pid) {
+		t.Fatalf("%+v %v", l.Sessions, err)
+	}
+	if _, err := d.Create(context.Background(), fleetapi.DeskCreate{Name: "b", Dir: "~", Command: "shell"}); err == nil {
+		t.Fatal("a second server was started")
+	}
+	if err := exec.Command("kill", "-USR1", pid).Run(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the socket is back", func() bool { _, err := os.Stat(socket); return err == nil })
+	if got := d.namesNow(); !slices.Equal(got, []string{"lead-shop"}) || len(d.starts()) != starts {
+		t.Fatalf("%v, %d starts", got, len(d.starts()))
 	}
 }
 

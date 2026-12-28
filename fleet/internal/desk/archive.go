@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 )
@@ -124,13 +123,4 @@ func (m *Manager) Resumable(user, id string) (bool, error) {
 func (m *Manager) Running(ctx context.Context, name string) bool {
 	_, err := m.tmux(ctx, "has-session", "-t", "="+name)
 	return err == nil || !gone(err)
-}
-
-// EndedByHand says a session by this name was ended through the desk (End, or with its workspace) and none was made
-// since: it is not one that was lost.
-func (m *Manager) EndedByHand(name string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.loadAll()
-	return slices.Contains(m.st.Ended, name)
 }

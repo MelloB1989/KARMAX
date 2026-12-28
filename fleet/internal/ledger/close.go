@@ -35,16 +35,22 @@ const (
 	OutcomeDropped = "dropped"
 )
 
-// CloseProject moves an active project to closed; true on the first call.
-func (db *DB) CloseProject(project string, at time.Time) (bool, error) {
-	return db.closeProject(project, at, "", "", []any{ProjectActive}, nil)
+// StillOpen refuses a close: work was given since the caller looked.
+type StillOpen struct{ Work OpenWork }
+
+func (e StillOpen) Error() string { return "still has work: " + e.Work.String() }
+
+// CloseProject moves an active project to closed; true on the first call. Work that is open in that moment, the
+// project's or given by its leads, refuses it (StillOpen); an unanswered question does not.
+func (db *DB) CloseProject(project string, at time.Time, leads ...string) (bool, error) {
+	return db.closeProject(project, at, "", "", leads, []any{ProjectActive}, nil)
 }
 
 // CloseProjectAs is CloseProject with an outcome, which settles the plan in the same step: the plan tasks in merged are
 // merged, every other unfinished one is cancelled, and a milestone is done when one of its tasks is merged, else cancelled.
 // It also takes a project another tool left done or cancelled.
-func (db *DB) CloseProjectAs(project, outcome, reason string, merged []string, at time.Time) (bool, error) {
-	return db.closeProject(project, at, outcome, reason, []any{ProjectActive, ProjectDone, ProjectCancelled}, func(tx *sql.Tx) error {
+func (db *DB) CloseProjectAs(project, outcome, reason string, merged, leads []string, at time.Time) (bool, error) {
+	return db.closeProject(project, at, outcome, reason, leads, []any{ProjectActive, ProjectDone, ProjectCancelled}, func(tx *sql.Tx) error {
 		for _, id := range merged {
 			if _, err := tx.Exec(`UPDATE plan_tasks SET state=?, updated=? WHERE project=? AND id=? AND state<>?`,
 				PlanMerged, at.Unix(), project, id, PlanMerged); err != nil {
@@ -63,12 +69,19 @@ func (db *DB) CloseProjectAs(project, outcome, reason string, merged []string, a
 	})
 }
 
-func (db *DB) closeProject(project string, at time.Time, outcome, reason string, from []any, settle func(*sql.Tx) error) (bool, error) {
+func (db *DB) closeProject(project string, at time.Time, outcome, reason string, leads []string, from []any, settle func(*sql.Tx) error) (bool, error) {
 	tx, err := db.sql.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
+	w, err := openWork(tx, project, leads)
+	if err != nil {
+		return false, err
+	}
+	if w.Questions, w.QuestionAt = 0, (time.Time{}); !w.None() {
+		return false, StillOpen{w}
+	}
 	res, err := tx.Exec(`UPDATE projects SET state=?, closed_at=?, close_at=NULL, updated=?, outcome=?, close_reason=? WHERE id=? AND state IN (`+placeholders(len(from))+`)`,
 		append([]any{ProjectClosed, at.Unix(), at.Unix(), nullStr(outcome), nullStr(reason), project}, from...)...)
 	if err != nil {
@@ -144,6 +157,12 @@ func (w OpenWork) String() string {
 // session's and the name its token acts as). A question is answered by a later message to a lead that replies to
 // it, is on its thread, is on its task, or, for a question on neither, is an answer or comes from whom it asked.
 func (db *DB) ProjectOpenWork(project string, leads []string) (OpenWork, error) {
+	return openWork(db.sql, project, leads)
+}
+
+func openWork(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, project string, leads []string) (OpenWork, error) {
 	var names []any
 	for _, l := range leads {
 		if l != "" {
@@ -165,14 +184,14 @@ func (db *DB) ProjectOpenWork(project string, leads []string) (OpenWork, error) 
 		{&w.Approvals, `SELECT count(*) FROM approvals WHERE project=? AND state=? AND COALESCE(kind,'')<>?`, []any{project, Pending, ApprovalMemory}},
 		{&w.Jobs, `SELECT count(*) FROM jobs WHERE project=? AND state IN (?,?,?)`, []any{project, JobQueued, JobStarting, JobRunning}},
 	} {
-		if err := db.sql.QueryRow(c.q, c.args...).Scan(c.n); err != nil {
+		if err := q.QueryRow(c.q, c.args...).Scan(c.n); err != nil {
 			return OpenWork{}, err
 		}
 	}
 	var at sql.NullInt64
 	args := append(append(names, KindQuestion), names...)
 	args = append(args, KindAnswer)
-	err := db.sql.QueryRow(`SELECT count(*), max(q.at) FROM relays q WHERE q.sender IN `+in+` AND q.kind=?
+	err := q.QueryRow(`SELECT count(*), max(q.at) FROM relays q WHERE q.sender IN `+in+` AND q.kind=?
 		AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.recipient IN `+in+` AND a.id>q.id
 			AND (a.reply_to=q.id OR (q.thread IS NOT NULL AND a.thread=q.thread) OR (q.task IS NOT NULL AND a.task=q.task)
 				OR (q.thread IS NULL AND q.task IS NULL AND (a.kind=? OR a.sender=q.recipient))))`, args...).Scan(&w.Questions, &at)

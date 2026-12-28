@@ -441,6 +441,13 @@ func (db *DB) Told(project, key string, now time.Time) (bool, error) {
 	return n == 1, err
 }
 
+// ToldAt is when Told recorded a key; zero when it did not.
+func (db *DB) ToldAt(project, key string) (time.Time, error) {
+	var at sql.NullInt64
+	err := db.sql.QueryRow(`SELECT max(at) FROM project_told WHERE project=? AND key=?`, project, key).Scan(&at)
+	return fromUnix(at), err
+}
+
 // ForgetTold drops a project's told keys with a prefix except those kept, so what comes back is told again.
 func (db *DB) ForgetTold(project, prefix string, keep []string) error {
 	q, args := `DELETE FROM project_told WHERE project=? AND substr(key, 1, ?)=?`, []any{project, len(prefix), prefix}

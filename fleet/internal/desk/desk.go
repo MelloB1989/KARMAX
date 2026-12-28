@@ -167,17 +167,6 @@ type state struct {
 	Owners map[string][]string `json:"owners,omitempty"`
 	// Lost are the lost words that nobody was told of yet (stash.go).
 	Lost []LostWords `json:"lost_words,omitempty"`
-	// Ended are the sessions ended through the desk, oldest first, until one by the name is made again.
-	Ended []string `json:"ended,omitempty"`
-}
-
-// maxEnded bounds state.Ended.
-const maxEnded = 500
-
-// ended notes that a session was ended through the desk.
-func (s *state) ended(name string) {
-	s.Ended = append(slices.DeleteFunc(s.Ended, func(n string) bool { return n == name }), name)
-	s.Ended = s.Ended[max(0, len(s.Ended)-maxEnded):]
 }
 
 // owned notes whose a session is.
@@ -331,6 +320,9 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 	boot := m.BootID()
 	died := m.st.Server != "" && m.server != m.st.Server
 	if died && m.st.Boot == boot {
+		if pid := m.livingServer(ctx); pid != "" { // its sessions run on: made again, each would run twice
+			return nil, fmt.Errorf("the tmux server %s still runs, but its socket is gone or another server's: kill -USR1 %s makes it again", pid, pid)
+		}
 		m.logf("the tmux server %s is gone: its sessions are made again", m.st.Server)
 	}
 	if died || m.st.Boot != boot {
@@ -541,7 +533,6 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 		return fleetapi.DeskSession{}, err
 	}
 	m.st.Sessions = slices.Insert(m.st.Sessions, m.endOf(ws), r)
-	m.st.Ended = slices.DeleteFunc(m.st.Ended, func(n string) bool { return n == r.Name })
 	m.renumber()
 	m.save()
 	m.touch()
@@ -640,7 +631,6 @@ func (m *Manager) End(ctx context.Context, name string) error {
 		return fmt.Errorf("end %s: %w", name, err)
 	}
 	m.st.Sessions = append(m.st.Sessions[:i], m.st.Sessions[i+1:]...)
-	m.st.ended(name)
 	m.renumber()
 	m.save()
 	m.touch()

@@ -90,6 +90,21 @@ func gone(err error) bool {
 	return strings.Contains(m, "no server running") || strings.Contains(m, "can't find session") || strings.Contains(m, "no current target")
 }
 
+// livingServer is the pid of the tmux server on record when that process still runs, "" when it is gone. One that is
+// just exiting is waited for.
+func (m *Manager) livingServer(ctx context.Context) string {
+	pid, _, _ := strings.Cut(m.st.Server, ".")
+	for range exitingTries {
+		out, err := m.run(ctx, []string{"ps", "-o", "stat=", "-o", "comm=", "-p", pid})
+		stat, comm, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+		if err != nil || strings.HasPrefix(stat, "Z") || !strings.Contains(comm, "tmux") { // or its pid is another's now
+			return ""
+		}
+		time.Sleep(exitingWait)
+	}
+	return pid
+}
+
 // start makes a session, detached, in dir, running argv. When no server
 // runs, it is started in a systemd scope of its own; sessions made later
 // are the server's children, in its scope.

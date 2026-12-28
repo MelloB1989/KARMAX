@@ -25,13 +25,15 @@ type closeDesk struct {
 	mu                          sync.Mutex
 	calls, ended                []string // calls: "screen lead-shop closed token=gone", "transcript <sid> closed token=gone", "end lead-shop"
 	busy, resumable             bool
-	endErr                      error    // End fails with it while set
-	copyErr                     error    // CopyTranscript fails with it while set, after writing
-	lookErr                     error    // Resumable cannot look while set
-	unseen                      bool     // List cannot see what runs
-	createErr                   error    // Create fails with it while set
-	byHand                      []string // ended through the desk, as state.Ended
-	orphan                      bool     // List leaves the sessions out, as a desk.json that lost them; tmux still runs them
+	endErr                      error             // End fails with it while set
+	copyErr                     error             // CopyTranscript fails with it while set, after writing
+	lookErr                     error             // Resumable cannot look while set
+	unseen                      bool              // List cannot see what runs
+	createErr                   error             // Create fails with it while set
+	dead                        bool              // the desk has lead-shop's record but could not bring it back
+	atList                      func()            // called at each List, before it answers
+	transcripts                 map[string]string // by session, before transcript
+	orphan                      bool              // List leaves the sessions out, as a desk.json that lost them; tmux still runs them
 	session, transcript, screen string
 }
 
@@ -39,6 +41,12 @@ type closeDesk struct {
 var _ leadCloser = (*desk.Manager)(nil)
 
 func (d *closeDesk) List(context.Context, int) (fleetapi.DeskList, error) {
+	d.mu.Lock()
+	at := d.atList
+	d.mu.Unlock()
+	if at != nil {
+		at()
+	}
 	d.fakeDesk.mu.Lock()
 	defer d.fakeDesk.mu.Unlock()
 	d.mu.Lock()
@@ -48,6 +56,9 @@ func (d *closeDesk) List(context.Context, int) (fleetapi.DeskList, error) {
 		if !d.orphan && !slices.Contains(d.ended, c.Name) {
 			l.Sessions = slices.DeleteFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == c.Name })
 			l.Sessions = append(l.Sessions, fleetapi.DeskSession{Name: c.Name, Running: true, Created: t0.Add(time.Duration(i) * time.Second), Claude: d.session, Busy: d.busy, Unseen: d.unseen, Dir: c.Dir, Label: c.Label})
+			if s := &l.Sessions[len(l.Sessions)-1]; d.dead && c.Name == "lead-shop" {
+				s.Running, s.Error = false, "not restored: no pty"
+			}
 		}
 	}
 	return l, nil
@@ -60,7 +71,7 @@ func (d *closeDesk) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi
 		return fleetapi.DeskSession{}, err
 	}
 	d.ended = slices.DeleteFunc(d.ended, func(n string) bool { return n == c.Name })
-	d.byHand = slices.DeleteFunc(d.byHand, func(n string) bool { return n == c.Name })
+	d.dead = d.dead && c.Name != "lead-shop"
 	d.mu.Unlock()
 	return d.fakeDesk.Create(ctx, c)
 }
@@ -88,19 +99,16 @@ func (d *closeDesk) CopyTranscript(_ context.Context, _, id string, w io.Writer)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.calls = append(d.calls, "transcript "+id+" "+st)
-	if d.transcript == "" {
+	if t, ok := d.transcripts[id]; ok && t != "" {
+		_, err := io.WriteString(w, t)
+		return err
+	} else if ok || d.transcript == "" {
 		return os.ErrNotExist
 	}
 	if _, err := io.WriteString(w, d.transcript); err != nil {
 		return err
 	}
 	return d.copyErr // after a part of it, as a full disk
-}
-
-func (d *closeDesk) EndedByHand(name string) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Contains(d.byHand, name)
 }
 
 func (d *closeDesk) Resumable(_, id string) (bool, error) {
@@ -119,7 +127,7 @@ func (d *closeDesk) End(_ context.Context, name string) error {
 	if slices.Contains(d.ended, name) {
 		return desk.ErrNoSession
 	}
-	d.ended, d.byHand = append(d.ended, name), append(d.byHand, name)
+	d.ended = append(d.ended, name)
 	return nil
 }
 
@@ -128,7 +136,7 @@ func (d *closeDesk) Running(_ context.Context, name string) bool {
 	defer d.fakeDesk.mu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return slices.ContainsFunc(d.created, func(c fleetapi.DeskCreate) bool { return c.Name == name }) && !slices.Contains(d.ended, name)
+	return slices.ContainsFunc(d.created, func(c fleetapi.DeskCreate) bool { return c.Name == name }) && !slices.Contains(d.ended, name) && !(d.dead && name == "lead-shop")
 }
 
 func (d *closeDesk) endedNames() []string {

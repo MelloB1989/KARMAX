@@ -59,7 +59,7 @@ type Extension struct {
 	// what becomes of an open project whose lead was ended by somebody: fleetd
 	// then does not tell the operator of it. It is asked again and
 	// again while the lead is gone, and has five seconds. An error and no
-	// answer are a no.
+	// answer are a no, and after six hours fleetd tells the operator anyway.
 	AsksOfLead func(ctx context.Context, h Host, project string) (bool, error)
 }
 

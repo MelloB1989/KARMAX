@@ -17,7 +17,12 @@ const (
 	leadTold    = "lead:"
 	leadResumed = leadTold + "resumed"
 	leadGone    = leadTold + "gone"
+	leadAsked   = leadTold + "asked"   // since when an extension asks people about it
+	leadForeign = leadTold + "foreign" // the session by its name is not known as the lead
 )
+
+// leadAskedFor is how long an extension's word that it asks people about an ended lead keeps fleetd silent.
+const leadAskedFor = 6 * time.Hour
 
 // sawLead records the Claude Code session a project's lead runs, so that its conversation is found once the desk has
 // no record of the lead any more.
@@ -35,9 +40,10 @@ func (f *Fleet) sawLead(p ledger.Project, session string) {
 	}
 }
 
-// watchLead looks after an active project's lead: it records the conversation of one that is there. One that is
-// missing is resumed, once; one that was ended by hand, was resumed before or cannot be is told to the operator, once,
-// unless an extension asks people about the one that was ended.
+// watchLead looks after an active project's lead: it records the conversation of one that is there. One whose session
+// ended while the desk ran on was ended by somebody: it stays ended, and the operator is told once, unless an extension
+// asks people about it. One the desk could not bring back itself, after a reboot or its tmux server's death, is resumed
+// here, once, and told once when that fails. A session by the lead's name that is not known as the lead is told once.
 func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 	lc, ok := f.leadDesk().(leadCloser)
 	if !ok {
@@ -53,8 +59,16 @@ func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 	named := p.Lead != ""
 	p.Lead = firstNonEmpty(p.Lead, leadSession(id))
 	s, foreign, err := f.leadSession(ctx, *p)
-	if err != nil || foreign != "" {
+	if err != nil {
 		return // not known to be missing
+	}
+	if foreign != "" {
+		if first, err := f.db.Told(id, leadForeign, now); err != nil {
+			f.Log("ledger: project %s: %v", id, err)
+		} else if first {
+			f.alert(ctx, p.Lead, fmt.Sprintf("project %s has no lead that fleetd knows: %s. If it is the lead, give it the label \"lead %s\"; if not, end it, and fleetctl project lead %s --restart brings the lead back", id, foreign, id, id))
+		}
+		return
 	}
 	if s != nil && (s.Running || s.Unseen) {
 		if !named { // fleetd stopped between starting it and recording it
@@ -63,7 +77,7 @@ func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 			}
 		}
 		f.sawLead(*p, s.Claude)
-		if err := f.db.ForgetTold(id, leadGone, nil); err != nil {
+		if err := f.db.ForgetTold(id, leadTold, []string{leadResumed}); err != nil {
 			f.Log("ledger: project %s: %v", id, err)
 		}
 		return
@@ -78,6 +92,17 @@ func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 			f.alert(ctx, p.Lead, fmt.Sprintf("project %s has no lead: %s. fleetctl project lead %s --restart brings it back", id, why, id))
 		}
 	}
+	if s == nil {
+		if lc.Running(ctx, p.Lead) {
+			gone(fmt.Sprintf("the desk has no record of %s, but tmux still runs it: end that tmux session by hand first", p.Lead))
+		} else if !f.othersAsk(ctx, id, now) {
+			gone(fmt.Sprintf("its desk session %s was ended, or never started", p.Lead))
+		}
+		return
+	}
+	if s.Error == "" {
+		return // the desk is still bringing it back
+	}
 	resumable, err := false, error(nil)
 	if p.LeadSession != "" {
 		if resumable, err = lc.Resumable(f.cfg.Leads.User, p.LeadSession); err != nil {
@@ -85,18 +110,6 @@ func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 		}
 	}
 	switch {
-	case s == nil && lc.Running(ctx, p.Lead):
-		gone(fmt.Sprintf("the desk has no record of %s, but tmux still runs it: end that tmux session by hand first", p.Lead))
-		return
-	case s == nil && lc.EndedByHand(p.Lead):
-		f.proj.mu.Lock()
-		asks := f.proj.asksOfLead
-		f.proj.mu.Unlock()
-		if asks != nil && asks(ctx, id) {
-			return // an extension asks people about it
-		}
-		gone(fmt.Sprintf("its desk session %s was ended", p.Lead))
-		return
 	case p.LeadSession == "":
 		gone("fleetd knows no conversation of it to resume")
 		return
@@ -124,7 +137,30 @@ func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 		gone("fleetd could not bring it back: " + err.Error())
 		return
 	}
-	f.alert(ctx, p.Lead, fmt.Sprintf("project %s's lead was gone from the desk: fleetd resumed its conversation in %s. It does so once; a lead ended in the TUI stays ended", id, p.Lead))
+	f.alert(ctx, p.Lead, fmt.Sprintf("the desk could not bring project %s's lead back: fleetd resumed its conversation in %s. It does so once", id, p.Lead))
+}
+
+// othersAsk says that an extension asks people about an ended lead itself, and has not for longer than leadAskedFor.
+func (f *Fleet) othersAsk(ctx context.Context, project string, now time.Time) bool {
+	f.proj.mu.Lock()
+	asks := f.proj.asksOfLead
+	f.proj.mu.Unlock()
+	if asks == nil {
+		return false
+	}
+	since, err := f.db.ToldAt(project, leadAsked)
+	if err != nil {
+		f.Log("ledger: project %s: %v", project, err)
+		return false
+	}
+	if !since.IsZero() && now.Sub(since) >= leadAskedFor || !asks(ctx, project) {
+		return false
+	}
+	if _, err := f.db.Told(project, leadAsked, now); err != nil {
+		f.Log("ledger: project %s: %v", project, err)
+		return false
+	}
+	return true
 }
 
 // RestartLead gives an active project whose lead is gone its lead back, in its conversation when that can be resumed.

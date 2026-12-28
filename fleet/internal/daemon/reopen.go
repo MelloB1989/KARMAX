@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -85,6 +86,7 @@ func (f *Fleet) reopenProject(ctx context.Context, id string, now time.Time) (st
 		how.Note = fmt.Sprintf("Project %s was reopened at %s. fleetd could not resume your conversation from before it closed (session %s); it is kept on fleetd's machine in %s and the operator can read it on the TUI's Archive tab. Its last line was: %q",
 			id, closeAt(now), a.Session, a.Kept, a.LastLine)
 	}
+	how.Note = strings.TrimSpace(how.Note + " " + f.staysCancelled(id))
 	cur, err := f.db.Project(id)
 	if err != nil {
 		return "", err
@@ -109,4 +111,37 @@ func (f *Fleet) reopenProject(ctx context.Context, id string, now time.Time) (st
 	}
 	f.event(lead, "fleet.project_reopen", "", map[string]string{"project": id, "how": note})
 	return note, nil
+}
+
+// staysCancelled tells a reopened lead, in a line, what of its plan is cancelled; "" when nothing is.
+func (f *Fleet) staysCancelled(project string) string {
+	ms, err := f.db.Milestones(project)
+	if err != nil {
+		f.Log("ledger: project %s: %v", project, err)
+	}
+	ts, err := f.db.PlanTasks(project, "")
+	if err != nil {
+		f.Log("ledger: project %s: %v", project, err)
+	}
+	var mids, tids, parts []string
+	for _, m := range ms {
+		if m.State == ledger.MilestoneCancelled {
+			mids = append(mids, m.ID)
+		}
+	}
+	for _, t := range ts {
+		if t.State == ledger.PlanCancelled {
+			tids = append(tids, t.ID)
+		}
+	}
+	if len(mids) > 0 {
+		parts = append(parts, "milestones "+clip(strings.Join(mids, ", "), 300))
+	}
+	if len(tids) > 0 {
+		parts = append(parts, "plan tasks "+clip(strings.Join(tids, ", "), 300))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Still cancelled: " + strings.Join(parts, "; ") + ". Any change of plan.yaml plans the cancelled tasks that are still in it again: take out first what is not to be done."
 }
