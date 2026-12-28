@@ -1867,14 +1867,16 @@ func (a *Agent) repliedDuringTurn(target string, since time.Time) bool {
 	return a.repliedSince(target, since, nil)
 }
 
-// sentTo is the ids of the last messages sent to a chat.
+// sentTo is the ids of the last messages sent to a chat, or olderUnread when they
+// could not be read.
 func (a *Agent) sentTo(chat string) map[string]bool {
 	if a.store == nil || chat == "" {
 		return nil
 	}
-	rows, err := a.store.ListChannelMessages(chat, 20)
+	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return a.store.ListChannelMessages(chat, 20) })
 	if err != nil {
-		return nil
+		a.log.Warn("could not list what had gone to a chat as a turn began", zap.String("chat", chat), zap.Error(err))
+		return map[string]bool{olderUnread: true}
 	}
 	ids := map[string]bool{}
 	for _, r := range rows {
@@ -1943,7 +1945,7 @@ func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older ma
 		return nil, false
 	}
 	ours := a.ownSent(b, target)
-	rows, err := a.store.ListChannelMessages(target, 10)
+	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return a.store.ListChannelMessages(target, 10) })
 	if err != nil {
 		// An unreadable history is not evidence of an answer: ghosting the
 		// operator is worse than repeating KARMAX.
@@ -1995,7 +1997,7 @@ func (a *Agent) ownSent(b *turnBatch, chat string) map[string]int {
 	if b == nil || l == nil {
 		return nil
 	}
-	own, err := l.st.TurnSends(b.id)
+	own, err := store.ReadTwice(func() ([]store.TurnSend, error) { return l.st.TurnSends(b.id) })
 	if err != nil {
 		a.log.Warn("could not read what a turn is on record as sending", zap.String("turn", b.id), zap.Error(err))
 		return nil
@@ -2025,7 +2027,9 @@ func (a *Agent) othersSent(b *turnBatch, chat string, since time.Time) (o sendsO
 	if b == nil || l == nil {
 		return o, nil
 	}
-	sends, err := l.st.OtherSendsTried(b.id, since.Truncate(time.Second).Add(-time.Second))
+	sends, err := store.ReadTwice(func() ([]store.TurnSend, error) {
+		return l.st.OtherSendsTried(b.id, since.Truncate(time.Second).Add(-time.Second))
+	})
 	if err != nil {
 		return o, err
 	}

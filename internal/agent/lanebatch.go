@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -472,8 +473,10 @@ func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, res
 	}
 	p := a.operatingPolicy()
 	var sent []string
+	var unread bool
 	if p.ToWhatsApp(policy.Sent) {
-		recorded, dests, _ := a.listSentBy(in, since)
+		recorded, dests, err := a.listSentBy(in, since)
+		unread = errors.Is(err, errSentUnread)
 		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
 	}
 	var heads []string
@@ -518,6 +521,9 @@ func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, res
 		for _, s := range sent {
 			b.WriteString("• " + s + "\n")
 		}
+	}
+	if unread {
+		b.WriteString("\n" + sentUnreadLine)
 	}
 	text := strings.TrimSpace(b.String())
 	for _, page := range pages {

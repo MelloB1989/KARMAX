@@ -206,8 +206,10 @@ func (a *Agent) reportOf(in turnInput, evt bus.Event, since time.Time, response,
 	}
 	p := a.operatingPolicy()
 	var sent []string
+	var unread bool
 	if p.ToWhatsApp(policy.Sent) {
-		recorded, dests, _ := a.listSentBy(in, since)
+		recorded, dests, err := a.listSentBy(in, since)
+		unread = errors.Is(err, errSentUnread)
 		sent = append(recorded, newDeclarations(declaredSends(response), dests)...)
 	}
 	var b strings.Builder
@@ -239,6 +241,9 @@ func (a *Agent) reportOf(in turnInput, evt bus.Event, since time.Time, response,
 				b.WriteString("• " + s + "\n")
 			}
 		}
+	}
+	if unread {
+		b.WriteString("\n" + sentUnreadLine)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -414,16 +419,22 @@ func (a *Agent) listSent(since time.Time, older map[string]bool) (out, dests []s
 	return a.listSentBy(turnInput{older: older}, since)
 }
 
+// errSentUnread is a list of sends that could not be read at all.
+var errSentUnread = errors.New("what was sent could not be read")
+
+// sentUnreadLine stands in a turn's report for the sends nobody could list.
+const sentUnreadLine = "I couldn't read what was sent as you just now, so something may have gone out that I haven't listed."
+
 // listSentBy is listSent for a turn: what is shown to be another turn's is left
 // to that one (whosesend.go), and an error may come with sends that are good.
 func (a *Agent) listSentBy(in turnInput, since time.Time) (out, dests []string, err error) {
 	if a.store == nil {
 		return nil, nil, nil
 	}
-	rows, err := a.store.ListOutboundSince(since, 50)
+	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return a.store.ListOutboundSince(since, 50) })
 	if err != nil {
 		a.log.Warn("could not list what this turn sent", zap.Error(err))
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", errSentUnread, err)
 	}
 	rows = slices.DeleteFunc(rows, func(r store.StoredChannelMessage) bool { return in.older[r.ID] || !a.reportable(r) })
 	rows, err = a.ownSends(in.batch, since, rows)
@@ -491,7 +502,7 @@ func (a *Agent) sentInSecond(at time.Time) map[string]bool {
 	if a.store == nil {
 		return ids
 	}
-	rows, err := a.store.ListOutboundSince(at, 200)
+	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return a.store.ListOutboundSince(at, 200) })
 	if err != nil {
 		a.log.Warn("could not list what was sent as a turn began", zap.Error(err))
 		ids[olderUnread] = true

@@ -147,7 +147,7 @@ func (s *Store) ListChannelMessages(channelID string, limit int) ([]StoredChanne
 		}
 		messages = append(messages, m)
 	}
-	return messages, nil
+	return messages, rows.Err()
 }
 
 // HeardFromSince reports whether a chat has sent anything after a moment.

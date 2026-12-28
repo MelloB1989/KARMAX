@@ -121,7 +121,23 @@ func (a *Agent) cutAfterActing(w *turnWork, calls []karmahelper.ToolCallRecord, 
 		return false
 	}
 	calls = slices.DeleteFunc(slices.Clone(calls), func(c karmahelper.ToolCallRecord) bool { return onlyLoads(c.Name) })
-	return w.acted.Load() || errors.Is(cause, ErrMayHaveActed) || !a.onlyRead(calls) || a.mayHaveSpoken(w)
+	return w.acted.Load() || errors.Is(cause, ErrMayHaveActed) || !a.onlyRead(calls) || a.mayHaveSpoken(w) || a.mayHaveSent(w)
+}
+
+// mayHaveSent reports whether something went to other people since the turn
+// began, which its own calls may not show, or nobody can say because the record
+// cannot be read. A turn whose model was never asked has sent nothing.
+func (a *Agent) mayHaveSent(w *turnWork) bool {
+	if a.store == nil || !w.asked.Load() {
+		return false
+	}
+	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return a.store.ListOutboundSince(w.started, 50) })
+	if err != nil {
+		a.log.Warn("could not list what a cut turn had sent", zap.Error(err))
+		return true
+	}
+	older := w.olderSends()
+	return slices.ContainsFunc(rows, func(r store.StoredChannelMessage) bool { return !older[r.ID] && a.reportable(r) })
 }
 
 // mayHaveSpoken is spokeInChat for a turn whose model was asked, and also true when

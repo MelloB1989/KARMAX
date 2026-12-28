@@ -318,6 +318,10 @@ func (a *Agent) finishRequest(req *Request, err error) {
 // elsewhere rather than be reported as a failure.
 func unfinished(err error) bool { return errors.Is(err, ErrUnfinished) }
 
+// SentUnread is what a task is told was done when the record of sends could not
+// be read.
+const SentUnread = "perhaps something else: what was sent could not be read, so look before repeating a send"
+
 // handOff passes a request whose turn cannot finish it to the task owner.
 // ok is false when there is no owner or it refused; the turn then fails as
 // it would have. said is what the task must know was sent besides.
@@ -337,7 +341,7 @@ func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls
 	done, known := a.doneDuring(req.Started, &turnFailure{calls: calls, err: cause}, req.older)
 	done = append(said, done...)
 	if !known {
-		done = append(done, "perhaps something else: what was sent could not be read, so look before repeating a send")
+		done = append(done, SentUnread)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
