@@ -355,14 +355,30 @@ func (m *Manager) recordSource(handle, text string, s Source) {
 	}
 }
 
+// isDirect reports a record of what a direct chat said.
+func isDirect(r store.MemorySourceRow) bool {
+	var s Source
+	return json.Unmarshal([]byte(r.Source), &s) == nil && s.origin() == originDirect
+}
+
 // pruneSources drops the records of facts that left a document. doc is what it
 // says now, and only records from before then are judged by it.
 func pruneSources(db *store.Store, log *zap.Logger, namespace, handle, doc string, before time.Time) {
 	rows, err := db.MemorySources([]string{docKey(namespace, handle)})
 	held := hashesOf(textsOf(doc))
 	var gone []string
+	// A fact without a record may be one that was reworded in the store itself.
+	// Then what a direct chat is recorded for may be that one, and stays.
+	recorded := map[string]bool{}
 	for _, r := range rows {
-		if !held[r.Fact] && r.At < before.UnixMilli() {
+		recorded[r.Fact] = true
+	}
+	reworded := false
+	for f := range held {
+		reworded = reworded || !recorded[f]
+	}
+	for _, r := range rows {
+		if !held[r.Fact] && r.At < before.UnixMilli() && !(reworded && isDirect(r)) {
 			gone = append(gone, r.ID)
 		}
 	}
@@ -530,6 +546,10 @@ func (m *Manager) SourceOfFacts(handles []string) Source {
 	// All of them are looked at, also after one of which nothing is recorded: a
 	// direct chat among the others makes the whole apart.
 	missing := false
+	var each [][]Source // by fact
+	for _, s := range of {
+		each = append(each, []Source{s})
+	}
 	for i, h := range handles {
 		recorded := known[docKey(m.namespace, places[i])]
 		if recorded == nil {
@@ -557,7 +577,7 @@ func (m *Manager) SourceOfFacts(handles []string) Source {
 			}
 			// Said in several places, it was given to each of them; what is made
 			// from it may only go where all of its parts were.
-			of = append(of, Narrowest(got...))
+			of, each = append(of, Narrowest(got...)), append(each, got)
 		}
 	}
 	if missing {
@@ -565,5 +585,28 @@ func (m *Manager) SourceOfFacts(handles []string) Source {
 		unknown.Apart = slices.ContainsFunc(of, func(s Source) bool { return s.origin() == originDirect })
 		return unknown
 	}
-	return Narrowest(of...)
+	out := Narrowest(of...)
+	out.said = saidInAll(each)
+	return out
 }
+
+// saidInAll are the chats of several people in which every one of the facts was
+// said, whoever else said them.
+func saidInAll(each [][]Source) (all []string) {
+	for i, of := range each {
+		var in []string
+		for _, s := range of {
+			if a := s.audience(); s.origin() == originKnown && a != AudienceOperator && a != AudienceBoundary && (i == 0 || slices.Contains(all, a)) {
+				in = append(in, a)
+			}
+		}
+		if all = in; len(all) == 0 {
+			return nil
+		}
+	}
+	return all
+}
+
+// SaysNoMore reports that a fact of the source old was said, all of it, where s
+// is from: to say it again tells nothing that was said elsewhere.
+func (s Source) SaysNoMore(old Source) bool { return slices.Contains(old.said, s.audience()) }

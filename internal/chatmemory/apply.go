@@ -87,6 +87,9 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 // may be told only to those who may be told both.
 func (s *Syncer) narrowed(handle string, src memory.Source) memory.Source {
 	old := s.mem.SourceOfFacts([]string{handle})
+	if src.SaysNoMore(old) {
+		return src
+	}
 	both := memory.Narrowest(old, src)
 	src.Audience, src.Boundary = both.Audience, both.Boundary
 	return src.AfterFact(old)
