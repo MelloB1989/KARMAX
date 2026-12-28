@@ -184,6 +184,10 @@ UPDATE agent_turns SET status = 'running', started_at = ?, finished_at = NULL, e
 	attempt = (SELECT attempts FROM lane_events WHERE lane_events.event_id = agent_turns.event_id)
 WHERE status IN ('running', 'interrupted') AND event_id IN (`+in+`)
   AND event_id IN (SELECT event_id FROM lane_events WHERE status = 'open')`, append([]any{now}, args...)...)
+		if err == nil {
+			// What a stop noted of them is of before this turn, which may answer them.
+			_, err = tx.Exec(`DELETE FROM kv_memory WHERE grp = ? AND key IN (`+in+`)`, append([]any{turnNotesGroup}, args...)...)
+		}
 		return err
 	})
 }
@@ -476,6 +480,30 @@ func (s *Store) OtherSendsTried(batchID string, since time.Time) ([]TurnSend, er
 	return out, rows.Err()
 }
 
+// BatchesOf is the lane turns an event was in.
+func (s *Store) BatchesOf(eventID string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	id, _ := json.Marshal(eventID)
+	rows, err := s.query(`SELECT id, event_ids FROM turn_batches WHERE event_ids LIKE ?`, "%"+string(id)+"%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var batch, events string
+		if err := rows.Scan(&batch, &events); err != nil {
+			return out, err
+		}
+		var ids []string
+		if json.Unmarshal([]byte(events), &ids) == nil && slices.Contains(ids, eventID) {
+			out = append(out, batch)
+		}
+	}
+	return out, rows.Err()
+}
+
 // TurnSends is what a turn sent, in order.
 func (s *Store) TurnSends(batchID string) ([]TurnSend, error) {
 	s.mu.RLock()
@@ -546,6 +574,9 @@ func closeLaneEvents(tx *Tx, ids []string, status, why string) error {
 	}
 	_, err := tx.Exec(`UPDATE agent_turns SET status = ?, finished_at = ?, error = ? WHERE status IN ('running', 'interrupted') AND event_id IN (`+in+`)`,
 		append([]any{turn, time.Now(), why}, args...)...)
+	if err == nil {
+		_, err = tx.Exec(`DELETE FROM kv_memory WHERE grp = ? AND key IN (`+in+`)`, append([]any{turnNotesGroup}, args...)...)
+	}
 	return err
 }
 

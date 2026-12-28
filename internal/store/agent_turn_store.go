@@ -109,26 +109,33 @@ WHERE agent_turns.status IN ('interrupted', 'failed') AND agent_turns.acted = ''
 // FinishAgentTurn closes a turn. A turn whose request was handed to a task
 // keeps saying so: the turn ending afterwards does not make it its own again.
 func (s *Store) FinishAgentTurn(eventID, status, errMsg string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	now := time.Now()
-	_, err := s.exec(`
+	return s.laneTx(func(tx *Tx) error {
+		_, err := tx.Exec(`
 UPDATE agent_turns SET status = ?, finished_at = ?, error = ? WHERE event_id = ? AND status != 'handed_off'`,
-		status, now, errMsg, eventID)
-	return err
+			status, time.Now(), errMsg, eventID)
+		if err == nil {
+			_, err = tx.Exec(`DELETE FROM kv_memory WHERE grp = ? AND key = ?`, turnNotesGroup, eventID)
+		}
+		return err
+	})
 }
 
 // RefuseAgentTurn closes a turn its agent did not take, as failed, and takes
 // back the attempt opening it counted: it never began.
 func (s *Store) RefuseAgentTurn(eventID, errMsg string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	_, err := s.exec(`
+	return s.laneTx(func(tx *Tx) error {
+		res, err := tx.Exec(`
 UPDATE agent_turns SET status = ?, finished_at = ?, error = ?, attempt = MAX(attempt - 1, 0)
 WHERE event_id = ? AND status = 'running'`, TurnFailed, time.Now(), errMsg, eventID)
-	return err
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err // one that stays open for the next start keeps its note
+		}
+		_, err = tx.Exec(`DELETE FROM kv_memory WHERE grp = ? AND key = ?`, turnNotesGroup, eventID)
+		return err
+	})
 }
 
 // HoldAgentTurn hands on a turn a restart found: it stays interrupted, so
@@ -261,6 +268,35 @@ WHERE agent_id = ? AND event_kind = ? AND event_id <> ? AND started_at < ? AND f
 			return nil, err
 		}
 		o.FinishedAt = &fin.Time
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// TurnsBeside returns the turns of every agent, other than t, that were not over
+// at a time, whichever of them the process then really had at work. One that is
+// not over has no FinishedAt.
+func (s *Store) TurnsBeside(t AgentTurn, at time.Time) ([]AgentTurn, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.query(`
+SELECT agent_id, event_id, event_kind, event_json, started_at, finished_at FROM agent_turns
+WHERE event_id <> ? AND (finished_at IS NULL OR finished_at >= ?)`, t.EventID, at.Truncate(time.Second))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentTurn
+	for rows.Next() {
+		var o AgentTurn
+		var fin sql.NullTime
+		if err := rows.Scan(&o.AgentID, &o.EventID, &o.EventKind, &o.EventJSON, &o.StartedAt, &fin); err != nil {
+			return out, err
+		}
+		if fin.Valid {
+			o.FinishedAt = &fin.Time
+		}
 		out = append(out, o)
 	}
 	return out, rows.Err()

@@ -917,6 +917,23 @@ func (m *Manager) lookUp(ctx context.Context, o Outgoing, at time.Time) (deliver
 	return sent, true
 }
 
+// Sends is every send in a store's ledger, whichever turn made it. It is empty
+// while sends are not written down (SendOnce).
+func Sends(s *store.Store) ([]SendRecord, error) {
+	rows, err := s.KVList(sendsGroup)
+	if err != nil {
+		return nil, err
+	}
+	var out []SendRecord
+	for _, row := range rows {
+		var r SendRecord
+		if json.Unmarshal([]byte(row.Value), &r) == nil {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 // SendsOfTurn is every send the turn wrote down, in the ledger's order.
 func (m *Manager) SendsOfTurn(turnID string) []SendRecord {
 	if m == nil || m.store == nil || turnID == "" {

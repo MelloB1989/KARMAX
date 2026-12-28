@@ -33,6 +33,7 @@ type proposalDecideTool struct {
 	// refused tells the operator why their yes or no (word) was not taken, and
 	// what to write. Nil when they have no chat for it.
 	refused func(p store.StoredProposal, word, why string) error
+	counted bool              // the wrong codes in msg are counted
 	settled map[string]bool   // what this turn decided, or told the operator of
 	decided map[string]string // what this turn decided, and how
 	// which asks the operator which of several approvals they answered.
@@ -63,6 +64,11 @@ func (t *proposalDecideTool) first(ctx context.Context) {
 		return
 	}
 	own, _, _ := comms.OwnWords(t.msg.text)
+	if !answersByCode(own) {
+		return
+	}
+	// Wrong codes count here, whatever the turn's model makes of the message.
+	t.countWrong(own)
 	id := approvalCodes.whose(own)
 	if id == "" {
 		return
@@ -72,6 +78,22 @@ func (t *proposalDecideTool) first(ctx context.Context) {
 		decision = "reject"
 	}
 	_, _ = t.Execute(ctx, map[string]any{"id": id, "decision": decision})
+}
+
+// countWrong counts the wrong codes in the turn's message, once a turn. A
+// message nobody vouches for uses up no code that takes a proven sender.
+func (t *proposalDecideTool) countWrong(own string) {
+	if t.counted || t.unproven != "" {
+		return
+	}
+	t.counted = true
+	approvalCodes.attempt(own, func(id string) bool {
+		p, err := t.store.GetProposal(id)
+		if err != nil || p == nil || p.Kind != api.WorkProposal && p.Kind != api.HowtoProposal {
+			return true
+		}
+		return t.proven != nil && t.proven() == nil
+	})
 }
 
 // chatSyncWait is how long the chat's own history is waited for at a yes. A
@@ -263,6 +285,9 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 			return t.refuse(*p, word, err.Error()), nil
 		}
 	}
+	if said, _, _ := comms.OwnWords(t.msg.text); word == "yes" || answersByCode(said) {
+		t.countWrong(said)
+	}
 	own, why := t.answers(*p, word)
 	if errors.Is(why, errLate) && t.namesCode(*p) && t.msg.arrived.After(t.msg.written) {
 		// The phone's clock may be minutes behind. The right code, from the
@@ -426,6 +451,9 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 	}
 	if code := approvalCodes.given(p.ID); code != "" {
 		if _, _, named := codeSpan(own, map[string]bool{strings.ToLower(code): true}); named {
+			if approvalCodes.spent(p.ID) {
+				return "", codeAnswer(approvalCodes.take(p, own)) // before anything tells that it is the right one
+			}
 			switch out := decision(byOperator, sayingOf(own, code), true, false, 1); {
 			case out == approve && word == "yes", out == reject && word == "no":
 			case out == leaveOpen && word == "yes" && conditional(own, code):

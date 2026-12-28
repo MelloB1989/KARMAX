@@ -313,7 +313,7 @@ func (a *Agent) heardFrom(b *turnBatch, evt bus.Event, started time.Time, older 
 	if a.answeredSince(b, chat, started, older) {
 		return true
 	}
-	sends, err := a.laneSet().st.TurnSends(b.id)
+	sends, err := store.ReadTwice(func() ([]store.TurnSend, error) { return a.laneSet().st.TurnSends(b.id) })
 	if err != nil {
 		a.log.Warn("could not read what a turn sent", zap.String("turn", b.id), zap.Error(err))
 	}

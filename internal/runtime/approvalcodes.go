@@ -254,7 +254,42 @@ const (
 	codeVoid                       // one wrong code too many: it is void
 )
 
-// take reads the code in own as an answer to p. The right one is used up.
+// attempt counts the wrong codes that a message of the operator's chat tries,
+// against every code that counts says it may use up: a wrong code is a try at
+// each. One that has had wrongCodesMost of them is void from then on, also for
+// the right code (take).
+func (k *codeKeeper) attempt(own string, counts func(id string) bool) {
+	k.mu.Lock()
+	ids, codes := []string{}, map[string]bool{}
+	for id, g := range k.by {
+		ids = append(ids, id)
+		codes[strings.ToLower(g.code)] = true
+	}
+	k.mu.Unlock()
+	n := wrongCodes(own, codes)
+	if n == 0 {
+		return
+	}
+	ids = slices.DeleteFunc(ids, func(id string) bool { return !counts(id) })
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, id := range ids {
+		if g := k.by[id]; g != nil {
+			g.wrong += n
+		}
+	}
+}
+
+// spent reports a code that is void for the wrong ones tried.
+func (k *codeKeeper) spent(id string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	g := k.by[id]
+	return g != nil && g.wrong >= wrongCodesMost
+}
+
+// take reads the code in own as an answer to p. The right one is used up. The
+// wrong ones are counted before (attempt).
 func (k *codeKeeper) take(p store.StoredProposal, own string) codeVerdict {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -263,6 +298,10 @@ func (k *codeKeeper) take(p store.StoredProposal, own string) codeVerdict {
 		codes[strings.ToLower(g.code)] = true
 	}
 	g := k.by[p.ID]
+	if g != nil && g.wrong >= wrongCodesMost && len(codeRuns(own)) > 0 {
+		delete(k.by, p.ID)
+		return codeVoid
+	}
 	if g != nil {
 		if _, _, ok := codeSpan(own, map[string]bool{strings.ToLower(g.code): true}); ok {
 			switch {
@@ -286,10 +325,6 @@ func (k *codeKeeper) take(p store.StoredProposal, own string) codeVerdict {
 	if g == nil {
 		return codeNotHere
 	}
-	if g.wrong++; g.wrong >= wrongCodesMost {
-		delete(k.by, p.ID)
-		return codeVoid
-	}
 	return codeWrong
 }
 
@@ -300,23 +335,86 @@ func hasDigitAndLetter(w string) bool {
 }
 
 // looksLikeCode reports a word in own that is written as a code is: five of
-// its letters, with a digit and a letter. Only such a word counts as a wrong
-// code; an ordinary word after a yes does not.
+// its letters, with a digit and a letter. An ordinary word after a yes is none.
 func looksLikeCode(own string) bool {
-	for _, w := range strings.FieldsFunc(own, notInWord) {
-		if len([]rune(w)) != codeLength || !hasDigitAndLetter(w) {
-			continue
+	return slices.ContainsFunc(codeRuns(own), func(r codeRun) bool { return len(r.words) == 1 })
+}
+
+// codeRun is a run of whole words that reads as a code could: a wrong code, or
+// a right one, in any way of writing that codeSpan takes for one.
+type codeRun struct {
+	read     string // in lower case
+	words    []string
+	from, to int
+}
+
+// codeRuns are all such runs in own. They may overlap.
+func codeRuns(own string) []codeRun {
+	var words []codeRun
+	for _, l := range lettersOf(own) {
+		if l.starts {
+			words = append(words, codeRun{from: l.from})
 		}
-		code := true
-		for _, r := range w {
-			l := unicode.ToUpper(looksLike(r))
-			code = code && l != 0 && strings.ContainsRune(codeLetters, l)
+		w := &words[len(words)-1]
+		w.read, w.to = w.read+string(l.r), l.to
+	}
+	var out []codeRun
+	for i := range words {
+		run := codeRun{from: words[i].from}
+		for _, w := range words[i:] {
+			run.read, run.words, run.to = run.read+w.read, append(run.words, w.read), w.to
+			if len(run.read) >= codeLength {
+				break
+			}
 		}
-		if code {
+		if len(run.read) == codeLength && hasDigitAndLetter(run.read) && strings.Trim(strings.ToUpper(run.read), codeLetters) == "" {
+			out = append(out, run)
+		}
+	}
+	return out
+}
+
+// wrongCodes is how many wrong codes own tries; codes are the right ones. A
+// run with a word of an answer in it ("yes K7") is most likely none, and counts
+// only when there is nothing else, so that no way of writing goes uncounted.
+func wrongCodes(own string, codes map[string]bool) int {
+	runs := codeRuns(own)
+	var right []codeRun
+	for _, r := range runs {
+		if codes[r.read] {
+			right = append(right, r)
+		}
+	}
+	n, doubtful := 0, 0
+	for _, r := range runs {
+		switch {
+		case slices.ContainsFunc(right, func(o codeRun) bool { return r.from < o.to && o.from < r.to }):
+		case len(r.words) > 1 && slices.ContainsFunc(r.words, isAnswerWord):
+			doubtful = 1
+		default:
+			n++
+		}
+	}
+	return max(n, doubtful)
+}
+
+// answersByCode reports a message that is to be read as an answer with a code,
+// right or wrong: a code in one word, or one in pieces beside a yes or a no.
+// Pieces alone are not: "at 5 pm" in a talk about something else is no answer.
+func answersByCode(own string) bool {
+	if looksLikeCode(own) {
+		return true
+	}
+	if len(codeRuns(own)) == 0 {
+		return false
+	}
+	words := spoken(own)
+	for i := range words {
+		if phrase(words[i:], yesWords) > 0 || phrase(words[i:], refusals) > 0 {
 			return true
 		}
 	}
-	return false
+	return strings.ContainsAny(own, yesSigns)
 }
 
 // mask masks the codes given here in text, but for those that keep says may
