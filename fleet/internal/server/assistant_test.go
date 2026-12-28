@@ -15,10 +15,16 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/notify"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 )
 
 const assistantGroups = `groups:
+  owner:
+    logins: [op@example.com]
+    allow:
+      - {api: approvals.view, kinds: [assistant]}
+      - {api: approvals.decide, kinds: [assistant]}
   deciders:
     logins: [ada@example.com]
     allow:
@@ -201,7 +207,10 @@ func TestAnOldFileGivesNothingOfTheAssistants(t *testing.T) {
 		`groups: {g: {logins: [ada@example.com], allow: [{api: approvals.view, kinds: [assistant], projects: ["*"]}, {api: approvals.decide, kinds: [assistant], agents: ["*"]}]}}`,
 	} {
 		m, k := assistantRig(t, groups, askedByIt("p1", nil))
-		id := m.board(opIP).Open[0].ID
+		id, err := m.db.AssistantNumber("p1", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
 		if b := m.board(adaIP); len(b.Open)+len(b.Decided)+len(b.Unread) != 0 {
 			t.Errorf("%s: %+v", groups, b)
 		}
@@ -603,4 +612,166 @@ func TestTheReasonOfANoToTheAssistantHasALimit(t *testing.T) {
 	if code, out := m.say(opIP, own, `{"approve":false,"seen":"`+m.seen(own)+`","reason":"`+strings.Repeat("a", 1500)+`"}`); code != 200 {
 		t.Errorf("%d %s", code, out)
 	}
+}
+
+// onlyAda gives the assistant's to one person who is no admin; op's laptop is an admin device in no group for them.
+const onlyAda = `groups:
+  deciders:
+    logins: [ada@example.com]
+    allow:
+      - {api: approvals.view, kinds: [assistant]}
+      - {api: approvals.decide, kinds: [assistant]}
+  others:
+    logins: [op@example.com]
+    allow:
+      - {api: approvals.view, kinds: ["*"]}
+      - {api: approvals.decide, kinds: ["*"]}
+`
+
+// The assistant's are for whom a group names for that kind, admin or not.
+func TestAnAdminDeviceWithoutTheGroupHasNothingOfTheAssistants(t *testing.T) {
+	t.Parallel()
+	for name, groups := range map[string]string{"a group without the kind": onlyAda, "no group": strings.Split(onlyAda, "  others:")[0]} {
+		m, k := assistantRig(t, groups, askedByIt("p1", nil), askedByIt("p2", func(a *outbound.AssistantApproval) { a.State = "ran" }))
+		k.set(func() { k.more = 7 })
+		m.fleet.ReadAssistant(context.Background())
+		fleets := m.gate(ledger.ApprovalMerge, "shop")
+		id := m.board(adaIP).Open[0].ID
+		nothing := func(when string) {
+			t.Helper()
+			b := m.board(opIP)
+			if len(b.Open) != 1 || b.Open[0].ID != fleets || !b.Open[0].MayDecide || len(b.Decided)+len(b.More)+len(b.Unread) != 0 {
+				t.Errorf("%s, %s: %+v", name, when, b)
+			}
+			for _, n := range []int64{id, id + 1000} { // one that is not there is refused the same way
+				if rec := m.do(opIP, "GET", fmt.Sprintf("/v1/approvals/%d/detail", n), ""); rec.Code != 403 || strings.Contains(rec.Body.String(), "Pay") {
+					t.Errorf("%s, %s: detail %d %s", name, when, rec.Code, rec.Body)
+				}
+				for _, in := range []string{`{"approve":true,"seen":"seen-p1"}`, `{"approve":false,"seen":"seen-p1","reason":"no"}`, `{"code_only":true,"seen":"seen-p1"}`} {
+					if code, out := m.say(opIP, n, in); code != 403 || strings.Contains(out, "Pay") {
+						t.Errorf("%s, %s: %s: %d %s", name, when, in, code, out)
+					}
+				}
+			}
+		}
+		nothing("there")
+		k.set(func() { k.status = 500 })
+		m.fleet.ReadAssistant(context.Background())
+		nothing("away")
+		if len(k.got)+len(k.asked) != 0 {
+			t.Errorf("%s: KARMAX was asked: %v %v", name, k.got, k.asked)
+		}
+	}
+}
+
+func TestAnAdminDeviceInTheGroupDecidesTheAssistants(t *testing.T) {
+	t.Parallel()
+	m, k := assistantRig(t, assistantGroups, askedByIt("own", nil), askedByIt("chat", func(a *outbound.AssistantApproval) { a.Raised = "chat" }))
+	b := m.board(opIP)
+	if len(b.Open) != 2 || !b.Open[0].MayDecide || !b.Open[1].MayDecide {
+		t.Fatalf("%+v", b.Open)
+	}
+	for _, a := range b.Open { // as the operator: what was asked for in somebody's chat too
+		if code, out := m.say(opIP, a.ID, fmt.Sprintf(`{"approve":true,"seen":%q}`, a.Seen)); code != 200 {
+			t.Errorf("%s: %d %s", a.Title, code, out)
+		}
+	}
+	if len(k.got) != 2 || k.got[0].By.Login != "op@example.com" {
+		t.Errorf("%+v", k.got)
+	}
+	// To see is not to decide, for an admin as for anybody.
+	m, k = assistantRig(t, strings.Replace(assistantGroups, "      - {api: approvals.decide, kinds: [assistant]}\n", "", 1), askedByIt("own", nil))
+	a := m.board(opIP).Open[0]
+	if a.MayDecide || !strings.Contains(a.WhyNot, "no group of yours") {
+		t.Errorf("%+v", a)
+	}
+	if code, out := m.say(opIP, a.ID, `{"approve":true,"seen":"seen-own"}`); code != 403 || len(k.got) != 0 {
+		t.Errorf("%d %s", code, out)
+	}
+	// Taken out of the group, they have nothing at the next look.
+	m.write(onlyAda)
+	if b := m.board(opIP); len(b.Open) != 0 {
+		t.Errorf("%+v", b.Open)
+	}
+}
+
+func TestAPlainUserInTheGroupDecidesTheAssistants(t *testing.T) {
+	t.Parallel()
+	m, k := assistantRig(t, onlyAda, askedByIt("p1", nil))
+	b := m.board(adaIP)
+	if len(b.Open) != 1 || !b.Open[0].MayDecide {
+		t.Fatalf("%+v", b.Open)
+	}
+	if code, out := m.say(adaIP, b.Open[0].ID, `{"approve":true,"seen":"seen-p1"}`); code != 200 || len(k.got) != 1 || k.got[0].By.Login != "ada@example.com" {
+		t.Errorf("%d %s, %+v", code, out, k.got)
+	}
+}
+
+// Of the tokens on fleetd's own machine the operator's sees and decides them, the full one, the assistant's own, nothing.
+func TestTheOperatorsTokenNeedsNoGroupForTheAssistants(t *testing.T) {
+	t.Parallel()
+	m, k := assistantRig(t, onlyAda, askedByIt("p1", nil))
+	id := m.board(adaIP).Open[0].ID
+	h := Handler(m.notes, Tokens{Full: "full", Relay: "relay", Console: "console", Operator: "op-token"}, nil)
+	as := func(token, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	decide := fmt.Sprintf("/v1/approvals/%d/decide", id)
+	for token, want := range map[string]int{"full": 0, "op-token": 1} {
+		var b fleetapi.ApprovalBoard
+		rec := as(token, "GET", fleetapi.PathApprovalBoard, "")
+		if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || rec.Code != 200 || len(b.Open) != want {
+			t.Errorf("%s: %d %s", token, rec.Code, rec.Body)
+		}
+	}
+	const yes = `{"approve":true,"seen":"seen-p1"}`
+	if rec := as("full", "POST", decide, yes); rec.Code != 403 || len(k.got) != 0 {
+		t.Errorf("the full token: %d %s", rec.Code, rec.Body)
+	}
+	if rec := as("op-token", "POST", decide, yes); rec.Code != 200 || len(k.got) != 1 {
+		t.Errorf("the operator's token: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// An admin device is told of the assistant's only in the group, and what it was told before is hidden once it is out.
+func TestAnAdminDeviceIsToldOfTheAssistantsOnlyInTheGroup(t *testing.T) {
+	m := newNotifyRig(t)
+	k := newFakeKarmax(t)
+	k.all = []outbound.AssistantApproval{askedByIt("p1", nil)}
+	m.fleet.SetAssistant(outbound.AssistantApprovals{URL: k.URL, Token: assistantKey})
+	m.fleet.ReadAssistant(context.Background())
+	x := &Notices{N: m.notes, Of: m.fleet, Log: t.Logf}
+	m.ok(opIP, "POST", fleetapi.PathNotifyDevices, `{"token":"ExponentPushToken[op-12345678]","platform":"ios","version":"1.0"}`, nil)
+	m.ok(opIP, "PUT", fleetapi.PathNotifySettings, `{"off":[],"quiet":false,"from":"22:00","to":"07:00"}`, nil)
+	told := func(groups string, op, ada int) {
+		t.Helper()
+		m.write(groups)
+		if err := x.Look(context.Background(), time.Now().Add(callPatience)); err != nil {
+			t.Fatal(err)
+		}
+		for ip, want := range map[string]int{opIP: op, adaIP: ada} {
+			n := 0
+			for _, x := range m.inbox(ip).Items {
+				if strings.HasPrefix(x.Title, "The assistant waits") {
+					n++
+				}
+			}
+			if n != want {
+				t.Errorf("%s has %d, want %d", ip, n, want)
+			}
+		}
+		m.pushes.Lock()
+		defer m.pushes.Unlock()
+		if op == 0 && slices.ContainsFunc(m.pushes.got, func(p notify.Message) bool { return strings.Contains(p.To, "op-") }) {
+			t.Errorf("pushed: %+v", m.pushes.got)
+		}
+		m.pushes.got = nil
+	}
+	told(onlyAda, 0, 1)
+	told(assistantGroups, 1, 1)
+	told(onlyAda, 0, 1)
 }

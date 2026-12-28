@@ -17,7 +17,8 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
-// The approvals as people see and decide them: the operator's side all of them, a member what its entries name.
+// The approvals as people see and decide them: the operator's side all of the fleet's, a member what its entries name.
+// The assistant's own are for the people whose group names that kind and for nobody else, an admin device neither.
 
 // ApprovalOps is fleetd's side of them.
 type ApprovalOps interface {
@@ -58,6 +59,10 @@ func approvalRoutes(route func(string, func(http.ResponseWriter, *http.Request) 
 type approvalSight struct {
 	desk   ApprovalOps
 	member *Caller
+	// person is whose groups count for the assistant's: the member, or who is at an admin device. host is the operator's
+	// token on fleetd's own machine, which needs none. The full token is neither.
+	person *Caller
+	host   bool
 	who    daemon.Decider
 }
 
@@ -70,7 +75,9 @@ func (a *approvals) sight(r *http.Request, member *Caller) (approvalSight, error
 	if s.who.Operator = member == nil && isOperator(r); s.who.Operator {
 		s.who.Login = ledger.Operator
 	}
-	if c := cmp.Or(member, callerOf(r)); c != nil {
+	s.person = cmp.Or(member, callerOf(r))
+	s.host = s.who.Operator && s.person == nil
+	if c := s.person; c != nil {
 		s.who.Login, s.who.Name = c.Login, shownName(c.Person, c.Name)
 	}
 	return s, nil
@@ -78,20 +85,26 @@ func (a *approvals) sight(r *http.Request, member *Caller) (approvalSight, error
 
 // sightOf is what a person's device sees of the approvals, asked by nobody's request.
 func sightOf(desk ApprovalOps, c *Caller) approvalSight {
-	s := approvalSight{desk: desk, member: c, who: daemon.Decider{Login: c.Login, Name: c.Name}}
+	s := approvalSight{desk: desk, member: c, person: c, who: daemon.Decider{Login: c.Login, Name: c.Name}}
 	if c.Role == string(fleetapi.RoleAdmin) && !c.Own {
 		s.member, s.who.Operator = nil, true
 	}
 	return s
 }
 
-// given says an entry of the member's covers an approval.
+// given says who asks has a right to an approval: by an entry that covers it, or as the operator's side.
 func (s approvalSight) given(api string, a ledger.Approval) bool {
-	if s.member == nil {
+	c := s.member
+	if a.Kind == ledger.ApprovalAssistant {
+		if s.host {
+			return true
+		}
+		c = s.person // nil has no rules
+	} else if c == nil {
 		return true
 	}
 	project := s.desk.ApprovalProject(a)
-	return slices.ContainsFunc(s.member.rules(api), func(r ruled) bool {
+	return slices.ContainsFunc(c.rules(api), func(r ruled) bool {
 		return r.Approval(a.Kind, identity.Base(a.Agent), project)
 	})
 }
@@ -99,14 +112,15 @@ func (s approvalSight) given(api string, a ledger.Approval) bool {
 // as is who the caller is to one approval; decide counts with view alone.
 func (s approvalSight) as(a ledger.Approval) daemon.Decider {
 	who := s.who
-	who.Vouched = s.member != nil && s.given(allow.ApprovalsView, a) && s.given(allow.ApprovalsDecide, a)
+	given := s.given(allow.ApprovalsView, a) && s.given(allow.ApprovalsDecide, a)
+	who.Vouched, who.Operator = s.member != nil && given, who.Operator && given
 	return who
 }
 
 func (s approvalSight) item(a ledger.Approval) fleetapi.ApprovalItem {
 	who := s.as(a)
 	out := s.desk.ApprovalView(a, who)
-	if s.member != nil && !who.Vouched && a.State == ledger.Pending {
+	if s.person != nil && !who.Vouched && !who.Operator && a.State == ledger.Pending {
 		out.MayDecide = false
 		out.WhyNot = "no group of yours may decide on this one"
 	}
@@ -145,7 +159,13 @@ func (a *approvals) board(w http.ResponseWriter, r *http.Request, member *Caller
 	if err != nil {
 		return nil, err
 	}
-	return heldUntilNew(w, r, &a.holds, s.who.Login, "boards", s.desk.ApprovalsChanged, func() (any, error) { return s.board(time.Now()) })
+	return heldUntilNew(w, r, &a.holds, s.who.Login, "boards", s.desk.ApprovalsChanged, func() (any, error) {
+		s, err := a.sight(r, member) // anew: an admin's groups may have changed while it was held
+		if err != nil {
+			return nil, err
+		}
+		return s.board(time.Now())
+	})
 }
 
 // one is the approval a request names, when its caller sees it: one that is not there is refused the same way.
@@ -154,11 +174,11 @@ func (s approvalSight) one(r *http.Request) (ledger.Approval, error) {
 	if err != nil {
 		return ledger.Approval{}, badRequest{fmt.Errorf("approval %q: want its number", r.PathValue("id"))}
 	}
+	if ledger.OfAssistant(id) && !s.given(allow.ApprovalsView, anyOfAssistant) {
+		return ledger.Approval{}, notYours("approval", r.PathValue("id"))
+	}
 	a, err := s.desk.ApprovalByID(id)
 	if errors.Is(err, daemon.ErrAssistantAway) {
-		if !s.given(allow.ApprovalsView, anyOfAssistant) {
-			return a, notYours("approval", r.PathValue("id"))
-		}
 		return a, told{err}
 	}
 	if s.member == nil {
@@ -199,8 +219,8 @@ func (a *approvals) decide(_ http.ResponseWriter, r *http.Request, member *Calle
 		return nil, err
 	}
 	who := s.as(one)
-	if member != nil && !who.Vouched {
-		return nil, member.refuses(allow.ApprovalsDecide, "no entry of theirs covers this approval")
+	if s.person != nil && !who.Vouched && !who.Operator {
+		return nil, s.person.refuses(allow.ApprovalsDecide, "no entry of theirs covers this approval")
 	}
 	var now ledger.Approval
 	var code fleetapi.ApprovalCode

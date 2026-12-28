@@ -625,7 +625,7 @@ curl -d '{"approve":false,"seen":"4be0c9a1772d3f58","reason":"Already paid"}' $F
 - The first decision counts, wherever it is made; after that it is 409. The same one by the same person again changes
   nothing and is 200. What was begun is not begun again, not after a restart either.
 - Nobody decides on what they asked for themselves. When it was asked for in another person's chat, or it is not known
-  where, only the operator's side (an admin device) decides, and `why_not` says so. The full token is the assistant's
+  where, only the operator's side (an admin device of a person whose group names `assistant`) decides, and `why_not` says so. The full token is the assistant's
   own, and decides none of them.
 - 503: KARMAX does not answer, or cannot do it now. Nothing is known to be decided: read the entry again before you offer
   it anew.
