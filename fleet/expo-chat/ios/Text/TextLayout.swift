@@ -237,6 +237,37 @@ final class TextLayout: NSObject, NSLayoutManagerDelegate {
     return nil
   }
 
+  /// The gap between two letters that is nearest to the point.
+  func index(at point: CGPoint) -> Int {
+    guard storage.length > 0 else { return 0 }
+    if point.y < 0 { return 0 }
+    if point.y > size.height { return storage.length }
+    var part: CGFloat = 0
+    let at = manager.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &part)
+    let whole = (storage.string as NSString).rangeOfComposedCharacterSequence(at: min(at, storage.length - 1))
+    return part > 0.5 ? NSMaxRange(whole) : whole.location
+  }
+
+  func word(at index: Int) -> NSRange {
+    let all = storage.string as NSString
+    guard all.length > 0 else { return NSRange(location: 0, length: 0) }
+    var found: NSRange?
+    all.enumerateSubstrings(in: all.lineRange(for: NSRange(location: min(index, all.length - 1), length: 0)), options: [.byWords, .substringNotRequired]) {
+      _, range, _, stop in
+      if range.location <= index, NSMaxRange(range) >= index { found = range; stop.pointee = true }
+    }
+    return found ?? all.rangeOfComposedCharacterSequence(at: min(index, all.length - 1))
+  }
+
+  /// The words there, with those that stand on a chip.
+  func words(in range: NSRange) -> String {
+    let part = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: clamp(range)))
+    part.enumerateAttribute(.attachment, in: NSRange(location: 0, length: part.length), options: .reverse) { value, range, _ in
+      if let value { part.replaceCharacters(in: range, with: (value as? ChipAttachment)?.accessibilityLabel ?? "") }
+    }
+    return part.string
+  }
+
   func rects(of range: NSRange) -> [CGRect] {
     var out: [CGRect] = []
     let glyphs = manager.glyphRange(forCharacterRange: clamp(range), actualCharacterRange: nil)

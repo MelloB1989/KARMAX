@@ -48,7 +48,8 @@ const [items, setItems] = useState<Item[]>([]);
 The chat shows files and asks for them; it uploads nothing, fetches nothing and knows no server.
 
 - `composer.canAttach` shows the plus. With `composer.attach` it opens a menu of the platform, and `onAttach({ id })`
-  says what was chosen. `onPaste` brings pictures from the clipboard as files of their own.
+  says what was chosen. `onPaste` brings pictures from the clipboard as files of their own; on iOS any file that is copied,
+or dropped on the chat.
 - `composer.files` are small above the text, each with its `state` and `progress`. While one is not `ready`, send waits
   for it and then goes by itself; one that `failed` holds the message until `onFileRetry` or `onFileRemove`. `onSend`
   names the files that went along. Take them out of `composer.files` then; `ref.setDraft` puts back those still there.
@@ -145,6 +146,12 @@ fade, and nothing travels, rolls, strikes or orbits. Nothing runs while nothing 
 ellipses with centre and radii in parts of the greeting area, `aurora[0]` (0.24, 0.46, 0.52,
 0.38), `aurora[1]` (0.56, 0.34, 0.56, 0.32), `aurora[2]` (0.80, 0.54, 0.46, 0.36), each
 14.5 % · (1 − d²)², in at least 9 stops: together at most 22 %. It fades in over 700 ms and then stands still.
+
+### A keyboard and a mouse (iPad, and the iPad app on a Mac)
+
+Return on a hardware keyboard sends, Shift and Return begin a new line; the glass keyboard is as on
+a phone. A mouse that is dragged over a message marks words, two clicks mark one, Cmd+C copies them,
+and a right click opens the menu of a long press.
 
 ### The figure
 

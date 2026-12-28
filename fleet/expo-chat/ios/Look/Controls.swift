@@ -156,6 +156,7 @@ class PressControl: UIControl {
     isAccessibilityElement = true
     accessibilityTraits = .button
     addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
+    addInteraction(UIPointerInteraction(delegate: nil))
   }
 
   required init?(coder: NSCoder) { nil }

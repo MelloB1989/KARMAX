@@ -6,6 +6,7 @@ import { around, hasWords } from '../find-words';
 import { plainWords } from '../plain';
 import type { Session } from '../sessions';
 import { Line } from './line';
+import { RowActs } from '../keys';
 import { TEXT_SCALE } from './text-scale';
 
 export type SessionWords = {
@@ -106,21 +107,23 @@ export function SwipeAct({
 }) {
   if (!act) return children;
   return (
-    <ReanimatedSwipeable
-      friction={1.5}
-      overshootFriction={8}
-      renderRightActions={(_progress, _drag, swipe) => (
-        <EndButton
-          label={act.label}
-          onPress={() => {
-            swipe.close();
-            act.run();
-          }}
-        />
-      )}
-    >
-      {children}
-    </ReanimatedSwipeable>
+    <RowActs acts={[act]}>
+      <ReanimatedSwipeable
+        friction={1.5}
+        overshootFriction={8}
+        renderRightActions={(_progress, _drag, swipe) => (
+          <EndButton
+            label={act.label}
+            onPress={() => {
+              swipe.close();
+              act.run();
+            }}
+          />
+        )}
+      >
+        {children}
+      </ReanimatedSwipeable>
+    </RowActs>
   );
 }
 
@@ -131,6 +134,7 @@ function EndButton({ label, onPress }: { label: string; onPress: () => void }) {
       onPress={onPress}
       accessibilityRole="button"
       style={{
+        cursor: 'pointer',
         minWidth: 88,
         alignItems: 'center',
         justifyContent: 'center',

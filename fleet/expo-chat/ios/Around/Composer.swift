@@ -72,6 +72,7 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
     tray.onRetry = { [weak self] in self?.onFileRetry?($0) }
     glass.content.addSubview(chooser)
     chooser.showsMenuAsPrimaryAction = true
+    for one in [plusMenu, chooser] { one.isPointerInteractionEnabled = true }
     // It opens upwards, where the system would turn the order round.
     chooser.preferredMenuElementOrder = .fixed
     chooser.contentHorizontalAlignment = .leading
@@ -92,7 +93,11 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
     disc.addSubview(ring)
     button.onTap = { [weak self] in self?.tapped() }
     field.onChange = { [weak self] in self?.typed() }
-    field.onReturn = { [weak self] in self?.sendNow() }
+    field.onReturn = { [weak self] in
+      // A key that is held down comes again and again; only a press on the button takes it back.
+      guard let self, !self.waits else { return }
+      self.sendNow()
+    }
     // Everything on the pane that is not the button leads into the field.
     let tap = UITapGestureRecognizer(target: self, action: #selector(focusField))
     tap.delegate = self
@@ -129,7 +134,7 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
       let sign = ["photos": "photo.on.rectangle", "camera": "camera", "file": "folder"][option.icon] ?? "paperclip"
       return UIAction(title: option.label, image: UIImage(systemName: sign)) { [weak self] _ in self?.onAttach?(option.id) }
     }) }
-    field.takesPictures = !plus.isHidden
+    field.takesFiles = !plus.isHidden
     given = Reader.fieldFiles(composer["files"])
     gone.formIntersection(given.map(\.file.id))
     files = given.filter { !gone.contains($0.file.id) }

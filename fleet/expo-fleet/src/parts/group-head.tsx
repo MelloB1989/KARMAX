@@ -29,6 +29,7 @@ export function GroupHead({
       accessibilityState={{ expanded: !folded }}
       testID={`group-${group.key}`}
       style={{
+        cursor: 'pointer',
         minHeight: 48,
         flexDirection: 'row',
         flexWrap: 'wrap',

@@ -103,6 +103,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private var flight: Flight?
   private var draftWait: DispatchWorkItem?
   private var draft: String?
+  private let selection = Selection()
 
   required init(appContext: AppContext? = nil) {
     style = Style(theme: [:], traits: .current)
@@ -146,9 +147,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     pane.onFile = { [weak self] id in self?.onFile(["file": id]) }
     pane.onFileRemove = { [weak self] id in self?.onFileRemove(["file": id]) }
     pane.onFileRetry = { [weak self] id in self?.onFileRetry(["file": id]) }
-    pane.field.onPictures = { [weak self] files in
-      self?.onPaste(["files": files.map { ["uri": $0.uri, "name": $0.name, "type": $0.type] }])
-    }
+    pane.field.onFiles = { [weak self] in self?.took($0) }
+    addInteraction(UIDropInteraction(delegate: self))
+    listenToTheMouse()
     pane.onChoice = { [weak self] id, value in self?.onChoice(["id": id, "value": value]) }
     pane.onText = { [weak self] text in self?.note(draft: text) }
     pane.onHeight = { [weak self] in self?.sizePane() }
@@ -782,6 +783,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   /// To unfold a message is no word about the answer that is written below it.
   @objc private func tapped(_ tap: UITapGestureRecognizer) {
+    selection.clear()
     if !(list.hitTest(tap.location(in: list), with: nil) is FoldButton) { hurry() }
   }
 
@@ -1081,7 +1083,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   }
 
   func menu(for row: Row) -> UIMenu? {
-    let text = row.plain
+    let text = selection.row === row && !selection.text.isEmpty ? selection.text : row.plain
     guard !text.isEmpty else { return nil }
     func word(_ key: String) -> String { Reader.string(words[key]) }
     var actions = [
@@ -1174,5 +1176,79 @@ private final class Flight {
   func end() {
     row.hidden = false
     bubble.removeFromSuperview()
+  }
+}
+
+// MARK: - A mouse, a trackpad, and what is dropped
+
+extension KarmaxChatView: UIDropInteractionDelegate {
+  private func took(_ files: [Intake.Taken]) {
+    onPaste(["files": files.map { ["uri": $0.uri, "name": $0.name, "type": $0.type] }])
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+    pane.enabled && pane.field.takesFiles && session.items.contains { Intake.kind(of: $0.itemProvider) != nil }
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+    UIDropProposal(operation: .copy)
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+    Intake.take(session.items.map(\.itemProvider)) { [weak self] in self?.took($0) }
+  }
+
+  private func listenToTheMouse() {
+    let mouse = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+    let drag = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
+    drag.allowedTouchTypes = mouse
+    drag.maximumNumberOfTouches = 1
+    list.addGestureRecognizer(drag)
+    let twice = UITapGestureRecognizer(target: self, action: #selector(pressedTwice(_:)))
+    twice.allowedTouchTypes = mouse
+    twice.numberOfTapsRequired = 2
+    twice.cancelsTouchesInView = false
+    list.addGestureRecognizer(twice)
+  }
+
+  private var markColour: UIColor { style.palette.accent.withAlphaComponent(0.24) }
+
+  @objc private func dragged(_ drag: UIPanGestureRecognizer) {
+    let now = drag.location(in: list)
+    if drag.state == .began {
+      // Where it was pressed, and not where it was seen to move.
+      let moved = drag.translation(in: list)
+      let from = CGPoint(x: now.x - moved.x, y: now.y - moved.y)
+      guard let row = list.row(at: from), let view = row.view, selection.begin(row, at: list.convert(from, to: view)) else { return }
+    }
+    guard drag.state == .began || drag.state == .changed, let view = selection.row?.view else { return }
+    selection.drag(to: list.convert(now, to: view), colour: markColour)
+    if !selection.text.isEmpty { holdKeys() }
+  }
+
+  @objc private func pressedTwice(_ tap: UITapGestureRecognizer) {
+    let at = tap.location(in: list)
+    // The tap that takes a mark away is told of the same press, and must be first.
+    DispatchQueue.main.async { [weak self] in
+      guard let self, let row = self.list.row(at: at), let view = row.view else { return }
+      self.selection.word(row, at: self.list.convert(at, to: view), colour: self.markColour)
+      if !self.selection.text.isEmpty { self.holdKeys() }
+    }
+  }
+
+  /// Cmd+C comes here from the field below too, which has nothing marked itself.
+  private func holdKeys() {
+    if !pane.field.isFirstResponder { becomeFirstResponder() }
+  }
+
+  override var canBecomeFirstResponder: Bool { !selection.text.isEmpty }
+
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(copy(_:)) { return !selection.text.isEmpty }
+    return super.canPerformAction(action, withSender: sender)
+  }
+
+  override func copy(_ sender: Any?) {
+    if !selection.text.isEmpty { UIPasteboard.general.string = selection.text }
   }
 }

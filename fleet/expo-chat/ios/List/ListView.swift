@@ -26,6 +26,8 @@ final class ListView: UIScrollView {
     alwaysBounceVertical = true
     keyboardDismissMode = .interactive
     delaysContentTouches = false
+    // A mouse that is dragged marks words; its wheel, a trackpad and a finger scroll.
+    panGestureRecognizer.allowedTouchTypes = [UITouch.TouchType.direct, .pencil].map { NSNumber(value: $0.rawValue) }
     showsHorizontalScrollIndicator = false
   }
 
@@ -230,6 +232,10 @@ final class ListView: UIScrollView {
     fill()
     reading.offset = contentOffset.y
     kept = reading
+  }
+
+  func row(at point: CGPoint) -> Row? {
+    rows.indices.first { tops[$0] <= point.y && tops[$0] + height($0) > point.y }.map { rows[$0] }
   }
 
   func remeasure() {

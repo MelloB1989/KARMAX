@@ -2,6 +2,7 @@ export * from './chat';
 export * from './files';
 export { hostOf, isTailnetHost, readAddress, type AddressResult } from './address';
 export { askFleet, NoAnswer, type AskOptions, type NoAnswerKind } from './client';
+export { Keys, RowActs, type Key, type RowAct } from './keys';
 export { isOnMac } from './on-mac';
 export { plainWords } from './plain';
 export { around, hasWords, markWords, wordsOf } from './find-words';

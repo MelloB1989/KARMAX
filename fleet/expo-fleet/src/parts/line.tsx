@@ -57,6 +57,7 @@ export function Line({
       onAccessibilityAction={act ? act.run : undefined}
       testID={testID}
       style={({ pressed }) => ({
+        cursor: 'pointer',
         minHeight: 48,
         flexDirection: stacked ? 'column' : 'row',
         alignItems: stacked ? 'stretch' : 'flex-start',

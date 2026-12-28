@@ -12,6 +12,7 @@ final class TextCanvas: UIView {
   let layout: TextLayout
   private var tiles: [Int: Tile] = [:]
   private var flash: CAShapeLayer?
+  private var ground: CAShapeLayer?
 
   init(_ layout: TextLayout) {
     self.layout = layout
@@ -77,6 +78,20 @@ final class TextCanvas: UIView {
     shape.fillColor = colour.cgColor
     layer.insertSublayer(shape, at: 0)
     flash = shape
+  }
+
+  /// The ground of words that are marked.
+  func mark(_ range: NSRange?, colour: UIColor) {
+    ground?.removeFromSuperlayer()
+    ground = nil
+    guard let range, range.length > 0 else { return }
+    let path = UIBezierPath()
+    for rect in layout.rects(of: range) { path.append(UIBezierPath(rect: rect)) }
+    let shape = CAShapeLayer()
+    shape.path = path.cgPath
+    shape.fillColor = colour.cgColor
+    layer.insertSublayer(shape, at: 0)
+    ground = shape
   }
 
   fileprivate final class Tile: UIView {

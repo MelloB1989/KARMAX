@@ -37,6 +37,7 @@ export function FilterRow({
             accessibilityLabel={`${names[filter]}, ${count}`}
             testID={`filter-${filter}`}
             style={{
+              cursor: 'pointer',
               minHeight: 36,
               flexDirection: 'row',
               alignItems: 'center',
