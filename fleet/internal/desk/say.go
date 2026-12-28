@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
+	"github.com/MelloB1989/karmax/fleet/internal/tmuxkeys"
 )
 
 // ErrNotTaking is a session that cannot be given a message now: a dialog is
@@ -419,13 +420,13 @@ func (m *Manager) loadBuffer(ctx context.Context, buf, text string) error {
 // pressScript pastes tmux buffer $2 into pane $1, or with no buffer presses
 // Enter there, only if its screen still ends in what is on stdin; else it
 // prints "moved". From $3 on it is tmux itself. A pane someone scrolled back is brought out of that first.
-const pressScript = `want=$(cat); pane=$1; buf=$2; shift 2
+const pressScript = tmuxkeys.Sh + `want=$(cat); pane=$1; buf=$2; shift 2
 now=$("$@" capture-pane -p -t "$pane") || exit 1
 case "$now" in "$want"|*"
 $want") ;; *) echo moved; exit 0 ;; esac
-[ "$("$@" display-message -p -t "$pane" '#{pane_in_mode}')" = 0 ] || "$@" send-keys -t "$pane" -X cancel
+[ "$("$@" display-message -p -t "$pane" '#{pane_in_mode}')" = 0 ] || keys "$@" send-keys -t "$pane" -X cancel
 if [ -n "$buf" ]; then exec "$@" paste-buffer -d -p -r -b "$buf" -t "$pane"; fi
-exec "$@" send-keys -t "$pane" Enter`
+keys "$@" send-keys -t "$pane" Enter`
 
 const pressTries = 5
 

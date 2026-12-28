@@ -45,6 +45,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/observe"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
+	"github.com/MelloB1989/karmax/fleet/internal/tmuxkeys"
 )
 
 // Pane is the tmux session slot 1's claude runs in.
@@ -409,12 +410,12 @@ func (a *Agent) clear(ctx context.Context, allowed string) (string, error) {
 
 // pressScript is "tmux send-keys -t <pane> …" from $3 on, run only if the pane's screen still ends in $1, else it
 // prints "moved". $2 names the text typed (textMark), or is "sent" when the key sends it, or empty.
-const pressScript = `want=$1; mark=$2; shift 2
+const pressScript = tmuxkeys.Sh + `want=$1; mark=$2; shift 2
 now=$(tmux capture-pane -p -t "$4") || exit 1
 case "$now" in "$want"|*"
 $want") ;; *) echo moved; exit 0 ;; esac
 case "$mark" in ""|sent) ;; *) tmux set-option -p -t "$4" @fleet_typed "$mark" || exit 1 ;; esac
-"$@" || exit 1
+keys "$@" || exit 1
 [ "$mark" != sent ] || tmux set-option -p -t "$4" @fleet_typed ""`
 
 // pressTries is how often press looks again at a screen that moved under it.
