@@ -177,6 +177,7 @@ type verdict struct {
 	bad       []string // what it lacks
 	unchecked []string // the rules it holds by a job whose command nobody named
 	held      []string // files a job that its report names did not get
+	unsure    []ledger.Job // jobs that would prove it, had their files been compared with the commit
 	checked   bool     // whether any check applied to it
 }
 
@@ -192,6 +193,9 @@ func (v verdict) note(missed string) string {
 	if len(v.unchecked) > 0 {
 		out = append(out, "command not checked: a job ended 0, but no command that counts is named by rule "+strings.Join(v.unchecked, ", "))
 	}
+	for _, j := range v.unsure {
+		out = append(out, "job "+j.ID+" ended 0, but "+notCompared(j)+": it proves nothing yet")
+	}
 	if len(v.held) > 0 {
 		out = append(out, "the job ran without files held back for their names: "+strings.Join(v.held, ", "))
 	}
@@ -201,6 +205,7 @@ func (v verdict) note(missed string) string {
 // owed is what the rules of a change's repo, its kind and the paths it touched say of it.
 func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (verdict, error) {
 	var out, unchecked, held []string
+	var unsure []ledger.Job
 	files, err := check.Changed(ctx, c.git, c.base, c.head)
 	if err != nil {
 		return verdict{}, err
@@ -209,15 +214,16 @@ func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (verdi
 	in := slices.Concat(now, touched)
 	for _, k := range in.Checks() {
 		var bad []string
+		var again []ledger.Job
 		switch k {
 		case rules.CheckTests:
 			bad, err = check.Tests(ctx, c.git, c.base, c.head, files)
 		case rules.CheckReport:
 			bad = c.report.Missing()
 		case rules.CheckJob:
-			bad, err = f.jobProof(c, in.Requiring(k))
+			bad, again, err = f.jobProof(c, in.Requiring(k))
 		case rules.CheckBrowser:
-			bad, err = f.browserProof(c, in.Requiring(k))
+			bad, again, err = f.browserProof(c, in.Requiring(k))
 		default:
 			err = fmt.Errorf("no check %q", k)
 		}
@@ -227,6 +233,11 @@ func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (verdi
 		for _, b := range bad {
 			out = append(out, k+": "+b)
 		}
+		for _, j := range again {
+			if !slices.ContainsFunc(unsure, func(o ledger.Job) bool { return o.ID == j.ID }) {
+				unsure = append(unsure, j)
+			}
+		}
 	}
 	for _, r := range in {
 		if !r.NamesCommands() && (slices.Contains(r.Checks, rules.CheckJob) || slices.Contains(r.Checks, rules.CheckBrowser)) {
@@ -234,7 +245,7 @@ func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (verdi
 		}
 	}
 	if ks := in.Checks(); slices.Contains(ks, rules.CheckJob) || slices.Contains(ks, rules.CheckBrowser) {
-		done, err := f.doneJobs(c)
+		done, _, err := f.doneJobs(c)
 		if err != nil {
 			return verdict{}, err
 		}
@@ -249,18 +260,48 @@ func (f *Fleet) owed(ctx context.Context, now, later rules.Set, c change) (verdi
 	if s := touched.Skills(); len(out) > 0 && len(s) > 0 {
 		out = append(out, "the change touches paths with skills of their own; read them (~/.claude/skills/<name>/SKILL.md): "+strings.Join(s, ", "))
 	}
-	return verdict{bad: out, unchecked: unchecked, held: held, checked: len(in.Checks()) > 0}, nil
+	return verdict{bad: out, unchecked: unchecked, held: held, unsure: unsure, checked: len(in.Checks()) > 0}, nil
 }
 
-// doneJobs are the jobs of the change's task (its project's, when it has one) that ended 0 on its head, newest first.
-// fleetd's own are not among them: they run after.
-func (f *Fleet) doneJobs(c change) ([]ledger.Job, error) {
+// doneJobs are the jobs of the change's task (its project's, when it has one) that ended 0 on its head, newest first, and
+// those that would be among them, had their files been compared. A merge's checks are not: they run after. What proveAgain
+// ran again for an agent is.
+func (f *Fleet) doneJobs(c change) (done, unsure []ledger.Job, _ error) {
 	q := ledger.JobQuery{Task: c.task, States: []string{ledger.JobDone}, Newest: true, Limit: 2000}
 	if c.project != "" {
 		q.Task, q.Project = "", c.project // a plan task may have had several runs
 	}
 	js, err := f.db.Jobs(q)
-	return slices.DeleteFunc(js, func(j ledger.Job) bool { return j.Agent == fleetdAgent || noProof(j, c.head) != "" }), err
+	for _, j := range js {
+		switch {
+		case j.Agent == fleetdAgent && j.Kind == ledger.JobCheck:
+		case noProof(j, c.head) == "":
+			done = append(done, j)
+		case j.Agent != fleetdAgent && j.Commit == c.head && notCompared(j) != "" && *j.ExitCode == 0 && heldTest(j) == "":
+			unsure = append(unsure, j)
+		}
+	}
+	return done, unsure, err
+}
+
+// notCompared says that a job's files could not be compared with the commit they were shipped from, "" when they were, or
+// when the job ended without a result: what it says is then neither for the commit nor against it.
+func notCompared(j ledger.Job) string {
+	if j.ExitCode == nil || j.Commit == "" || j.Clean != nil {
+		return ""
+	}
+	why := "its files could not be compared with those of " + shortSHA(j.Commit)
+	if j.NotCompared != "" {
+		why += " (" + oneLine(j.NotCompared) + ")"
+	}
+	return why
+}
+
+func heldTest(j ledger.Job) string {
+	if i := slices.IndexFunc(j.Held, check.IsTest); i >= 0 {
+		return j.Held[i]
+	}
+	return ""
 }
 
 // noProof says why a job proves nothing of commit head, "" when it does: it ended 0, on exactly that commit's files as
@@ -276,8 +317,8 @@ func noProof(j ledger.Job, head string) string {
 	case !*j.Clean:
 		return "ran on files that are not those of " + shortSHA(head) + ", whatever git status says: commit or remove the others, undo skip-worktree and assume-unchanged, then run it again"
 	}
-	if i := slices.IndexFunc(j.Held, check.IsTest); i >= 0 {
-		return "ran without the test " + j.Held[i] + ", which the host holds back for its name (compute.ship_deny): rename it"
+	if t := heldTest(j); t != "" {
+		return "ran without the test " + t + ", which the host holds back for its name (compute.ship_deny): rename it"
 	}
 	if j.HeldCount > len(j.Held) {
 		return fmt.Sprintf("ran without %d files held back for their names, too many to name them all, so a test may be among them", j.HeldCount)
@@ -286,26 +327,34 @@ func noProof(j ledger.Job, head string) string {
 }
 
 // jobProof says why no job proves the change: every job its report names must be one of doneJobs, it names one, and
-// for each rule that names commands one of them ran such a command.
-func (f *Fleet) jobProof(c change, in rules.Set) ([]string, error) {
-	done, err := f.doneJobs(c)
+// for each rule that names commands one of them ran such a command. again are the jobs it names that are to run again
+// first, for their files were not compared.
+func (f *Fleet) jobProof(c change, in rules.Set) (bad []string, again []ledger.Job, _ error) {
+	done, unsure, err := f.doneJobs(c)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(c.report.Jobs) == 0 {
-		return []string{fmt.Sprintf("the report's tests line names no job that ended 0 on %s", shortSHA(c.head))}, nil
+		return []string{fmt.Sprintf("the report's tests line names no job that ended 0 on %s", shortSHA(c.head))}, nil, nil
 	}
 	named := slices.DeleteFunc(slices.Clone(done), func(j ledger.Job) bool { return !slices.Contains(c.report.Jobs, j.ID) })
-	var bad []string
 	for _, id := range c.report.Jobs {
-		if slices.ContainsFunc(named, func(j ledger.Job) bool { return j.ID == id }) {
+		is := func(j ledger.Job) bool { return j.ID == id }
+		if slices.ContainsFunc(named, is) {
+			continue
+		}
+		if i := slices.IndexFunc(unsure, is); i >= 0 {
+			named = append(named, unsure[i])
+			if !slices.ContainsFunc(done, func(j ledger.Job) bool { return j.Agent == fleetdAgent && j.Cmd == unsure[i].Cmd }) {
+				again = append(again, unsure[i])
+			}
 			continue
 		}
 		why := "is not a job of this task"
 		if j, err := f.db.GetJob(id); err == nil && (j.Task == c.task || c.project != "" && j.Project == c.project) {
 			why = cmp.Or(noProof(*j, c.head), "is fleetd's own")
 		} else if err != nil && !errors.Is(err, ledger.ErrNoJob) {
-			return nil, err
+			return nil, nil, err
 		}
 		bad = append(bad, "job "+id+" "+why)
 	}
@@ -314,30 +363,38 @@ func (f *Fleet) jobProof(c change, in rules.Set) ([]string, error) {
 			bad = append(bad, fmt.Sprintf("no job the report names ran a command that counts for rule %s on %s: run %s", r.Name, shortSHA(c.head), r.Counted()))
 		}
 	}
-	return bad, nil
+	return bad, again, nil
 }
 
 // maxBrowserFile is the most of a browser run's results that is read.
 const maxBrowserFile = 32 << 20
 
 // browserProof says why no browser run proves the change: for each rule, a job on its head whose command counts
-// brought back results that count.
-func (f *Fleet) browserProof(c change, in rules.Set) ([]string, error) {
-	done, err := f.doneJobs(c)
+// brought back results that count. again are jobs that would, once they have run again on files that were compared.
+func (f *Fleet) browserProof(c change, in rules.Set) (bad []string, again []ledger.Job, _ error) {
+	done, unsure, err := f.doneJobs(c)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var bad []string
 	for _, r := range in {
 		why, err := f.browserRun(c, r, done)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		for i := 0; i < len(unsure) && why != ""; i++ {
+			no, err := f.browserRun(c, r, unsure[i:i+1])
+			if err != nil {
+				return nil, nil, err
+			}
+			if no == "" {
+				why, again = "", append(again, unsure[i])
+			}
 		}
 		if why != "" && !slices.Contains(bad, why) {
 			bad = append(bad, why)
 		}
 	}
-	return bad, nil
+	return bad, again, nil
 }
 
 func (f *Fleet) browserRun(c change, r rules.Rule, done []ledger.Job) (string, error) {

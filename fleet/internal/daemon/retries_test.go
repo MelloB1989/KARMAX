@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/rules"
 )
 
 // endCheck ends the merge's check job in a state, as the daemon does, and returns its id.
@@ -41,6 +44,11 @@ func TestACheckThatTestedNothingIsQueuedAgainAndNeverSentBack(t *testing.T) {
 		"cancelled": func(t *testing.T, r *mergeRig) string { return r.endCheck(t, ledger.JobCancelled, "cancelled", "") },
 		"a timeout before its command ran": func(t *testing.T, r *mergeRig) string {
 			return r.endCheck(t, ledger.JobTimeout, "ran past its 1h timeout", "")
+		},
+		"files that could not be compared": func(t *testing.T, r *mergeRig) string {
+			id := r.merge(t).CIJob
+			r.unsure(t, id, 0)
+			return id
 		},
 		"no room within queue_timeout": func(t *testing.T, r *mergeRig) string {
 			id := r.merge(t).CIJob
@@ -273,5 +281,154 @@ func TestTheLeadsDispatchDoesNotWaitForTheNextTry(t *testing.T) {
 	}
 	if pt := planTask(t, f, "cart"); pt.State != ledger.PlanWorking || pt.Undelivered != 0 || !pt.RetryAt.IsZero() {
 		t.Fatalf("%+v", pt)
+	}
+}
+
+// unsure ends a job with an exit code, on files that nobody could compare with the head of the cart's branch.
+func (r *mergeRig) unsure(t *testing.T, id string, exit int) {
+	t.Helper()
+	r.endOn(t, id, exit, nil)
+}
+
+func (r *mergeRig) endOn(t *testing.T, id string, exit int, clean *bool) {
+	t.Helper()
+	st := ledger.JobDone
+	if exit != 0 {
+		st = ledger.JobFailed
+	}
+	ft, err := r.f.db.Task(planTask(t, r.f, "cart").Task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, why := gitIn(t, r.canon, "rev-parse", "fleet/"+ft.Agent+"/cart"), ""
+	if clean == nil {
+		why = "the host has 12 of the 14 files sent"
+	}
+	if err := r.f.db.UpdateJob(id, ledger.JobUpdate{State: &st, ExitCode: &exit, Commit: &head, Clean: clean, NotCompared: &why, LogPath: ptr("x.log")}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// again is the open job fleetd runs again for one of the report's; nil when there is none.
+func (r *mergeRig) again(t *testing.T) *ledger.Job {
+	t.Helper()
+	js, err := r.f.db.Jobs(ledger.JobQuery{Agent: fleetdAgent, States: openJobStates})
+	if err != nil || len(js) > 1 {
+		t.Fatalf("%+v %v", js, err)
+	}
+	if len(js) == 0 || js[0].Kind == ledger.JobCheck {
+		return nil
+	}
+	return &js[0]
+}
+
+func TestAReportsJobThatCouldNotBeComparedRunsAgainAndIsNeverSentBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	jobRules := strings.Replace(testRules, "checks: [tests, report, job]", "checks: [job]\n    commands: [\"go test ./...\"]", 1)
+	for name, c := range map[string]struct {
+		secrets []string
+		end     func(t *testing.T, r *mergeRig, id string)
+		runs    int    // of fleetd's own
+		want    string // why it is held; "" goes on
+	}{
+		"the second run proves it":     {nil, func(t *testing.T, r *mergeRig, id string) { r.endOn(t, id, 0, ptr(true)) }, 1, ""},
+		"it is never compared":         {nil, func(t *testing.T, r *mergeRig, id string) { r.unsure(t, id, 0) }, 2, "12 of the 14 files"},
+		"the second run ends with 1":   {nil, func(t *testing.T, r *mergeRig, id string) { r.endOn(t, id, 1, ptr(true)) }, 1, "did not end 0"},
+		"it needs a secret to run":     {[]string{"KEY=openai"}, nil, 0, "run it once more on"},
+		"its host is lost, every time": {nil, func(t *testing.T, r *mergeRig, id string) {
+			if err := r.f.db.UpdateJob(id, ledger.JobUpdate{State: ptr(ledger.JobLost), Error: ptr("the host is gone")}); err != nil {
+				t.Fatal(err)
+			}
+		}, 2, "the host is gone"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, agent, task, branch := ruled(t, mergePlan, jobRules)
+			head := r.work(t, branch, "cart_test.go", "package cart\n")
+			if err := r.f.db.AddJob(ledger.Job{ID: job1, Agent: agent, Task: task, Project: "shop", Kind: ledger.JobTest, Cmd: "go test ./...", Dir: "/work/wt/cart",
+				State: ledger.JobQueued, Queued: r.now, Timeout: time.Hour, Secrets: c.secrets}); err != nil {
+				t.Fatal(err)
+			}
+			r.unsure(t, job1, 0)
+			if err := r.f.Tell(ctx, agent, "lead-shop", reportOf(branch, head, job1), r.tick()); err != nil {
+				t.Fatalf("the report was sent back: %v", err)
+			}
+			if !r.told("12 of the 14 files") {
+				t.Fatalf("the report has no note of it: %v", r.desk.toldLead())
+			}
+			if err := r.f.Done(agent, task, "done", branch, "", r.tick()); err != nil {
+				t.Fatal(err)
+			}
+			r.queue(t)
+			tasks := r.taskCount(t)
+			runs := 0
+			for range 6 {
+				if j := r.again(t); j != nil {
+					if runs++; j.Cmd != "go test ./..." {
+						t.Fatalf("%+v", j)
+					}
+					if m := r.merge(t); m.CI != ledger.GatePending {
+						t.Fatalf("while it runs: %+v", m)
+					}
+					c.end(t, r, j.ID)
+				}
+				r.f.tickMerges(ctx, r.tick())
+			}
+			m := r.merge(t)
+			if runs != c.runs || m.CI != ledger.GatePending || (m.CIJob != "") != (c.want == "") || !strings.Contains(m.Error, c.want) || c.want == "" && m.Error != "" {
+				t.Fatalf("after %d runs: %+v", runs, m)
+			}
+			told := 1
+			if c.want == "" {
+				told = 0
+			}
+			if n := r.toldTimes("could not be checked"); n != told {
+				t.Fatalf("the lead was told %d times: %v", n, r.desk.toldLead())
+			}
+			if pt := planTask(t, r.f, "cart"); pt.State != ledger.PlanQueued || r.taskCount(t) != tasks {
+				t.Fatalf("the finished work: %+v", pt)
+			}
+			if c.want == "" || c.end == nil {
+				return
+			}
+			if r.queue(t); r.again(t) == nil {
+				t.Fatalf("queued again by its lead: %+v", r.merge(t))
+			}
+			r.endOn(t, r.again(t).ID, 0, ptr(true))
+			r.f.tickMerges(ctx, r.tick())
+			if m := r.merge(t); m.CIJob == "" || m.Error != "" {
+				t.Fatalf("once it is proven: %+v", m)
+			}
+		})
+	}
+}
+
+func TestABrowserRunThatCouldNotBeComparedIsNoFaultOfTheChange(t *testing.T) {
+	t.Parallel()
+	r, agent, task, branch := ruled(t, mergePlan, strings.Replace(testRules, "checks: [tests, report, job]", "checks: [browser]", 1))
+	head := r.work(t, branch, "cart_test.go", "package cart\n")
+	r.proofCmd(t, job1, agent, task, head, "npx playwright test --reporter=json", 0, `{"stats":{"expected":3,"unexpected":0}}`)
+	c := change{head: head, task: task, project: "shop"}
+	for _, unsure := range []bool{false, true} {
+		if unsure {
+			clearClean(t, r, job1)
+		}
+		bad, again, err := r.f.browserProof(c, rules.Set{{Name: "screen", Checks: []string{rules.CheckBrowser}}})
+		if err != nil || len(bad) != 0 || (len(again) == 1) != unsure {
+			t.Fatalf("unsure %v: bad %v, again %+v, %v", unsure, bad, again, err)
+		}
+	}
+}
+
+func clearClean(t *testing.T, r *mergeRig, id string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(r.f.cfg.StateDir, "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE jobs SET clean=NULL WHERE id=?`, id); err != nil {
+		t.Fatal(err)
 	}
 }
