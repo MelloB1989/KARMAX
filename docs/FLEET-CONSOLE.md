@@ -241,8 +241,8 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/up` | full | `fleetctl up` | docker compose up for hosts (the plan and `--when-idle` are host-side) |
 | `POST /v1/down` | full | `fleetctl down` | docker compose down for hosts |
 | `POST /v1/render` | full | `fleetctl render` | regenerate env files, compose files and briefs |
-| `GET /v1/memory/recall` | full, relay | `fleetctl memory recall` | search the operator's long-term memory (read-only); an agent only on a task the operator's side gave it. A member with `memory.recall`, and an agent on a task of theirs or of a lead, gets the shared memory instead |
-| `POST /v1/memory/suggest` | full, relay | `fleetctl memory suggest` | send a fact worth keeping to the orchestrator, which alone saves it; same rule for agents |
+| `GET /v1/memory/recall` | full, relay, group | `fleetctl memory recall` | search the operator's long-term memory (read-only); an agent only on a task the operator's side gave it. A member with `memory.recall`, and an agent on a task of theirs or of a lead, gets the shared memory instead |
+| `POST /v1/memory/suggest` | full, relay, group | `fleetctl memory suggest` | send a fact worth keeping to the orchestrator, which alone saves it; same rule for agents |
 | `GET /v1/karmax/tools` | full, relay | `fleetctl karmax tools` | the KARMAX tools the gateway lets through, each with its class (read, write); denied tools are left out. An agent only on a task the operator's side gave it |
 | `POST /v1/karmax/call` | full, relay | `fleetctl karmax call` | call a KARMAX tool with fleetd's token: a read runs and returns its result; a write files a pending approval, tells the orchestrator, and returns it; a denied tool is a 403. Same rule for agents |
 | `GET /v1/approvals/{id}` | full, relay | `fleetctl karmax call` (its wait) | long poll (`wait`, default 5m) on the caller's own request: an approved one runs once and returns the result; denied or expired is a 403 with why |
