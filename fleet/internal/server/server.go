@@ -1265,11 +1265,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		defer cancel()
-		res, err := ops.Recall(ctx, q, int(limit))
-		if res != nil {
-			res.Asked = memory.AskedOperator
-		}
-		return res, err
+		return ops.Recall(ctx, q, int(limit))
 	}, full, relay)
 	route("POST /v1/memory/suggest", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		shared, err := sharedFor(r, ops)

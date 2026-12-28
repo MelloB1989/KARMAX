@@ -82,7 +82,7 @@ func At(path, content string, score float64, updated time.Time) Memory {
 	return Memory{Path: path, Content: content, Score: score, Updated: wireTime(updated)}
 }
 
-// Result.Asked.
+// Which memory a caller has.
 const (
 	AskedOperator = "operator" // the operator's own
 	AskedShared   = "shared"   // what the fleet's company shares
@@ -91,7 +91,7 @@ const (
 // Result is a search's answer.
 type Result struct {
 	Namespace string `json:"namespace"`
-	// Asked is which memory this is (Asked*), "" from an older fleetd.
+	// Asked is AskedShared where the fleet has only the shared memory, else "".
 	Asked    string   `json:"asked,omitempty"`
 	Query    string   `json:"query"`
 	Memories []Memory `json:"memories"`

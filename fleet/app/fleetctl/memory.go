@@ -113,9 +113,9 @@ func suggest(c *client, text, why string) (string, error) {
 
 // printRecall writes memories for a person or a model to read.
 func printRecall(w io.Writer, res *memory.Result) {
-	of := map[string]string{memory.AskedShared: "the shared memory", memory.AskedOperator: "the operator's memory"}[res.Asked]
-	if of == "" {
-		of = "memory"
+	of := "memory"
+	if res.Asked == memory.AskedShared {
+		of = "the shared memory"
 	}
 	if len(res.Memories) == 0 {
 		fmt.Fprintf(w, "nothing in %s for %q\n", of, res.Query)

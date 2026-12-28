@@ -677,9 +677,12 @@ is started again.
 - **A task of the operator's side** (the orchestrator, an admin, their sessions) has the operator's own memory where fleet.yaml names one
   (`namespace`), and only that. Where it does not, but has a `boundary`, such a task has the shared memory in its place, with the limits
   above: 5 notes beside the brief, none in a sandbox, and none when somebody without the right reaches the agent. More people count here:
-  who may watch the agent on any project, whoever runs commands as the operator (`as_operator`), and whoever may write or answer in a
-  session of the desk that runs as the operator. The orchestrator and the operator's sessions themselves get nothing by this: only tasks do.
-- `fleetctl memory recall` says in its first line which memory it asked, the shared one or the operator's; with `--json` it is `asked`.
+  who may watch the agent on any project, whoever runs commands as the operator (`as_operator`), whoever may read, write or answer in a
+  session of the desk that runs as the operator or in any lead's (`desk.view` too: a task can be filed under a project later), and whoever
+  sees the agent's calls for the operator's accounts (`approvals.view`, unless its `agents` or `kinds` leave them out).
+  The orchestrator and the operator's sessions themselves get nothing by this: only tasks do.
+- On a fleet without the operator's own memory, `fleetctl memory recall` says in its first line that it asked the shared one; with `--json`
+  it is `asked: shared`. Elsewhere both are as ever, and `fleetctl whoami` says which memory it is.
 - **While customize.yaml is bad or is being changed, nobody has it**, from the first moment.
 
 In karmax.yaml:

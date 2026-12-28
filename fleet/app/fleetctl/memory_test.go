@@ -40,8 +40,8 @@ func TestMemoryRecallAsksFleetdAndPrintsWhatItFound(t *testing.T) {
 	}
 }
 
-func TestMemoryRecallSaysWhichMemoryItAsked(t *testing.T) {
-	for asked, want := range map[string]string{"shared": "the shared memory", "operator": "the operator's memory", "": "memory"} {
+func TestMemoryRecallSaysWhenItAskedTheSharedMemory(t *testing.T) {
+	for asked, want := range map[string]string{"shared": "the shared memory", "": "memory"} {
 		f := &fakeFleetd{reply: map[string]string{"/v1/memory/recall": strings.Replace(recallReply, "{", `{"asked":"`+asked+`",`, 1)}}
 		if out, err := fleetctl(t, f, "memory", "recall", "ram"); err != nil || !strings.HasPrefix(out, "Background from "+want+". ") {
 			t.Errorf("%q: %v, %q", asked, err, out)

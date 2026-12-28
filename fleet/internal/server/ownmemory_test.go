@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
@@ -40,7 +42,11 @@ func TestATaskOfTheOperatorsSideHasTheSharedMemoryInPlace(t *testing.T) {
 		"a lead is written to by one without":     {yaml: with(`{api: desk.send, projects: [shop]}`)},
 		"the operator's session is written to":    {yaml: with(`{api: desk.send, sessions: [desk-1]}`)},
 		"the operator's session, by one with it":  {yaml: with(`{api: desk.send, sessions: [desk-1]}` + right), want: true},
-		"the operator's session is read":          {yaml: with(`{api: desk.view, sessions: [desk-1]}`), want: true},
+		"the operator's session is read":          {yaml: with(`{api: desk.view, sessions: [desk-1]}`)},
+		"another OS user's session is read":       {yaml: with(`{api: desk.view, sessions: [job-1]}`), want: true},
+		"a lead that is not there yet is read":    {yaml: with(`{api: desk.view, projects: [bank]}`)},
+		"a lead is read, by one with it":          {yaml: with(`{api: desk.view, sessions: ['lead-*']}` + right), want: true},
+		"its approvals on a project are read":     {yaml: with(`{api: approvals.view, projects: [bank], kinds: [karmax]}`)},
 		"another OS user's session is written to": {yaml: with(`{api: desk.send, sessions: [job-1]}`), want: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -108,7 +114,7 @@ func TestAnAgentIsToldWhichMemoryItHas(t *testing.T) {
 		if inPlace {
 			want = memory.AskedShared
 		}
-		if code, got := ask("GET", "/v1/memory/recall?q=invoices", "", "agent-02"); code != 200 || !strings.Contains(got, `"asked":"`+want+`"`) {
+		if code, got := ask("GET", "/v1/memory/recall?q=invoices", "", "agent-02"); code != 200 || strings.Contains(got, `"asked":"shared"`) != inPlace || strings.Contains(got, `"asked"`) != inPlace {
 			t.Errorf("in place %v: recall: %d %s", inPlace, code, got)
 		}
 		if code, got := ask("GET", "/v1/whoami", "", "agent-02"); code != 200 || !strings.Contains(got, `"memory":"`+want+`"`) {
@@ -124,8 +130,57 @@ func TestAnAgentIsToldWhichMemoryItHas(t *testing.T) {
 			t.Errorf("in place %v: without a task: %d %s", inPlace, code, got)
 		}
 		rec := do(t, h, "GET", "/v1/memory/recall?q=x", "full", "") // the operator's side itself has its own, or none
-		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"asked":"operator"`) {
+		if rec.Code != 200 || strings.Contains(rec.Body.String(), `"asked"`) {
 			t.Errorf("in place %v: the full scope: %d %s", inPlace, rec.Code, rec.Body)
 		}
+	}
+}
+
+// Each right that a group can have either counts as reaching a task of the
+// operator's side or does not: whoever adds one says which, here and in reaches.
+func TestEveryRightCountsOnTheOperatorsTasksOrDoesNot(t *testing.T) {
+	counts := map[string]bool{
+		allow.AgentsWatch: true, allow.AgentsSteer: true, allow.ApprovalsView: true,
+		allow.DeskView: true, allow.DeskSend: true, allow.DeskAnswer: true,
+		allow.TasksRun: true, // trusted, in the agent's container
+
+		allow.AgentsChat:      false, // as a user of its own in the container
+		allow.AgentsView:      false, // never on what
+		allow.QuotaView:       false,
+		allow.TasksView:       false, // of others' tasks not a word
+		allow.TasksFollow:     false, // one's own
+		allow.TasksCancel:     false, // one's own
+		allow.Projects:        false, // without briefs
+		allow.FleetBoard:      false, // titles, never a brief
+		allow.MemoryRecall:    false,
+		allow.ApprovalsDecide: false, // nothing without approvals.view
+		allow.NotifySend:      false,
+		allow.DeskCreate:      false, // a session of one's own; with as_operator the group counts
+		allow.DeskEnd:         false,
+		allow.FilesGet:        false,
+	}
+	p := newPeopleRig(t, peopleGroups)
+	p.InPlace = true
+	reaches, err := p.reaches(ledger.Task{ID: "T", Agent: "agent-07", Assigner: "operator", AdminWork: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range allow.Table {
+		if a.Access || slices.ContainsFunc(a.Routes, func(r string) bool { return strings.Contains(r, " /v1/x/") }) {
+			// access:, which readsSession knows, or an extension's, which says itself what it shows
+			continue
+		}
+		want, known := counts[a.Name]
+		if !known {
+			t.Errorf("%s: does who has it see anything of the operator's tasks?", a.Name)
+			continue
+		}
+		all := allow.Rule{API: a.Name, Agents: []string{"*"}, Projects: []string{"*"}, Trusted: true}
+		if got := reaches(Grant{"w", custom.Group{Allow: []allow.Rule{all}}}); got != want {
+			t.Errorf("%s counts: %v, want %v", a.Name, got, want)
+		}
+	}
+	if !reaches(Grant{"w", custom.Group{AsOperator: true}}) {
+		t.Error("who runs commands as the operator does not count")
 	}
 }

@@ -88,11 +88,8 @@ func (m *PeopleMemory) person(c *Caller) (outbound.MemoryAsker, error) {
 
 // worker is for whom memory is asked on an agent's task: whoever gave it, as
 // their groups are now, and only while everybody has the shared memory too who
-// may read the agent's session, or give it work or write to it in its
-// container, or, when a lead gave it, may read or write in the lead's session.
-// Whoever may write or answer in any lead's session gives work too: a lead of
-// another project can put it into a slot of the same container. A task of the
-// operator's side is asked for as an admin's, and only InPlace (operators).
+// reaches the task (reaches). A task of the operator's side is asked for as an
+// admin's, and only InPlace.
 func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
 	none, base := outbound.MemoryAsker{}, identity.Base(t.Agent)
 	if m.Sandbox(base) || t.AdminWork && !m.InPlace {
@@ -100,15 +97,9 @@ func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
 	}
 	by, project := who.Person{Login: ledger.OwnerOf(t.Assigner)}, m.Lead(t)
 	var theirs []Grant
-	leads := func(Grant) bool { return false }
 	if t.AdminWork {
 		by.Login = ledger.Operator // whatever the session that gave it calls itself
-		var err error
-		if leads, err = m.operators(base); err != nil {
-			return none, err
-		}
 	} else if project != "" {
-		leads = readsSession(fleetapi.DeskSession{Name: t.Assigner, Label: "lead " + project}) // one of the desk's own
 		names := func(r allow.Rule) bool { return r.Projects != nil && allow.Has(r.Projects, project) }
 		for name, gr := range m.Groups.now() {
 			if one := (Grant{name, gr}); lesser(allow.ReachShared, reachOf([]Grant{one}, names)) != "" {
@@ -123,42 +114,65 @@ func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
 		by.Email = by.Login
 		theirs = m.Groups.Of(tailnet.Who{Login: by.Login, StableID: device, Shared: shared})
 	}
-	return m.Groups.SharedAsker(by, theirs, t.AdminWork, m.Admin, anywhere, func(gr Grant) bool {
-		return leads(gr) || slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
+	reaches, err := m.reaches(t, project)
+	if err != nil {
+		return none, err
+	}
+	return m.Groups.SharedAsker(by, theirs, t.AdminWork, m.Admin, anywhere, reaches)
+}
+
+// reaches says of a group whether its people may see anything of a task, or
+// have a hand in it: read the agent's session, give it work or write to it in
+// its container, or write or answer in any lead's session, for a lead of
+// another project can put work into a slot of the same container. project is
+// that of the lead who gave the task, whose session is read along too.
+//
+// A task of the operator's side is seen by more. It can be filed under any
+// project after it was given, whose lead and watchers then see it; its results
+// go to a session of the operator's; its calls for the operator's accounts
+// stand on the board of approvals; and whoever runs commands as the operator
+// sees all of it.
+//
+// This is not sight.go's to say: that decides on one request by its token, and
+// knows no groups. It must follow the rights of allow.Table; a test wants a
+// word on each of them.
+func (m *PeopleMemory) reaches(t ledger.Task, project string) (func(Grant) bool, error) {
+	base, own := identity.Base(t.Agent), t.AdminWork
+	var read []func(Grant) bool // the sessions of the desk that show something of it
+	if own && m.Sessions != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), briefWait)
+		defer cancel()
+		all, err := m.Sessions(ctx)
+		if err != nil {
+			return nil, errors.New("the sessions of the desk cannot be read now, so it is not known who may read them: try again")
+		}
+		for _, o := range all {
+			if o.User == "" || ledProject(o) != "" {
+				read = append(read, readsSession(o))
+			}
+		}
+	} else if !own && project != "" {
+		read = append(read, readsSession(fleetapi.DeskSession{Name: t.Assigner, Label: "lead " + project})) // one of the desk's own
+	}
+	return func(gr Grant) bool {
+		return own && gr.AsOperator || slices.ContainsFunc(read, func(reads func(Grant) bool) bool { return reads(gr) }) || slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
 			switch r.API {
 			case allow.AgentsSteer: // on any project: its other slots are in the same container
 				return r.Agents != nil && allow.Has(r.Agents, base)
 			case allow.AgentsWatch:
-				return r.Agents != nil && allow.Has(r.Agents, base) && allow.Has(r.Projects, project)
+				return r.Agents != nil && allow.Has(r.Agents, base) && (own || allow.Has(r.Projects, project))
 			case allow.TasksRun:
 				return allow.Has(r.Agents, base) && r.Trusted
 			case allow.DeskSend, allow.DeskAnswer:
 				return someLead(r)
+			case allow.DeskView:
+				return own && someLead(r)
+			case allow.ApprovalsView:
+				r.Projects = nil // any
+				return own && r.Approval(ledger.ApprovalKarmax, base, "")
 			}
 			return false
 		})
-	})
-}
-
-// operators says of a group whether its people reach the work of the operator's
-// side on an agent: they run commands as the operator, or may write in a
-// session of the operator's, from which any agent can be told what to do; or
-// they may watch the agent, on any project, for a task can be filed under one
-// after it was given.
-func (m *PeopleMemory) operators(agent string) (func(Grant) bool, error) {
-	var all []fleetapi.DeskSession
-	if m.Sessions != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), briefWait)
-		defer cancel()
-		var err error
-		if all, err = m.Sessions(ctx); err != nil {
-			return nil, errors.New("the sessions of the desk cannot be read now, so it is not known who may write in them: try again")
-		}
-	}
-	return func(gr Grant) bool {
-		return gr.AsOperator || slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
-			return r.API == allow.AgentsWatch && r.Agents != nil && allow.Has(r.Agents, agent)
-		}) || slices.ContainsFunc(all, func(o fleetapi.DeskSession) bool { return o.User == "" && writesIn(gr, o) })
 	}, nil
 }
 
@@ -211,7 +225,10 @@ func (m *PeopleMemory) recall(ctx context.Context, by outbound.MemoryAsker, quer
 		}
 		return nil, unavailable{errors.New("the shared memory cannot be read now: try again")}
 	}
-	out := &memory.Result{Query: query, Namespace: sharedPath, Asked: memory.AskedShared, Memories: []memory.Memory{}}
+	out := &memory.Result{Query: query, Namespace: sharedPath, Memories: []memory.Memory{}}
+	if m.InPlace { // else all is as it was before there was a choice
+		out.Asked = memory.AskedShared
+	}
 	for _, n := range got.Notes {
 		out.Memories = append(out.Memories, memory.At(sharedPath, n.Content, n.Score, n.At))
 	}
