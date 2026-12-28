@@ -13,6 +13,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/pkg/loopkit"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -102,32 +103,43 @@ func TestReviewASuccessThatCouldNotBeRecorded(t *testing.T) {
 }
 
 // Closed today, run tomorrow: the next turn is a new piece of work, and a mark
-// from yesterday neither stops it nor is named in its notice.
+// from yesterday neither stops it nor is named in its notice. The people differ
+// each turn, for the same words to the same person are refused for six hours.
 func TestReviewTheNextTurnRuns(t *testing.T) {
+	was := sentPeople
+	t.Cleanup(func() { sentPeople = was })
 	for _, kind := range []string{"loop", "steps", "signed"} {
 		t.Run(kind, func(t *testing.T) {
+			sentPeople = was
 			dir := t.TempDir()
 			sentChild(t, dir, "KARMAX_SENT_KIND="+kind, "KARMAX_SENT_AT=sent:2")
-			rt, ch := sentRuntime(t, dir)
+			rt, _ := sentRuntime(t, dir)
 			rt.resumeInterruptedRuns()
 			before := len(sentTo(t, dir))
-			ch.fail = func(to string) error {
-				if to == sentPeople[0] {
-					return comms.NotSent(errors.New("no such chat"))
-				}
-				return nil
-			}
-			rt.runLoopDurable(context.Background(), sentLoop(rt, kind), onSchedule, 1)
-			if !retryDue(t, rt) || len(sentNotices(t, rt)) != 1 {
-				t.Errorf("a surely refused first send: retry %v, told %q", retryDue(t, rt), sentNotices(t, rt))
-			}
-			ch.fail = nil
+			sentPeople = []string{"15550100011", "15550100012", "15550100013"}
 			rt.runLoopDurable(context.Background(), sentLoop(rt, kind), onSchedule, 1)
 			if got := len(sentTo(t, dir)) - before; got != 3 {
 				t.Errorf("the next turn reached %d of 3", got)
 			}
-			if left, _ := rt.store.LoopRunsThatSent("tell-all"); len(left) > 1 {
+			if notes := sentNotices(t, rt); len(notes) != 1 || retryDue(t, rt) {
+				t.Errorf("retry %v, told %q", retryDue(t, rt), notes)
+			}
+			if left, _ := rt.store.LoopRunsThatSent("tell-all"); len(left) != 0 {
 				t.Errorf("still on record: %+v", left)
+			}
+		})
+	}
+}
+
+// A first send that was surely refused reached nobody: the run is tried again.
+func TestReviewASurelyRefusedFirstSend(t *testing.T) {
+	for _, kind := range []string{"loop", "steps", "signed"} {
+		t.Run(kind, func(t *testing.T) {
+			rt, ch := sentRuntime(t, t.TempDir())
+			ch.fail = func(string) error { return comms.NotSent(errors.New("no such chat")) }
+			rt.runLoopDurable(context.Background(), sentLoop(rt, kind), onSchedule, 1)
+			if !retryDue(t, rt) {
+				t.Errorf("not retried; told %q", sentNotices(t, rt))
 			}
 		})
 	}
@@ -241,15 +253,22 @@ func TestReviewACallTheAgentPlacedForAQuestion(t *testing.T) {
 func TestReviewARunThatFailsAfterATaskTookItsQuestion(t *testing.T) {
 	f := newLongWorkFlow(t, "")
 	f.rt.pending = newPendingTriggers()
+	f.rt.cfg = &config.KarmaxConfig{}
+	answered := ""
 	l := loopkit.Loop{Name: "deck", Run: func(ctx context.Context, k loopkit.Kit) error {
 		out, err := k.Ask(ctx, "make the Northwind onboarding deck")
 		t.Logf("ask answered %q %v", out, err)
+		answered = out
 		if err != nil {
 			return err
 		}
 		return errors.New("broken after it")
 	}}
 	f.rt.runLoopDurable(context.Background(), l, onSchedule, 1)
+	if !strings.Contains(answered, "On it") {
+		states, _ := f.rt.store.LoopStates()
+		t.Fatalf("no task took it: %+v", states)
+	}
 	if retryDue(t, f.rt) {
 		t.Error("the run is made again beside the task that has its request")
 	}
