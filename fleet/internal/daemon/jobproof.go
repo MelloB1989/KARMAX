@@ -17,6 +17,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/sched"
 )
 
 // shippedFrom is what a job's code was: a commit of a repo under code, and whether the files shipped were that
@@ -93,6 +95,9 @@ func sameTree(ctx context.Context, dir, tree string, held []string) (bool, error
 			return false, fmt.Errorf("git ls-tree said %q", clip(line, 100))
 		}
 		if m[1] == "blob" { // a submodule's files are not in the tree: shipped, they make it another
+			if sched.InDepDir(name) { // committed, and never shipped: the job runs on less than the commit
+				return false, nil
+			}
 			want[name] = entry{m[0], m[2]}
 		}
 	}
