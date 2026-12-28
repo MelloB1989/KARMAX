@@ -1112,10 +1112,13 @@ func (h *refusesPrivate) Ship(ctx context.Context, agent, dir string, host sched
 }
 
 // sameMachine answers for spot-1 with what runs on build-1.
-type sameMachine struct{ *comeAndGo }
+type sameMachine struct {
+	*comeAndGo
+	on atomic.Bool
+}
 
 func (h *sameMachine) Containers(ctx context.Context, host sched.Host) ([]sched.Container, error) {
-	if host.Name == "spot-1" {
+	if h.on.Load() && host.Name == "spot-1" {
 		host.Name = "build-1"
 	}
 	return h.comeAndGo.Containers(ctx, host)
@@ -1129,6 +1132,8 @@ func TestATickStopsNothingItDidNotStartOnThatHost(t *testing.T) {
 	b.Disabled = false
 	f.cfg.BuildHosts["build-1"] = b
 	h.hold = make(chan struct{})
+	same := &sameMachine{comeAndGo: h}
+	f.sched.hosts = same // from the start: a runner reads it
 	ctx := context.Background()
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
 	f.tickJobs(ctx, t0.Add(time.Second))
@@ -1138,7 +1143,7 @@ func TestATickStopsNothingItDidNotStartOnThatHost(t *testing.T) {
 		sched.Container{ID: "c-unsaid", Job: "j-unsaid", State: "running"})
 	h.mu.Unlock()
 	addSpot(t, f, "spot-1", private, t0.Add(8*time.Hour), t0)
-	f.sched.hosts = &sameMachine{h}
+	same.on.Store(true)
 	for i := range 5 {
 		f.tickJobs(ctx, t0.Add(time.Duration(i+1)*10*time.Second))
 	}
