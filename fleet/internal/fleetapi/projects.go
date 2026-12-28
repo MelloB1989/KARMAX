@@ -297,8 +297,9 @@ type Job struct {
 	// Clean is false with more than 20, or with source code among them.
 	Held      []string `json:"held,omitempty"`
 	HeldCount int      `json:"held_count,omitempty"`
-	// "FILE: why", when fleetd could not compare a file with the commit's, as one that a filter of git's writes (LFS).
-	// Clean is absent then: the job proves nothing of the commit, and nothing against it.
+	// Why the job proves nothing of the commit, and nothing against it: "FILE: why" for a file that could not be
+	// compared, as one that a filter of git's writes (LFS), or that the host did not get just the files sent. Clean is
+	// absent then.
 	NotCompared string `json:"not_compared,omitempty"`
 	// The stored secrets the job ran with, by name and never by value; empty until it runs. Always
 	// there, so that a job without it is an older fleetd's.

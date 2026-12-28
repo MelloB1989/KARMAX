@@ -84,7 +84,7 @@ type Job struct {
 	Clean     *bool         `json:"clean,omitempty"`     // and whether it was exactly its files, Held aside; nil is not known
 	Held      []string      `json:"held,omitempty"`      // the commit's files kept back by name, the first MaxHeld
 	HeldCount int           `json:"held_count,omitempty"`
-	// NotCompared is "FILE: why" when a file could not be compared with Commit's, so that Clean is not known.
+	// NotCompared is why Clean is not known: a file that could not be compared, or a transfer that was not whole.
 	NotCompared string `json:"not_compared,omitempty"`
 	Public      bool   `json:"public,omitempty"` // may run on a host not marked private
 }

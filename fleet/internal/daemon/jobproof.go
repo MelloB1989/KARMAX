@@ -33,7 +33,8 @@ type shippedFrom struct {
 	Clean        *bool
 	Only         bool     // every file shipped is the commit's, though some may be missing
 	Held         []string // the commit's files that compute.ship_deny keeps back by their own names
-	NotCompared  string   // "FILE: why", when Clean is not known for a file that could not be compared
+	// Why Clean is not known: "FILE: why" for one that could not be compared, or that the host did not get just the files sent.
+	NotCompared string
 }
 
 // codeExts are the extensions of source code. A key or a settings file held back is no surprise to a job; code is, for a

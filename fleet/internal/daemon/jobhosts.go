@@ -225,18 +225,16 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 	if err != nil {
 		return out, err
 	}
+	sent, err := dropDepDirs(stage)
+	if err != nil {
+		return out, err
+	}
 	// From here on only stage counts, fleetd's own copy: what becomes of the worktree meanwhile changes nothing.
 	out.From = d.f.shippedFrom(pctx, agent, dir, j.Repo, stage, cp.ShipDeny)
 	if !d.f.takesPrivate(h.Name) && (len(j.Secrets) > 0 || !out.From.Only || !slices.Contains(cp.PublicRepos, out.From.Repo)) {
 		return out, errPrivateCode
 	}
-	// rsync's rules are fleetd's own, never a file of the tree's.
-	filter := stage + ".filter"
-	if err := os.WriteFile(filter, []byte(rsyncFilter(cp.ShipDeny)), 0o600); err != nil {
-		return out, err
-	}
-	defer os.Remove(filter)
-	argv, err := sc.RsyncTo(h, jobID, stage, filter)
+	argv, err := sc.RsyncTo(h, jobID, stage)
 	if err != nil {
 		return out, err
 	}
@@ -244,6 +242,21 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 	defer rcancel()
 	if _, err := run(rctx, argv, nil); err != nil {
 		return out, fmt.Errorf("ship to %s: %w", h.Name, err)
+	}
+	// The record speaks of the files the job has, so they are counted there, whatever rsync says of itself.
+	if argv, err = sc.CountArgs(h, jobID); err != nil {
+		return out, err
+	}
+	said, err := run(rctx, argv, nil)
+	if err != nil {
+		return out, fmt.Errorf("count the files shipped to %s: %w", h.Name, err)
+	}
+	if got := strings.TrimSpace(string(said)); got != strconv.Itoa(sent) {
+		why := fmt.Sprintf("the host has %s files, and %d were sent", clip(got, 20), sent)
+		d.f.Log("job %s on %s: %s", jobID, h.Name, why)
+		if out.From.Clean == nil || *out.From.Clean { // files that differ stay the agent's to put right
+			out.From.Clean, out.From.NotCompared = nil, why
+		}
 	}
 	if !d.f.cfg.Cache.On() {
 		return out, nil
@@ -265,67 +278,25 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 	return out, nil
 }
 
-// rsyncFilter is the rsync rules a ship goes by: no .git and nothing the deny-list names, at any depth, in any case.
-func rsyncFilter(deny []string) string {
-	var but, not strings.Builder // rsync goes by the first rule that matches
-	for _, p := range deny {
-		if p == "" || strings.ContainsAny(p, "\n\r") {
-			continue
+// dropDepDirs removes the dependency dirs at any depth of dir, which come from the cache, and counts the files and links left.
+func dropDepDirs(dir string) (files int, err error) {
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		if p, ok := strings.CutPrefix(p, "!"); ok {
-			but.WriteString("+ " + foldCase(p) + "\n")
-		} else {
-			not.WriteString("- " + foldCase(p) + "\n")
+		if !d.IsDir() {
+			files++
+			return nil
 		}
-	}
-	return "- .git\n" + but.String() + not.String()
-}
-
-// foldCase makes a glob match either case: each letter outside a [class] becomes [xX].
-func foldCase(p string) string {
-	var b strings.Builder
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		switch {
-		case c == '\\' && i+1 < len(p):
-			i++
-			if l, u := lowerUpper(p[i]); l != u {
-				b.WriteString("[" + string(l) + string(u) + "]")
-			} else {
-				b.WriteString(p[i-1 : i+1])
+		if p != dir && sched.InDepDir(d.Name()+"/") {
+			if err := os.RemoveAll(p); err != nil {
+				return err
 			}
-		case c == '[':
-			end := strings.IndexByte(p[i+1:], ']')
-			if end < 0 {
-				b.WriteString(p[i:])
-				return b.String()
-			}
-			if end == 0 { // []] holds a ]
-				if e := strings.IndexByte(p[i+2:], ']'); e >= 0 {
-					end = e + 1
-				}
-			}
-			b.WriteString(p[i : i+end+2])
-			i += end + 1
-		default:
-			if l, u := lowerUpper(c); l != u {
-				b.WriteString("[" + string(l) + string(u) + "]")
-			} else {
-				b.WriteByte(c)
-			}
+			return fs.SkipDir
 		}
-	}
-	return b.String()
-}
-
-func lowerUpper(c byte) (byte, byte) {
-	switch {
-	case 'a' <= c && c <= 'z':
-		return c, c - 'a' + 'A'
-	case 'A' <= c && c <= 'Z':
-		return c - 'A' + 'a', c
-	}
-	return c, c
+		return nil
+	})
+	return files, err
 }
 
 // untarLimits cap what one tar may unpack; zero is no cap. Deny are names
