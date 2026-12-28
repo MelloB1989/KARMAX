@@ -426,7 +426,7 @@ func TestANewOneOfTheAssistantsIsToldOnce(t *testing.T) {
 	check("back", want)
 	// So does one that is not among the newest any more.
 	all := k.all
-	k.set(func() { k.all, k.more = nil, 1 })
+	k.set(func() { k.all, k.more = []outbound.AssistantApproval{}, 1 })
 	look(callPatience)
 	check("left out", want)
 	k.set(func() { k.all, k.more = all, 0 })
@@ -436,9 +436,9 @@ func TestANewOneOfTheAssistantsIsToldOnce(t *testing.T) {
 	x = &Notices{N: m.notes, Of: m.fleet, Log: t.Logf}
 	look(callPatience)
 	check("a new start", want)
-	k.set(func() { k.all[0].State, k.all[0].Decided = "denied", time.Now().UTC() })
+	k.set(func() { k.all[0].State, k.all[0].Decided = "denied", time.Now().UTC(); k.more = 1 })
 	look(callPatience)
-	check("decided", want+" (read)")
+	check("decided, while others are left out", want+" (read)")
 }
 
 func TestTheBoardSaysHowManyOfTheAssistantsAreLeftOut(t *testing.T) {
@@ -448,10 +448,18 @@ func TestTheBoardSaysHowManyOfTheAssistantsAreLeftOut(t *testing.T) {
 		t.Errorf("none is left out: %+v", b.More)
 	}
 	tag := m.do(adaIP, "GET", "/v1/approvals/board", "").Header().Get("ETag")
+	got := make(chan *httptest.ResponseRecorder, 1)
+	go func() { got <- m.do(adaIP, "GET", "/v1/approvals/board?wait=30s", "", "If-None-Match", tag) }()
+	time.Sleep(200 * time.Millisecond) // it is held by now
 	k.set(func() { k.more = 7 })
 	m.fleet.ReadAssistant(context.Background())
-	if rec := m.do(adaIP, "GET", "/v1/approvals/board", "", "If-None-Match", tag); rec.Code != 200 {
-		t.Errorf("the number alone is no change: %d", rec.Code)
+	select {
+	case rec := <-got:
+		if rec.Code != 200 {
+			t.Errorf("the number alone is no change: %d", rec.Code)
+		}
+	case <-time.After(heldLook / 2): // it looks by itself after that
+		t.Error("the number alone wakes nobody who waits for a change")
 	}
 	for _, ip := range []string{adaIP, bobIP, opIP} {
 		if b := m.board(ip); len(b.More) != 1 || b.More[0] != (fleetapi.MoreOpen{Source: "assistant", Open: 7}) || len(b.Open) != 1 {

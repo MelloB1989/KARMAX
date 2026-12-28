@@ -941,7 +941,8 @@ func (x *Notices) approvals(all map[string]known, now time.Time) error {
 		err = errors.Join(err, kerr)
 		for _, k := range keys {
 			if id, ok := numbered(k, "approval:"); ok && ledger.OfAssistant(id) {
-				open[k] = true
+				a, gone := x.Of.ApprovalByID(id)
+				open[k] = open[k] || gone != nil || a.State == ledger.Pending
 			}
 		}
 	}
