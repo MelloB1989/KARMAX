@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -103,6 +105,51 @@ func TestAFileCountsOnceItIsSaved(t *testing.T) {
 	pass(time.Hour)
 	if n, ok := limits(); !ok || n != 0 {
 		t.Errorf("once it settled it counts: %d %v", n, ok)
+	}
+}
+
+// A file that never stays as it is counts all the same, ten times the quiet after it began to change.
+func TestAFileThatKeepsChangingCounts(t *testing.T) {
+	t.Parallel()
+	m := newMemberRig(t, memberGroups)
+	at := time.Unix(1790000000, 0)
+	m.g.clock = func() time.Time { m.mu.Lock(); defer m.mu.Unlock(); return at }
+	m.g.now()
+	m.g.Settle = time.Hour // its timer is not waited for here
+	for round := range 2 {
+		for n := range 21 {
+			m.write(fmt.Sprintf("groups: {}\n# %d %d\n", round, n))
+			groups := m.g.now()
+			if counts := round > 0 || n == 20; counts != (len(groups) == 0) {
+				t.Fatalf("round %d, change %d: %d groups", round, n, len(groups))
+			}
+			if n < 20 {
+				m.mu.Lock()
+				at = at.Add(m.g.Settle / 2)
+				m.mu.Unlock()
+			}
+		}
+	}
+	m.write(memberGroups)
+	if len(m.g.now()) != 0 {
+		t.Error("the next change counts at once")
+	}
+}
+
+// A text that a save would refuse for saying nothing is refused by the check too, and no other.
+func TestTheCheckRefusesAnEmptyText(t *testing.T) {
+	t.Parallel()
+	m := newMemberRig(t, memberGroups)
+	for text, ok := range map[string]bool{"": false, "# groups:\n": false, "---\n": false, "groups: {}\n": true, memberGroups: true} {
+		if _, err := m.g.check(text); (err == nil) != ok || !ok && !errors.Is(err, errEmpty) {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+	if m = newMemberRig(t, ""); m.g.Warning() != "" {
+		t.Fatal(m.g.Warning())
+	}
+	if _, err := m.g.check(""); err != nil {
+		t.Errorf("without groups it takes nothing away: %v", err)
 	}
 }
 

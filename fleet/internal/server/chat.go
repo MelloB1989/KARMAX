@@ -802,12 +802,13 @@ var deskMemoryUse = regexp.MustCompile(`fleetctl\s+memory\s`)
 var shellTag = regexp.MustCompile(`</?(?:bash-(?:input|stdout|stderr)|local-command-(?:stdout|stderr))>`)
 
 // What Claude Code writes in its person's place, with no flag that says so: what a command or a key of theirs did.
+// It ends with a closing tag: words after that are the person's, who pasted what is before them.
 var (
-	commandTag = regexp.MustCompile(`^\s*<command-(?:name|message)>`)
+	commandTag = regexp.MustCompile(`(?s)^\s*<command-(?:name|message)>.*</(?:command-(?:name|message|args)|local-command-(?:stdout|stderr))>\s*$`)
 	commandIs  = regexp.MustCompile(`<command-name>\s*([^<]*?)\s*</command-name>`)
 	commandHas = regexp.MustCompile(`(?s)<command-args>(.*)</command-args>`)
 	shellInput = regexp.MustCompile(`(?s)^\s*<bash-input>(.*)</bash-input>\s*$`)
-	notTyped   = regexp.MustCompile(`^\s*(?:<(?:local-command|bash)-(?:stdout|stderr)>|\[Request interrupted by user(?: for tool use)?\]\s*$)`)
+	notTyped   = regexp.MustCompile(`(?s)^\s*(?:<(?:local-command|bash)-(?:stdout|stderr)>.*</(?:local-command|bash)-(?:stdout|stderr)>|\[Request interrupted by user(?: for tool use)?\])\s*$`)
 )
 
 // typed is what the person typed of a user's line: a command as they gave it, "" when Claude Code wrote all of it. A line

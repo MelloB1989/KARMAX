@@ -39,6 +39,7 @@ before(async () => {
       ...plain.map((id) => ({ id: `${id}-today`, kind: 'lead', forward: true, messages: many(301) })),
       { id: 'agent', kind: 'agent', profile: 'helper', messages: many(301).filter(({ role }) => role !== 'tool') },
       { id: 'poll', kind: 'lead', old: true, messages: many(301) },
+      ...[1, 120].map((n) => ({ id: `failed-${n}`, kind: 'lead', messages: many(301) })),
       { id: 'over', kind: 'agent', profile: 'helper', status: 'ended', can: ['remove'], messages: many(3) },
     ] as never,
     watched: [{ agent: 'agent-02:2', title: 'The report', messages: many(9) }],
@@ -276,6 +277,22 @@ test('while the screen moves in nothing that is fetched is shown', async () => {
   await one.until('open', live);
   one.line.stop();
 });
+
+for (const n of [1, 120])
+  test(`one that failed stays when the same words came while the chat was closed, with ${n} more`, async () => {
+    const id = `failed-${n}`;
+    const { cache } = device();
+    const one = open(id, cache);
+    await one.until('open', live);
+    one.line.stop();
+    fleet.say(id, { role: 'user', text: 'Go on' });
+    for (const message of many(n, 500)) fleet.say(id, message);
+    const two = open(id, cache);
+    two.line.unsent('client-id-0050', 'Go on', []);
+    const state = await two.until('all of it', (s) => live(s) && texts(s).includes(String(499 + n)));
+    assert.deepEqual(state.entries.filter(({ sent }) => sent === 'failed').map((e) => e.id), ['client-id-0050']);
+    two.line.stop();
+  });
 
 test('nothing half written, nothing unconfirmed and no question is on the device', async () => {
   const { cache, map } = device();

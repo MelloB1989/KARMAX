@@ -32,6 +32,10 @@ func TestWhatNobodyTypedIsNoMessage(t *testing.T) {
 		"a task that ended":   {typedLine("x", `"<task-notification>done</task-notification>"`, `"origin":{"kind":"task-notification"},"promptSource":"system",`), ""},
 		"a person's words":    {typedLine("x", `"This session is being continued from a previous conversation."`, typed), "This session is being continued from a previous conversation."},
 		"that look like it":   {typedLine("x", `"<local-command-stdout>why do I see this?"`, typed), "<local-command-stdout>why do I see this?"},
+		"words after output":  {typedLine("x", `"<local-command-stdout>Compacted</local-command-stdout>\nwhy is this here?"`, ""), "<local-command-stdout>Compacted</local-command-stdout>\nwhy is this here?"},
+		"after a shell's":     {typedLine("x", `"<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr> what is a?"`, ""), "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr> what is a?"},
+		"after a command":     {typedLine("x", `"<command-name>/tidy</command-name>\n<command-args>all</command-args>\nwhat does this do?"`, ""), "<command-name>/tidy</command-name>\n<command-args>all</command-args>\nwhat does this do?"},
+		"output of lines":     {typedLine("x", `"<local-command-stdout>a\nb</local-command-stdout>\n"`, ""), ""},
 		"that speak of it":    {typedLine("x", `"it said [Request interrupted by user] again"`, ""), "it said [Request interrupted by user] again"},
 	} {
 		ms, _ := chatMessages([]byte(tc.line), 0, nil)

@@ -197,6 +197,20 @@ test('refusals say why, and keep what was written', async () => {
   await gone.until('gone', (s) => s.connection === 'gone');
 });
 
+test('one that failed is not taken for an earlier one with the same words', async (t) => {
+  const own = createFleet({ pace: 0.02, sessions: [{ id: 'same', kind: 'lead', messages: [{ role: 'user', text: 'Go on' }, { role: 'assistant', text: 'Done.' }] }] as never });
+  const failed: Entry = { id: 'client-id-0040', role: 'user', text: 'Go on', at: Date.now(), done: true, sent: 'failed' };
+  const { line, until } = open('same', true, [failed], await own.listen());
+  t.after(() => (line.stop(), own.close()));
+  const mine = (s: ChatState) => s.entries.filter(({ role }) => role === 'user').map(({ id, sent }) => [id === failed.id, sent]);
+  const state = await until('open', (s) => s.loaded && s.connection === 'live');
+  assert.deepEqual(mine(state), [[false, 'sent'], [true, 'failed']]);
+  // What comes now can be it: its answer was lost, and it did arrive.
+  own.say('same', { role: 'user', text: 'Go on' });
+  const now = await until('it is there', (s) => s.entries.every(({ sent }) => sent !== 'failed'));
+  assert.deepEqual(mine(now), [[false, 'sent'], [true, 'sent']]);
+});
+
 test('a chat that has ended is removed, one that goes on is not', async () => {
   const made = await startChat(ask, { profile: 'helper', id: 'client-id-0030', text: 'Begin' });
   assert.ok(made.ok);

@@ -459,7 +459,9 @@ export class ChatLine {
     // One's own that the server has are in there under its names.
     const waits = this.state.entries.filter(
       (mine) =>
-        mine.sent && !this.marks.has(mine.id) && !came.some((one) => one.role === 'user' && this.isOne(mine, one)),
+        mine.sent &&
+        !this.marks.has(mine.id) &&
+        (mine.sent === 'failed' || !came.some((one) => one.role === 'user' && this.isOne(mine, one))),
     );
     this.anew();
     this.names.clear();
@@ -861,8 +863,12 @@ export class ChatLine {
     // One's own comes back under the server's name: the same bubble, not a second one.
     if (!old && role === 'user') {
       const taken = new Set(this.names.values());
+      // One that failed can still turn out to be there, but only as something new: a list that is
+      // read again has what was said before too, and the same words there are another message.
+      const news = this.state.loaded && this.caught;
       old = this.state.entries.find(
-        (entry) => entry.sent && !taken.has(entry.id) && this.isOne(entry, { ...message, text }),
+        (entry) =>
+          entry.sent && (news || entry.sent !== 'failed') && !taken.has(entry.id) && this.isOne(entry, { ...message, text }),
       );
     }
     // A list calls an agent's answer by another name than the stream did.
