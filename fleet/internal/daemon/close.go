@@ -91,7 +91,11 @@ func (f *Fleet) finishCloseLocked(ctx context.Context, p ledger.Project, now tim
 	var s *fleetapi.DeskSession
 	kind, why := "", "" // what keeps the lead from being ended
 	if lc == nil && p.Lead != "" {
-		return // no desk to look at (yet): nothing says the lead is gone
+		// No desk to look at (yet): nothing says the lead is gone, so the close is not stamped.
+		if _, _, err := f.keepLead(ctx, p, a, nil, ""); err != nil {
+			f.Log("project %s: keeping its lead: %v", p.ID, err)
+		}
+		return
 	}
 	if p.Lead != "" {
 		var foreign string

@@ -261,7 +261,7 @@ func TestClosingWithNoDeskStillClosesAndSaysWhy(t *testing.T) {
 	}
 	p, _ = f.db.Project("shop")
 	a, _ := f.db.LeadArchiveOf("shop")
-	if p.State != ledger.ProjectClosed || a.Error != "this fleetd has no desk" || a.Ended.IsZero() {
+	if p.State != ledger.ProjectClosed || a.Error != "this fleetd has no desk" || !a.Ended.IsZero() {
 		t.Fatalf("%+v %+v", p, a)
 	}
 }
