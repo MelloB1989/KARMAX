@@ -11,7 +11,7 @@ func TestReviewTakeOutLeavesWhatIsNotTheMessage(t *testing.T) {
 	t.Parallel()
 	const text = "1\n2\n3\n4\n5"
 	for name, k := range map[string]struct{ box, mark, paste string }{
-		"another's paste of as many lines": {"[Pasted text #2 +4 lines]", markOf(text), loose("[Pasted text #1 +4 lines]")},
+		"another's paste of as many lines": {"[Pasted text #2 +4 lines]", markOf(plainMessage(text)), loose("[Pasted text #1 +4 lines]")},
 		"the same words, not marked":       {"hello", "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
