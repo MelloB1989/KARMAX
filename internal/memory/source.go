@@ -59,6 +59,8 @@ type Source struct {
 	// knows, as with every older record. It is never set for a guess, and nobody
 	// is told more by it before a person has opened the note.
 	InGroup bool `json:"group,omitempty"`
+	// grouped is InGroup before there is a record: the event said it.
+	grouped bool
 	// whole is MemoryEntry.Whole, for saidWithin.
 	whole bool
 	// said is saidInAll, on what SourceOfFacts gives alone.
@@ -121,7 +123,9 @@ func (s Source) own(recorded Source) Source {
 }
 
 // inGroup reports a chat whose service said that it is of several people.
-func (s Source) inGroup() bool { return s.Conversation != "" && !s.Direct && (s.Group || s.InGroup) }
+func (s Source) inGroup() bool {
+	return s.Conversation != "" && !s.Direct && (s.Group || s.InGroup || s.grouped)
+}
 
 // Recorded is s as a record keeps it.
 func (s Source) Recorded() Source {
@@ -261,7 +265,7 @@ func SourceOf(evt bus.Event) Source {
 	}
 	switch str("audience") {
 	case "group", "public":
-		s.InGroup = evt.Kind == bus.EventCommsMessage || evt.Kind == bus.EventWebhookFired && str("source") != "" && !fromOutside(evt)
+		s.grouped = evt.Kind == bus.EventCommsMessage || evt.Kind == bus.EventWebhookFired && str("source") != "" && !fromOutside(evt)
 	}
 	return s.in(c)
 }
@@ -323,7 +327,7 @@ func Narrowest(of ...Source) Source {
 		out.WriterOperator = out.WriterOperator && s.WriterOperator
 		out.Typed = out.Typed && s.Typed
 		out.Group = out.Group && s.Group
-		out.InGroup = out.inGroup() && s.inGroup()
+		out.InGroup, out.grouped = out.inGroup() && s.inGroup(), false
 		out.Direct = out.Direct && s.Direct
 		out.At = laterOf(out.At, s.At)
 	}
