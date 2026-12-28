@@ -39,6 +39,7 @@ type ProjectOps interface {
 type ProjectCloseOps interface {
 	CloseProject(ctx context.Context, id string, in fleetapi.ProjectClose, now time.Time) (*fleetapi.ProjectSummary, error)
 	ReopenProject(ctx context.Context, id string, now time.Time) (*fleetapi.ProjectSummary, error)
+	RestartLead(ctx context.Context, id string, now time.Time) (*fleetapi.ProjectSummary, error)
 	LeadConversation(id string) (*fleetapi.LeadConversation, error)
 	ProjectWritable(id string) error
 }
@@ -174,6 +175,13 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			return nil, err
 		}
 		return p.ReopenProject(r.Context(), r.PathValue("id"), time.Now())
+	}, fullOnly...)
+	route("POST "+fleetapi.PathProject+"{id}/lead", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectCloseOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		return p.RestartLead(r.Context(), r.PathValue("id"), time.Now())
 	}, fullOnly...)
 	route("GET "+fleetapi.PathProject+"{id}/conversation", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectCloseOps](ops)

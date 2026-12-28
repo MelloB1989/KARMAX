@@ -119,6 +119,7 @@ func (f *Fleet) startLeadWith(ctx context.Context, p ledger.Project, how leadSta
 		f.Log("lead %s: the %s skill: %v", p.ID, leadSkillName, err)
 	}
 	p.Lead = s.Name
+	f.sawLead(p, firstNonEmpty(how.Resume, s.Claude))
 	f.goPass(&f.proj.wg, func(ctx context.Context) { f.briefLeadSoon(ctx, p, how.Note) })
 	return s.Name, nil
 }

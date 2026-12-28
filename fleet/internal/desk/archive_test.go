@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -29,14 +30,14 @@ func TestTranscriptIsTheSessionsJSONL(t *testing.T) {
 	id := "0b5e7c1a-1111-4222-8333-944455556666"
 	os.MkdirAll(filepath.Join(d.ClaudeDir, "projects", "-code-shop"), 0o755)
 	os.WriteFile(filepath.Join(d.ClaudeDir, "projects", "-code-shop", id+".jsonl"), []byte(`{"type":"user"}`+"\n"), 0o600)
-	b, err := d.Transcript(context.Background(), "", id)
-	if err != nil || string(b) != `{"type":"user"}`+"\n" {
-		t.Fatalf("%q %v", b, err)
+	var b bytes.Buffer
+	if err := d.CopyTranscript(context.Background(), "", id, &b); err != nil || b.String() != `{"type":"user"}`+"\n" {
+		t.Fatalf("%q %v", b.String(), err)
 	}
-	if _, err := d.Transcript(context.Background(), "", "1c2d3e4f-0000-4000-8000-000000000000"); !errors.Is(err, os.ErrNotExist) {
+	if err := d.CopyTranscript(context.Background(), "", "1c2d3e4f-0000-4000-8000-000000000000", &b); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	if _, err := d.Transcript(context.Background(), "", "../../etc"); !errors.Is(err, ErrInvalid) {
+	if err := d.CopyTranscript(context.Background(), "", "../../etc", &b); !errors.Is(err, ErrInvalid) {
 		t.Fatal(err)
 	}
 	if !d.Resumable("", id) || d.Resumable("", "1c2d3e4f-0000-4000-8000-000000000000") {

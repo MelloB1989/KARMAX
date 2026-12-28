@@ -29,15 +29,69 @@ func (db *DB) CancelClose(project string) (bool, error) {
 	return db.changed(`UPDATE projects SET close_at=NULL WHERE id=? AND close_at IS NOT NULL`, project)
 }
 
+// How the operator says a project ended.
+const (
+	OutcomeShipped = "shipped"
+	OutcomeDropped = "dropped"
+)
+
 // CloseProject moves an active project to closed; true on the first call.
 func (db *DB) CloseProject(project string, at time.Time) (bool, error) {
-	return db.changed(`UPDATE projects SET state=?, closed_at=?, close_at=NULL, updated=? WHERE id=? AND state=?`,
-		ProjectClosed, at.Unix(), at.Unix(), project, ProjectActive)
+	return db.closeProject(project, at, "", "", nil)
+}
+
+// CloseProjectAs is CloseProject with an outcome, which settles the plan in the same step: the plan tasks in merged are
+// merged, every other unfinished one is cancelled, and a milestone is done when one of its tasks is merged, else cancelled.
+func (db *DB) CloseProjectAs(project, outcome, reason string, merged []string, at time.Time) (bool, error) {
+	return db.closeProject(project, at, outcome, reason, func(tx *sql.Tx) error {
+		for _, id := range merged {
+			if _, err := tx.Exec(`UPDATE plan_tasks SET state=?, updated=? WHERE project=? AND id=? AND state<>?`,
+				PlanMerged, at.Unix(), project, id, PlanMerged); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE plan_tasks SET state=?, updated=? WHERE project=? AND state NOT IN (?,?)`,
+			PlanCancelled, at.Unix(), project, PlanMerged, PlanCancelled); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE milestones SET updated=?, state=CASE WHEN EXISTS (SELECT 1 FROM plan_tasks t
+			WHERE t.project=milestones.project AND t.milestone=milestones.id AND t.state=?) THEN ? ELSE ? END
+			WHERE project=? AND state NOT IN (?,?)`,
+			at.Unix(), PlanMerged, MilestoneDone, MilestoneCancelled, project, MilestoneDone, MilestoneCancelled)
+		return err
+	})
+}
+
+func (db *DB) closeProject(project string, at time.Time, outcome, reason string, settle func(*sql.Tx) error) (bool, error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE projects SET state=?, closed_at=?, close_at=NULL, updated=?, outcome=?, close_reason=? WHERE id=? AND state=?`,
+		ProjectClosed, at.Unix(), at.Unix(), nullStr(outcome), nullStr(reason), project, ProjectActive)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if settle != nil {
+		if err := settle(tx); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
+}
+
+// SetLeadSession records the Claude Code session a project's lead was seen in; true when it is another than before.
+func (db *DB) SetLeadSession(project, session string) (bool, error) {
+	return db.changed(`UPDATE projects SET lead_session=? WHERE id=? AND COALESCE(lead_session,'')<>?`, session, project, session)
 }
 
 // ReopenProject moves a closed project back to active, clearing both stamps; true on the first call.
 func (db *DB) ReopenProject(project string, at time.Time) (bool, error) {
-	return db.changed(`UPDATE projects SET state=?, closed_at=NULL, close_at=NULL, updated=? WHERE id=? AND state=?`,
+	return db.changed(`UPDATE projects SET state=?, closed_at=NULL, close_at=NULL, outcome=NULL, close_reason=NULL, updated=? WHERE id=? AND state=?`,
 		ProjectActive, at.Unix(), project, ProjectClosed)
 }
 
@@ -131,6 +185,13 @@ func (db *DB) ProjectOpenWork(project string, leads []string) (OpenWork, error) 
 // RearmClose moves an active project's pending close to at; true when it had one.
 func (db *DB) RearmClose(project string, at time.Time) (bool, error) {
 	return db.changed(`UPDATE projects SET close_at=? WHERE id=? AND state=? AND close_at IS NOT NULL`, at.Unix(), project, ProjectActive)
+}
+
+// KeepLeadArchive records what a later try kept of a project's lead: its session, directory, last words and error.
+func (db *DB) KeepLeadArchive(a LeadArchive) error {
+	_, err := db.sql.Exec(`UPDATE lead_archives SET session=?, dir=?, last_line=?, error=? WHERE id=?`,
+		nullStr(a.Session), a.Dir, nullStr(a.LastLine), nullStr(a.Error), a.ID)
+	return err
 }
 
 // SetLeadArchiveError records what went wrong closing a project's lead.

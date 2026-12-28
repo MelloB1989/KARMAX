@@ -223,6 +223,7 @@ func (m *Manager) DeleteWorkspace(ctx context.Context, id string, end bool) erro
 			return fmt.Errorf("end %s: %w", name, err)
 		}
 		m.st.Sessions = slices.DeleteFunc(m.st.Sessions, func(r record) bool { return r.Name == name })
+		m.st.ended(name)
 		m.forgetNote(name)
 		m.logf("%s: ended with its workspace", name)
 	}

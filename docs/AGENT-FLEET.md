@@ -1444,8 +1444,10 @@ desk:
   its directory, Claude Code with `claude --resume <its session> <its other arguments>` (whatever chose a
   session at the launch, `--resume`, `--continue`, `--session-id`, is replaced). A session never written to
   has no transcript to resume, so it starts afresh with the same id. One that cannot come back (its
-  directory is gone) is listed with why, until you end it. On the same boot, a session that is not running
-  was closed by you (you exited its shell, or killed it): it is forgotten, never brought back.
+  directory is gone) is listed with why, until you end it. A tmux server that died on the same boot counts as
+  a restart: it is set to outlive its last session (`exit-empty off`), so one that is gone was not emptied by
+  hand. On the same server, a session that is not running was closed by you (you exited its shell, or killed
+  it): it is forgotten, never brought back.
 - **Workspaces.** Sessions are grouped in workspaces (at least one; a desk.json from before them puts
   every session in Main), each with a name and a layout (`tabs`, `columns`, `rows`, `grid`, `main`) that
   the window shows it in. A session's workspace, its place in it and a label (the name shown; tmux's name

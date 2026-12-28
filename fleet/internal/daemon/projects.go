@@ -104,6 +104,7 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 			}
 		}
 		f.advanceWith(ctx, p.ID, now, &room)
+		f.watchLead(ctx, p.ID, now)
 		f.closeCheck(ctx, p.ID, now)
 	}
 	f.proj.mu.Lock()
@@ -166,18 +167,9 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 	}
 	p := ledger.Project{ID: in.ID, Repo: in.Repo, PlanPath: planPath, Base: base,
 		State: ledger.ProjectActive, Created: now, Updated: now}
-	if err := f.db.PutProject(p); err != nil {
+	note, err := f.addWithLead(ctx, &p)
+	if err != nil {
 		return nil, err
-	}
-	f.event("", "fleet.project_add", "", map[string]string{"project": p.ID, "repo": p.Repo})
-	var note []string
-	if lead, err := f.startLead(ctx, p); err != nil {
-		note = append(note, err.Error())
-	} else {
-		p.Lead = lead
-		if err := f.db.PutProject(p); err != nil {
-			return nil, err
-		}
 	}
 	if err := f.importPlan(ctx, p, true, now); err != nil {
 		note = append(note, "plan: "+err.Error())
@@ -189,6 +181,24 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 	}
 	s.Note = strings.Join(note, "; ")
 	return s, nil
+}
+
+// addWithLead records a new project and starts its lead under the project's lock, so that a plans pass meanwhile does
+// not take the lead for a missing one.
+func (f *Fleet) addWithLead(ctx context.Context, p *ledger.Project) (note []string, _ error) {
+	mu := f.projLock(p.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	if err := f.db.PutProject(*p); err != nil {
+		return nil, err
+	}
+	f.event("", "fleet.project_add", "", map[string]string{"project": p.ID, "repo": p.Repo})
+	lead, err := f.startLead(ctx, *p)
+	if err != nil {
+		return []string{err.Error()}, nil
+	}
+	p.Lead = lead
+	return nil, f.db.PutProject(*p)
 }
 
 // checkBase refuses a base git would not take as a ref name, or would read as an option.
@@ -1266,7 +1276,7 @@ func (f *Fleet) projectDetail(ctx context.Context, id string) (*fleetapi.Project
 	counts, _ := f.db.PeerCounts(id)
 	s := fleetapi.ProjectSummary{ID: p.ID, Repo: p.Repo, Base: p.Base, Lead: p.Lead, LeadState: f.leadState(ctx, p.Lead), State: p.State,
 		PlanCommit: p.PlanCommit, Milestones: []fleetapi.MilestoneSummary{}, Counts: map[string]int{}, Agents: []string{}, Updated: p.Updated,
-		CloseAt: p.CloseAt, ClosedAt: p.ClosedAt}
+		CloseAt: p.CloseAt, ClosedAt: p.ClosedAt, Outcome: p.Outcome, CloseReason: p.CloseReason}
 	if p.State == ledger.ProjectClosed {
 		s.LeadState = fleetapi.LeadArchived
 		if a, err := f.db.LeadArchiveOf(id); err == nil && a != nil {
