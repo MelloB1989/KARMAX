@@ -785,11 +785,11 @@ func TestQueueDoubtIsTold(t *testing.T) {
 		})
 	}
 	holds("the one behind it sees whose it is")
+	c.desk.blocks(fleetapi.WhyBox) // before that one is given up, or the next goes in
 	c.until("its writer is told", func() bool {
 		x, _ := c.db.QueuedByID(one.Message)
 		return x.State == ledger.QueueUnsure && x.Why == fleetapi.WhyStands
 	})
-	c.desk.blocks(fleetapi.WhyBox)
 	c.until("the next waits for the box", func() bool {
 		x, _ := c.db.QueuedByID(two.Message)
 		return x.State == ledger.QueueWaiting && x.Why == fleetapi.WhyBox

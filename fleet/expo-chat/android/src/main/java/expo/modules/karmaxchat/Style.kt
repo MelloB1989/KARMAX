@@ -12,7 +12,14 @@ import kotlin.math.roundToInt
 
 data class MoonStage(val at: Float, val shine: Int, val limb: Int, val halo: Int)
 
-data class MoonColors(val night: Int, val light: Int, val relief: Int, val stages: List<MoonStage>) {
+data class MoonColors(
+  val night: Int,
+  val light: Int,
+  val relief: Int,
+  /** Under a picture only: how much of `relief` lies over the light. */
+  val veil: Float,
+  val stages: List<MoonStage>
+) {
   /** What stands between two stages is mixed; outside the nearest one holds. */
   fun at(progress: Float): MoonStage {
     val after = stages.indexOfFirst { it.at >= progress }
@@ -59,6 +66,8 @@ data class Theme(
   val scheme: String,
   val light: Colors,
   val dark: Colors,
+  /** Where the picture of the moon's surface is, if the app gave one. */
+  val moon: String?,
   val fonts: Map<String, String>,
   val display: Float,
   val title: Float,

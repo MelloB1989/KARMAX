@@ -230,7 +230,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 | `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
 | `status` | `{status, since?, why?, place?}`, at the start and when it changes |
 | `thinking` | `{on}`: `true` when a fleet agent thinks, after its tools or before its words, `false` when it goes on or is done. What it thinks is not told |
-| `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over. With `by`, who answered over this API: at once, or in a second event for the same `id`; none for an answer at the terminal |
+| `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over. With `by`, who answered over this API, and `answer`, their words in short (200 characters): at once, or in a second event for the same `id`; none for an answer at the terminal |
 | `queue` | `{messages: [...]}`: all that waits for a session on fleetd's host (**Messages that wait**), at the start when there is any, and whenever it changes |
 | `settings` | `{model: {id, label}, effort, may}`, at the start and when it changes, for whoever may switch them only |
 | `anew` | `{}`: what you have is no longer this session's, or too much came since (above) |
@@ -295,6 +295,9 @@ curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef/messages/w-0123456789ab
 takes back your own message while it waits, and puts away one that did not go. Nobody else can, no admin either (404).
 409: it is on its way in already.
 
+Its `id` stays taken back: the same message sent again under it, as by a client that got no answer to the first try, does not
+go in, and is answered with 409 and `{"error":"…","code":"taken_back"}`. To send it after all, give it a new `id`.
+
 ```sh
 curl -X POST $F/v1/chat/sessions/chat-0123456789abcdef/messages/w-0123456789abcdef/out
 ```
@@ -316,7 +319,8 @@ The line is this API's alone. What `fleetctl` and agents tell a session of the d
 between sessions, not through the input box: it arrives at once, ahead of messages that wait, and never between a
 message's paste and its Enter. A session's first message, sent with its start, is not in the line: it goes in or fails with the start.
 
-**End.** Its transcript stays on the host, in its OS user's `~/.claude/projects`.
+**End.** Its transcript stays on the host, in its OS user's `~/.claude/projects`. fleetd forgets the words
+that it kept of its queue and of the answers to its questions, but for messages that did not go: their writers still get those.
 
 ```sh
 curl -X DELETE $F/v1/chat/sessions/chat-0123456789abcdef

@@ -363,14 +363,26 @@ export type ThemeColors = {
      * edge of the lit one, the glow. Between two stages they mix; outside the nearest holds.
      */
     stages: readonly MoonStage[];
+    /** With `moon.picture` only: how much of `relief` lies over the light, 0 to 1. Without it, nothing. */
+    veil?: number;
   };
 };
+
+/** What `require` gives for a picture in the bundle, or where one is. */
+export type MoonPicture = number | { uri: string };
 
 export type Theme = {
   /** `system` follows the phone. */
   scheme: 'system' | 'light' | 'dark';
   light: ThemeColors;
   dark: ThemeColors;
+  /**
+   * The surface of the moon, for an app that has a moon of its own (iOS and Android). A
+   * square picture of the full moon that touches all four sides: how opaque a point is says
+   * how much light comes from there, its colour says nothing. The chat lights it in the
+   * colours of the theme, at every phase. README.md, "The figure".
+   */
+  moon: { picture?: MoonPicture };
   /**
    * PostScript names of fonts the app has in its bundle, one per weight; `undefined`
    * is the system's font in that weight. Never ask for a weight next to a name.
@@ -493,7 +505,7 @@ export type NativeRow = [id: string, json: string];
 export type NativeChatProps = {
   rows: NativeRow[];
   presence: Presence;
-  theme: Theme;
+  theme: Omit<Theme, 'moon'> & { moon: { picture?: string } };
   words: Words;
   composer: Composer;
   greeting?: string;

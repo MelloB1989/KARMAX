@@ -312,7 +312,7 @@ func (g *Groups) DeskReach(theirs []Grant, login string, admin bool, admins func
 func readsSession(s fleetapi.DeskSession) func(Grant) bool {
 	of := aboutSession(s)
 	return func(gr Grant) bool {
-		if slices.Contains(gr.Access, custom.ChatView) && slices.Contains(s.Groups, gr.Name) && gr.Sessions == "all" {
+		if (slices.Contains(gr.Access, custom.ChatView) || slices.Contains(gr.Access, custom.ChatSend)) && slices.Contains(s.Groups, gr.Name) && gr.Sessions == "all" {
 			return true
 		}
 		return slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {

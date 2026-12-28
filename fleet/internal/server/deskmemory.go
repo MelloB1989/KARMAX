@@ -81,7 +81,8 @@ type deskWriter struct {
 	sum   [32]byte
 	told  string // the letters of a message told to the session, which reads it in words around it
 	at    time.Time
-	id    string // the queue's, of a message that waited there
+	id    string       // the queue's, of a message that waited there
+	with  []deskWriter // whose messages may stand before the words that this one typed at the terminal
 }
 
 type deskWriters struct {
@@ -307,7 +308,15 @@ func (d *DeskMemory) reads(session, text string) *deskWriter {
 	}
 	if by := s.enter; by != nil && time.Since(by.at) < enterFor && (s.clean || !s.made.Before(d.Began)) {
 		s.now = by
-		s.waits = slices.DeleteFunc(s.waits, func(w deskWriter) bool { return w.at.Before(by.at) }) // read before it
+		s.waits = slices.DeleteFunc(s.waits, func(w deskWriter) bool {
+			if !w.at.Before(by.at) {
+				return false
+			}
+			if w.told == "" && (w.login == "" || w.login != by.login) { // it may stand in the box still, and went with this Enter
+				by.with = append(by.with, w)
+			}
+			return true // read by now
+		})
 	}
 	s.enter = nil
 	if s.entered { // else no Enter of theirs sent it, and their words stand there still
@@ -419,6 +428,14 @@ func (d *DeskMemory) who(ctx context.Context, w *deskWriter, session string) (c 
 	}
 	if s.Owner != "" && !sameLogin(s.Owner, c.Login) {
 		is = is.readByOne(s.Owner, d.ownerReach(s, s), ownerOf)
+	}
+	for _, o := range w.with {
+		_, theirs, err := d.who(ctx, &o, session)
+		if err != nil {
+			return nil, is, err
+		}
+		is.None = is.None || theirs.None
+		is = is.readByOne(o.login, theirs.Reach, "the writer of what stood in the input box before it")
 	}
 	if is.only() { // nobody's own, so it does not matter who else could reach its files
 		return c, is, nil

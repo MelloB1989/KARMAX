@@ -198,8 +198,8 @@ export type ChatState = {
   /** Only while an agent is watched. */
   watched?: Watched;
   question?: FleetQuestion;
-  /** The question that was answered last, and by whom: nobody is named when it was at the terminal. */
-  answered?: { question: string; by?: Writer };
+  /** The question that was answered last, and by whom and what, in short: neither is told when it was at the terminal. */
+  answered?: { question: string; by?: Writer; answer?: string };
   /**
    * What waits for a session on fleetd's host, everybody's, in the order in which it goes in. It
    * stands after `entries`, and is in there only once the session has it. Absent: nothing waits.
@@ -216,6 +216,8 @@ export type Refusal =
   | 'closed'
   /** 429: `text` says which limit and until when. */
   | 'limit'
-  | 'server';
+  | 'server'
+  /** The writer took it back or put it away, here or on another phone. Under its id it never goes again. */
+  | 'taken-back';
 
 export type Outcome = { ok: true } | { ok: false; why: Refusal; text?: string };

@@ -297,9 +297,10 @@ test('one that did not go is at the field again, and one taken away stops', asyn
 });
 
 test('signed out: nothing stays, and what was on its way does not come back', async () => {
-  const { own, kept, device } = phone();
+  const { own, shelf, kept, device } = phone();
+  shelf.set('of-others', 'a picture');
   const store = { get: (key: string) => kept.get(key), set: (key: string, value: string) => void kept.set(key, value), remove: (key: string) => void kept.delete(key), keys: () => [...kept.keys()] };
-  const files = new FleetFiles({ whose: 'ram', ask, store, newId: () => 'x', device: { ...device, clear: () => own.clear() } });
+  const files = new FleetFiles({ whose: 'ram', ask, store, newId: () => 'x', device: { ...device, clearDrafts: () => own.clear(), clearShelf: () => shelf.clear() } });
   const tray = files.tray('a');
   assert.equal(files.tray('a'), tray);
   tray.serve('', await files.offer());
@@ -308,7 +309,46 @@ test('signed out: nothing stays, and what was on its way does not come back', as
   await until('copied', () => own.size === 1);
   files.clear();
   await new Promise((go) => setTimeout(go, 80));
-  assert.deepEqual([own.size, [...kept.keys()]], [0, ['other']]);
+  assert.deepEqual([own.size, shelf.size, [...kept.keys()]], [0, 0, ['other']]);
+});
+
+test('a lost right: what came with messages goes, also what is being fetched, and one\'s own stays', async () => {
+  const { own, shelf, kept, device } = phone();
+  const store = { get: (key: string) => kept.get(key), set: (key: string, value: string) => void kept.set(key, value), remove: (key: string) => void kept.delete(key), keys: () => [...kept.keys()] };
+  let answer = () => {};
+  const slow: Ask = async (path, options) => {
+    if (path.startsWith('/v1/files/of-')) {
+      await new Promise<void>((go) => (answer = go));
+      return new Response(JSON.stringify({ get: { url: 'data:,late' } }));
+    }
+    return ask(path, options);
+  };
+  shelf.set('there', 'a picture');
+  let n = 0;
+  const files = new FleetFiles({ whose: 'ram', ask: slow, store, newId: () => `y${n++}`, device: { ...device, clearDrafts: () => own.clear(), clearShelf: () => shelf.clear() } });
+  const tray = files.tray('a');
+  tray.serve('', await files.offer());
+  tray.add([text('one')]);
+  await until('ready', () => states(tray) === 'ready');
+  files.shelf.want([{ id: 'there', name: 'a' }, { id: 'of-others', name: 'b' }] as never);
+  await until('shown', () => Boolean(files.shelf.current().there));
+  let told = 0;
+  files.shelf.subscribe(() => (told += 1));
+  files.clearShelf();
+  answer();
+  await until('told', () => told > 0);
+  await new Promise((go) => setTimeout(go, 60));
+  files.shelf.wake();
+  assert.deepEqual([shelf.size, files.shelf.current()], [0, {}]);
+  assert.deepEqual([own.size, states(tray), files.tray('a') === tray], [1, 'ready', true]);
+  // Read again, once one may.
+  files.shelf.want([{ id: 'of-others', name: 'b' }] as never);
+  await new Promise((go) => setTimeout(go, 20));
+  answer();
+  await until('fetched anew', () => Boolean(files.shelf.current()['of-others']));
+
+  files.clearDrafts();
+  assert.deepEqual([own.size, shelf.size, kept.size], [0, 1, 0]);
 });
 
 test('one that failed says so when the chat is opened anew', async () => {
