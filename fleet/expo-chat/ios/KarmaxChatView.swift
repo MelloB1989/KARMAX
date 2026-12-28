@@ -64,6 +64,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private var known: [String: (json: String, row: Row)] = [:]
   /// Sent from here and not yet among the rows.
   private var mine: [Row] = []
+  /// They came after an answer that is still being written, and are not in the list yet.
+  private var waits: [Row] = []
   private var early: [String: [(from: Int, blocks: [Block], done: Bool)]] = [:]
   private var opened = false
   private var askedAt: String?
@@ -209,7 +211,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     if composerShown != nil { pane.apply(composer, style: style, words: words) }
     greetingShown = nil
     let writing = list.rows.lazy.compactMap { ($0 as? QuestionRow)?.focused }.first
-    list.rows.forEach { $0.restyle() }
+    (list.rows + waits).forEach { $0.restyle() }
     list.remeasure()
     // Whoever is writing an answer of their own goes on writing it.
     writing?()
@@ -264,6 +266,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     var order: [Row] = []
     var changed: [(Row, Item)] = []
     var added: [Row] = []
+    var fresh = Set(waits.map(ObjectIdentifier.init))
     // Only what comes after what is there comes now. Older ones, and another
     // conversation, stand there from the beginning.
     var after = !mine.isEmpty
@@ -285,6 +288,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       } else {
         row = Row.make(item, host: self, live: opened && after)
         if after { added.append(row) }
+        // Of another kind now, one that waits goes on waiting, and one that is seen stays.
+        if after, present.map({ fresh.contains(ObjectIdentifier($0)) }) ?? true { fresh.insert(ObjectIdentifier(row)) }
       }
       next[id] = (json, row)
       order.append(row)
@@ -292,8 +297,13 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     mine.removeAll { next[$0.item.id] != nil }
     order += mine
     known = next
-    let same = order.count == list.rows.count && zip(order, list.rows).allSatisfy { $0 === $1 }
-    if !same { show(order, added: added) }
+    // Words may be on their way to an answer that are taken in further down.
+    let more = Set(changed.map { ObjectIdentifier($0.0) })
+    let (standing, waiting) = part(order, fresh: fresh) { more.contains(ObjectIdentifier($0)) || self.early[$0.item.id] != nil }
+    let came = waits.filter { row in standing.contains { $0 === row } }
+    waits = waiting
+    let same = standing.count == list.rows.count && zip(standing, list.rows).allSatisfy { $0 === $1 }
+    if !same { show(standing, added: came + added.filter { row in !waiting.contains { $0 === row } }) }
     // Only now: a row that changes its height must know its place.
     for (row, item) in changed { row.become(item) }
     for row in order {
@@ -302,6 +312,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     if changed.contains(where: { if case .mine(_, _, .failed, _) = $0.1.content { return true } else { return false } }) { eager = false }
     if !order.isEmpty { opened = true }
+    // Somebody wrote meanwhile: what waited stands above that message now, and must not move any more.
+    if !came.isEmpty, standing.last is MineRow { finishAll() } else { release() }
     placeFigure()
     // What stands beside the figure depends on the last row as well.
     showPresence()
@@ -328,6 +340,43 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     if more { below.news = true }
     for row in added where !((row as? AnswerRow)?.isStreaming ?? false) && !row.hidden { row.arrive() }
+  }
+
+  /// The rows that stand on the page and those that wait. `more` says that an answer gets words in a moment.
+  private func part(_ rows: [Row], fresh: Set<ObjectIdentifier>, more: (Row) -> Bool = { _ in false }) -> (standing: [Row], waiting: [Row]) {
+    guard !fresh.isEmpty, !style.reduceMotion else { return (rows, []) }
+    let count = Waiting.standing(rows.map { row in
+      let answer = row as? AnswerRow
+      return Waiting(
+        writes: answer.map { $0.isWriting || more($0) } ?? false, isNew: fresh.contains(ObjectIdentifier(row)), isMine: row is MineRow)
+    })
+    return (Array(rows[..<count]), Array(rows[count...]))
+  }
+
+  /// The words are out: what waited for them comes, up to the next answer that is written.
+  private func release() {
+    guard !waits.isEmpty else { return }
+    let (standing, waiting) = part(list.rows + waits, fresh: Set(waits.map(ObjectIdentifier.init)))
+    guard waiting.count < waits.count else { return }
+    let came = Array(waits.prefix(waits.count - waiting.count))
+    waits = waiting
+    show(standing, added: came)
+    placeFigure()
+    showPresence()
+    wake()
+  }
+
+  /// All words at once, and all that waited for them.
+  private func finishAll() {
+    list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
+    showPresence()
+    while !waits.isEmpty {
+      let count = waits.count
+      release()
+      list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
+      showPresence()
+      if waits.count == count { break }
+    }
   }
 
   func patch(id: String, from: Int, blocks: String, done: Bool) {
@@ -656,6 +705,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       content: .mine(text: text, author: nil, state: .sending, files: FilesBox.sorted(files)))
     let row = MineRow(item, host: self)
     flight?.end()
+    // What waits belongs above this message, and nothing comes in there later.
+    if !waits.isEmpty { finishAll() }
     opened = true
     mine.append(row)
     let flies = !style.reduceMotion && window != nil
@@ -689,15 +740,12 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   /// Whoever taps the page or reads back does not wait for the words either.
   private func hurry() {
-    guard wrote else { return }
-    list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
-    showPresence()
+    if wrote { finishAll() }
   }
 
   /// What is here at once; and if there is somebody to stop, stop them.
   private func stopNow() {
-    list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
-    showPresence()
+    finishAll()
     if pane.canStop { onStop([:]) }
   }
 
@@ -747,7 +795,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     tellDraft()
     flight?.end()
     flight = nil
-    list.rows.forEach { ($0 as? AnswerRow)?.finishNow() }
+    finishAll()
   }
 
   // MARK: - The clock
@@ -780,6 +828,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
       if let answer = row as? AnswerRow, answer.isWriting { writes = true }
     }
     if writes != wrote { showPresence() }
+    // Not under a message on its way: its place would move.
+    if !writes, flight == nil, !waits.isEmpty { release() }
+    if !waits.isEmpty { busy = true }
     if let flight, !list.isTracking {
       // The bubble, the page and the figure move on one curve.
       busy = true
