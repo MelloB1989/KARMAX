@@ -31,6 +31,8 @@ type QueuedMessage struct {
 	// Out says that the caller may take it out of the session's input box, where it stands and was not sent:
 	// POST …/messages/{id}/out. An admin sees such a message of another's too, also once it is unsure.
 	Out bool `json:"out,omitempty"`
+	// NoOut is why it stands there and the caller, who may take it out, cannot now: one of the NoOut constants.
+	NoOut string `json:"no_out,omitempty"`
 	// Holds is who wrote the message that stands in the input box and was not sent, so that this one waits.
 	Holds *ChatBy `json:"holds,omitempty"`
 }
@@ -75,4 +77,12 @@ type ChatSent struct {
 const (
 	ChatQueueMine = 5
 	ChatQueueAll  = 20
+)
+
+// Why a message cannot be taken out of the input box now, but at the terminal.
+const (
+	NoOutTerminal = "terminal" // somebody is at the terminal who may type
+	NoOutPart     = "part"     // the box does not show it whole and alone
+	NoOutScreen   = "screen"   // the box cannot be seen, or does not have it any more
+	NoOutWords    = "words"    // fleetd was started anew, and does not know its exact words: it has files
 )

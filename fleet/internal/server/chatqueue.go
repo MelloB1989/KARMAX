@@ -49,6 +49,7 @@ type ChatQueue struct {
 	ctx     context.Context          // nil until Run
 	typing  map[string]chan struct{} // by answerKey: an answer that is being typed, closed once it is noted whose
 	lacks   map[string]lack          // by a message's id and what it lacks
+	outs    map[string]outLook       // by a message's id: whether it could be taken out
 	stood   map[string]string        // by a message's id: what stands in the box of one that was left there
 	holds   map[string]ledger.Queued // by session: the message that was left standing in its input box, while others wait for that
 	work    map[string]chan struct{}
@@ -67,6 +68,7 @@ var (
 	queueAway   = time.Minute            // and for its writer's device, once the tailnet does not know it any more
 	queueStands = 3 * time.Minute        // and stands in the box, not sent, before those behind it are told whose it is
 	queueBoxed  = 10 * time.Minute       // and waits for somebody's words in the box to go, before the operators are told
+	queueOuts   = 3 * time.Second        // how old may be what is told of whether a message can be taken out
 	queueProof  = 10 * time.Second       // how long a transcript has to show a message after fleetd was stopped
 	queueTells  = 24 * time.Hour         // how long a message that did not go is shown to its writer after they first saw it
 	queueLate   = 5 * time.Second        // how far a transcript's clock may be off
@@ -312,6 +314,8 @@ type deskLooker interface {
 	Enter(ctx context.Context, name, text string, may func() error) error
 	// TakeOut empties the input box of a text that stands there, all of it and alone.
 	TakeOut(ctx context.Context, name, text string, may func() error) error
+	// CanTakeOut is the error that TakeOut would have now.
+	CanTakeOut(ctx context.Context, name, text string) error
 }
 
 // errQueueOut is a message that was taken out before its paste.
@@ -374,6 +378,47 @@ func inBox(x ledger.Queued) bool {
 	return x.Why == fleetapi.WhyStands && (x.State == ledger.QueueGoing || x.State == ledger.QueueUnsure)
 }
 
+// outLook is why a message could not be taken out at a time, "" when it could.
+type outLook struct {
+	why string
+	at  time.Time
+}
+
+// noOut says why x, which stands in the input box of s, cannot be taken out
+// now, "" when it can: looked at every queueOuts, however many ask.
+func (q *ChatQueue) noOut(s fleetapi.DeskSession, x ledger.Queued) string {
+	text, known := q.stoodAs(x)
+	look, ok := q.d.(deskLooker)
+	if !ok || !known {
+		return fleetapi.NoOutWords
+	}
+	q.mu.Lock()
+	was, is := q.outs[x.ID]
+	q.mu.Unlock()
+	if is && time.Since(was.at) < queueOuts {
+		return was.why
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	now := outLook{at: time.Now()}
+	switch err := look.CanTakeOut(ctx, s.Name, text); {
+	case err == nil:
+	case errors.Is(err, desk.ErrWatched):
+		now.why = fleetapi.NoOutTerminal
+	case errors.Is(err, desk.ErrPartShown):
+		now.why = fleetapi.NoOutPart
+	default:
+		now.why = fleetapi.NoOutScreen
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.outs == nil || len(q.outs) > 1000 {
+		q.outs = map[string]outLook{}
+	}
+	q.outs[x.ID] = now
+	return now.why
+}
+
 // out takes message id, which stands in the input box of s, out of it, for its
 // writer or an admin who may write there.
 func (q *ChatQueue) out(r *http.Request, c chatRights, s fleetapi.DeskSession, id string) (any, error) {
@@ -404,6 +449,10 @@ func (q *ChatQueue) out(r *http.Request, c chatRights, s fleetapi.DeskSession, i
 	})
 	ctx := context.WithoutCancel(r.Context()) // it is out by now: that is noted also when the client hung up
 	if err != nil {
+		q.mu.Lock()
+		delete(q.outs, x.ID) // the next look at the queue says why
+		q.mu.Unlock()
+		q.moved()
 		if typed, e := look.Typed(ctx, s.Name, text); e == nil && typed != desk.TypedStands && x.State == ledger.QueueUnsure {
 			if is, _ := q.DB.QueueMove(x.ID, x.State, "", x.Ended, x.State); is { // nobody is offered it again
 				q.moved()
@@ -947,7 +996,10 @@ func (q *ChatQueue) shown(s fleetapi.DeskSession, c chatRights) ([]fleetapi.Queu
 	}
 	out := q.view(all, c.login)
 	for i, x := range all {
-		out[i].Out = writes && inBox(x) && (out[i].Mine || c.admin)
+		if writes && inBox(x) && (out[i].Mine || c.admin) {
+			out[i].NoOut = q.noOut(s, x)
+			out[i].Out = out[i].NoOut == ""
+		}
 	}
 	return out, err
 }

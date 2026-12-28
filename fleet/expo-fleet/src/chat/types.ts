@@ -52,6 +52,8 @@ export type QueuedMessage = {
   why?: 'behind' | 'box' | 'asks' | 'starting' | 'screen' | 'stands' | 'rights' | 'device' | 'out' | 'over' | 'files' | 'fleet' | (string & {});
   /** It stands in the session's input box, unsent, and one may take it out: `takeOut`. An admin sees another's too. */
   out?: boolean;
+  /** Why it stands there and one cannot take it out now, only at the terminal: instead of `out`. */
+  no_out?: 'terminal' | 'part' | 'screen' | 'words' | (string & {});
   /** Whose message stands in the input box and was not sent: this one waits for that. Its `why` is `box`. */
   holds?: Writer;
   /** 1 goes in next. */

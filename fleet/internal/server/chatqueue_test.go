@@ -23,7 +23,7 @@ import (
 
 func init() {
 	queueLook, queueQuick, queueHeld, queueProof, queueGrace = 10*time.Millisecond, 200*time.Millisecond, 10*time.Second, 300*time.Millisecond, 300*time.Millisecond
-	queueSettle, queueFiles, queueAway, queueStands = 10*time.Millisecond, 4*time.Second, 2*time.Second, 2*time.Second
+	queueSettle, queueFiles, queueAway, queueStands, queueOuts = 10*time.Millisecond, 4*time.Second, 2*time.Second, 2*time.Second, 10*time.Millisecond
 }
 
 // queueDesk is a desk with an input box: Say puts what it is given into the transcript.
@@ -37,6 +37,8 @@ type queueDesk struct {
 	dies     string           // where the next Say is cut off, as when fleetd is killed: "before" or "after" its Enter
 	typed    desk.Typed       // Typed's answer
 	watched  bool             // somebody is at the terminal
+	part     bool             // the box shows only its end
+	mayOut   func()           // right before the first key of TakeOut
 	takenOut []string         // by TakeOut
 	stuck    bool             // the text stands in the box: Enter does nothing
 	died     chan struct{}    // closed when Say was cut off
@@ -79,19 +81,36 @@ func (d *queueDesk) Enter(ctx context.Context, name, text string, may func() err
 	return d.Say(ctx, name, text, func() error { return nil })
 }
 
-// TakeOut empties the box, unless it is refused.
-func (d *queueDesk) TakeOut(_ context.Context, _, text string, may func() error) error {
+func (d *queueDesk) CanTakeOut(context.Context, string, string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.typed != desk.TypedStands {
+	switch {
+	case d.typed != desk.TypedStands:
 		return fmt.Errorf("%w: it is not there", desk.ErrNotTaking)
+	case d.part:
+		return desk.ErrPartShown
+	case d.watched:
+		return desk.ErrWatched
 	}
-	if d.watched {
-		return fmt.Errorf("%w: somebody is at its terminal", desk.ErrNotTaking)
+	return nil
+}
+
+// TakeOut empties the box, unless it is refused.
+func (d *queueDesk) TakeOut(ctx context.Context, name, text string, may func() error) error {
+	if err := d.CanTakeOut(ctx, name, text); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	mayOut := d.mayOut
+	d.mu.Unlock()
+	if mayOut != nil {
+		mayOut()
 	}
 	if err := may(); err != nil {
 		return err
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.typed, d.stuck, d.box = desk.TypedNot, false, ""
 	d.takenOut = append(d.takenOut, text)
 	return nil

@@ -306,6 +306,10 @@ may write there; such a message has `"out":true` for them in `queue`, which show
 whole and alone (a long one in a small terminal shows only its end), or it is not there any more, or it has files and
 fleetd was started anew since. Its files stay in the session: attach them anew to a new message.
 
+While it cannot be, it has `no_out` instead of `out`, looked at every 3 s: `terminal`, somebody is at the terminal; `part`,
+the box shows only a part of it, or something beside it; `screen`, the box cannot be seen or has it no more; `words`, fleetd
+was started anew. Show that, and no button.
+
 Five of one person's may wait for a session, and 20 of all (429).
 
 The line is this API's alone. What `fleetctl` and agents tell a session of the desk comes by Claude Code's own socket

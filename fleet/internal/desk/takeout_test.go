@@ -96,3 +96,28 @@ func TestTakeOut(t *testing.T) {
 	}
 	d.boxIs(t, "hello")
 }
+
+// CanTakeOut says what TakeOut would, and touches nothing.
+func TestCanTakeOut(t *testing.T) {
+	t.Parallel()
+	for name, k := range map[string]struct {
+		box  string
+		want error
+	}{
+		"whole and alone":      {"deploy it now", nil},
+		"with words beside it": {"deploy it now please", ErrPartShown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d, box := standsIn(t, "deploy it now", k.box)
+			for range 2 {
+				if err := d.CanTakeOut(context.Background(), "lead-shop", "deploy it now"); !errors.Is(err, k.want) || (err == nil) != (k.want == nil) {
+					t.Errorf("%v, want %v", err, k.want)
+				}
+			}
+			if box() != k.box {
+				t.Errorf("the box has %q", box())
+			}
+		})
+	}
+}

@@ -199,6 +199,42 @@ func (m *Manager) Enter(ctx context.Context, name, text string, may func() error
 	return nil
 }
 
+// Why TakeOut leaves a message where it stands, ErrNotTaking too.
+var (
+	ErrPartShown = fmt.Errorf("%w: the input box does not show just this message, and all of it, so nothing was taken out", ErrNotTaking)
+	ErrWatched   = fmt.Errorf("%w: somebody is at its terminal, so nothing was taken out", ErrNotTaking)
+)
+
+// CanTakeOut is the error that TakeOut would have now, and changes nothing.
+func (m *Manager) CanTakeOut(ctx context.Context, name, text string) error {
+	_, err := m.outable(ctx, name, plainMessage(text))
+	return err
+}
+
+// outable says that text can be taken out, and tells a box that holds it alone.
+func (m *Manager) outable(ctx context.Context, name, text string) (ours func(box string) bool, err error) {
+	if _, err := m.takes(ctx, name); err != nil {
+		return nil, err
+	}
+	typed, paste := m.marks(ctx, name)
+	ours = func(box string) bool {
+		b := loose(box)
+		return b != "" && (b == loose(text) || b == paste)
+	}
+	box, _, err := m.inputBox(ctx, name)
+	switch {
+	case err != nil:
+		return nil, err
+	case typed != markOf(text) || box == "":
+		return nil, errNotThere
+	case !ours(box):
+		return nil, ErrPartShown
+	case m.writers(ctx, name):
+		return nil, ErrWatched
+	}
+	return ours, nil
+}
+
 // TakeOut takes text, which stands in session name's input box since a Say that
 // failed, out of it again, and sends nothing. It does so only when the box holds
 // all of it and nothing else, in full sight, and nobody is at the terminal who
@@ -211,24 +247,9 @@ func (m *Manager) TakeOut(ctx context.Context, name, text string, may func() err
 		return err
 	}
 	defer leave()
-	if _, err := m.takes(ctx, name); err != nil {
+	ours, err := m.outable(ctx, name, text)
+	if err != nil {
 		return err
-	}
-	typed, paste := m.marks(ctx, name)
-	ours := func(box string) bool {
-		b := loose(box)
-		return b != "" && (b == loose(text) || b == paste)
-	}
-	box, _, err := m.inputBox(ctx, name)
-	switch {
-	case err != nil:
-		return err
-	case typed != markOf(text) || box == "":
-		return errNotThere
-	case !ours(box):
-		return fmt.Errorf("%w: the input box does not show just this message, and all of it, so nothing was taken out", ErrNotTaking)
-	case m.writers(ctx, name):
-		return fmt.Errorf("%w: somebody is at its terminal, so nothing was taken out", ErrNotTaking)
 	}
 	if may != nil {
 		if err := may(); err != nil {

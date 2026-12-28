@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -32,12 +33,16 @@ func TestQueueTakeOut(t *testing.T) {
 			c := newQueueRig(t)
 			c.desk.stuck = true
 			_, one := c.send(writerIP(1), "message-one", "one", true)
+			stands := func(unsure bool) func() bool {
+				return func() bool {
+					x, _ := c.db.QueuedByID(one.Message)
+					return x.Why == fleetapi.WhyStands && (!unsure || x.State == ledger.QueueUnsure)
+				}
+			}
+			c.until("it stands", stands(false))
+			c.desk.blocks(fleetapi.WhyBox) // before there is another that could go in
 			c.send(writerIP(2), "message-two", "two", true)
-			c.until("it stands", func() bool {
-				x, _ := c.db.QueuedByID(one.Message)
-				return x.Why == fleetapi.WhyStands && (!k.unsure || x.State == ledger.QueueUnsure)
-			})
-			c.desk.blocks(fleetapi.WhyBox)
+			c.until("it stands for as long as it is to", stands(k.unsure))
 			if k.anew {
 				c.stop()
 				c.start()
@@ -60,12 +65,25 @@ func TestQueueTakeOut(t *testing.T) {
 			if rec := c.do(k.ip, "POST", out, ""); rec.Code != 409 || !strings.Contains(rec.Body.String(), "somebody is at its terminal") {
 				t.Errorf("with somebody there: %d %s", rec.Code, rec.Body)
 			}
-			if !offered(k.ip) {
-				t.Error("it still stands there")
+			noOut := func() string {
+				q := c.read(k.ip).Queue
+				i := slices.IndexFunc(q, func(m fleetapi.QueuedMessage) bool { return m.ID == one.Message })
+				if i < 0 || q[i].Out {
+					return "offered, or not there"
+				}
+				return q[i].NoOut
+			}
+			if got := noOut(); got != fleetapi.NoOutTerminal {
+				t.Errorf("with somebody there: %q", got)
 			}
 			c.desk.mu.Lock()
-			c.desk.watched = false
+			c.desk.watched, c.desk.part = false, true
 			c.desk.mu.Unlock()
+			c.until("only its end shows", func() bool { return noOut() == fleetapi.NoOutPart })
+			c.desk.mu.Lock()
+			c.desk.part = false
+			c.desk.mu.Unlock()
+			c.until("it is offered again", func() bool { return offered(k.ip) })
 			if rec := c.do(k.ip, "POST", out, ""); rec.Code != 200 {
 				t.Fatalf("%d %s", rec.Code, rec.Body)
 			}
@@ -112,5 +130,104 @@ func TestQueueTakeOutRefused(t *testing.T) {
 	}
 	if l, err := c.db.QueueStuck("", time.Now().Add(-time.Hour)); err != nil || len(l) != 0 {
 		t.Errorf("the operators are still told: %+v %v", l, err)
+	}
+}
+
+// Every right is read again right before the first key: what was withdrawn since the request came takes nothing out.
+func TestQueueTakeOutRightsAtTheKey(t *testing.T) {
+	t.Parallel()
+	for name, k := range map[string]struct {
+		ip       string
+		withdraw func(t *testing.T, c *queueRig)
+	}{
+		"its writer writes no more": {writerIP(1), func(_ *testing.T, c *queueRig) { c.writers("w2@example.com") }},
+		"an admin is none any more": {opIP, func(t *testing.T, c *queueRig) {
+			c.d.tag(t, opIP, "")
+		}},
+		"an admin is a group's member now, who may write": {opIP, func(t *testing.T, c *queueRig) {
+			c.writers("w1@example.com", "w2@example.com", tailnetWho[opIP].Login)
+			c.d.tag(t, opIP, "")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newQueueRig(t)
+			c.desk.stuck = true
+			_, one := c.send(writerIP(1), "message-one", "the first words", true)
+			c.until("it is unsure", func() bool {
+				x, _ := c.db.QueuedByID(one.Message)
+				return x.State == ledger.QueueUnsure && x.Why == fleetapi.WhyStands
+			})
+			stuckText := func(ip string) bool {
+				return strings.Contains(c.do(ip, "GET", queueChat+"/messages", "").Body.String(), "the first words")
+			}
+			if !stuckText(k.ip) {
+				t.Error("it is not shown to who may take it out")
+			}
+			asked := false
+			c.desk.mu.Lock()
+			c.desk.mayOut = func() {
+				asked = true
+				k.withdraw(t, c)
+				time.Sleep(50 * time.Millisecond)
+			}
+			c.desk.mu.Unlock()
+			if rec := c.do(k.ip, "POST", queueChat+"/messages/"+one.Message+"/out", ""); rec.Code != 403 && rec.Code != 404 || !asked {
+				t.Errorf("%d %s, asked at the key: %v", rec.Code, rec.Body, asked)
+			}
+			c.desk.mu.Lock()
+			if len(c.desk.takenOut) != 0 {
+				t.Errorf("taken out: %q", c.desk.takenOut)
+			}
+			c.desk.mu.Unlock()
+			if x, err := c.db.QueuedByID(one.Message); err != nil || x.State != ledger.QueueUnsure || x.Why != fleetapi.WhyStands {
+				t.Errorf("%+v, %v", x, err)
+			}
+			if k.ip == opIP && stuckText(k.ip) {
+				t.Error("who is no admin now still reads another's words that nobody sent")
+			}
+		})
+	}
+}
+
+// A session of the same name that began since has another's box: the message of the one before is not taken out there.
+func TestQueueTakeOutOfASessionBefore(t *testing.T) {
+	t.Parallel()
+	c := newQueueRig(t)
+	c.desk.stuck = true
+	_, one := c.send(writerIP(1), "message-one", "one", true)
+	c.until("it is unsure", func() bool { x, _ := c.db.QueuedByID(one.Message); return x.State == ledger.QueueUnsure })
+	c.f.mu.Lock()
+	c.f.sessions[4].Created = c.f.sessions[4].Created.Add(time.Hour)
+	c.f.mu.Unlock()
+	for _, ip := range []string{writerIP(1), opIP} {
+		c.until("it is not there", func() bool { return c.do(ip, "POST", queueChat+"/messages/"+one.Message+"/out", "").Code == 404 })
+	}
+	c.desk.mu.Lock()
+	defer c.desk.mu.Unlock()
+	if len(c.desk.takenOut) != 0 {
+		t.Errorf("taken out: %q", c.desk.takenOut)
+	}
+}
+
+// An Enter from before was only taken as it was taken out: the transcript has it, so it was sent, and is not called taken back.
+func TestQueueTakeOutOfOneThatWentIn(t *testing.T) {
+	t.Parallel()
+	c := newQueueRig(t)
+	c.desk.stuck = true
+	_, one := c.send(writerIP(1), "message-one", "one", true)
+	c.until("it stands", func() bool { x, _ := c.db.QueuedByID(one.Message); return x.Why == fleetapi.WhyStands })
+	c.desk.mu.Lock()
+	c.desk.mayOut = func() {
+		x, _ := c.db.QueuedByID(one.Message)
+		line, _ := json.Marshal(map[string]any{"type": "user", "uuid": "u1", "timestamp": time.Now().UTC(), "message": map[string]any{"content": x.By.Sign("one")}})
+		c.f.write("claude-mate", string(line)+"\n")
+	}
+	c.desk.mu.Unlock()
+	if rec := c.do(writerIP(1), "POST", queueChat+"/messages/"+one.Message+"/out", ""); rec.Code != 409 || !strings.Contains(rec.Body.String(), "it is in the chat") {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+	if x, err := c.db.QueuedByID(one.Message); err != nil || x.State == ledger.QueueBack {
+		t.Errorf("%+v, %v", x, err)
 	}
 }
