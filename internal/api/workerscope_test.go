@@ -200,13 +200,19 @@ var namedElsewhere = map[string]string{
 	"../policy/attention/tool.go":    "attention.preferences, a constant",
 }
 
+// notCallable are files whose tools the daemon has not: nothing calls them by
+// POST /api/tools, so they need no class. What each may do is tested elsewhere.
+var notCallable = map[string]string{
+	"../circle/memorymcp.go": "names of an MCP server in front of /api/memory/recall and save (TestASessionsRecallIsItsTurns)",
+}
+
 // toolNames is the name of every tool written out in KARMAX's code.
 func toolNames(t *testing.T) []string {
 	t.Helper()
 	out := []string{"attention.preferences"}
 	elsewhere := map[string]bool{}
 	err := filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") || notCallable[filepath.ToSlash(p)] != "" {
 			return err
 		}
 		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.SkipObjectResolution)
