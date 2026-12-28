@@ -560,8 +560,15 @@ type Karmax struct {
 	// called by the gateway (fleetctl karmax) with KARMAX_API_TOKEN, which
 	// only fleetd holds. Default http://127.0.0.1:9091.
 	APIURL string `yaml:"api_url"`
-	// Tools is the gateway's policy, tool name (or prefix*) → read, write or
-	// deny. A read runs at once, a write waits for the orchestrator's
+	// Gateway opens KARMAX's tools through fleetd (fleetctl karmax tools and
+	// call). On unless set false: then nobody gets one, whatever Tools says,
+	// and KARMAX is not asked. Memory, notify and Quota do not need it.
+	Gateway *bool `yaml:"gateway"`
+	// Quota reads the orchestrator's own windows from KARMAX each tick, for the
+	// status and the dashboard. On unless set false.
+	Quota *bool `yaml:"quota"`
+	// Tools is the gateway's policy, tool name (or prefix*, or a bare * for
+	// every tool not listed) → read, write or deny, in any case. A read runs at once, a write waits for the orchestrator's
 	// approval, a deny is refused. Unlisted tools are classed by name
 	// (ToolClass); a few are always denied, whatever this says.
 	Tools map[string]string `yaml:"tools"`
@@ -1137,6 +1144,35 @@ func (c *Config) HostNames() []string {
 
 // NotifyOn reports whether phone alerts are enabled.
 func (k Karmax) NotifyOn() bool { return k.Notify == nil || *k.Notify }
+
+// GatewayOn reports whether KARMAX's tools are open through fleetd.
+func (k Karmax) GatewayOn() bool { return k.Gateway == nil || *k.Gateway }
+
+// QuotaOn reports whether the orchestrator's windows are read from KARMAX.
+func (k Karmax) QuotaOn() bool { return k.Quota == nil || *k.Quota }
+
+// KarmaxSays is one line on what fleetd uses KARMAX for. key says that it has
+// KARMAX's API key.
+func (c *Config) KarmaxSays(key bool) string {
+	on := func(b bool) string {
+		if b {
+			return "on"
+		}
+		return "off"
+	}
+	tools := on(c.Karmax.GatewayOn())
+	if c.Karmax.GatewayOn() && !key {
+		tools = "off (KARMAX_API_TOKEN is not set)"
+	}
+	people := "off"
+	if b, wide := c.Memory.People(); b != "" {
+		people = "on for " + b
+		if wide {
+			people += ", wide"
+		}
+	}
+	return fmt.Sprintf("karmax: tools %s, quota read %s, notify %s, people's memory %s", tools, on(c.Karmax.QuotaOn()), on(c.Karmax.NotifyOn()), people)
+}
 
 func expand(p, home string) string {
 	if p == "~" {

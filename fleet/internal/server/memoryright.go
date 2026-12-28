@@ -305,15 +305,20 @@ func (g *Groups) writeAs(is memoryReach, s fleetapi.DeskSession, all []fleetapi.
 // before its owner is counted among its readers (DeskMemory.who). admins says
 // who else is an admin of the fleet.
 func (g *Groups) DeskReach(theirs []Grant, login string, admin bool, admins func(string) bool, s fleetapi.DeskSession) memoryReach {
+	return g.reach(theirs, login, admin, admins, aboutSession(s), readsSession(s))
+}
+
+// readsSession says of a group whether its people may read or write in s.
+func readsSession(s fleetapi.DeskSession) func(Grant) bool {
 	of := aboutSession(s)
-	return g.reach(theirs, login, admin, admins, of, func(gr Grant) bool {
+	return func(gr Grant) bool {
 		if (slices.Contains(gr.Access, custom.ChatView) || slices.Contains(gr.Access, custom.ChatSend)) && slices.Contains(s.Groups, gr.Name) && gr.Sessions == "all" {
 			return true
 		}
 		return slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
 			return slices.Contains([]string{allow.DeskView, allow.DeskSend, allow.DeskAnswer}, r.API) && of(r)
 		})
-	})
+	}
 }
 
 // ChatReach is the reach of somebody in these groups in a chat with an agent,

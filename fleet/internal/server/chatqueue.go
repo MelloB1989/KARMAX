@@ -10,11 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
@@ -46,12 +49,13 @@ type ChatQueue struct {
 	here WhoIs
 
 	mu      sync.Mutex
-	ctx     context.Context          // nil until Run
-	typing  map[string]chan struct{} // by answerKey: an answer that is being typed, closed once it is noted whose
-	lacks   map[string]lack          // by a message's id and what it lacks
-	outs    map[string]outLook       // by a message's id: whether it could be taken out
-	stood   map[string]string        // by a message's id: what stands in the box of one that was left there
-	holds   map[string]ledger.Queued // by session: the message that was left standing in its input box, while others wait for that
+	ctx     context.Context            // nil until Run
+	typing  map[string]chan struct{}   // by answerKey: an answer that is being typed, closed once it is noted whose
+	lacks   map[string]lack            // by a message's id and what it lacks
+	asking  map[string]context.Context // by a message's id: the request that it waits with
+	outs    map[string]outLook         // by a message's id: whether it could be taken out
+	stood   map[string]string          // by a message's id: what stands in the box of one that was left there
+	holds   map[string]ledger.Queued   // by session: the message that was left standing in its input box, while others wait for that
 	work    map[string]chan struct{}
 	ended   map[string]time.Time // since when a session with messages waiting has no Claude Code
 	changed chan struct{}
@@ -69,6 +73,7 @@ var (
 	queueStands = 3 * time.Minute        // and stands in the box, not sent, before those behind it are told whose it is
 	queueBoxed  = 10 * time.Minute       // and waits for somebody's words in the box to go, before the operators are told
 	queueOuts   = 3 * time.Second        // how old may be what is told of whether a message can be taken out
+	queueUnread = time.Minute            // and one that cannot be read now, as for another OS user after a call that did not end
 	queueProof  = 10 * time.Second       // how long a transcript has to show a message after fleetd was stopped
 	queueTells  = 24 * time.Hour         // how long a message that did not go is shown to its writer after they first saw it
 	queueLate   = 5 * time.Second        // how far a transcript's clock may be off
@@ -319,6 +324,31 @@ type deskLooker interface {
 	CanTakeOut(ctx context.Context, name, text string) error
 }
 
+// asks notes the request of a message that waits only for as long as its
+// client does: without an id nothing knows the client's next try as the same
+// message. forget takes the note away.
+func (q *ChatQueue) asks(id string, request context.Context) (forget func()) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.asking == nil {
+		q.asking = map[string]context.Context{}
+	}
+	q.asking[id] = request
+	return func() {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		delete(q.asking, id)
+	}
+}
+
+// hungUp says that the request of message id is over, and the message with it.
+func (q *ChatQueue) hungUp(id string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	request := q.asking[id]
+	return request != nil && request.Err() != nil
+}
+
 // errQueueOut is a message that was taken out before its paste.
 var errQueueOut = errors.New("taken back")
 
@@ -461,7 +491,7 @@ func (q *ChatQueue) out(r *http.Request, c chatRights, s fleetapi.DeskSession, i
 		}
 		return nil, err
 	}
-	if _, found, err := q.inTranscript(ctx, s, x); err == nil && found { // an Enter from before was only taken now
+	if found, _, err := q.inTranscript(ctx, s, x); err == nil && found { // an Enter from before was only taken now
 		return nil, conflict{errors.New("the message was sent just before: it is in the chat")}
 	}
 	q.memory().unwritten(s.Name, x.ID)
@@ -672,6 +702,12 @@ func (q *ChatQueue) say(ctx context.Context, r *http.Request, s fleetapi.DeskSes
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if q.hungUp(x.ID) { // nothing is typed for a request that is over: its writer may have sent the words again
+				if _, err := q.DB.QueueGiveUp(x.ID, x.Why, time.Now()); err != nil {
+					return err
+				}
+				return errQueueOut
+			}
 			switch is, err := q.DB.QueueGo(x.ID, queueSum(text), time.Now()); {
 			case err != nil:
 				return err
@@ -736,7 +772,7 @@ func (q *ChatQueue) settle(ctx context.Context, s fleetapi.DeskSession, there bo
 	if !there {
 		return q.end(x, ledger.QueueUnsure, fleetapi.WhyOver)
 	}
-	text, found, err := q.inTranscript(ctx, s, x)
+	found, unread, err := q.inTranscript(ctx, s, x)
 	if err != nil {
 		return false, err
 	}
@@ -750,13 +786,17 @@ func (q *ChatQueue) settle(ctx context.Context, s fleetapi.DeskSession, there bo
 	if err != nil {
 		return q.waits(x, fleetapi.WhyRights)
 	}
-	long := time.Since(x.Went)
+	long, proof := time.Since(x.Went), queueProof
+	if unread {
+		proof = queueUnread
+	}
+	text := ""
 	with, err := q.files.take(r, deskAt(s), x.Files)
 	if err == nil {
 		text, err = q.files.lay(r, deskAt(s), x.Text, with)
 	}
 	if err != nil {
-		if long > queueProof {
+		if long > proof {
 			return q.end(x, ledger.QueueUnsure, fleetapi.WhyFiles)
 		}
 		return false, err
@@ -774,7 +814,7 @@ func (q *ChatQueue) settle(ctx context.Context, s fleetapi.DeskSession, there bo
 			return q.end(x, ledger.QueueUnsure, fleetapi.WhyStands)
 		}
 	}
-	if long < queueProof {
+	if long < proof {
 		return false, nil
 	}
 	return q.end(x, ledger.QueueUnsure, "")
@@ -787,27 +827,27 @@ func queueSum(text string) string {
 			return -1
 		}
 		return r
-	}, strings.ToValidUTF8(text, ""))))
+	}, norm.NFC.String(desk.Unpasted(strings.ToValidUTF8(text, ""))))))
 	return hex.EncodeToString(sum[:])
 }
 
 // inTranscript says that s's transcript has x since it went, in Claude Code's
 // own queue too. The same words sent twice prove nothing.
-func (q *ChatQueue) inTranscript(ctx context.Context, s fleetapi.DeskSession, x ledger.Queued) (_ string, found bool, err error) {
+func (q *ChatQueue) inTranscript(ctx context.Context, s fleetapi.DeskSession, x ledger.Queued) (found, unread bool, err error) {
 	if twin, err := q.DB.QueueTwin(x, x.Went.Add(-queueKeeps)); err != nil || twin || s.Claude == "" {
-		return "", false, err
+		return false, false, err
 	}
 	b, _, err := q.d.TranscriptBefore(ctx, s.User, s.Claude, -1, chatPiece)
 	if err != nil {
-		return "", false, nil // there is none yet, or it cannot be read: no proof
+		return false, !errors.Is(err, os.ErrNotExist), nil // there is none yet, or it cannot be read: no proof
 	}
 	for line := range bytes.Lines(b) {
 		said, at := desk.Said(line)
 		if !at.Before(x.Went.Add(-queueLate)) && slices.ContainsFunc(said, func(t string) bool { return queueSum(t) == x.Sum }) {
-			return "", true, nil
+			return true, false, nil
 		}
 	}
-	return "", false, nil
+	return false, false, nil
 }
 
 // post puts a message in and answers it: that it is in, or that it waits.
@@ -828,7 +868,11 @@ func (q *ChatQueue) post(r *http.Request, c chatRights, s fleetapi.DeskSession, 
 		return nil, err
 	}
 	sum := sha256.Sum256(asked)
-	x, err := q.DB.Enqueue(ledger.Queued{ID: "w-" + chatID(), Session: s.Name, Of: at.Of, Login: c.login, Client: in.ID, Who: wh, Way: wayOf(r), By: c.who,
+	id := "w-" + chatID()
+	if in.ID == "" && !in.Queue { // before the line can come to it
+		defer q.asks(id, r.Context())()
+	}
+	x, err := q.DB.Enqueue(ledger.Queued{ID: id, Session: s.Name, Of: at.Of, Login: c.login, Client: in.ID, Who: wh, Way: wayOf(r), By: c.who,
 		Asked: hex.EncodeToString(sum[:]), Text: in.Text, Files: in.Files, Stays: in.Queue, At: time.Now(), Addr: r.RemoteAddr}, fleetapi.ChatQueueMine, fleetapi.ChatQueueAll)
 	switch {
 	case errors.Is(err, ledger.ErrQueueOther):

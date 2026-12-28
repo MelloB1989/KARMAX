@@ -10,6 +10,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
@@ -21,7 +23,7 @@ const maxName = 80
 // without what would have it read as another (bidi and other characters that
 // are not seen), and no quotation mark, which ends it in the session's text.
 func CleanName(name string) string {
-	name = strings.ReplaceAll(strings.ToValidUTF8(name, ""), "\\", "/")
+	name = strings.ReplaceAll(norm.NFC.String(strings.ToValidUTF8(name, "")), "\\", "/") // composed, as a message that names it is
 	name = strings.Map(func(r rune) rune {
 		switch {
 		case r == '"':

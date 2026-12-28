@@ -171,3 +171,36 @@ func TestATaskThatAMemberGivesSaysFromWhere(t *testing.T) {
 		t.Fatalf("runs %+v", p.m.f.runs)
 	}
 }
+
+func TestWhoMayWriteToSomeLeadCountsOnlyWithoutTheRight(t *testing.T) {
+	const right = ", {api: memory.recall, projects: [docs], reach: shared}"
+	for rule, lead := range map[string]bool{
+		`{api: desk.send, projects: ["*"]}`:            true,
+		`{api: desk.send, sessions: ["*"]}`:            true,
+		`{api: desk.send, sessions: ["lead-*"]}`:       true,
+		`{api: desk.answer, sessions: ["le*"]}`:        true,
+		`{api: desk.answer, sessions: ["[k-m]ead-x"]}`: true,
+		`{api: desk.send, sessions: ["*-other"]}`:      true,
+		`{api: desk.send, sessions: [notes, lead-x]}`:  true,
+		`{api: desk.send, sessions: ["chat-*", lead]}`: false,
+		`{api: desk.send, sessions: ["leader-*"]}`:     false,
+		`{api: desk.view, projects: [other]}`:          false,
+		`{api: desk.end, projects: [other]}`:           false,
+	} {
+		for _, task := range []ledger.Task{
+			{ID: "T", Agent: "agent-07:2", Assigner: "ada@example.com/laptop", Given: "nADA"},
+			{ID: "T", Agent: "agent-07:2", Assigner: "lead-shop"},
+		} {
+			for more, want := range map[string]bool{"": !lead, right: true} {
+				// With the right, the entry takes the memory from nobody.
+				p := newPeopleRig(t, peopleGroups+"  w:\n    logins: [dave@example.org]\n    allow: ["+rule+more+"]\n")
+				if len(p.Groups.now()["w"].Allow) == 0 {
+					t.Fatalf("%s%s: the group does not count", rule, more)
+				}
+				if who, err := p.worker(task); (err == nil) != want {
+					t.Errorf("%s, dave has %s%s: asked as %+v, %v", task.Assigner, rule, more, who, err)
+				}
+			}
+		}
+	}
+}

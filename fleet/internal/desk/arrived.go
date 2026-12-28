@@ -2,28 +2,61 @@ package desk
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
 // sayProof is how long after its first Enter a message is looked for, at most,
-// while no input box shows whether it was taken: a dialog may be over it.
+// while neither the input box nor the transcript shows what became of it.
 var sayProof = 10 * time.Second
+
+// sayUnread is sayProof for a transcript that cannot be read: a call as another
+// user may take 15 seconds to fail, and userRest passes before the next one.
+const sayUnread = 50 * time.Second
+
+// provedEvery is how often it is looked for.
+const provedEvery = 200 * time.Millisecond
 
 // PastedTag is what Claude Code puts around a long paste in its transcript.
 var PastedTag = regexp.MustCompile(`</?pasted_content[^>]*>\n?`)
 
+// anyTag is PastedTag, and one that a person wrote, as Claude Code writes that: <\pasted_content>.
+var anyTag = regexp.MustCompile(`<[\\/]*pasted_content[^>]*>\n?`)
+
+// Unpasted is text without such tags, to be compared with what Claude Code has of it.
+func Unpasted(text string) string { return anyTag.ReplaceAllString(text, "") }
+
+// What a line of a transcript says of Claude Code's own queue.
+const (
+	opQueued = "enqueue"
+	opTaken  = "popAll"
+)
+
 // Said are the texts that a line of a transcript has of what was sent to its
 // Claude Code, waiting in Claude Code's own queue too, and when; none for any other line.
 func Said(line []byte) (texts []string, at time.Time) {
+	texts, at, _ = said(line)
+	return texts, at
+}
+
+// said is Said, and what the line did with Claude Code's own queue: opQueued
+// put the texts there, and another line has them once they are read; opTaken
+// took all that was there back into somebody's input box.
+func said(line []byte) (texts []string, at time.Time, op string) {
 	var l struct {
+		Operation string    `json:"operation"` // of a queue-operation
 		Type      string    `json:"type"`
 		Timestamp time.Time `json:"timestamp"`
 		Content   string    `json:"content"` // of a queue-operation
@@ -35,11 +68,14 @@ func Said(line []byte) (texts []string, at time.Time) {
 		} `json:"attachment"`
 	}
 	if json.Unmarshal(line, &l) != nil || l.Type == fleetapi.TurnAssistant || l.Timestamp.IsZero() { // what has no time is Claude Code's own copy
-		return nil, time.Time{}
+		return nil, time.Time{}, ""
+	}
+	if op = l.Operation; op != opQueued && op != "" {
+		return nil, time.Time{}, op // out of that queue
 	}
 	add := func(t string) {
 		if t != "" {
-			texts = append(texts, PastedTag.ReplaceAllString(t, ""))
+			texts = append(texts, Unpasted(t))
 		}
 	}
 	add(l.Content)
@@ -54,35 +90,88 @@ func Said(line []byte) (texts []string, at time.Time) {
 			}
 		}
 	}
-	return texts, l.Timestamp
+	return texts, l.Timestamp, op
 }
 
 // taken says what became of text, on which Enter was pressed, the first time
-// at since: false when it still stands in session name's input box, true when
-// it was sent. A screen without an input box proves nothing: it is looked at
-// again, and the transcript is, for up to sayProof. ErrUnsure when neither says it.
-func (m *Manager) taken(ctx context.Context, name, text string, since time.Time) (bool, error) {
+// at since: false when it still stands in session name's input box, as paste
+// if that is not "", true when it was sent. Only the transcript says that, or
+// Claude Code where it shows the text in its own queue: what is not in the box
+// any more may have been taken out, or be gone. Both are looked at for up to
+// sayProof, and up to sayUnread while the transcript cannot be read. ErrUnsure when neither says it.
+func (m *Manager) taken(ctx context.Context, name, text, paste string, since time.Time) (bool, error) {
+	read := false // the transcript could be, once it should have had the text
 	for {
-		box, _, err := m.inputBox(ctx, name)
-		switch {
-		case err == nil:
-			return !holdsText(box, text), nil
-		case !errors.Is(err, ErrNotTaking):
+		screen, err := m.screen(ctx, name)
+		if err != nil {
 			return false, notKnown(err)
-		case m.arrived(ctx, name, text, since):
-			return true, nil
-		case time.Since(since) >= sayProof:
-			return false, notKnown(fmt.Errorf("no input box shows, and its transcript does not have it: %w", err))
 		}
-		if err := pause(ctx, askEvery); err != nil {
+		box, _, err := m.inputBox(ctx, name)
+		late := time.Since(since)
+		is, looked := m.inTranscript(ctx, name, text, since)
+		read = read || looked && late >= sayProof
+		switch {
+		case err != nil && !errors.Is(err, ErrNotTaking):
+			return false, notKnown(err)
+		case err == nil && wholeOf(box, text, paste):
+			return false, nil
+		case is, queued(screen, text):
+			return true, nil
+		case read, late >= sayUnread:
+			return false, notKnown(cmp.Or(err, errors.New("its transcript does not have it")))
+		}
+		if err := pause(ctx, provedEvery); err != nil {
 			return false, notKnown(err)
 		}
 	}
 }
 
-// arrived says that session name's transcript has text since then. The same
-// words from shortly before prove nothing: those may be read only now.
+// queuedNote is under the messages that a Claude Code at work has in its queue,
+// and cutLines at the end of a long one there.
+var (
+	queuedNote = regexp.MustCompile(`^\s*⎿\s+Queued\b`)
+	cutLines   = regexp.MustCompile(`^\s*… \+\d+ lines?$`)
+)
+
+// queued says that screen shows text as the last message in Claude Code's own
+// queue. While it compacts, its transcript does not say so before it is done.
+func queued(screen, text string) bool {
+	lines := strings.Split(screen, "\n")
+	end := len(lines) - 1
+	for ; end >= 0 && !queuedNote.MatchString(lines[end]); end-- {
+	}
+	begin := end - 1
+	for ; begin >= 0 && !strings.HasPrefix(lines[begin], "❯"); begin-- {
+	}
+	if begin < 0 {
+		return false
+	}
+	last, want := lines[begin:end], loose(text)
+	cut := cutLines.MatchString(strings.TrimRight(last[len(last)-1], " "))
+	if cut {
+		last = last[:len(last)-1]
+	}
+	is := loose(strings.TrimPrefix(strings.Join(last, "\n"), "❯"))
+	return is == want || cut && utf8.RuneCountInString(is) >= leastTail && strings.HasPrefix(want, is)
+}
+
+// arrived says that session name's transcript has text since then.
 func (m *Manager) arrived(ctx context.Context, name, text string, since time.Time) bool {
+	is, _ := m.inTranscript(ctx, name, text, since)
+	return is
+}
+
+// A transcript is read from its end back to a line from before a time, in
+// pieces, and no further than sinceMost.
+const (
+	sincePiece = 1 << 20
+	sinceMost  = 64 << 20
+)
+
+// inTranscript says that session name's transcript has text since then, and
+// whether it could be read. The same words from before that still wait in
+// Claude Code's queue prove nothing when they are read.
+func (m *Manager) inTranscript(ctx context.Context, name, text string, since time.Time) (is, read bool) {
 	m.mu.Lock()
 	var r record
 	if i := m.find(name); i >= 0 {
@@ -90,22 +179,49 @@ func (m *Manager) arrived(ctx context.Context, name, text string, since time.Tim
 	}
 	m.mu.Unlock()
 	if r.Claude == "" {
-		return false
+		return false, true
 	}
-	b, _, err := m.TranscriptBefore(ctx, r.User, r.Claude, -1, 1<<20)
+	since = since.Truncate(time.Millisecond) // a transcript's times have no more
+	b, from, err := m.TranscriptBefore(ctx, r.User, r.Claude, -1, sincePiece)
+	for err == nil && from > 0 && len(b) < sinceMost && !beginsBefore(b, since) {
+		var more []byte
+		more, from, err = m.TranscriptBefore(ctx, r.User, r.Claude, from, sincePiece)
+		b = append(more, b...)
+	}
 	if err != nil {
-		return false // there is none yet, or it cannot be read
+		return false, errors.Is(err, os.ErrNotExist)
 	}
-	is, want := false, loose(text)
+	before, want := 0, loose(Unpasted(text)) // how many from before wait
 	for line := range bytes.Lines(b) {
-		texts, at := Said(line)
-		if !slices.ContainsFunc(texts, func(t string) bool { return loose(t) == want }) {
+		texts, at, op := said(line)
+		if op == opTaken {
+			before = 0
+		}
+		if !slices.ContainsFunc(texts, func(t string) bool { return loose(norm.NFC.String(t)) == want }) {
 			continue
 		}
-		if at.Before(since.Truncate(time.Millisecond)) { // a transcript's times have no more
-			return false
+		waits, old := op == opQueued, at.Before(since)
+		switch {
+		case waits && old:
+			before++
+		case before > 0 && !waits:
+			before--
+		case !old:
+			return true, true
 		}
-		is = true
 	}
-	return is
+	return false, true
+}
+
+// beginsBefore says that b, the end of a transcript, has a line from before since.
+func beginsBefore(b []byte, since time.Time) bool {
+	for line := range bytes.Lines(b) {
+		var l struct {
+			Timestamp time.Time `json:"timestamp"`
+		}
+		if json.Unmarshal(line, &l) == nil && !l.Timestamp.IsZero() { // the first one may be cut
+			return l.Timestamp.Before(since)
+		}
+	}
+	return false
 }

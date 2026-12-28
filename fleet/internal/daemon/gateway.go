@@ -68,7 +68,19 @@ const (
 	MaxApprovalTimeout = 24 * time.Hour
 )
 
+// KarmaxOff is why nobody gets KARMAX's tools in this fleet, nil when they are
+// open (fleet.yaml's karmax.gateway).
+func (f *Fleet) KarmaxOff() error {
+	if f.cfg.Karmax.GatewayOn() {
+		return nil
+	}
+	return fmt.Errorf("%w: KARMAX's tools are switched off in this fleet", ErrRefused)
+}
+
 func (f *Fleet) gateway() (Gateway, error) {
+	if err := f.KarmaxOff(); err != nil {
+		return nil, err
+	}
 	if f.Karmax == nil {
 		return nil, fmt.Errorf("this fleetd has no KARMAX gateway (KARMAX_API_TOKEN is not set)")
 	}

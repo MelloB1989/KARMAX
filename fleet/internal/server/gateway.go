@@ -21,10 +21,21 @@ import (
 // the console may not, not even to read.
 var gateway = []scope{full, relay}
 
+// karmaxOff is why nobody gets KARMAX's tools here, nil when they are open.
+func karmaxOff(ops Ops) error {
+	if o, err := opsAs[interface{ KarmaxOff() error }](ops); err == nil {
+		return o.KarmaxOff()
+	}
+	return nil
+}
+
 // gatewayRoutes are the KARMAX gateway's: the tools an agent may call, a
 // call, the wait on a write's approval, and the orchestrator's decisions.
 func gatewayRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope), long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
 	route("GET /v1/karmax/tools", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := karmaxOff(ops); err != nil {
+			return nil, err
+		}
 		if err := operatorWork(r, ops); err != nil {
 			return nil, err
 		}
@@ -33,6 +44,9 @@ func gatewayRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		return ops.KarmaxTools(ctx)
 	}, gateway...)
 	route("POST /v1/karmax/call", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := karmaxOff(ops); err != nil {
+			return nil, err
+		}
 		var in struct {
 			Tool, Reason, Timeout, From string
 			Args                        map[string]any

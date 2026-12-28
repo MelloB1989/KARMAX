@@ -94,7 +94,7 @@ func TestReviewOldClientHungUp(t *testing.T) {
 	}()
 	c.until("it waits", func() bool { all, _ := c.db.QueueOpen("chat-mate"); return len(all) == 1 })
 	hangUp()
-	time.Sleep(20 * time.Millisecond)
+	c.until("it is out", func() bool { all, _ := c.db.QueueOpen("chat-mate"); return len(all) == 0 })
 	c.desk.blocks("")
 	if rec, _ := c.send(writerIP(1), "", "deploy it", false); rec.Code != 200 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
