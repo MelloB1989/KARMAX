@@ -276,7 +276,7 @@ func TestAttachedFilesAreInTheInboxBeforeTheBriefIsDelivered(t *testing.T) {
 	if _, err := f.PutFiles(ctx, "agent-03", strings.TrimSuffix(Inbox("T-att"), "/"), packTar(t, tree(t, t.TempDir()))); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Brief(ctx, "T-att", "ram@example.com", "", "look at the files", t0); err != nil {
+	if _, err := f.Brief(ctx, "T-att", "ram@example.com", "", "look at the files", t0); err != nil {
 		t.Fatal(err)
 	}
 	want := "relay ram@example.com→agent-03: From: ram@example.com <ram@example.com> (no role, fleetctl)\nTask T-att from ram@example.com. Files sent with it are in /work/inbox/T-att/. look at the files"
@@ -287,7 +287,7 @@ func TestAttachedFilesAreInTheInboxBeforeTheBriefIsDelivered(t *testing.T) {
 		t.Error("the files were not there when the brief was sent")
 	}
 	// The same run again (a retry) does not brief the agent twice.
-	if err := f.Brief(ctx, "T-att", "ram@example.com", "", "look at the files", t0); err != nil {
+	if _, err := f.Brief(ctx, "T-att", "ram@example.com", "", "look at the files", t0); err != nil {
 		t.Fatal(err)
 	}
 	if calls := fb.box.calls; len(calls) != 1 {
