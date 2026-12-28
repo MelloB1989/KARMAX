@@ -24,7 +24,11 @@ type ChatMemory struct {
 }
 
 func (m ChatMemory) Keep(ctx context.Context, c agentchat.Chat, by who.Person, text string, all bool) string {
-	if !all && m.reach(c, by).only() {
+	is := m.reach(c, by)
+	if is.Reach == "" {
+		return "It was not kept: " + is.none().Error() + "."
+	}
+	if !all && is.only() {
 		return "It was not kept: " + errOnlyAll.Error() + "."
 	}
 	return fileMemory(ctx, m.KeepOwn, m.Suggest, by, "chat "+c.ID, all, text)
@@ -37,6 +41,7 @@ func (m ChatMemory) reach(c agentchat.Chat, by who.Person) memoryReach {
 	if !sameLogin(by.Login, by.Login) {
 		return memoryReach{}
 	}
+	m.Groups.memoryCalm()
 	owns := sameLogin(by.Login, c.Owner)
 	if owns {
 		w = tailnet.Who{Login: c.Owner, StableID: c.Device, Shared: c.Shared}
@@ -66,7 +71,7 @@ func (m ChatMemory) Reach(c agentchat.Chat, by who.Person) string {
 func (m ChatMemory) Notes(ctx context.Context, c agentchat.Chat, by who.Person, text string, asked bool) (string, error) {
 	is := m.reach(c, by)
 	if is.Reach == "" {
-		return "", errNoReach
+		return "", is.none()
 	}
 	if is.None {
 		if !asked && c.Told == m.Reach(c, by) { // it has been said
@@ -80,7 +85,11 @@ func (m ChatMemory) Notes(ctx context.Context, c agentchat.Chat, by who.Person, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	got, err := m.Ask(ctx, text, few, m.Groups.asker(by, is))
+	a, err := m.Groups.asker(by, is)
+	if err != nil {
+		return "", err
+	}
+	got, err := m.Ask(ctx, text, few, a)
 	if err != nil {
 		return "", err
 	}

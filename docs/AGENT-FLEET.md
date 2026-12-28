@@ -600,8 +600,8 @@ fleet.yaml says `wide: true`.
 - **The right `memory.recall` is the permission to read that company's section.** No login is looked up, so give it to nobody of another company,
   by a login, a domain or a device. An admin of the fleet has it too. A login that is not plain ASCII has no memory.
 - **A memory right that does not fit fleet.yaml** (there is no `boundary`, or the reach is not switched on) is refused by `fleetd -check` and
-  `fleetctl access check`. A running or restarted fleetd takes the memory right from every group, says so to the operator, and keeps all else of the
-  file. A file that is wrong in another way is broken as before.
+  `fleetctl access check`. With one, or any other fault in customize.yaml, nobody has memory until it is put right, an admin neither; fleetd says so
+  to the operator. A memory right that does not fit takes nothing else of the file away.
 - **Everybody who may read the session needs the right**, its owner too. Else it gets nothing, and says so once, by the group's name. Who shares the
   OS user, who wrote there before, and the admins of the fleet are not asked about: do not put into the section what one of them may not know.
 - **`memory keep` is refused.** `memory suggest` hands the text to the orchestrator with the writer's name; nothing is shared before a yes.

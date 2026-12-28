@@ -79,6 +79,10 @@ type Groups struct {
 	broke   time.Time               // when it broke
 	why     string                  // what is wrong with it
 	noMem   string                  // why the good one's memory rights do not count
+	read    bool                    // there was a file once
+	lost    bool                    // it is gone, or could not be read, and says nothing since
+	quiet   time.Time               // when the first read has settled
+	turn    int                     // counts what the groups were
 	over    bool                    // BrokenGrace is over
 	good    custom.Config           // the last good file
 	file    map[string]custom.Group // what counts of it
@@ -143,7 +147,8 @@ func (g *Groups) now() map[string]custom.Group {
 		said = fmt.Sprintf("customize.yaml has been broken for %s: no group has access until this is fixed (fleetctl access check): %s", BrokenGrace, g.why)
 	case err != nil:
 		g.good, g.file, g.bad, g.over, g.broke, g.why = custom.Config{}, nil, true, true, clock(), err.Error()
-		said = "no group has access until this is fixed (fleetctl access check): " + g.why
+		g.lost = true
+		said = "no group has access and nobody has memory until this is fixed (fleetctl access check): " + g.why
 	default:
 		var c custom.Config
 		c, broken = g.parse(b)
@@ -153,6 +158,11 @@ func (g *Groups) now() map[string]custom.Group {
 		if broken == nil {
 			had := g.noMem
 			g.noMem = ""
+			lost := g.lost
+			g.lost = is == "absent" && g.read || is != "absent" && c.Empty() && (lost || was)
+			if g.lost && !lost && g.Log != nil {
+				g.Log("%s", lostFile)
+			}
 			if fault := c.MemoryFault(g.Boundary, g.WideMemory); fault != nil {
 				g.noMem, c = fault.Error(), c.WithoutMemory()
 			}
@@ -174,16 +184,20 @@ func (g *Groups) now() map[string]custom.Group {
 		g.over = g.over || ends
 		if g.over {
 			g.file = nil
-			said = "no group has access until this is fixed (fleetctl access check): " + g.why
+			said = "no group has access and nobody has memory until this is fixed (fleetctl access check): " + g.why
 		} else {
 			if !errors.Is(broken, errEmpty) { // an empty one names nobody, and gives nobody back what a broken one took
 				g.file = stillNamed(g.good.Groups, string(b))
 			}
-			said = fmt.Sprintf("this change is refused, and the last good groups hold until %s, but for whoever is no longer named in it; then no group has access until it is fixed (fleetctl access check): %s",
+			said = fmt.Sprintf("this change is refused, and the last good groups hold until %s, but for whoever is no longer named in it; then no group has access until it is fixed. Nobody has memory until then (fleetctl access check): %s",
 				g.broke.Add(BrokenGrace).Format("15:04:05"), g.why)
 		}
 	}
-	g.seen, g.last = true, is
+	if first {
+		g.quiet = clock().Add(g.Settle)
+	}
+	g.seen, g.last, g.read = true, is, g.read || is != "absent"
+	g.turn++
 	g.checkUsers()
 	groups := g.usable()
 	g.mu.Unlock()
@@ -222,9 +236,53 @@ func (g *Groups) settled(is string, now time.Time) bool {
 	return true
 }
 
+// lostFile is what is wrong with a file that was there.
+const lostFile = "customize.yaml is gone or says nothing any more: no group has access, and nobody has memory until it is back (groups: {} says that there are no groups)"
+
+var (
+	errMemoryOff = errors.New("the fleet's customize.yaml is broken or gone, and nobody has memory until its operator has put it right")
+	errSettles   = errors.New("the fleet's customize.yaml is being changed just now. Try again in a moment")
+)
+
+// memory is why nobody has memory now, an admin neither: a file that is bad, or
+// is being changed, does not say who else may read a session. turn is another
+// one once the groups are. Each way to memory goes through it, by reach or
+// SharedAsker at its start and by asker at its end.
+func (g *Groups) memory() (turn int, err error) {
+	g.now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	clock := g.clock
+	if clock == nil {
+		clock = time.Now
+	}
+	switch {
+	case g.bad || g.over || g.lost || g.noMem != "":
+		return g.turn, errMemoryOff
+	case !g.since.IsZero() || clock().Before(g.quiet):
+		return g.turn, errSettles
+	}
+	for _, gr := range g.file { // whom it names is not known to have a right before its user was checked
+		if _, ok := g.users[gr.User]; gr.User != "" && g.CheckUser != nil && !ok {
+			return g.turn, errSettles
+		}
+	}
+	return g.turn, nil
+}
+
+// memoryCalm waits a moment for a change of the file to settle. It goes before
+// anything is read of the groups: what was read before a change is not used.
+func (g *Groups) memoryCalm() {
+	for end := time.Now().Add(memoryWait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if _, err := g.memory(); err != errSettles {
+			return
+		}
+	}
+}
+
 // memoryOff says that the memory rights of the file do not count.
 func (g *Groups) memoryOff() string {
-	return "customize.yaml: no group has memory until this is fixed, and all else of the file counts (fleetctl access check): " + g.noMem
+	return "customize.yaml: nobody has memory until this is fixed, and all else of the file counts (fleetctl access check): " + g.noMem
 }
 
 // parse is a file's text, with every check that takes all rights away.
@@ -283,12 +341,14 @@ func (g *Groups) Warning() string {
 	switch {
 	case !g.bad && g.noMem != "":
 		return g.memoryOff()
+	case !g.bad && g.lost:
+		return lostFile
 	case !g.bad:
 		return ""
 	case g.over:
-		return "customize.yaml is broken and no group has access until it is fixed: " + g.why
+		return "customize.yaml is broken, and no group has access and nobody has memory until it is fixed: " + g.why
 	}
-	return fmt.Sprintf("customize.yaml is broken: the last good groups hold for %s more, then no group has access: %s",
+	return fmt.Sprintf("customize.yaml is broken: the last good groups hold for %s more, then no group has access. Nobody has memory until it is fixed: %s",
 		max(0, BrokenGrace-clock().Sub(g.broke)).Round(time.Second), g.why)
 }
 
@@ -384,6 +444,9 @@ func (g *Groups) checkUsers() {
 		was := g.groups
 		g.users = users
 		same := reflect.DeepEqual(was, g.usable())
+		if !same {
+			g.turn++
+		}
 		g.mu.Unlock()
 		if !same && g.Moved != nil {
 			g.Moved()
