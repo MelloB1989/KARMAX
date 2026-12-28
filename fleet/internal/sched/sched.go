@@ -20,6 +20,7 @@ type Host struct {
 	DiskMB   int64
 	Labels   map[string]string
 	Disabled bool
+	Until    time.Time // when the host goes away: a job that may run past it is not placed there; zero is never
 }
 
 // Ask is what a job needs from a host.

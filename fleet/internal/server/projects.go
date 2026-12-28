@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,6 +51,13 @@ type JobOps interface {
 	JobInfo(id string) (*fleetapi.Job, error)
 	CancelJob(ctx context.Context, id, by string, now time.Time) error
 	ArtifactList(project, task string) ([]fleetapi.Artifact, error)
+}
+
+// HostOps is the build hosts, and the temporary ones that come and go.
+type HostOps interface {
+	BuildHostList(now time.Time) ([]fleetapi.BuildHost, error)
+	AddHost(ctx context.Context, r fleetapi.HostRequest, now time.Time) (*fleetapi.BuildHost, error)
+	RemoveHost(ctx context.Context, name string, drain time.Duration) error
 }
 
 // MergeOps is the merge queue (merge pipeline).
@@ -278,6 +286,36 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		return map[string]bool{"ok": true}, p.Park(r.Context(), in, time.Now())
 	}, agents...)
 
+	hosts := func() (HostOps, error) { return opsAs[HostOps](ops) }
+	route("GET "+fleetapi.PathHosts, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		h, err := hosts()
+		if err != nil {
+			return nil, err
+		}
+		return h.BuildHostList(time.Now())
+	}, full)
+	route("POST "+fleetapi.PathHosts, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		h, err := hosts()
+		if err != nil {
+			return nil, err
+		}
+		var in fleetapi.HostRequest
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return h.AddHost(r.Context(), in, time.Now())
+	}, full)
+	route("DELETE "+fleetapi.PathHosts+"/{name}", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		h, err := hosts()
+		if err != nil {
+			return nil, err
+		}
+		drain, err := time.ParseDuration(cmp.Or(q(r, "drain"), "60m"))
+		if err != nil {
+			return nil, badRequest{fmt.Errorf("drain: want a time like 60m")}
+		}
+		return map[string]bool{"ok": true}, h.RemoveHost(r.Context(), r.PathValue("name"), drain)
+	}, full)
 	route("GET "+fleetapi.PathJobs, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		j, err := opsAs[JobOps](ops)
 		if err != nil {

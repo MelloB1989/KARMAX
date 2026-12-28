@@ -221,6 +221,11 @@ func (d *dockerHosts) Ship(ctx context.Context, agent, dir string, h sched.Host,
 		return shipped{}, fmt.Errorf("pack %s in %s: %w", dir, agent, err)
 	}
 	out := shipped{Skipped: u.Skipped}
+	repo := ""
+	if j, err := d.f.db.GetJob(jobID); err == nil {
+		repo = j.Repo
+	}
+	out.From = d.f.shippedFrom(pctx, agent, dir, repo, stage, u.Skipped)
 	// rsync's rules are fleetd's own, never a file of the tree's.
 	filter := stage + ".filter"
 	if err := os.WriteFile(filter, []byte(rsyncFilter(cp.ShipDeny)), 0o600); err != nil {

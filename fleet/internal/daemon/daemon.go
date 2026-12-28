@@ -196,13 +196,17 @@ type Fleet struct {
 	Started  time.Time
 
 	// Big projects (big.go): each part keeps its state in its own type, in its own file.
-	proj   projState
-	views  viewRuns // view commands run, by hash (viewrun.go)
-	sched  schedState
-	wake   wakeState // wake.go: stopped build hosts
-	snaps  snapState
-	merges mergeState
-	bg     bgState // the passes running beside the tick (big.go)
+	proj  projState
+	views viewRuns // view commands run, by hash (viewrun.go)
+	sched schedState
+	wake  wakeState // wake.go: stopped build hosts
+	temps tempHosts // buildhosts.go: build hosts added while fleetd runs
+	// hostPoll is how often a removal looks whether a host's jobs have ended; hostLook spaces the looks at a machine
+	// that may be shutting down.
+	hostPoll, hostLook time.Duration
+	snaps              snapState
+	merges             mergeState
+	bg                 bgState // the passes running beside the tick (big.go)
 
 	refusals refusalState // gitrefusals.go: refused repos not told yet
 
@@ -239,7 +243,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
 		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {},
-		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
+		waitEvery: 500 * time.Millisecond, hostPoll: time.Second, hostLook: 10 * time.Second, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
 		vault: vault.New(filepath.Join(cfg.StateDir, vault.KeyFile)), watch: newStream(), hosts: newHostSeries(),
@@ -247,6 +251,9 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		leadBriefTries: leadBriefTries, leadBriefEvery: leadBriefEvery, jobBoardLimit: jobBoardLimit,
 		sudoCheck: sudoCheck, rescueHere: rescueHere, hostRun: HostRun, hostDocker: HostDocker}
 	configureGit(f.gitOptions())
+	if err := f.loadTempHosts(); err != nil {
+		return nil, err
+	}
 	f.hostExec = f.readHost
 	f.cleanLock = cleanLock
 	f.cleanIn, f.cleanHere, f.lastCleanup = f.cleanBox, cleanup.Local, lastCleanupAt(db)
