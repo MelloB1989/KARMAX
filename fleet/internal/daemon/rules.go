@@ -174,11 +174,11 @@ type change struct {
 
 // verdict is what the rules say of a change.
 type verdict struct {
-	bad       []string // what it lacks
-	unchecked []string // the rules it holds by a job whose command nobody named
-	held      []string // files a job that its report names did not get
+	bad       []string     // what it lacks
+	unchecked []string     // the rules it holds by a job whose command nobody named
+	held      []string     // files a job that its report names did not get
 	unsure    []ledger.Job // jobs that would prove it, had their files been compared with the commit
-	checked   bool     // whether any check applied to it
+	checked   bool         // whether any check applied to it
 }
 
 // note is what a verdict leaves open, for people; missed is what Missed says of its task.

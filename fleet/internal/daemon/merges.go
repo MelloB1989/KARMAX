@@ -750,11 +750,11 @@ func (f *Fleet) proveAgain(ctx context.Context, p *ledger.Project, m *ledger.Mer
 		}
 		if len(j.Secrets) > 0 { // granted to the agent's task, never fleetd's to use; without them the run would fail for that
 			f.holdForLead(ctx, p, m, fmt.Sprintf("job %s, which the report names, proves nothing: %s. It ran with secrets (%s), so fleetd does not run it itself. Have an agent run it once more on %s and report that job: %s",
-				j.ID, said, strings.Join(secretNames(j.Secrets), ", "), shortSHA(m.Head), j.Cmd), now)
+				j.ID, said, strings.Join(secretNames(j.Secrets), ", "), shortSHA(m.Head), f.redactSecrets(j.Cmd)), now)
 			return
 		}
 		if end {
-			f.holdForLead(ctx, p, m, fmt.Sprintf("job %s (%q), which the report names, proves nothing after %d runs: %s", j.ID, j.Cmd, n, said), now)
+			f.holdForLead(ctx, p, m, fmt.Sprintf("job %s (%q), which the report names, proves nothing after %d runs: %s", j.ID, f.redactSecrets(j.Cmd), n, said), now)
 			return
 		}
 		again, err := f.submitFleetdJob(ctx, fleetapi.JobRequest{Kind: ledger.JobCustom, Cmd: j.Cmd, Repo: m.Repo, Dir: wt, CPU: j.CPU, MemGB: j.MemGB,

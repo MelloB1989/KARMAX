@@ -1674,7 +1674,8 @@ gives `skills`, up to five `core` lines and `checks`.
   failed work: the merge stays pending with the reason, is tried again, and
   the lead is told once of each kind of trouble. A check job that ended
   without testing anything (lost, cancelled, never placed within
-  `compute.queue_timeout`) is queued again, three times in all; then the merge
+  `compute.queue_timeout`), or whose files could not be compared with the
+  commit (`not_compared`), is queued again, three times in all; then the merge
   waits until its lead queues it again with `fleetctl merge <task> --queue`. A
   check that ran into its timeout is the change's own failure, and the message
   says that it was the timeout. A corrected report on the same commit runs the gate
@@ -1696,6 +1697,14 @@ says: every file is compared with the commit's own, so a change hidden by
 skip-worktree, assume-unchanged or `status.showUntrackedFiles=no` shows.
 Files that `compute.ship_deny` holds back by their own names are allowed and
 stand in the note, unless one looks like a test or there are too many to name.
+
+A job whose files could not be compared (`not_compared` says which and why) is
+nobody's failed work. A report that names one is delivered with a note. At the
+merge gate fleetd runs its command itself on the commit, three runs in all
+with the agent's; when none proves the commit, the merge waits and the lead is
+told once. A job that ran with secrets is not run so, for they were granted to
+the agent's task and not to fleetd: the lead is told at once to have it run
+once more and reported.
 
 A job that ended 0 proves only what its command does: `true` ends 0 too. So a
 rule names the commands that count for its `job` and `browser` checks:

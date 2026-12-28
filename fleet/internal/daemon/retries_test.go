@@ -332,10 +332,10 @@ func TestAReportsJobThatCouldNotBeComparedRunsAgainAndIsNeverSentBack(t *testing
 		runs    int    // of fleetd's own
 		want    string // why it is held; "" goes on
 	}{
-		"the second run proves it":     {nil, func(t *testing.T, r *mergeRig, id string) { r.endOn(t, id, 0, ptr(true)) }, 1, ""},
-		"it is never compared":         {nil, func(t *testing.T, r *mergeRig, id string) { r.unsure(t, id, 0) }, 2, "12 of the 14 files"},
-		"the second run ends with 1":   {nil, func(t *testing.T, r *mergeRig, id string) { r.endOn(t, id, 1, ptr(true)) }, 1, "did not end 0"},
-		"it needs a secret to run":     {[]string{"KEY=openai"}, nil, 0, "run it once more on"},
+		"the second run proves it":   {nil, func(t *testing.T, r *mergeRig, id string) { r.endOn(t, id, 0, ptr(true)) }, 1, ""},
+		"it is never compared":       {nil, func(t *testing.T, r *mergeRig, id string) { r.unsure(t, id, 0) }, 2, "12 of the 14 files"},
+		"the second run ends with 1": {nil, func(t *testing.T, r *mergeRig, id string) { r.endOn(t, id, 1, ptr(true)) }, 1, "did not end 0"},
+		"it needs a secret to run":   {[]string{"KEY=openai"}, nil, 0, "run it once more on"},
 		"its host is lost, every time": {nil, func(t *testing.T, r *mergeRig, id string) {
 			if err := r.f.db.UpdateJob(id, ledger.JobUpdate{State: ptr(ledger.JobLost), Error: ptr("the host is gone")}); err != nil {
 				t.Fatal(err)
@@ -354,8 +354,8 @@ func TestAReportsJobThatCouldNotBeComparedRunsAgainAndIsNeverSentBack(t *testing
 			if err := r.f.Tell(ctx, agent, "lead-shop", reportOf(branch, head, job1), r.tick()); err != nil {
 				t.Fatalf("the report was sent back: %v", err)
 			}
-			if !r.told("12 of the 14 files") {
-				t.Fatalf("the report has no note of it: %v", r.desk.toldLead())
+			if rs, err := r.f.db.TaskReports(task, 0); err != nil || len(rs) != 1 || !strings.Contains(rs[0].Text, "12 of the 14 files") {
+				t.Fatalf("the report has no note of it: %+v %v", rs, err)
 			}
 			if err := r.f.Done(agent, task, "done", branch, "", r.tick()); err != nil {
 				t.Fatal(err)
