@@ -41,6 +41,17 @@ type Tab struct {
 // count current in the background.
 type Counter interface{ Count() int }
 
+// Open is a message that a screen's command answers with to open another tab:
+// the one with this Title, at Ref if the screen there is an Opener. It counts
+// only while the screen that sends it is the open one. When the person has no
+// such tab, a notice says so and nothing else happens.
+type Open struct{ Tab, Ref string }
+
+// Opener is a screen that can go to one of its things, such as an entry of
+// its list. It has been started before, and the Ctx it was started with is
+// still the one to use.
+type Opener interface{ Open(ref string) tea.Cmd }
+
 // Seen is the fleet's answer about the person who looks.
 type Seen struct {
 	Me  screen.Me

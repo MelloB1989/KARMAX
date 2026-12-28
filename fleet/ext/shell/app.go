@@ -256,6 +256,9 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return a, nil
 		}
+		if o, ok := m.msg.(Open); ok {
+			return a, a.open(m.to, o)
+		}
 		return a, a.send(m.to, m.msg)
 	case tea.KeyPressMsg:
 		return a, a.key(m)
@@ -276,6 +279,22 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
+// open goes to the tab that a screen asks for, unless the person has left
+// that screen since.
+func (a *app) open(from *tab, o Open) tea.Cmd {
+	if from != a.shown() || !a.sees(from) {
+		return nil
+	}
+	for _, t := range a.visible() {
+		if t.s.Title() == o.Tab {
+			a.cur, a.help = t, false
+			return tea.Batch(a.start(), a.send(t, o))
+		}
+	}
+	a.toast, a.toastEnd = screen.ToastMsg{Text: "you have no tab " + line(o.Tab), Err: true}, a.now.Add(toastFor)
+	return nil
+}
+
 // send gives a tab's screen a message, and keeps its animation going.
 func (a *app) send(t *tab, msg tea.Msg) tea.Cmd {
 	a.sync(t)
@@ -284,7 +303,12 @@ func (a *app) send(t *tab, msg tea.Msg) tea.Cmd {
 		t.ticking = false
 		t.c.Frame++
 	}
-	cmd := t.wrap(t.s.Update(msg, &t.c))
+	var cmd tea.Cmd
+	if o, ok := msg.(Open); !ok {
+		cmd = t.wrap(t.s.Update(msg, &t.c))
+	} else if s, ok := t.s.(Opener); ok {
+		cmd = t.wrap(s.Open(o.Ref))
+	}
 	// A drawing after this message may set something off: look once more.
 	if !t.ticking && t.c.Motion.On() && (!frame || t.c.Motion.Wait() > 0) {
 		t.ticking = true

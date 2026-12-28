@@ -339,6 +339,52 @@ func TestEveryStartedScreenHearsOfTheFocus(t *testing.T) {
 	}
 }
 
+// list is a page that can go to one of its things.
+type list struct {
+	page
+	c *screen.Ctx
+}
+
+func (l *list) Start(c *screen.Ctx) tea.Cmd { l.c = c; return nil }
+func (l *list) Open(ref string) tea.Cmd {
+	l.got = append(l.got, "open "+ref)
+	return l.c.After("read "+ref, 0)
+}
+
+func TestOneTabOpensAnother(t *testing.T) {
+	inbox, orders, plain := &page{title: "Inbox"}, &list{page: page{title: "Orders"}}, &page{title: "Plain"}
+	secret := &list{page: page{title: "Secret"}}
+	to := map[string]Open{"o": {"Orders", "42"}, "p": {"Plain", "1"}, "s": {"Secret", "7"}, "u": {"Nowhere", "7"}}
+	inbox.on = func(k string, _ *screen.Ctx) tea.Cmd { return func() tea.Msg { return to[k] } }
+	of := func(l *list) Tab { return Tab{New: func() screen.Screen { return l }} }
+	hidden := of(secret)
+	hidden.Needs = "secret"
+	s := newStage(t, as("ram", false), nil, tabOf(inbox), of(orders), tabOf(plain), hidden)
+	s.press("o")
+	s.has("Orders of ram")
+	if !slices.Equal(orders.got, []string{"open 42", "read 42"}) {
+		t.Errorf("the orders got %q", orders.got)
+	}
+	s.press("1", "p") // a screen that is no Opener just opens
+	s.has("Plain of ram")
+	if len(plain.got) != 0 {
+		t.Errorf("the plain screen got %q", plain.got)
+	}
+	for k, name := range map[string]string{"s": "Secret", "u": "Nowhere"} {
+		s.press("1", k)
+		s.has("Inbox of ram", "✕ you have no tab "+name)
+		s.pass(5 * time.Second)
+		s.lacks("you have no tab")
+	}
+	if len(secret.got) != 0 {
+		t.Errorf("a hidden screen got %q", secret.got)
+	}
+	// Too late: the person is on another tab, perhaps in the middle of a text.
+	s.press("3")
+	s.send(tabMsg{s.tabs[0], s.tabs[0].gen, to["o"]})
+	s.has("Plain of ram")
+}
+
 func TestNotices(t *testing.T) {
 	a, b := &page{title: "One"}, &page{title: "Two"}
 	b.on = func(k string, c *screen.Ctx) tea.Cmd {
