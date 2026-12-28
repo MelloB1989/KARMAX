@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/circle"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
@@ -185,7 +186,9 @@ var ErrUnfinished = errors.New("the turn could not finish")
 // Handoff is a request passed from its turn to a task.
 type Handoff struct {
 	// Circle is whom the turn answered, for the task (circle.Stored).
-	Circle  string
+	Circle string
+	// Source is where the words of the turn are from, for the task (memory.Told).
+	Source  string
 	Request *Request
 	// Context is what the turn knew that the work needs: the turn's own
 	// context block (who, policy, recent actions, memory) and the thread.
@@ -350,7 +353,7 @@ func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	res, err := o.HandOff(ctx, Handoff{Request: req, Context: turnCtx, Done: done, Why: why, Circle: circle.Stored(ctx)})
+	res, err := o.HandOff(ctx, Handoff{Request: req, Context: turnCtx, Done: done, Why: why, Circle: circle.Stored(ctx), Source: memory.Told(ctx)})
 	if err != nil {
 		a.log.Error("could not hand a request over to a task", zap.String("request", req.ID), zap.Error(err))
 		return HandoffResult{}, false

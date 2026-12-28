@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
@@ -135,10 +136,10 @@ type turnKey struct{}
 // then on, though no tool read them. What KARMAX itself starts, such as a job of
 // the config or a loop, says nothing of a chat; what it reads is noted when read.
 func (t *Turn) heard(s Source) {
-	from, none := s.origin(), s.Channel == "" && s.Chat == "" && s.Conversation == "" && !s.Operator && !s.Mixed && !s.Typed
-	if t == nil || none && !s.Apart && !s.Unsure {
+	if t == nil || s.silent() {
 		return
 	}
+	from := s.origin()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.seen.Apart, t.seen.Unsure = t.seen.Apart || s.Apart, t.seen.Unsure || s.Unsure
@@ -151,6 +152,11 @@ func (t *Turn) heard(s Source) {
 		t.seen.Unsure = true
 	}
 	t.tell()
+}
+
+// silent reports a source that says nothing at all, as of a ctx without one.
+func (s Source) silent() bool {
+	return s.Channel == "" && s.Chat == "" && s.Conversation == "" && !s.Operator && !s.Mixed && !s.Typed && !s.Apart && !s.Unsure
 }
 
 // InTurn is ctx for the work of one turn: whose it is (SourceFrom), and what is
@@ -177,6 +183,46 @@ func SawChat(ctx context.Context, channel, account, chat string) {
 		from = own
 	}
 	Saw(ctx, from)
+}
+
+// Told is where the words of the turn of ctx are from, for a task that is made
+// of them: the turn's own source, no better known than what it was shown.
+func Told(ctx context.Context) string { return AddTold("[]", ctx) }
+
+// AddTold is told, what Told wrote, for a task to which the turn of ctx adds
+// words. One that is empty stays so: it is from before this was kept.
+func AddTold(told string, ctx context.Context) string {
+	var all []json.RawMessage
+	if json.Unmarshal([]byte(told), &all) != nil {
+		return ""
+	}
+	one, err := json.Marshal(SourceFrom(ctx).AfterTurn(ctx).Recorded())
+	if err != nil {
+		return ""
+	}
+	if !slices.ContainsFunc(all, func(r json.RawMessage) bool { return string(r) == string(one) }) {
+		all = append(all, one)
+	}
+	raw, err := json.Marshal(all)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// StartFrom notes for the turn what the words it starts from are from (Told).
+// What cannot be read, or says nothing, may be from anywhere.
+func (t *Turn) StartFrom(told string) {
+	var all []Source
+	if json.Unmarshal([]byte(told), &all) != nil || len(all) == 0 {
+		all = []Source{{Unsure: true}}
+	}
+	for _, s := range all {
+		if s.silent() {
+			s.Unsure = true
+		}
+		t.heard(s.Resumed())
+	}
 }
 
 // AfterTurn is s, the source of what the turn of ctx writes down: no better
