@@ -287,26 +287,30 @@ func (r Reader) History(handle string) ([]Past, error) {
 // behind when it took over.
 
 // Rows are the newest local rows, newest first.
-func (r Reader) Rows(limit int) ([]store.StoredMemoryEntry, error) {
+func (r Reader) Rows(ctx context.Context, limit int) ([]store.StoredMemoryEntry, error) {
 	if r.closed() {
 		return nil, nil
 	}
-	return r.rows(r.m.db.ListMemoryEntries(r.m.namespace, limit))
+	found, err := r.m.db.ListMemoryEntries(r.m.namespace, limit)
+	return r.rows(ctx, found, err)
 }
 
 // FindRows are the local rows that hold a text.
-func (r Reader) FindRows(text string, limit int) ([]store.StoredMemoryEntry, error) {
+func (r Reader) FindRows(ctx context.Context, text string, limit int) ([]store.StoredMemoryEntry, error) {
 	if r.closed() {
 		return nil, nil
 	}
-	return r.rows(r.m.db.SearchMemoryEntries(r.m.namespace, text, limit))
+	found, err := r.m.db.SearchMemoryEntries(r.m.namespace, text, limit)
+	return r.rows(ctx, found, err)
 }
 
-func (r Reader) rows(rows []store.StoredMemoryEntry, err error) ([]store.StoredMemoryEntry, error) {
-	ids, texts := make([]string, len(rows)), make([]string, len(rows))
+func (r Reader) rows(ctx context.Context, rows []store.StoredMemoryEntry, err error) ([]store.StoredMemoryEntry, error) {
+	ids, texts, held := make([]string, len(rows)), make([]string, len(rows)), make([]MemoryEntry, len(rows))
 	for i, e := range rows {
 		ids[i], texts[i] = e.ID, e.Content
+		held[i] = MemoryEntry{ID: e.ID, Content: e.Content}
 	}
+	r.m.shown(ctx, held)
 	for i, t := range r.m.markTexts(ids, texts, r.who) {
 		rows[i].Content = t
 	}
@@ -344,12 +348,17 @@ func (r Reader) AsStored(ctx context.Context, limit int) ([]store.StoredMemoryEn
 }
 
 // nodes are index nodes with what is outdated in them marked.
-func (r Reader) nodes(nodes []store.PageIndexNode, err error) ([]store.PageIndexNode, error) {
+func (r Reader) nodes(ctx context.Context, nodes []store.PageIndexNode, err error) ([]store.PageIndexNode, error) {
 	var ids, texts []string
+	var held []MemoryEntry
 	for _, n := range nodes { // SearchText is all three in a row, see flattenTree
 		whole := strings.TrimPrefix(n.SearchText, n.Title+" "+n.Summary+" ")
 		ids, texts = append(ids, n.NodeID, n.NodeID, n.NodeID), append(texts, n.Title, n.Summary, whole)
+		if n.NodeID != "root" && !strings.HasPrefix(n.NodeID, "cat:") { // those say nothing of a memory
+			held = append(held, MemoryEntry{ID: n.NodeID, Content: whole})
+		}
 	}
+	r.m.shown(ctx, held)
 	shown := r.m.markTexts(ids, texts, r.who)
 	for i := range nodes {
 		if t := shown[3*i : 3*i+3]; !slices.Equal(t, texts[3*i:3*i+3]) {
@@ -360,22 +369,24 @@ func (r Reader) nodes(nodes []store.PageIndexNode, err error) ([]store.PageIndex
 }
 
 // Nodes are the index's nodes that match a query.
-func (r Reader) Nodes(query string, limit int) ([]store.PageIndexNode, error) {
+func (r Reader) Nodes(ctx context.Context, query string, limit int) ([]store.PageIndexNode, error) {
 	if r.closed() {
 		return nil, nil
 	}
-	return r.nodes(r.m.db.SearchPageIndexNodes(r.m.namespace, query, limit))
+	found, err := r.m.db.SearchPageIndexNodes(r.m.namespace, query, limit)
+	return r.nodes(ctx, found, err)
 }
 
 // NodesUnder are a node's children, and Node is one node.
-func (r Reader) NodesUnder(id string) ([]store.PageIndexNode, error) {
+func (r Reader) NodesUnder(ctx context.Context, id string) ([]store.PageIndexNode, error) {
 	if r.closed() {
 		return nil, nil
 	}
-	return r.nodes(r.m.db.PageIndexChildren(r.m.namespace, id))
+	found, err := r.m.db.PageIndexChildren(r.m.namespace, id)
+	return r.nodes(ctx, found, err)
 }
 
-func (r Reader) Node(id string) (store.PageIndexNode, bool, error) {
+func (r Reader) Node(ctx context.Context, id string) (store.PageIndexNode, bool, error) {
 	if r.closed() {
 		return store.PageIndexNode{}, false, nil
 	}
@@ -383,7 +394,7 @@ func (r Reader) Node(id string) (store.PageIndexNode, bool, error) {
 	if err != nil || !ok {
 		return n, ok, err
 	}
-	got, err := r.nodes([]store.PageIndexNode{n}, nil)
+	got, err := r.nodes(ctx, []store.PageIndexNode{n}, nil)
 	return got[0], ok, err
 }
 

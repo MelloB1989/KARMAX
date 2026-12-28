@@ -379,6 +379,7 @@ func TestUntilADayIsThroughThatDay(t *testing.T) {
 	}
 }
 
+// An edited message of a chat of which nobody told how many are in it.
 func TestAnEditInAChatThatMayBeDirectIsNoGroups(t *testing.T) {
 	for maybe, group := range map[bool]bool{true: false, false: true} {
 		h, l := factsHarness(t, Config{})

@@ -14,12 +14,14 @@ func TestANoteAfterAReadElsewhereIsNotTheChatsOwn(t *testing.T) {
 		read func(context.Context)
 		want origin
 	}{
-		"nothing":               {func(context.Context) {}, originKnown},
-		"its own chat":          {func(ctx context.Context) { SawChat(ctx, "whatsapp", "", own.Chat) }, originKnown},
-		"a direct chat":         {func(ctx context.Context) { SawChat(ctx, "whatsapp", "", "1555@s.whatsapp.net") }, originDirect},
-		"another group":         {func(ctx context.Context) { SawChat(ctx, "whatsapp", "", "2@g.us") }, originUnknown},
-		"nobody can say what":   {func(ctx context.Context) { Saw(ctx, Source{}) }, originUnknown},
-		"its own, then another": {func(ctx context.Context) { SawChat(ctx, "whatsapp", "", own.Chat); SawChat(ctx, "slack", "w", "D1") }, originDirect},
+		"nothing":                           {func(context.Context) {}, originKnown},
+		"its own chat":                      {func(ctx context.Context) { SawChat(ctx, "whatsapp", "", own.Chat) }, originKnown},
+		"a direct chat":                     {func(ctx context.Context) { SawChat(ctx, "whatsapp", "", "1555@s.whatsapp.net") }, originDirect},
+		"another group":                     {func(ctx context.Context) { SawChat(ctx, "whatsapp", "", "2@g.us") }, originUnknown},
+		"nobody can say what":               {func(ctx context.Context) { Saw(ctx, Source{}) }, originUnknown},
+		"its own note, after a direct chat": {func(ctx context.Context) { was := own; was.Apart = true; Saw(ctx, was) }, originDirect},
+		"its own note, half unknown":        {func(ctx context.Context) { was := own; was.Unsure = true; Saw(ctx, was) }, originUnknown},
+		"its own, then another":             {func(ctx context.Context) { SawChat(ctx, "whatsapp", "", own.Chat); SawChat(ctx, "slack", "w", "D1") }, originDirect},
 	} {
 		ctx := InTurn(WithSource(context.Background(), own), new(Turn))
 		x.read(ctx)

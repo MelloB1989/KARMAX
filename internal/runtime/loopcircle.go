@@ -232,6 +232,7 @@ func (k *loopKit) waited() (r waitedRun, ok bool) {
 		return r, false
 	}
 	_ = json.Unmarshal([]byte(raw), &r) // unreadable: it is nobody's
+	r.Source = r.Source.Resumed()
 	return r, true
 }
 
@@ -241,7 +242,7 @@ func (k *loopKit) whoWaits() string {
 		return ""
 	}
 	ctx := k.whose(context.Background())
-	raw, _ := json.Marshal(waitedRun{Circle: circle.Stored(ctx), Source: k.source().AfterTurn(ctx)})
+	raw, _ := json.Marshal(waitedRun{Circle: circle.Stored(ctx), Source: k.source().AfterTurn(ctx).Recorded()})
 	return string(raw)
 }
 

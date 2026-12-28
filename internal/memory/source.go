@@ -127,9 +127,17 @@ func (s Source) inGroup() bool {
 	return s.Conversation != "" && !s.Direct && (s.Group || s.InGroup || s.grouped)
 }
 
-// recorded is s as a record keeps it.
-func (s Source) recorded() Source {
+// Recorded is s as a record keeps it.
+func (s Source) Recorded() Source {
 	s.InGroup = s.inGroup()
+	return s
+}
+
+// Resumed is a recorded source as that of work that goes on for the same chat: a
+// group's reminder, job or waiting run is the group's again. A note's source is
+// never read so.
+func (s Source) Resumed() Source {
+	s.Group = s.inGroup()
 	return s
 }
 
@@ -178,7 +186,7 @@ func CarrySource(ctx context.Context, payload map[string]any) map[string]any {
 	if out == nil {
 		out = map[string]any{}
 	}
-	raw, _ := json.Marshal(SourceFrom(ctx).AfterTurn(ctx)) // it may tell the later turn what this one read
+	raw, _ := json.Marshal(SourceFrom(ctx).AfterTurn(ctx).Recorded()) // it may tell the later turn what this one read
 	out[PayloadSource] = string(raw)
 	return out
 }
@@ -222,8 +230,8 @@ func SenderUnverified(payload map[string]any) bool {
 // and Refs are otherwise for whoever placed the event.
 func SourceOf(evt bus.Event) Source {
 	if s, ok := carried(evt); ok {
-		s.Typed, s.InGroup = false, false // a payload may say anything
-		return s
+		s.Typed = false // a payload may say anything; CarrySource wrote its chat
+		return s.Resumed()
 	}
 	str := func(k string) string { v, _ := evt.Payload[k].(string); return strings.TrimSpace(v) }
 	first := func(keys ...string) string {

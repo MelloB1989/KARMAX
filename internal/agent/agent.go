@@ -1536,7 +1536,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			// Screened as heavy work: it goes to a task now rather than
 			// spending a turn's whole budget finding out it does not fit.
 			if s := screeningOf(evt); s.Screened && s.Effort == effortHeavy {
-				if res, ok := a.handOff(run(), req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
+				if res, ok := a.handOff(memory.WithSource(run(), a.memorySource(evt)), req, dynamicCtx, nil, nil, "the screen judged it heavy work"); ok {
 					return a.afterHandOff(run(), in, evt, userPrompt, turnStart, res)
 				}
 			}
@@ -1604,7 +1604,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		defer unCarry()
 		turnCtx = in.work.watch(turnCtx)
 		goOn := func(calls []karmahelper.ToolCallRecord, cause error) (HandoffResult, bool) {
-			return a.goOnAsTask(run(), req, dynamicCtx, calls, cause)
+			return a.goOnAsTask(memory.WithSource(run(), a.memorySource(evt)), req, dynamicCtx, calls, cause)
 		}
 		if req != nil {
 			in.work.canGoOn(func() bool { _, ok := goOn(nil, &unsureError{errTurnCut}); return ok })
@@ -1633,7 +1633,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			}
 			// Or the session gave it to a task before it ended: that one has it.
 			if req != nil && (unfinished(err) || (in.batch != nil && req.TaskID() != "")) {
-				if res, ok := a.handOff(run(), req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
+				if res, ok := a.handOff(memory.WithSource(run(), a.memorySource(evt)), req, dynamicCtx, toolCalls, err, "out of time: "+rootCause(err)); ok {
 					return a.afterHandOff(run(), in, evt, userPrompt, turnStart, res)
 				}
 			}
@@ -2157,6 +2157,9 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return "", nil, fmt.Errorf("empty message")
+	}
+	if memory.TurnFrom(ctx) == nil {
+		ctx = memory.InTurn(ctx, new(memory.Turn))
 	}
 
 	if colleague(ctx) {

@@ -70,11 +70,20 @@ func TestOpenMemoryWithNoRecordedSource(t *testing.T) {
 		t.Fatalf("asked for: %d %+v", code, p)
 	}
 	open := func(read bool) map[string]any {
-		return map[string]any{"do": "open", "list": "l", "by": "op", "lines": p.Lines, "unknown_read": read}
+		return map[string]any{"do": "open", "list": "l", "by": "op", "lines": p.Lines, "read": len(p.Lines), "unknown_read": read}
 	}
 	var o memory.Opened
 	if code := do("browser", open(true), &o); code == 200 {
 		t.Error("opened with the browser's token")
+	}
+	for _, unknown := range []bool{false, true} {
+		body := open(unknown)
+		if delete(body, "read"); do("full", body, &o) == 200 {
+			t.Errorf("opened though nobody says to have read it (unknown %v)", unknown)
+		}
+		if body["read"] = 2; do("full", body, &o) == 200 {
+			t.Errorf("opened by another number (unknown %v)", unknown)
+		}
 	}
 	if code := do("full", open(false), &o); code != 200 || o.Opened != 0 || len(o.Not) != 1 {
 		t.Errorf("not said to be read: %d %+v", code, o)

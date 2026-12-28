@@ -39,7 +39,7 @@ func TestAGroupKnowsItsOwnNotesWhenTheyAreReadAgain(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			rows, err := g.As(TheOperator).FindRows("Merlin", 5)
+			rows, err := g.As(TheOperator).FindRows(context.Background(), "Merlin", 5)
 			if err != nil || len(rows) != 1 {
 				t.Fatalf("%s: %+v %v", name, rows, err)
 			}
@@ -90,7 +90,7 @@ func TestSeveralRecordsOfOneGroupAreItsOwn(t *testing.T) {
 	if err := g.Write(MemoryEntry{Content: both, Category: "context", Source: group}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := g.As(TheOperator).FindRows("Merlin", 5)
+	rows, err := g.As(TheOperator).FindRows(context.Background(), "Merlin", 5)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("%+v %v", rows, err)
 	}
