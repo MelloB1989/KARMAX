@@ -79,13 +79,24 @@ func TestATaskOfTheOperatorsSideHasTheSharedMemoryInPlace(t *testing.T) {
 	}
 }
 
+// ownFake is the fake fleet, which says too that agent-02 has T1.
+type ownFake struct{ *fake }
+
+func (f ownFake) TaskAgent(id string) (*ledger.Task, error) {
+	t, err := f.fake.TaskAgent(id)
+	if err == nil && id == "T1" {
+		t.Agent = "agent-02"
+	}
+	return t, err
+}
+
 // The fake fleet's agent-02 works on T1, the operator's (memory_test.go).
 func TestAnAgentIsToldWhichMemoryItHas(t *testing.T) {
 	for _, inPlace := range []bool{true, false} {
 		p := newPeopleRig(t, peopleGroups)
 		p.InPlace = inPlace
 		f := &fake{}
-		h := Handler(WithPeopleMemory(WithAccess(f, p.m.g), p.PeopleMemory), Tokens{Full: "full", Relay: "relay"}, nil)
+		h := Handler(WithPeopleMemory(WithAccess(ownFake{f}, p.m.g), p.PeopleMemory), Tokens{Full: "full", Relay: "relay"}, nil)
 		ask := func(method, path, body, agent string) (int, string) {
 			req := newReq(method, path, "relay", body)
 			asAgent(req, agent)

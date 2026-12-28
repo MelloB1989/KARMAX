@@ -46,7 +46,8 @@ On a task that a colleague or a project's lead gave, the same commands reach the
 never the operator's: only when that colleague's groups, or a group that names the project, give it
 (`memory.recall`), and nobody without that right can read the agent's work. Else they answer 403. `fleetctl whoami`
 says which it is: `memory: operator`, `memory: shared`, or nothing. On a guest's task and in a sandbox there is none.
-Colleagues reach the shared memory from their own machine by the same right.
+Where the fleet has no memory of the operator's own, the operator's tasks reach the shared one too, by the same rule.
+`fleetctl memory recall` says which memory it asked. Colleagues reach the shared memory from their own machine by the same right.
 
 ## From any Claude Code session
 
