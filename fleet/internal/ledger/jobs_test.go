@@ -122,7 +122,7 @@ func TestAnOlderLedgerOpensWithNoCommitOfItsJobs(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, col := range []string{"commit_sha", "clean", "held", "held_count", "public", "reruns"} {
+			for _, col := range []string{"shipped_commit", "clean", "held", "held_count", "public", "reruns"} {
 				if _, err := db.sql.Exec(`ALTER TABLE jobs DROP COLUMN ` + col); err != nil {
 					t.Fatal(err)
 				}
@@ -154,5 +154,98 @@ func TestAnOlderLedgerOpensWithNoCommitOfItsJobs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Back to an older build and on again: its one query for a job, word for word, reads the ledger this one leaves, also
+// when a build between had put a second commit_sha there.
+func TestAnOlderBuildReadsJobsAfterThisOne(t *testing.T) {
+	t.Parallel()
+	const old = `SELECT id, COALESCE(task,''), COALESCE(project,''), agent, kind, cmd, COALESCE(repo,''), cpu, mem_gb, disk_gb, timeout,
+	COALESCE(secrets,''), COALESCE(host,''), COALESCE(container,''), state, exit_code, queued, started, ended,
+	COALESCE(cache_key,''), COALESCE(cache_hit,0), COALESCE(log_path,''), COALESCE(error,''),
+	COALESCE(dir,''), COALESCE(artifacts,''), COALESCE(commit_sha,'') FROM jobs LEFT JOIN job_specs USING(id) WHERE id=?`
+	path := filepath.Join(t.TempDir(), "fleet.db")
+	reopen := func(db *DB) *DB {
+		t.Helper()
+		if db != nil {
+			db.Close()
+		}
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	db := reopen(nil)
+	defer func() { db.Close() }()
+	add := func(id string) {
+		t.Helper()
+		if err := db.AddJob(Job{ID: id, Agent: "agent-01", Kind: JobTest, Cmd: "make", Queued: t0, Dir: "/work/wt/shop"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldReads := func(id, want string) {
+		t.Helper()
+		rows, err := db.sql.Query(old, id)
+		if err != nil {
+			t.Fatalf("the older build: %v", err)
+		}
+		defer rows.Close()
+		got := make([]any, 26)
+		to := make([]any, len(got))
+		for i := range got {
+			to[i] = &got[i]
+		}
+		if !rows.Next() {
+			t.Fatalf("the older build does not find %s", id)
+		}
+		if err := rows.Scan(to...); err != nil || got[25] != want {
+			t.Errorf("the older build reads %s at %v, %v; want %s", id, got[25], err, want)
+		}
+	}
+	newReads := func(id, commit string) {
+		t.Helper()
+		if j, err := db.GetJob(id); err != nil || j.Commit != commit {
+			t.Errorf("%s: %+v, %v", id, j, err)
+		}
+	}
+	shipped := "aaa"
+	add("j1")
+	if err := db.UpdateJob("j1", JobUpdate{Commit: &shipped}); err != nil {
+		t.Fatal(err)
+	}
+	// The older build adds its own column as it opens the ledger, and runs a job; then this one is back.
+	if _, err := db.sql.Exec(`ALTER TABLE job_specs ADD COLUMN commit_sha TEXT`); err != nil {
+		t.Fatal(err)
+	}
+	oldReads("j1", "")
+	if _, err := db.sql.Exec(`INSERT INTO jobs(id, agent, kind, cmd, cpu, mem_gb, disk_gb, timeout, state, queued) VALUES('j2','agent-01','test','make',1,1,1,60,'done',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(`INSERT INTO job_specs(id, dir, commit_sha) VALUES('j2','/work/wt/shop','ccc')`); err != nil {
+		t.Fatal(err)
+	}
+	db = reopen(db)
+	newReads("j1", "aaa")
+	newReads("j2", "")
+	// A build between puts its column there and records a job in it.
+	add("j3")
+	for _, q := range []string{`ALTER TABLE jobs ADD COLUMN commit_sha TEXT`, `UPDATE jobs SET commit_sha='ddd' WHERE id='j3'`} {
+		if _, err := db.sql.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows, err := db.sql.Query(old, "j1"); err == nil {
+		rows.Close()
+		t.Error("two columns commit_sha are no trouble, so this proves nothing")
+	}
+	for range 2 {
+		db = reopen(db)
+		newReads("j1", "aaa")
+		newReads("j3", "ddd")
+		oldReads("j1", "")
+		oldReads("j2", "ccc")
+		oldReads("j3", "")
 	}
 }

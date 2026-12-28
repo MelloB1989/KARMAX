@@ -403,3 +403,46 @@ func TestAHostWithNoWakeIsNotWokenAndItsJobWaits(t *testing.T) {
 		t.Errorf("job %s, %d pings", got.State, pings)
 	}
 }
+
+// One list, three readers: shipDenied, which fills fleetd's copy and says what is held, and rsync by rsyncFilter must
+// agree on every path, or a job's record would say what did not ship.
+func TestAShipDenyPatternMayNameADirectory(t *testing.T) {
+	t.Parallel()
+	deny := append(slices.Clone(config.DefaultShipDeny), "!__fixtures__/*.pem", "!__fixtures__/*/*.pem", "certs/live/", "conf/*.json", "!conf/pub*.json")
+	paths := map[string]bool{ // denied
+		"x.pem": true, "a/x.pem": true, "__fixtures__/x.pem": false, "a/__fixtures__/x.pem": false, "a/__FIXTURES__/X.PEM": false,
+		"a/__fixtures__/tls/x.pem": false, "a/__fixtures__/tls/deep/x.pem": true, "a/my__fixtures__/x.pem": true,
+		"a/__fixtures__/x.key": true, "a/__fixtures__/.env": true, "__fixtures__.pem": true,
+		".ssh/__fixtures__/x.pem": true, "a/dir.pem/__fixtures__/x.pem": true, "a/__fixtures__/dir.pem/id_rsa": true,
+		"certs/live/a.txt": true, "a/certs/live/b/c.txt": true, "live/a.txt": false, "certs/a.txt": false, "mycerts/live/a.txt": false,
+		"conf/a.json": true, "conf/public.json": false, "a.json": false, "conf/deep/a.json": false,
+	}
+	src, dst := t.TempDir(), t.TempDir()
+	for p, want := range paths {
+		if _, got := shipDenied(p, deny); got != want {
+			t.Errorf("%s denied: %v, want %v", p, got, want)
+		}
+		file := filepath.Join(src, p)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := exec.LookPath("rsync"); err != nil {
+		t.Skip("needs rsync")
+	}
+	filter := filepath.Join(t.TempDir(), "filter")
+	if err := os.WriteFile(filter, []byte(rsyncFilter(deny)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("rsync", "-a", "--filter=merge "+filter, src+"/", dst+"/").CombinedOutput(); err != nil {
+		t.Fatalf("rsync: %v: %s", err, out)
+	}
+	for p, want := range paths {
+		if _, err := os.Lstat(filepath.Join(dst, p)); os.IsNotExist(err) != want {
+			t.Errorf("rsync keeps back %s: %v, want %v", p, os.IsNotExist(err), want)
+		}
+	}
+}

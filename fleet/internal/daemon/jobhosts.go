@@ -343,17 +343,25 @@ type untarred struct {
 }
 
 // shipDenied reports whether a clean relative path has a .git or a denied name
-// in it, ignoring case; a pattern's trailing / is dropped, and a name one with ! matches is not denied.
+// in it, ignoring case; a pattern's trailing / is dropped, one with n names is held against each n in a row, and what
+// one with ! matches is not denied, unless a directory above it is.
 func shipDenied(name string, pats []string) (git, deny bool) {
-	for _, e := range strings.Split(name, "/") {
+	es := strings.Split(strings.ToLower(name), "/")
+	for i, e := range es {
 		if e == ".git" {
 			return true, false
 		}
-		e = strings.ToLower(e)
 		hit, but := false, false
 		for _, p := range pats {
 			p, not := strings.CutPrefix(p, "!")
-			if ok, _ := path.Match(strings.ToLower(strings.TrimSuffix(p, "/")), e); ok {
+			p = strings.ToLower(strings.TrimSuffix(p, "/"))
+			at := e
+			if n := strings.Count(p, "/"); n > i {
+				continue
+			} else if n > 0 {
+				at = strings.Join(es[i-n:i+1], "/")
+			}
+			if ok, _ := path.Match(p, at); ok {
 				hit, but = hit || !not, but || not
 			}
 		}

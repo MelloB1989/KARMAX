@@ -93,7 +93,9 @@ type Compute struct {
 	MaxShipFiles int   `yaml:"max_ship_files"`
 	// ShipDeny are file names (globs) never shipped, tracked or not, matched on each path element and
 	// ignoring case; one ending in / names a directory. One that starts with ! is a name shipped although
-	// another entry matches it. Default DefaultShipDeny.
+	// another entry matches it. One with a slash is held against that many elements in a row: !__fixtures__/*.pem ships
+	// a/__fixtures__/x.pem, not a/x.pem. What is in a denied directory never ships. Default DefaultShipDeny, which a
+	// list here replaces.
 	ShipDeny []string `yaml:"ship_deny"`
 	// ShipTimeout bounds packing a worktree; copying it to the host gets this plus a second per ShipMBps MB; default 10m and 10.
 	ShipTimeout time.Duration `yaml:"ship_timeout"`
@@ -113,16 +115,24 @@ var DefaultShipDeny = []string{".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519
 	".npmrc", ".netrc", ".pypirc", "*.p12", "*.pfx", ".aws", "credentials*.json", ".dev.vars", "*.tfstate*",
 	".ssh/", "*service-account*.json", "*.keystore", "*.jks", "!*.example", "!*.sample", "!*.template"}
 
-// checkShipDeny refuses a ship_deny glob that is empty, a path rather than
-// a name, or not a valid pattern.
+// checkShipDeny refuses a ship_deny glob that has an empty element, as a path from the root has, one that could not
+// be in a worktree's path, or ** beside a slash, or that is not a valid pattern.
 func checkShipDeny(pats []string) error {
 	for _, p := range pats {
 		name := strings.TrimSuffix(strings.TrimPrefix(p, "!"), "/")
-		if name == "" || strings.ContainsAny(name, "/\n\r") {
-			return fmt.Errorf("compute: ship_deny %q: want a file or directory name (a glob), not a path", p)
+		if strings.ContainsAny(name, "\n\r") {
+			return fmt.Errorf("compute: ship_deny %q: want one line", p)
 		}
-		if _, err := path.Match(name, ""); err != nil {
-			return fmt.Errorf("compute: ship_deny %q: %v", p, err)
+		if strings.Contains(name, "/") && strings.Contains(name, "**") {
+			return fmt.Errorf("compute: ship_deny %q: ** does not reach over directories: write one * for each", p)
+		}
+		for e := range strings.SplitSeq(name, "/") {
+			if e == "" || e == "." || e == ".." {
+				return fmt.Errorf("compute: ship_deny %q: want a file or directory name (a glob), or some in a row as dir/*.pem, not a path", p)
+			}
+			if _, err := path.Match(e, ""); err != nil {
+				return fmt.Errorf("compute: ship_deny %q: %v", p, err)
+			}
 		}
 	}
 	return nil
