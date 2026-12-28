@@ -706,11 +706,11 @@ func (f *Fleet) rounds(m *ledger.Merge, commit, what string) int {
 }
 
 // holdForLead has a merge wait with the reason until its lead queues it again, or something new comes for it.
-func (f *Fleet) holdForLead(ctx context.Context, p *ledger.Project, m *ledger.Merge, why string, now time.Time) {
+func (f *Fleet) holdForLead(ctx context.Context, p *ledger.Project, m *ledger.Merge, kind, why string, now time.Time) {
 	if m.Error != why {
 		f.setMerge(m, ledger.MergeUpdate{Error: &why}, now)
 	}
-	f.tellLeadOnce(ctx, *p, holdKey(m, holdJobs), fmt.Sprintf("merge %d (%s, branch %s) waits, it could not be checked: %s. Nothing was sent back. Once the cause is gone, queue it again: fleetctl merge %s --project %s --queue.",
+	f.tellLeadOnce(ctx, *p, holdKey(m, kind), fmt.Sprintf("merge %d (%s, branch %s) waits, it could not be checked: %s. Nothing was sent back. Once the cause is gone, queue it again: fleetctl merge %s --project %s --queue.",
 		m.ID, firstNonEmpty(m.Item, m.Task), m.Branch, why, firstNonEmpty(m.Item, m.Task), p.ID), now)
 }
 
@@ -749,12 +749,12 @@ func (f *Fleet) proveAgain(ctx context.Context, p *ledger.Project, m *ledger.Mer
 			said = "job " + own[i].ID + " " + said
 		}
 		if len(j.Secrets) > 0 { // granted to the agent's task, never fleetd's to use; without them the run would fail for that
-			f.holdForLead(ctx, p, m, fmt.Sprintf("job %s, which the report names, proves nothing: %s. It ran with secrets (%s), so fleetd does not run it itself. Have an agent run it once more on %s and report that job: %s",
+			f.holdForLead(ctx, p, m, holdJobs+":"+j.ID, fmt.Sprintf("job %s, which the report names, proves nothing: %s. It ran with secrets (%s), so fleetd does not run it itself. Have an agent run it once more on %s and report that job: %s",
 				j.ID, said, strings.Join(secretNames(j.Secrets), ", "), shortSHA(m.Head), f.redactSecrets(j.Cmd)), now)
 			return
 		}
 		if end {
-			f.holdForLead(ctx, p, m, fmt.Sprintf("job %s (%q), which the report names, proves nothing after %d runs: %s", j.ID, f.redactSecrets(j.Cmd), n, said), now)
+			f.holdForLead(ctx, p, m, holdJobs+":"+j.ID, fmt.Sprintf("job %s (%q), which the report names, proves nothing after %d runs: %s", j.ID, f.redactSecrets(j.Cmd), n, said), now)
 			return
 		}
 		again, err := f.submitFleetdJob(ctx, fleetapi.JobRequest{Kind: ledger.JobCustom, Cmd: j.Cmd, Repo: m.Repo, Dir: wt, CPU: j.CPU, MemGB: j.MemGB,
@@ -781,7 +781,7 @@ func (f *Fleet) checkAgain(ctx context.Context, p *ledger.Project, m *ledger.Mer
 	}
 	u := f.untestedState(m)
 	if u.spent {
-		f.holdForLead(ctx, p, m, u.why, now)
+		f.holdForLead(ctx, p, m, holdJobs, u.why, now)
 		return true
 	}
 	if len(u.jobs) == 0 {
@@ -1741,10 +1741,21 @@ func (f *Fleet) CancelMerge(ctx context.Context, project, task, by string, now t
 	return &out, nil
 }
 
-// removeTrees removes a merge's worktrees once nothing will ship them.
+// removeTrees removes a merge's worktrees once nothing will ship them: what proveAgain runs from them ends first.
 func (f *Fleet) removeTrees(m *ledger.Merge) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	open, err := f.db.Jobs(ledger.JobQuery{Project: m.Project, Agent: fleetdAgent, States: openJobStates, Limit: 2000})
+	if err != nil {
+		f.Log("ledger: merge %d: %v", m.ID, err)
+	}
+	for _, j := range open {
+		if j.Kind == ledger.JobCustom && strings.HasPrefix(j.Dir, filepath.Join(f.mergesDir(), fmt.Sprintf("%d-", m.ID))) {
+			if err := f.CancelJob(ctx, j.ID, fleetdAgent, time.Now()); err != nil {
+				f.Log("merge %d: cancel %s: %v", m.ID, j.ID, err)
+			}
+		}
+	}
 	ws, _ := filepath.Glob(filepath.Join(f.mergesDir(), fmt.Sprintf("%d-*", m.ID)))
 	for _, wt := range ws {
 		f.dropTree(ctx, f.cloneDir(m.Repo), wt)

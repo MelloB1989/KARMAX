@@ -404,6 +404,48 @@ func TestAReportsJobThatCouldNotBeComparedRunsAgainAndIsNeverSentBack(t *testing
 	}
 }
 
+func TestAnotherJobThatCouldNotBeComparedIsToldAndACancelledMergeRunsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r, agent, task, branch := ruled(t, mergePlan, strings.Replace(testRules, "checks: [tests, report, job]", "checks: [job]", 1))
+	head := r.work(t, branch, "cart_test.go", "package cart\n")
+	report := func(id string, secrets ...string) {
+		t.Helper()
+		if err := r.f.db.AddJob(ledger.Job{ID: id, Agent: agent, Task: task, Project: "shop", Kind: ledger.JobTest, Cmd: "go test ./...", Dir: "/work/wt/cart",
+			State: ledger.JobQueued, Queued: r.now, Secrets: secrets}); err != nil {
+			t.Fatal(err)
+		}
+		r.unsure(t, id, 0)
+		if err := r.f.db.AddRelay(ledger.Relay{From: agent, To: "lead-shop", Task: task, Text: reportOf(branch, head, id), Kind: ledger.KindReport, At: r.tick(), Delivered: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report(job1, "KEY=openai")
+	if err := r.f.Done(agent, task, "done", branch, "", r.tick()); err != nil {
+		t.Fatal(err)
+	}
+	r.queue(t)
+	report(job2, "KEY=openai")
+	for range 3 {
+		r.f.tickMerges(ctx, r.tick())
+	}
+	if n := r.toldTimes("could not be checked"); n != 2 || r.again(t) != nil {
+		t.Fatalf("the lead was told %d times: %v", n, r.desk.toldLead())
+	}
+	report(job3)
+	r.f.tickMerges(ctx, r.tick())
+	j := r.again(t)
+	if j == nil {
+		t.Fatalf("not run again: %+v", r.merge(t))
+	}
+	if _, err := r.f.CancelMerge(ctx, "shop", "cart", "lead-shop", r.tick()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.f.db.GetJob(j.ID); err != nil || got.State != ledger.JobCancelled {
+		t.Fatalf("after the merge was cancelled: %+v %v", got, err)
+	}
+}
+
 func TestABrowserRunThatCouldNotBeComparedIsNoFaultOfTheChange(t *testing.T) {
 	t.Parallel()
 	r, agent, task, branch := ruled(t, mergePlan, strings.Replace(testRules, "checks: [tests, report, job]", "checks: [browser]", 1))
