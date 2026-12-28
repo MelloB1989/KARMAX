@@ -50,12 +50,12 @@ func TestRecallForAPerson(t *testing.T) {
 			t.Errorf("token %q: %d %v", token, code, out)
 		}
 	}
-	for _, bad := range []string{body(""), body("everything"), `{"query":"Kestrel"}`, `{"asker":{"login":"a","reach":"all"}}`, `{`} {
+	for _, bad := range []string{body(""), body("everything"), `{"query":"Kestrel"}`, `{"query":"Kestrel","asker":{"login":"a","reach":"shared","boundary":"nobody"}}`, `{"asker":{"login":"a","reach":"all"}}`, `{`} {
 		if code, out := ask("full", bad); code != 400 || out["memories"] != nil {
 			t.Errorf("%s: %d %v", bad, code, out)
 		}
 	}
-	for reach, n := range map[string]int{"own": 0, "organisation": 0, "all": 1} {
+	for reach, n := range map[string]int{"shared": 0, "own": 0, "organisation": 0, "all": 1} {
 		code, out := ask("full", body(reach))
 		if got, _ := out["memories"].([]any); code != 200 || out["asker_applied"] != true || len(got) != n {
 			t.Errorf("%s: %d %v, want %d", reach, code, out, n)

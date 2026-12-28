@@ -25,6 +25,10 @@ import (
 type Reach string
 
 const (
+	// ReachShared: a shared section and nothing else, whatever else the asker
+	// says. With a Boundary it is that one's; without, those of the companies
+	// that the asker and all Readers belong to.
+	ReachShared Reach = "shared"
 	// ReachOwn: what the person themselves told.
 	ReachOwn Reach = "own"
 	// ReachOrganisation: that, and the shared sections of their companies. The
@@ -53,10 +57,18 @@ type PersonAsker struct {
 	Reach        Reach
 	// WithoutOwn leaves out what is theirs alone: others read the answer too.
 	WithoutOwn bool
+	// Boundary is for ReachShared alone: whoever asks for somebody says that
+	// they may read this one's section. The directory is not asked then.
+	Boundary string
+	// Readers are the logins of the others who read the answer (ReachShared).
+	Readers []string
 }
 
 // ErrBadAsker is an asker that does not say who they are or how far they reach.
-var ErrBadAsker = errors.New("memory: the asker needs a login and a reach of own, organisation or all")
+var ErrBadAsker = errors.New("memory: the asker needs a login and a reach of shared, own, organisation or all")
+
+// ErrNoSection is a boundary that shares nothing.
+var ErrNoSection = errors.New("memory: memory.shared names no such boundary")
 
 // PersonRecall is what one person may be told.
 type PersonRecall struct {
@@ -186,8 +198,14 @@ func (s *Scopes) said(member string) (func(Source) bool, error) {
 
 // RecallFor reads memory for one person: at most q.TopK of it, best first.
 func (s *Scopes) RecallFor(ctx context.Context, q Query, who PersonAsker) (PersonRecall, error) {
-	if strings.TrimSpace(who.Login) == "" || who.Reach != ReachOwn && who.Reach != ReachOrganisation && who.Reach != ReachAll {
+	if strings.TrimSpace(who.Login) == "" || !slices.Contains([]Reach{ReachShared, ReachOwn, ReachOrganisation, ReachAll}, who.Reach) {
 		return PersonRecall{}, ErrBadAsker
+	}
+	if who.Reach == ReachShared {
+		return s.recallShared(ctx, q, who)
+	}
+	if who.Boundary != "" || len(who.Readers) > 0 {
+		return PersonRecall{}, fmt.Errorf("%w; boundary and readers are for shared alone", ErrBadAsker)
 	}
 	if s.store == nil {
 		return PersonRecall{}, errors.New("memory: there is no directory to look the asker up in")
@@ -207,11 +225,7 @@ func (s *Scopes) RecallFor(ctx context.Context, q Query, who PersonAsker) (Perso
 		}
 	}
 
-	type read struct {
-		m   *Manager
-		who Asker
-	}
-	var reads []read
+	var reads []personRead
 	if member != "" && !who.WithoutOwn {
 		ns, why, err := s.ownNamespace(member)
 		if err != nil {
@@ -223,20 +237,89 @@ func (s *Scopes) RecallFor(ctx context.Context, q Query, who PersonAsker) (Perso
 				return PersonRecall{}, fmt.Errorf("memory: look up the asker: %w", err)
 			}
 			out.Own = true
-			reads = append(reads, read{s.factory.For(s.agentID, ns), Asker{Strict: true, own: said}})
+			reads = append(reads, personRead{s.factory.For(s.agentID, ns), Asker{Strict: true, own: said}})
 		}
 	}
 	if who.Reach == ReachAll {
-		reads = append(reads, read{s.Global(), Asker{Strict: true, Operator: true}})
+		reads = append(reads, personRead{s.Global(), Asker{Strict: true, Operator: true}})
 	}
 	for boundary, ns := range s.shared {
 		if who.Reach == ReachAll || who.Reach == ReachOrganisation && slices.Contains(person.Companies, boundary) {
-			// Only what Put wrote there: a note that got in by another way was meant for nobody.
-			is := sharedAudience(boundary)
-			reads = append(reads, read{s.factory.For(s.agentID, ns), Asker{Strict: true, own: func(f Source) bool { return f.Audience == is }}})
+			reads = append(reads, s.section(boundary, ns))
 		}
 	}
+	return out.from(ctx, q, reads)
+}
 
+// personRead is one namespace, and as whom it is read.
+type personRead struct {
+	m   *Manager
+	who Asker
+}
+
+// section reads what Put wrote for a boundary, and nothing else that got into
+// its namespace: that was meant for nobody.
+func (s *Scopes) section(boundary, ns string) personRead {
+	is := sharedAudience(boundary)
+	return personRead{s.factory.For(s.agentID, ns), Asker{Strict: true, own: func(f Source) bool { return f.Audience == is }}}
+}
+
+// recallShared reads shared sections. It has no way to another namespace.
+func (s *Scopes) recallShared(ctx context.Context, q Query, who PersonAsker) (PersonRecall, error) {
+	if who.Boundary != "" {
+		ns, ok := s.shared[who.Boundary]
+		if !ok {
+			return PersonRecall{}, ErrNoSection
+		}
+		return PersonRecall{}.from(ctx, q, []personRead{s.section(who.Boundary, ns)})
+	}
+	if s.store == nil {
+		return PersonRecall{}, errors.New("memory: there is no directory to look the asker up in")
+	}
+	companies, why, err := s.companies(who)
+	if err != nil || why != "" {
+		return PersonRecall{Why: why}, err
+	}
+	for _, login := range who.Readers {
+		theirs, why, err := s.companies(PersonAsker{Login: login})
+		if err != nil {
+			return PersonRecall{}, err
+		}
+		if why != "" {
+			return PersonRecall{Why: "somebody else who reads the answer: " + why}, nil
+		}
+		companies = slices.DeleteFunc(companies, func(c string) bool { return !slices.Contains(theirs, c) })
+	}
+	var reads []personRead
+	for boundary, ns := range s.shared {
+		if slices.Contains(companies, boundary) {
+			reads = append(reads, s.section(boundary, ns))
+		}
+	}
+	return PersonRecall{}.from(ctx, q, reads)
+}
+
+// companies are those of a login, or why there are none.
+func (s *Scopes) companies(who PersonAsker) (of []string, why string, err error) {
+	member, why, err := s.member(who)
+	if err != nil {
+		return nil, "", fmt.Errorf("memory: look up the asker: %w", err)
+	}
+	if why != "" {
+		return nil, why, nil
+	}
+	person, _, err := s.store.PersonByMember(member)
+	if err != nil {
+		return nil, "", fmt.Errorf("memory: look up the asker: %w", err)
+	}
+	if person.Gone(time.Now()) {
+		return nil, "they have left", nil
+	}
+	return slices.Clone(person.Companies), "", nil
+}
+
+// from is out with what the namespaces answer, best first.
+func (out PersonRecall) from(ctx context.Context, q Query, reads []personRead) (PersonRecall, error) {
 	type answer struct {
 		got Recalled
 		err error

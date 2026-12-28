@@ -92,6 +92,15 @@ func TestWhoIsToldWhatOverTheFleet(t *testing.T) {
 			want string
 		}{
 			{"own", PersonAsker{Login: "ada@example.com", Reach: ReachOwn}, "ADA"},
+			{"shared, though nobody says without own", PersonAsker{Login: "ada@example.com", Reach: ReachShared}, "SHARED"},
+			{"shared, of another company", PersonAsker{Login: "zoe@example.net", Reach: ReachShared}, "ELSEWHERE"},
+			{"shared, an operator without a member", PersonAsker{Login: "op@example.com", Reach: ReachShared}, ""},
+			{"shared, with a colleague", PersonAsker{Login: "ada@example.com", Reach: ReachShared, Readers: []string{"BOB@example.com", "ada@example.com"}}, "SHARED"},
+			{"shared, read by another company too", PersonAsker{Login: "ada@example.com", Reach: ReachShared, Readers: []string{"bob@example.com", "zoe@example.net"}}, ""},
+			{"shared, read by somebody unknown too", PersonAsker{Login: "ada@example.com", Reach: ReachShared, Readers: []string{"eve@example.org"}}, ""},
+			{"shared of acme, for a login nobody knows", PersonAsker{Login: "eve@example.org", Reach: ReachShared, Boundary: "acme"}, "SHARED"},
+			{"shared of acme, for somebody of other", PersonAsker{Login: "zoe@example.net", Reach: ReachShared, Boundary: "acme"}, "SHARED"},
+			{"shared, a known email alone", PersonAsker{Login: "eve@example.org", Email: "ada@example.com", Reach: ReachShared}, ""},
 			{"organisation", PersonAsker{Login: "ada@example.com", Reach: ReachOrganisation}, "SHARED ADA"},
 			{"a colleague", PersonAsker{Login: "bob@example.com", Reach: ReachOrganisation}, "SHARED BOB"},
 			{"another company", PersonAsker{Login: "zoe@example.net", Reach: ReachOrganisation}, "ELSEWHERE ZOE"},
@@ -249,5 +258,47 @@ func TestAPersonKeepsSomething(t *testing.T) {
 	}
 	if err := p.KeepFor(ctx, PersonAsker{Login: "eve@example.org", Email: "ada@example.com"}, "Osprey.", "x"); !errors.Is(err, ErrNotKept) {
 		t.Errorf("somebody unknown: %v", err)
+	}
+}
+
+// What shared tells is what was put into the section, and not a word on the
+// person's own memory.
+func TestSharedTellsWhatWasPutThere(t *testing.T) {
+	p := somePeople(t)
+	got, err := p.RecallFor(context.Background(), Query{Text: "Kestrel", TopK: 20}, PersonAsker{Login: "ada@example.com", Reach: ReachShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Own || got.Why != "" {
+		t.Errorf("shared says something of an own memory: own %v, why %q", got.Own, got.Why)
+	}
+	for _, r := range got.Results {
+		if r.Entry.Source.Audience != sharedAudience("acme") {
+			t.Errorf("told %q, which nobody put into acme's section: %+v", r.Entry.Content, r.Entry.Source)
+		}
+	}
+	if len(got.Results) != 1 {
+		t.Errorf("told %d notes, want acme's one", len(got.Results))
+	}
+}
+
+func TestABoundaryIsForSharedAlone(t *testing.T) {
+	p := somePeople(t)
+	for _, x := range []struct {
+		who  PersonAsker
+		want error
+	}{
+		{PersonAsker{Login: "ada@example.com", Reach: ReachShared, Boundary: "nobody"}, ErrNoSection},
+		{PersonAsker{Login: "ada@example.com", Reach: ReachShared, Boundary: "ACME"}, ErrNoSection},
+		{PersonAsker{Login: "ada@example.com", Reach: ReachShared, Boundary: "acme-shared"}, ErrNoSection},
+		{PersonAsker{Login: "ada@example.com", Reach: ReachShared, Boundary: "main"}, ErrNoSection},
+		{PersonAsker{Reach: ReachShared, Boundary: "acme"}, ErrBadAsker},
+		{PersonAsker{Login: "zoe@example.net", Reach: ReachAll, Boundary: "acme"}, ErrBadAsker},
+		{PersonAsker{Login: "zoe@example.net", Reach: ReachOwn, Readers: []string{"ada@example.com"}}, ErrBadAsker},
+	} {
+		got, err := p.RecallFor(context.Background(), Query{Text: "Kestrel", TopK: 20}, x.who)
+		if !errors.Is(err, x.want) || len(got.Results) > 0 {
+			t.Errorf("%+v: %d notes, %v; want %v", x.who, len(got.Results), err, x.want)
+		}
 	}
 }
