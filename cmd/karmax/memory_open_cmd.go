@@ -76,7 +76,7 @@ func readByPerson(c *cobra.Command, terminal bool, notes int, boundary string) e
 	if !terminal {
 		return errors.New("--unknown-read is for a person at a terminal, who has read the list. No agent, loop or script may use it")
 	}
-	fmt.Fprintf(c.OutOrStdout(), "Each of these %d notes may come from a direct chat, and all of %s will be told them. If you have read every one and know that it is for all, type the name of the boundary: ", notes, boundary)
+	fmt.Fprintf(c.OutOrStdout(), "Each of these %d notes may come from a direct chat, and all of %s will be told them. %s If you have read every one and know that it is for all, type the name of the boundary: ", notes, boundary, memory.JudgeByWords)
 	var said string
 	if _, err := fmt.Fscanln(c.InOrStdin(), &said); err != nil || said != boundary {
 		return errors.New("nothing was opened")

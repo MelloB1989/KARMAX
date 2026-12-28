@@ -148,3 +148,34 @@ func TestALiveTurnIsToldWhatTheSyncFiled(t *testing.T) {
 		t.Errorf("the chat is told %q", got)
 	}
 }
+
+// A group's extraction could say a direct chat's note in other words, which
+// nothing would tell from what the group said.
+func TestAGroupsExtractionIsShownNoDirectNote(t *testing.T) {
+	group := memory.ChatSource("whatsapp", "", "1@g.us", "", "", time.Now())
+	group.Group = true
+	direct := memory.ChatSource("slack", "work", "D1", "U1", "m", time.Now())
+	for name, x := range map[string]struct {
+		from  memory.Source
+		group bool
+		shown int
+	}{
+		"a direct chat's, to a group":       {direct, true, 1},
+		"the app's, to a group":             {memory.Internal("app"), true, 1},
+		"not recorded, to a group":          {memory.Source{Audience: memory.AudienceOperator}, true, 2},
+		"the group's own":                   {group, true, 2},
+		"a direct chat's, to a direct chat": {direct, false, 2},
+	} {
+		_, m, s := realMemory(t)
+		keep(t, m, paid, x.from)
+		keep(t, m, "Priya arrives by train.", group)
+		src := group
+		if !x.group {
+			src = direct
+		}
+		shown := s.recall(context.Background(), Chat{ID: "c", IsGroup: x.group}, []string{"Priya"}, src)
+		if len(shown) != x.shown {
+			t.Errorf("%s: shown %+v", name, shown)
+		}
+	}
+}
