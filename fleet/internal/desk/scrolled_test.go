@@ -32,7 +32,7 @@ func TestTheBoxOfALongMessage(t *testing.T) {
 		if pasteAlone.MatchString(loose(box)) {
 			paste = loose(box)
 		}
-		if !isOf(box, k.Text) || !wholeOf(box, k.Text, paste) || !holdsText(box, k.Text) || besides(box, k.Text) {
+		if !wholeOf(box, k.Text, paste) || !inBox(box, k.Text, paste) || besides(box, k.Text, paste) {
 			hidden, cols, shown, _ := scrolled(box)
 			t.Errorf("%d: it is not known as its own (%d hidden, %d columns):\n%q\n%q", i, hidden, cols, shown, k.Text)
 		}
