@@ -19,13 +19,15 @@ import (
 
 // File is plan.yaml as written.
 type File struct {
-	Project    string      `yaml:"project"`
-	Base       string      `yaml:"base"`
-	Specs      string      `yaml:"specs"`
-	Checks     []Check     `yaml:"checks"`
-	Risky      []string    `yaml:"risky"`
-	Skills     []string    `yaml:"skills"`
-	Milestones []Milestone `yaml:"milestones"`
+	Project string  `yaml:"project"`
+	Base    string  `yaml:"base"`
+	Specs   string  `yaml:"specs"`
+	Checks  []Check `yaml:"checks"`
+	// RequireChecks fails the merge gate of a plan with no checks, instead of skipping it.
+	RequireChecks bool        `yaml:"require_checks"`
+	Risky         []string    `yaml:"risky"`
+	Skills        []string    `yaml:"skills"`
+	Milestones    []Milestone `yaml:"milestones"`
 }
 
 // Check is one CI check: a command the merge gate runs as a job on a build host.
@@ -56,6 +58,7 @@ type Task struct {
 	DependsOn []string `yaml:"depends_on"`
 	Compute   *Compute `yaml:"compute"`
 	Skills    []string `yaml:"skills"`
+	Kind      string   `yaml:"kind"` // what the fleet's rules know the work as (internal/rules)
 }
 
 // Compute is what a task's jobs ask for when they name nothing.
@@ -68,12 +71,13 @@ type Compute struct {
 
 // Settings is the project-wide part of a plan, kept as JSON in ledger.Project.Settings.
 type Settings struct {
-	Project string   `json:"project,omitempty"`
-	Base    string   `json:"base,omitempty"`
-	Specs   string   `json:"specs,omitempty"`
-	Checks  []Check  `json:"checks,omitempty"`
-	Risky   []string `json:"risky,omitempty"`
-	Skills  []string `json:"skills,omitempty"`
+	Project       string   `json:"project,omitempty"`
+	Base          string   `json:"base,omitempty"`
+	Specs         string   `json:"specs,omitempty"`
+	Checks        []Check  `json:"checks,omitempty"`
+	Risky         []string `json:"risky,omitempty"`
+	RequireChecks bool     `json:"require_checks,omitempty"`
+	Skills        []string `json:"skills,omitempty"`
 }
 
 // ReadSettings reads a project's settings as ImportPlan stored them; "" is none.
@@ -209,7 +213,7 @@ func cycle(ids []string, next func(string) []string) []string {
 // Ledger turns a valid plan into the ledger's import and its settings.
 // A task's skills are the plan's default skills plus its own.
 func (f File) Ledger(commit string) (ledger.Plan, Settings, error) {
-	s := Settings{Project: f.Project, Base: f.Base, Specs: f.Specs, Checks: f.Checks, Risky: f.Risky, Skills: f.Skills}
+	s := Settings{Project: f.Project, Base: f.Base, Specs: f.Specs, Checks: f.Checks, Risky: f.Risky, Skills: f.Skills, RequireChecks: f.RequireChecks}
 	sj, err := json.Marshal(s)
 	if err != nil {
 		return ledger.Plan{}, s, err
@@ -218,7 +222,7 @@ func (f File) Ledger(commit string) (ledger.Plan, Settings, error) {
 	for i, m := range f.Milestones {
 		p.Milestones = append(p.Milestones, ledger.Milestone{ID: m.ID, Ord: i + 1, Title: firstOf(m.Title, m.ID), Goal: m.Goal, Contract: m.Contract})
 		for j, t := range m.Tasks {
-			pt := ledger.PlanTask{ID: t.ID, Milestone: m.ID, Ord: j + 1, Title: firstOf(t.Title, t.ID), Brief: t.Brief, Repo: t.Repo}
+			pt := ledger.PlanTask{ID: t.ID, Milestone: m.ID, Ord: j + 1, Title: firstOf(t.Title, t.ID), Brief: t.Brief, Repo: t.Repo, Kind: t.Kind}
 			if t.Compute != nil {
 				cj, err := json.Marshal(t.Compute)
 				if err != nil {

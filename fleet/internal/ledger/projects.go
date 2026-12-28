@@ -116,6 +116,7 @@ type PlanTask struct {
 	Handoff   string    `json:"handoff,omitempty"`
 	Note      string    `json:"note,omitempty"`
 	Skills    []string  `json:"skills,omitempty"` // from the project's skills library, besides fleet
+	Kind      string    `json:"kind,omitempty"`   // what the fleet's rules know the work as
 	Tries     int       `json:"tries,omitempty"`  // runs that ended without a report since the last one that did
 	Updated   time.Time `json:"updated"`
 }
@@ -250,11 +251,11 @@ func (db *DB) ImportPlan(project string, p Plan, now time.Time) error {
 		if t.State == "" {
 			t.State = PlanPlanned
 		}
-		if _, err := tx.Exec(`INSERT INTO plan_tasks(project, id, milestone, ord, title, brief, repo, compute, skills, state, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+		if _, err := tx.Exec(`INSERT INTO plan_tasks(project, id, milestone, ord, title, brief, repo, compute, skills, kind, state, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(project, id) DO UPDATE SET milestone=excluded.milestone, ord=excluded.ord, title=excluded.title,
-			brief=excluded.brief, repo=excluded.repo, compute=excluded.compute, skills=excluded.skills,
+			brief=excluded.brief, repo=excluded.repo, compute=excluded.compute, skills=excluded.skills, kind=excluded.kind,
 			state=CASE WHEN plan_tasks.state=? THEN ? ELSE plan_tasks.state END, updated=excluded.updated`,
-			project, t.ID, t.Milestone, t.Ord, t.Title, nullStr(t.Brief), nullStr(t.Repo), nullStr(t.Compute), nullStr(strings.Join(t.Skills, ",")), t.State, now.Unix(),
+			project, t.ID, t.Milestone, t.Ord, t.Title, nullStr(t.Brief), nullStr(t.Repo), nullStr(t.Compute), nullStr(strings.Join(t.Skills, ",")), nullStr(t.Kind), t.State, now.Unix(),
 			PlanCancelled, PlanPlanned); err != nil {
 			return err
 		}
@@ -321,14 +322,14 @@ func (db *DB) SetMilestoneState(project, id, state string, now time.Time) error 
 }
 
 const planTaskCols = `project, id, milestone, ord, title, COALESCE(brief,''), COALESCE(repo,''), COALESCE(compute,''), state,
-	COALESCE(task,''), COALESCE(session,''), COALESCE(handoff,''), COALESCE(note,''), COALESCE(skills,''), COALESCE(tries,0), updated`
+	COALESCE(task,''), COALESCE(session,''), COALESCE(handoff,''), COALESCE(note,''), COALESCE(skills,''), COALESCE(kind,''), COALESCE(tries,0), updated`
 
 func scanPlanTask(row interface{ Scan(...any) error }) (PlanTask, error) {
 	var t PlanTask
 	var up int64
 	var skills string
 	err := row.Scan(&t.Project, &t.ID, &t.Milestone, &t.Ord, &t.Title, &t.Brief, &t.Repo, &t.Compute, &t.State,
-		&t.Task, &t.Session, &t.Handoff, &t.Note, &skills, &t.Tries, &up)
+		&t.Task, &t.Session, &t.Handoff, &t.Note, &skills, &t.Kind, &t.Tries, &up)
 	t.Updated = time.Unix(up, 0)
 	if skills != "" {
 		t.Skills = strings.Split(skills, ",")
@@ -549,6 +550,28 @@ func (db *DB) TaskSkills(task string) ([]string, error) {
 		return nil, nil
 	}
 	return strings.Split(s, ","), err
+}
+
+// SetTaskKind marks a task as one the fleet's rules apply to, of a kind; "" is none in particular.
+func (db *DB) SetTaskKind(task, kind string) error {
+	_, err := db.sql.Exec(`UPDATE tasks SET kind=? WHERE id=?`, kind, task)
+	return err
+}
+
+// ClearTaskKind says the fleet's rules do not apply to a task.
+func (db *DB) ClearTaskKind(task string) error {
+	_, err := db.sql.Exec(`UPDATE tasks SET kind=NULL WHERE id=?`, task)
+	return err
+}
+
+// TaskKind is a task's kind, and whether the fleet's rules apply to it.
+func (db *DB) TaskKind(task string) (kind string, ruled bool, err error) {
+	var k sql.NullString
+	err = db.sql.QueryRow(`SELECT kind FROM tasks WHERE id=?`, task).Scan(&k)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return k.String, k.Valid, err
 }
 
 // SessionArchive is the archive a session ended in, "" if it has none.

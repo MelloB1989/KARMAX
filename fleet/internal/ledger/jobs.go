@@ -77,6 +77,7 @@ type Job struct {
 	CacheHit  bool          `json:"cache_hit,omitempty"`
 	LogPath   string        `json:"log_path,omitempty"`
 	Error     string        `json:"error,omitempty"`
+	Commit    string        `json:"commit,omitempty"`    // what Dir was at, clean, when shipped; "" when it was not
 	Dir       string        `json:"dir,omitempty"`       // the worktree shipped, in the agent's container
 	Artifacts []string      `json:"artifacts,omitempty"` // globs under Dir brought back
 }
@@ -103,6 +104,12 @@ func (db *DB) AddJob(j Job) error {
 		return err
 	}
 	_, err = db.sql.Exec(`INSERT INTO job_specs(id, dir, artifacts) VALUES(?,?,?)`, j.ID, nullStr(j.Dir), nullStr(strings.Join(j.Artifacts, "\n")))
+	return err
+}
+
+// SetJobCommit records the commit a job's worktree was at, clean, when it was shipped.
+func (db *DB) SetJobCommit(id, commit string) error {
+	_, err := db.sql.Exec(`UPDATE job_specs SET commit_sha=? WHERE id=?`, nullStr(commit), id)
 	return err
 }
 
@@ -172,7 +179,7 @@ func (db *DB) UpdateJob(id string, u JobUpdate) error {
 const jobCols = `id, COALESCE(task,''), COALESCE(project,''), agent, kind, cmd, COALESCE(repo,''), cpu, mem_gb, disk_gb, timeout,
 	COALESCE(secrets,''), COALESCE(host,''), COALESCE(container,''), state, exit_code, queued, started, ended,
 	COALESCE(cache_key,''), COALESCE(cache_hit,0), COALESCE(log_path,''), COALESCE(error,''),
-	COALESCE(dir,''), COALESCE(artifacts,'')`
+	COALESCE(dir,''), COALESCE(artifacts,''), COALESCE(commit_sha,'')`
 
 const jobFrom = ` FROM jobs LEFT JOIN job_specs USING(id)`
 
@@ -182,7 +189,7 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var secrets, globs string
 	var exit, started, ended sql.NullInt64
 	err := row.Scan(&j.ID, &j.Task, &j.Project, &j.Agent, &j.Kind, &j.Cmd, &j.Repo, &j.CPU, &j.MemGB, &j.DiskGB, &timeout,
-		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error, &j.Dir, &globs)
+		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error, &j.Dir, &globs, &j.Commit)
 	j.Timeout = time.Duration(timeout) * time.Second
 	if secrets != "" {
 		j.Secrets = strings.Split(secrets, ",")

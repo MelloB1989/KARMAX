@@ -217,6 +217,7 @@ type Fleet struct {
 	merges mergeState
 	bg     bgState // the passes running beside the tick (big.go)
 
+	ruling   rulingState  // rules.go
 	refusals refusalState // gitrefusals.go: refused repos not told yet
 
 	chats       *agentchat.Manager // agentchats.go; nil without a tailnet
@@ -774,7 +775,15 @@ func (f *Fleet) deliverOutbox(ctx context.Context, name string, b Box, msgs []re
 		if at.IsZero() || at.After(now) {
 			at = now
 		}
-		err := f.deliverMsg(ctx, name, m.To, m.Text, "", m.Kind, at, true)
+		text := m.Text
+		if m.Kind == "" || m.Kind == ledger.KindReport { // its agent has gone on, so there is no one to send it back to: only noted
+			note, err := f.checkReport(ctx, name, m.To, text, false, now) // rules.go
+			if err != nil {
+				f.Log("outbox %s → %s: its report was not checked: %v", name, m.To, err)
+			}
+			text += own(note)
+		}
+		err := f.deliverMsg(ctx, name, m.To, text, "", m.Kind, at, true)
 		var held *Held
 		f.event(name, "fleet.outbox", "", map[string]any{"to": m.To, "queued_at": at, "delivered": err == nil, "held": errors.As(err, &held)})
 		key := name + "/" + m.File
@@ -1567,10 +1576,16 @@ func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now t
 			return err
 		}
 	}
-	if _, ok := f.cfg.Worker(from); ok && kind == "" {
+	if _, ok := f.cfg.Worker(from); ok && (kind == "" || kind == ledger.KindReport) {
+		said := text
 		for note := range strings.Lines(withSyncNotes("", f.syncBack(ctx, from, f.reportTask(from, now), branchesIn(text, from)...))) { // syncback.go: the agent's commits reach canonical first
 			text += own(note)
 		}
+		note, err := f.checkReport(ctx, from, to, said, true, now) // rules.go: one that lacks what its task owes goes back
+		if err != nil {
+			return err
+		}
+		text += own(note)
 	}
 	return f.deliverMsg(ctx, from, to, text, "", kind, now, true)
 }

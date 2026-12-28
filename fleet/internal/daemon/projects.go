@@ -699,7 +699,7 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 	defer cancel()
 	rep, err := f.Run(dctx, RunRequest{Brief: f.planBrief(dctx, p, &was, firstNonEmpty(handoff, was.Handoff)), Repo: firstNonEmpty(t.Repo, p.Repo), From: leadOf(p),
-		Task: id, AdminWork: true, Project: p.ID, Milestone: was.Milestone, Item: was.ID, Skills: was.Skills}, now)
+		Task: id, AdminWork: true, Project: p.ID, Milestone: was.Milestone, Item: was.ID, Skills: was.Skills, Kind: was.Kind}, now)
 	if err != nil {
 		// A brief that went out and did not get through closed its task as undelivered; planTaskClosed keeps it named
 		// until undelivered knows whether it landed. Anything else never reached an agent: back as it was.
@@ -1001,7 +1001,11 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	id := TaskID(p.ID+" "+t.ID, now)
 	// The pick passes over a slot whose sibling holds another skill of one of these names, as Run's does.
 	admin := f.OperatorAssigner(from)
-	want, err := f.taskSkills(p.ID, from, t.Skills, admin, admin)
+	names, err := f.withRules(t.Skills, repo, t.Kind) // rules.go
+	var want []taskSkill
+	if err == nil {
+		want, err = f.taskSkills(p.ID, from, names, admin, admin)
+	}
 	if err != nil {
 		f.Log("project %s: resume %s: skills: %v", p.ID, t.ID, err)
 		if !f.casPlan(t, ledger.PlanTaskUpdate{Tries: ptr(t.Tries + 1), Note: ptr("resume: skills: " + err.Error())}, now) {
@@ -1026,6 +1030,9 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	if err == nil {
 		err = f.db.SetTaskRepo(id, repo)
 	}
+	if err == nil && len(f.cfg.Skills.Library) > 0 && !f.Sandbox(agent) {
+		err = f.db.SetTaskKind(id, t.Kind)
+	}
 	if err == nil {
 		err = f.db.SetTaskPlan(id, p.ID, t.Milestone, t.ID)
 	}
@@ -1038,7 +1045,10 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 		f.unreserve(t, was, agent, id, false, false, now)
 		return true
 	}
-	want, err = f.taskSkills(p.ID, from, t.Skills, admin, admin && !f.Sandbox(agent))
+	if f.Sandbox(agent) {
+		names = t.Skills
+	}
+	want, err = f.taskSkills(p.ID, from, names, admin, admin && !f.Sandbox(agent))
 	if err == nil {
 		err = f.giveSkills(dctx, agent, id, want)
 	}
