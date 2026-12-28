@@ -241,6 +241,13 @@ func (f *ManagerFactory) namespaceFor(local string) string {
 	return f.gitloom.Namespace + "-" + local
 }
 
+// storedAs is the name a local namespace's memory is kept under.
+func (f *ManagerFactory) storedAs(local string) string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return strings.ToLower(f.namespaceFor(local))
+}
+
 func NewFactory(baseDir string, db *store.Store, log *zap.Logger) *ManagerFactory {
 	return &ManagerFactory{
 		baseDir:  baseDir,

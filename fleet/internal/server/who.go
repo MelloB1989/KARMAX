@@ -74,6 +74,20 @@ type typists interface {
 // typist is called with what a request types into a desk session, nil for
 // another worker's terminal. A token's request is somebody's at the host.
 func typist(r *http.Request, ops Ops, worker string) func(keys []byte) {
+	say := typistLine(r, ops, worker)
+	name, isDesk := fleetapi.DeskName(worker)
+	m := deskMemoryOf(ops)
+	if !isDesk || m == nil || say == nil {
+		return say
+	}
+	return func(keys []byte) {
+		m.types(r.Context(), name, keys)
+		say(keys)
+	}
+}
+
+// typistLine leaves the line that says who typed.
+func typistLine(r *http.Request, ops Ops, worker string) func(keys []byte) {
 	name, isDesk := fleetapi.DeskName(worker)
 	d, ok := deskOf(ops).(typists)
 	if !isDesk || !ok {

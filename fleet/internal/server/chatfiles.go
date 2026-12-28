@@ -316,7 +316,10 @@ func (x *chatFiles) give(r *http.Request, d ChatDesk, s fleetapi.DeskSession, by
 	if err != nil {
 		return err
 	}
-	return x.going(deskAt(s), files, func() error { return d.Say(r.Context(), s.Name, by.Sign(text), still) })
+	return x.going(deskAt(s), files, func() error {
+		deskMemoryOf(x.ops).writes(r.Context(), s.Name, by.Sign(text))
+		return d.Say(r.Context(), s.Name, by.Sign(text), still)
+	})
 }
 
 // going binds files to the chat before their message goes, so that a stop of

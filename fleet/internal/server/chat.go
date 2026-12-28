@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
@@ -311,6 +312,7 @@ func chatErr(r *http.Request, err error) error {
 func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope),
 	long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
 	d, _ := deskOf(ops).(ChatDesk)
+	memory := deskMemoryOf(ops)
 	files := newChatFiles(ops)
 	ac := agentChats{ops: ops, last: &lastSaid{}, streams: &held{}, files: files}
 	handle := func(pattern string, h func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error)) {
@@ -524,7 +526,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return map[string]bool{"ok": true}, nil
 		})
 	})
-	chatAnswerRoute(handle, d, &writes)
+	chatAnswerRoute(handle, d, memory, &writes)
 	chatSettingsRoute(handle, d, &writes, ac.last.forget)
 	chatSubjectRoute(handle)
 	watchedRoutes(route, long, ops)
@@ -539,6 +541,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := d.End(r.Context(), s.Name); err != nil {
 			return nil, err
 		}
+		memory.ended(s.Name)
 		chatLog("chat: %q ended session %s", c.login, s.Name)
 		return map[string]bool{"ok": true}, nil
 	})
@@ -784,6 +787,9 @@ func wroteIn(d any) wroteBy {
 // pastedTag is what Claude Code puts around a long paste: every long message is one here.
 var pastedTag = regexp.MustCompile(`</?pasted_content[^>]*>\n?`)
 
+// deskMemoryUse is a session's own search: what it looked for is not for whoever reads along.
+var deskMemoryUse = regexp.MustCompile(`fleetctl\s+memory\s`)
+
 // shellTag is in a line of what was run at the prompt itself (!command, /command), and what it put out.
 var shellTag = regexp.MustCompile(`</?(?:bash-(?:input|stdout|stderr)|local-command-(?:stdout|stderr))>`)
 
@@ -905,7 +911,11 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 				if len(in) > toolRunes {
 					in = append(in[:toolRunes], '…')
 				}
-				add(n, fleetapi.ChatMessage{Role: fleetapi.TurnTool, Tool: bl.Name, Text: string(in)})
+				text := string(in)
+				if deskMemoryUse.Match(bl.Input) {
+					text = agentchat.LookedInto
+				}
+				add(n, fleetapi.ChatMessage{Role: fleetapi.TurnTool, Tool: bl.Name, Text: text})
 			}
 		}
 	}

@@ -45,6 +45,7 @@ func (rt *KarmaxRuntime) startJev(ctx context.Context) {
 	rt.sayJevLimit()
 	if rt.api != nil {
 		rt.api.SetJev(rt.jev.Status)
+		rt.api.SetShareJudge(shareJudge{rt.decide})
 	}
 	go rt.jev.Run(ctx)
 }

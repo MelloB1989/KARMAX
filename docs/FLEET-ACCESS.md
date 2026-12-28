@@ -90,6 +90,7 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 | `desk.answer` | `POST /v1/chat/sessions/{id}/answer`: answer what the named ones ask, in one's own words too | the same |
 | `desk.create` | `GET /v1/chat/folders`, and `POST /v1/chat/sessions` with a `folder` or a `name`: start a session of the desk by such a name. The first of `sessions` that ends in `*` is the prefix of names made from a title | **`sessions`**, **`dirs`** (and below), `models`, `efforts`, `open` (2 of one's own at a time) |
 | `desk.end` | `DELETE /v1/chat/sessions/{id}` of the named ones | `sessions` or `projects` |
+| `memory.recall` | No route: how much of KARMAX's memory a person's own messages may draw on, in the sessions of the desk and the chats it names. Asked anew for every message | **`reach`**: `own` (what they told themselves), `organisation` (that, and their company's shared section), `all` (that, and the operator's memory: for operators); and one or more of **`sessions`** (names or patterns), **`projects`** (their leads), **`profiles`** (chats with agents). Where anybody else may read the session, what is the writer's alone is left out, whatever that reader has, and the reader with the fewest rights decides on the rest: with `organisation` nobody there gets more, and with no `memory.recall` there the session gets no memory at all. So give it to every group that may read along. Readers are the people of such groups, the session's owner, and whoever may act as its OS user (`user:`, `as_operator`), has a session there, or may write or answer in another session of it (a table in [AGENT-FLEET.md](AGENT-FLEET.md), "Memory in people's sessions"). An admin of the fleet reads every session, and counts only where a group names them too |
 | `fleet.board` | `GET /v1/board`: each agent, its state, and the title, project and repo of its task | `agents`, `projects` |
 | `approvals.view` | `GET /v1/approvals/board`, `/v1/approvals/{id}/detail`: what waits for a yes or no, and what was decided in the last 7 days, with the exact arguments | `agents`, `projects`, `kinds` |
 | `approvals.decide` | `POST /v1/approvals/{id}/decide`, on one that `approvals.view` shows too | **`kinds`**, `agents`, `projects` |
@@ -259,6 +260,11 @@ without a word lose theirs. A sleeping chat that is written to counts as `open` 
 cannot look into, for at most 60 seconds and 64 KB of output. An argument has no space, is no option and has no `..`. The secret is opened
 when a turn first needs it, is in that program's environment alone (`gh` and the like take a token from nowhere else; root can read it there while the program runs, and so can root of a neighbouring container that shares the PID namespace, by switching to that user), and is forgotten with the turn; each opening is in `fleetctl secret`'s
 audit as `chat:<profile>`. What the program prints is cleaned of it, also as base64, hex or in an address, and an answer or session with it in is kept back.
+**The assistant's own voice.** `persona: {file: ..., sections: [...]}` in fleet.yaml is a text that goes before a profile's brief, and into the
+system prompt of the desk's and the leads' sessions; never into the fleet's workers'. `persona: false` in a profile leaves it out. A changed text
+holds from a desk session's next start, and from a chat's next answer, which then begins a new session of Claude Code from what was said.
+`fleetd -check` prints which headings are told.
+
 **A command must be safe to repeat.** When fleetd restarts in the middle of one, or an answer is lost, the model is told that it may have run,
 and may ask again.
 Whoever chats can have the model send anything `args` lets through: name hosts and paths, never `.*`. Lend a token that can only read.

@@ -51,6 +51,7 @@ var notScrubbed = map[string]string{
 	"webhook_events":             "may quote a message, and has no link to it: left alone",
 	"webhook_deliveries":         "may quote a message, and has no link to it: left alone",
 	"work_sessions":              "may quote a message, and has no link to it: left alone",
+	"memory_copies":              "names, ids, settings, counters or states",
 	"kv_memory":                  "a loop's values by kv_sources (scrubShort); the rest has no link to a message, or records what KARMAX did",
 	"attention_conditions":       "names, ids, settings, counters or states",
 	"attention_health":           "names, ids, settings, counters or states",
