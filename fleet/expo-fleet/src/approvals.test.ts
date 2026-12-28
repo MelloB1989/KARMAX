@@ -52,3 +52,25 @@ test('tells a changed one from a refusal and from a failure', async () => {
 test('an answer that is no approval is a failure, not an exception', async () => {
   assert.deepEqual(await readApproval(fleet(200, { id: 7 }).ask, 7), { kind: 'failed', status: 200 });
 });
+
+test("the assistant's approvals: where they are from, the exact words, and that they cannot be read", async () => {
+  const one = { id: 1099511627783, source: 'assistant', kind: 'assistant', title: 'Pay the invoice', effect: 'The assistant does this once.', agent: 'assistant', state: 'pending', seen: 'v1' };
+  const unread = [{ source: 'assistant', why: 'KARMAX does not answer' }, { why: 'no name' }];
+  const read = async (body: unknown) => {
+    const got = await readApprovals(async () => new Response(JSON.stringify(body)));
+    assert.equal(got.kind, 'board');
+    return got.kind === 'board' ? got.board : undefined;
+  };
+  const board = await read({
+    open: [{ ...one, action: 'Pay 120.00 EUR.', floor: { state: 'on', rule: 'payments' }, yes_elsewhere: "in the operator's chat" }, { ...one, id: 2, floor: 'broken' }],
+    decided: [],
+    unread,
+  });
+  const [first, second] = board?.open ?? [];
+  assert.deepEqual([first?.source, first?.action, first?.floor, first?.yes_elsewhere], ['assistant', 'Pay 120.00 EUR.', { state: 'on', rule: 'payments' }, "in the operator's chat"]);
+  assert.equal(second?.floor, undefined);
+  assert.deepEqual(board?.unread, [unread[0]]);
+
+  const old = await read({ open: [{ ...one, source: undefined }], decided: [] });
+  assert.deepEqual([old?.open[0]?.source, old?.unread], ['fleet', []]);
+});

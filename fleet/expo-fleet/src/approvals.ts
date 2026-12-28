@@ -12,6 +12,14 @@ const approvalSchema = z.object({
   title: z.string(),
   /** Why, in the words of whoever asks. */
   reason: text,
+  /** Who has it: `fleet`, or `assistant` for the KARMAX daemon. A fleet from before those has only its own. */
+  source: z.string().catch('fleet'),
+  /** The assistant's: what will be done, in the exact words that a yes is to. */
+  action: text,
+  /** The assistant's: whether a rule always needs a person for it, `on`, `off` or `unknown`. */
+  floor: z.object({ state: z.string(), rule: text }).optional().catch(undefined),
+  /** A yes cannot be given here: where it can. A no can. */
+  yes_elsewhere: text,
   /** What a yes does. */
   effect: z.string(),
   agent: z.string(),
@@ -40,6 +48,8 @@ export type Approval = z.output<typeof approvalSchema>;
 export const approvalBoardSchema = z.object({
   open: rowsOf(approvalSchema),
   decided: rowsOf(approvalSchema),
+  /** The sources that cannot be read now: without them nobody knows that nothing waits. */
+  unread: rowsOf(z.object({ source: z.string(), why: text })).catch([]),
 });
 export type ApprovalBoard = z.output<typeof approvalBoardSchema>;
 
