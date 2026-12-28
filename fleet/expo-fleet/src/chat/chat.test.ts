@@ -211,6 +211,21 @@ test('one that failed is not taken for an earlier one with the same words', asyn
   assert.deepEqual(mine(now), [[false, 'sent'], [true, 'sent']]);
 });
 
+// Review: the app dies while it sends, and the message did arrive. The list that is read again has it.
+test('one that arrived while the app was dead does not stand there as failed too', async (t) => {
+  const own = createFleet({ pace: 0.02, sessions: [{ id: 'dead', kind: 'agent', messages: [{ role: 'user', text: 'Hi' }, { role: 'assistant', text: 'Done.' }] }] as never });
+  const at = await own.listen();
+  const first = open('dead', true, undefined, at);
+  await first.until('open', (s) => s.loaded && s.connection === 'live');
+  assert.ok((await first.line.send('client-id-0041', 'Deploy it')).ok);
+  first.line.stop();
+  const next = open('dead', true, undefined, at);
+  t.after(() => (next.line.stop(), own.close()));
+  next.line.unsent('client-id-0041', 'Deploy it', []);
+  const state = await next.until('open again', (s) => s.loaded && s.connection === 'live');
+  assert.deepEqual(state.entries.filter(({ role }) => role === 'user').map(({ text, sent }) => [text, sent]), [['Hi', 'sent'], ['Deploy it', 'sent']]);
+});
+
 test('a chat that has ended is removed, one that goes on is not', async () => {
   const made = await startChat(ask, { profile: 'helper', id: 'client-id-0030', text: 'Begin' });
   assert.ok(made.ok);
