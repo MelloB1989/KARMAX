@@ -177,6 +177,9 @@ type Fleet struct {
 	// BriefNotes, when set, is what the shared memory has beside the brief of a
 	// task that a person or a project's lead gave.
 	BriefNotes func(ctx context.Context, t ledger.Task, brief string) string
+	// Spread is the time a tick starts its looks over, evenly; 0 is all at
+	// once. Set it between ticks only.
+	Spread time.Duration
 	// HostStats, when set, samples container resource use per host.
 	HostStats func(ctx context.Context, host string) ([]ledger.HostSample, error)
 	// Karmax, when set, is the KARMAX gateway's door to KARMAX's tools.
@@ -371,15 +374,27 @@ func (f *Fleet) event(name, kind, session string, detail any) {
 func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	began := time.Now()
 	f.tickStarted()
-	defer func() { f.tickEnded(now, time.Since(began)) }()
+	names := f.cfg.WorkerNames()
+	var last time.Duration // when the last look starts
+	if n := len(names); n > 0 {
+		last = f.Spread * time.Duration(n-1) / time.Duration(n)
+	}
+	defer func() { f.tickEnded(now, max(time.Since(began)-last, 0)) }() // the waiting is no work
 	f.probeDue(now)
 	var wg sync.WaitGroup
-	for _, name := range f.cfg.WorkerNames() {
+	for i, name := range names {
 		wg.Add(1)
-		go func(name string) {
+		go func(name string, wait time.Duration, now time.Time) {
 			defer wg.Done()
-			f.tickOne(ctx, name, now)
-		}(name)
+			if wait > 0 {
+				select {
+				case <-time.After(wait):
+				case <-ctx.Done():
+					return
+				}
+			}
+			f.tickOne(ctx, name, now.Add(wait))
+		}(name, f.Spread*time.Duration(i)/time.Duration(len(names)), now)
 	}
 	if o := f.cfg.Orchestrator.Name; o != "" {
 		wg.Add(1)
@@ -389,6 +404,8 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 			f.resend(ctx, o, f.box(o), now)            // agents' reports cut short on their way
 		}()
 	}
+	var statsMu sync.Mutex
+	var stats []ledger.HostSample
 	if f.HostStats != nil {
 		for _, h := range f.cfg.HostNames() {
 			wg.Add(1)
@@ -399,10 +416,9 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 					f.tickErr(fmt.Sprintf("docker stats on %s: %v", h, err))
 					return
 				}
-				for _, s := range samples {
-					_ = f.db.AddHostSample(s)
-				}
-				f.containerSamples(samples)
+				statsMu.Lock()
+				stats = append(stats, samples...)
+				statsMu.Unlock()
 			}(h)
 		}
 	}
@@ -414,6 +430,12 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 		}(h)
 	}
 	wg.Wait()
+	now = now.Add(last)       // what follows is never earlier than what the looks found
+	for i, s := range stats { // once every agent's counter has been read
+		stats[i] = f.hosts.withCPU(s, now, 2*f.cfg.Thresholds.Tick)
+		_ = f.db.AddHostSample(stats[i])
+	}
+	f.containerSamples(stats)
 	f.recordQuota(now)
 	f.forgetTools(now)
 	f.escalate(ctx, now)
@@ -440,6 +462,7 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	b := f.box(name)
 	w := f.worker(name)
 	o, err := b.Observe(ctx, now)
+	f.hosts.readCPU(f.cfg.Agents[w.Agent].Container, o.CPU, now)
 	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
 		return // fleetd is stopping: the look was cut short, nothing failed
 	}

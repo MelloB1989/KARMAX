@@ -613,6 +613,9 @@ func run(cfgPath string, once bool) error {
 	if attached != nil {
 		go attached.Run(ctx) // folders of sessions that ended while fleetd was away go first
 	}
+	// The first look was at every agent at once. From here on they are spread
+	// over half a tick, so that their cost is no burst on the hosts.
+	f.Spread = cfg.Thresholds.Tick / 2
 	t := time.NewTicker(cfg.Thresholds.Tick)
 	defer t.Stop()
 	for {

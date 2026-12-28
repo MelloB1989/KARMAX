@@ -1376,7 +1376,9 @@ func (db *DB) AlertedRelay(id int64) error {
 type HostSample struct {
 	Container string
 	At        time.Time
-	CPU       float64 // percent
+	CPU       float64 // percent of one core
+	NoCPU     bool    // CPU is not known
+	Cores     float64 // what the container may use at once; 0 when not known
 	MemBytes  int64
 	MemPct    float64
 	// From the streaming reader only; zero when docker did not say.
@@ -1388,7 +1390,7 @@ type HostSample struct {
 // AddHostSample records a sample.
 func (db *DB) AddHostSample(h HostSample) error {
 	_, err := db.sql.Exec(`INSERT INTO host(container, at, cpu, mem_bytes, mem_pct) VALUES(?,?,?,?,?)`,
-		h.Container, h.At.Unix(), h.CPU, h.MemBytes, h.MemPct)
+		h.Container, h.At.Unix(), sql.NullFloat64{Float64: h.CPU, Valid: !h.NoCPU}, h.MemBytes, h.MemPct)
 	return err
 }
 
