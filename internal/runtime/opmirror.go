@@ -1539,6 +1539,7 @@ func clip(s string, n int) string {
 func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, send func(string) error) {
 	m := newOperatorMirror(rt.log.Named("opmirror"), send, rt.decide, rt.policy)
 	m.attention, m.db, m.post = rt.attention, s, rt.postOperator
+	approvalCodes.lists(s.ListedTexts)
 	rt.mirror = m
 	// A proposal the policy clears goes through the operator's own approval
 	// path: decided once (whoever is first), carried out as a turn of the
@@ -1555,7 +1556,7 @@ func (rt *KarmaxRuntime) installOperatorMirror(s *store.Store, agentID string, s
 		})
 	}
 	if rt.api != nil {
-		rt.api.OnFleetApprovals(func(p store.StoredProposal, code, login string) error { return m.fleetCode(p, code, login) }, m.fleetElsewhere)
+		rt.api.OnFleetApprovals(func(p store.StoredProposal, code, by string) error { return m.fleetCode(p, code, by) }, m.fleetElsewhere)
 	}
 	m.recordFloor = func(id string, onFloor bool) {
 		if id == "" {

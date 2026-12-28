@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -231,10 +232,10 @@ type wasmKit struct {
 
 // ForTool is wasmloop.ToolKit.ForTool. What the tool was called with is
 // somebody's, and the run that goes on meanwhile may have read nothing: the call
-// has a state of its own. What it sends counts with that run's still.
+// has a state of its own, and settles both. What it sends counts with that run's still.
 func (w *wasmKit) ForTool() wasmloop.Kit {
 	k := &wasmKit{rt: w.rt, loop: w.loop, of: w}
-	run := &loopRunState{read: new(memory.Turn)}
+	run := &loopRunState{read: new(memory.Turn), of: w.run.Load()}
 	run.saw()
 	k.run.Store(run)
 	return k
@@ -246,6 +247,12 @@ func (w *wasmKit) whole() *wasmKit {
 		return w.of
 	}
 	return w
+}
+
+// unsettled is loopRunState.refusal for what this kit does: of its own state, and
+// of the run that goes on.
+func (w *wasmKit) unsettled(what string) error {
+	return cmp.Or(w.run.Load().refusal(what), w.whole().run.Load().refusal(what))
 }
 
 // runGuest is one run of the workflow: guest runs its module.
@@ -436,7 +443,7 @@ func (w *wasmKit) Tool(ctx context.Context, name string, input map[string]any) (
 		// "they're away" note to the person who asked.
 		trig := w.currentTrigger()
 		if sendsTo(input, triggerChat(trig)) {
-			if err := w.whole().run.Load().refusal("sending into this chat"); err != nil {
+			if err := w.unsettled("sending into this chat"); err != nil {
 				return "", err
 			}
 			// The operator's own message is never answered as if they were

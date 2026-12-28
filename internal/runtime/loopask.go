@@ -45,6 +45,9 @@ type loopRunState struct {
 	// that is not known: a loop that is part of this program, and a recipe, can
 	// read what no note is made of.
 	read *memory.Turn
+	// of is the run in which a tool's call has this state of its own. The person
+	// who wrote gets one answer, so what settles the one settles the other.
+	of *loopRunState
 }
 
 func (s *loopRunState) turn() *memory.Turn {
@@ -66,6 +69,7 @@ func (s *loopRunState) handedTo(taskID string) {
 	s.mu.Lock()
 	s.taskID = taskID
 	s.mu.Unlock()
+	s.of.handedTo(taskID)
 }
 
 func (s *loopRunState) gaveUp(why string) {
@@ -77,6 +81,7 @@ func (s *loopRunState) gaveUp(why string) {
 		s.failed = why
 	}
 	s.mu.Unlock()
+	s.of.gaveUp(why)
 }
 
 // refusal is the error for an attempt (what) to answer the run's request

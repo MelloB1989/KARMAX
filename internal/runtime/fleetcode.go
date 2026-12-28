@@ -41,9 +41,14 @@ var (
 // fleetCode takes the code that somebody gave a fleetd for a yes to p, nil when
 // it is the one under p in the operator's chat. That is where the code is asked
 // for when there is none yet: whoever can read it there was given it by the
-// operator, or is them. by is the login of who asks.
+// operator, or is them. by is the login of who asks, and after it their name.
 func (m *operatorMirror) fleetCode(p store.StoredProposal, code string, by ...string) error {
-	login := strings.ToLower(strings.TrimSpace(strings.Join(by, " ")))
+	login, name, _ := strings.Cut(strings.TrimSpace(strings.Join(by, " ")), " ")
+	who := login
+	if name != "" {
+		who += " (" + name + ")"
+	}
+	login = strings.ToLower(login)
 	if m.db == nil {
 		return errors.New("it takes a code, and what was tried cannot be counted here")
 	}
@@ -55,7 +60,7 @@ func (m *operatorMirror) fleetCode(p store.StoredProposal, code string, by ...st
 	}
 	if code == "" || !approvalCodes.open(p) {
 		release()
-		return m.askFleetCode(p, login)
+		return m.askFleetCode(p, login, who)
 	}
 	switch approvalCodes.takeAlone(p, code) {
 	case codeRight:
@@ -71,13 +76,15 @@ func (m *operatorMirror) fleetCode(p store.StoredProposal, code string, by ...st
 // fleetGuess counts one more wrong code for an approval, of the person with that
 // login when it is given; release takes it back.
 func (m *operatorMirror) fleetGuess(id, login string) (release func(), err error) {
-	all, err := m.fleetGuessIn(fleetGuessGroup, id, fleetRounds*wrongCodesMost, errFleetClosed)
-	if err != nil || login == "" {
-		return all, err
+	own := func() {}
+	if login != "" { // first, so that one at their limit takes no place of everybody's
+		if own, err = m.fleetGuessIn(fleetGuessGroup+":"+login, id, fleetGuessesEach, errFleetClosedFor); err != nil {
+			return nil, err
+		}
 	}
-	own, err := m.fleetGuessIn(fleetGuessGroup+":"+login, id, fleetGuessesEach, errFleetClosedFor)
+	all, err := m.fleetGuessIn(fleetGuessGroup, id, fleetRounds*wrongCodesMost, errFleetClosed)
 	if err != nil {
-		all()
+		own()
 		return nil, err
 	}
 	return func() { own(); all() }, nil
@@ -125,9 +132,10 @@ func (m *operatorMirror) fleetClosed(id string) bool {
 	return true
 }
 
-// askFleetCode has p in the operator's chat with a code, and says so. Nothing
+// askFleetCode has p in the operator's chat with a code, and says so. login is
+// who asked, and who is what the operator reads of them. Nothing
 // is held for another approval while the message is on its way.
-func (m *operatorMirror) askFleetCode(p store.StoredProposal, by string) error {
+func (m *operatorMirror) askFleetCode(p store.StoredProposal, login, who string) error {
 	const there = "it takes its code: that is under it in the operator's chat"
 	if approvalCodes.open(p) {
 		return api.FleetCodeAsked(there)
@@ -148,8 +156,11 @@ func (m *operatorMirror) askFleetCode(p store.StoredProposal, by string) error {
 		m.fleetMu.Unlock()
 	}()
 
-	from := fleetSends(by)
-	err := m.showFrom(from, shownEvent(p), "somebody asked to approve it from the fleet's list, which takes its code. If that is not wanted, answer no")
+	from := fleetSends(login)
+	if who == "" {
+		who = "somebody"
+	}
+	err := m.showFrom(from, shownEvent(p), who+" asked to approve it from the fleet's list, which takes its code. If that is not wanted, answer no")
 	switch {
 	case errors.Is(err, errNoRoom):
 		return m.fleetWait(from)

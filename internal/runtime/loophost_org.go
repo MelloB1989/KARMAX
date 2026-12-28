@@ -216,14 +216,15 @@ func (k *loopKit) ProposeTo(role, title, summary, action string) (string, error)
 		return "", fmt.Errorf("nobody holds the role %q", role)
 	}
 	id := uuid.New().String()
-	if err := k.rt.store.CreateProposal(store.StoredProposal{
+	p := store.CutProposal(store.StoredProposal{
 		ID: id, AgentID: k.loopName, Kind: "role:" + role,
 		Title: title, Summary: summary, ProposedAction: action, Status: "pending", RaisedIn: builtin.RaisedIn(k.raising()),
-	}); err != nil {
+	})
+	if err := k.rt.store.CreateProposal(p); err != nil {
 		return "", err
 	}
-	k.rt.askRole(context.Background(), role, members, id, title, summary, k.sends)
-	return id, k.Audit("propose", "role:"+role, "pending", title)
+	k.rt.askRole(context.Background(), role, members, id, p.Title, p.Summary, k.sends)
+	return id, k.Audit("propose", "role:"+role, "pending", p.Title)
 }
 
 // --- Answerability ----------------------------------------------------------

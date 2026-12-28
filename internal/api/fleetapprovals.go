@@ -41,11 +41,11 @@ const (
 // fleetDoor is what opens the approvals to a fleetd; the zero one is shut.
 type fleetDoor struct {
 	token string
-	// code takes the code that the person with that login gave for a yes to p,
+	// code takes the code that by, a login and then a name, gave for a yes to p,
 	// or says why it is not taken; "" has it asked for in the operator's chat,
 	// and that is a FleetCodeAsked when it is there. Nil when they have no such
 	// chat.
-	code func(p store.StoredProposal, code, login string) error
+	code func(p store.StoredProposal, code, by string) error
 	// elsewhere is where alone the code of p is taken, "" when it is here too.
 	elsewhere func(p store.StoredProposal) string
 	// words are those of the approvals given out last, by their hash.
@@ -83,9 +83,7 @@ func (d *fleetDoor) wordsOf(p store.StoredProposal) fleetWords {
 	return w
 }
 
-// noteOf is the reason of a no as whoever gave it wrote it, without secrets. The
-// codes in it are not looked for: which word is hidden would say which one is a
-// code, to somebody who may only have guessed.
+// noteOf is the reason of a no as whoever gave it wrote it, without secrets.
 func (d *fleetDoor) noteOf(p store.StoredProposal) fleetWords {
 	key := noteKey(p)
 	d.mu.Lock()
@@ -144,7 +142,7 @@ func (s *Server) SetFleetToken(token string) error {
 
 // OnFleetApprovals sets who checks a code, and who says where alone the code of
 // an approval is taken.
-func (s *Server) OnFleetApprovals(code func(p store.StoredProposal, code, login string) error, elsewhere func(store.StoredProposal) string) {
+func (s *Server) OnFleetApprovals(code func(p store.StoredProposal, code, by string) error, elsewhere func(store.StoredProposal) string) {
 	s.fleet.code, s.fleet.elsewhere = code, elsewhere
 }
 
@@ -237,22 +235,17 @@ func (s *Server) yesElsewhere(p store.StoredProposal) string {
 
 // asSeen reports that whoever reads p in a fleetd's list reads what it says.
 func (s *Server) asSeen(p store.StoredProposal) bool {
-	w := s.fleet.wordsOf(p)
-	return w.seem && !slices.ContainsFunc([]string{w.title, w.reason, w.action}, func(text string) bool { return withheld.Mask(text) != text })
+	return s.fleet.wordsOf(p).seem
 }
 
+// forFleet has no code masked: that would tell which word is one. None that is
+// open is in here, for a code is drawn past every text of the list, and one in
+// a text that comes later is void (withheld.Listed).
 func (s *Server) forFleet(p store.StoredProposal) FleetApproval {
 	out := FleetApproval{ID: p.ID, Seen: p.Hash(), Raised: p.RaisedIn, At: p.CreatedAt.UTC(), CodeOnly: true}
-	hide := func(text string) string {
-		// A code in here would be another approval's. The codes change, so
-		// this is not kept.
-		got := withheld.Mask(text)
-		out.Masked = out.Masked || got != text
-		return got
-	}
 	w := s.fleet.wordsOf(p)
 	out.Masked = w.masked
-	out.Title, out.Reason, out.Action = hide(w.title), hide(w.reason), hide(w.action)
+	out.Title, out.Reason, out.Action = w.title, w.reason, w.action
 	switch p.Floor {
 	case store.FloorOff:
 		out.Floor.State = "off"
@@ -261,7 +254,7 @@ func (s *Server) forFleet(p store.StoredProposal) FleetApproval {
 	default:
 		rule := safety.MaskCommands(p.NamedFloor())
 		out.Masked = out.Masked || rule != p.NamedFloor()
-		out.Floor.State, out.Floor.Rule = "on", hide(rule)
+		out.Floor.State, out.Floor.Rule = "on", rule
 	}
 	if p.Status == "pending" {
 		out.State = "pending"
@@ -431,7 +424,7 @@ func (s *Server) handleFleetDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.CodeOnly {
-		s.askFleetCode(w, *p, in.By.Login, refuse)
+		s.askFleetCode(w, *p, strings.TrimPrefix(by, byFleet), refuse)
 		return
 	}
 	decision := "reject"
@@ -447,13 +440,16 @@ func (s *Server) handleFleetDecision(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if needsCode(*p) {
-			if err := s.fleet.code(*p, strings.TrimSpace(in.Code), in.By.Login); err != nil {
+			if err := s.fleet.code(*p, strings.TrimSpace(in.Code), strings.TrimPrefix(by, byFleet)); err != nil {
 				refuse(http.StatusForbidden, fleetCode, err.Error(), p)
 				return
 			}
 		}
 	}
 	won, err := s.recordDecision(*p, decision, "", reason, by)
+	if won {
+		withheld.Listed(reason, by) // the list has them from now on
+	}
 	if err == nil && won && *in.Approve {
 		// A no's reason is not given to the agent: there it would be the
 		// operator's words, with the operator's rights.
@@ -488,7 +484,7 @@ const (
 
 // askFleetCode answers a request for the code of p. It never decides: when no
 // code is needed any more, whoever asked is to say yes anew.
-func (s *Server) askFleetCode(w http.ResponseWriter, p store.StoredProposal, login string, refuse func(status int, reason, text string, p *store.StoredProposal)) {
+func (s *Server) askFleetCode(w http.ResponseWriter, p store.StoredProposal, by string, refuse func(status int, reason, text string, p *store.StoredProposal)) {
 	if where := s.yesElsewhere(p); where != "" {
 		refuse(http.StatusForbidden, fleetElsewhere, where, &p)
 		return
@@ -499,7 +495,7 @@ func (s *Server) askFleetCode(w http.ResponseWriter, p store.StoredProposal, log
 	}
 	code := fleetCodeNotNeeded
 	if needsCode(p) {
-		err := s.fleet.code(p, "", login)
+		err := s.fleet.code(p, "", by)
 		if asked := FleetCodeAsked(""); !errors.As(err, &asked) {
 			why := "the code could not be asked for"
 			if err != nil {

@@ -185,6 +185,7 @@ func raise(s *store.Store, p store.StoredProposal, urgency string) (string, erro
 	if dup, _ := s.HasSimilarProposal(p.Title, 12*time.Hour); dup {
 		return "", nil
 	}
+	p = store.CutProposal(p) // told of as it is stored
 	p.ID, p.Status = uuid.New().String(), "pending"
 	if err := s.CreateProposal(p); err != nil {
 		return "", err

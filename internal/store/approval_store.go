@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/internal/withheld"
 )
 
 // OpenProposals are the approvals that waited when a message was written at at,
@@ -117,10 +119,17 @@ func (s *Store) MoveRun(id, from, to, result string) (bool, error) {
 // again.
 func (s *Store) ReopenProposal(id string) (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return changedOne(s.exec(`
+	won, err := changedOne(s.exec(`
 UPDATE proposals SET status = 'pending', decision_note = '', decided_by = '', decided_at = NULL, run_state = '', run_action = '', agreed_hash = ''
 WHERE id = ? AND status = 'approved' AND run_state = 'agreed'`, id))
+	s.mu.Unlock()
+	if won {
+		// It may have been on no list for long enough to be drawn past.
+		if p, err := s.GetProposal(id); err == nil && p != nil {
+			withheld.Listed(p.Title, p.Summary, p.ProposedAction, p.Floor)
+		}
+	}
+	return won, err
 }
 
 // WithdrawProposal takes back a pending approval, for the conversation that
