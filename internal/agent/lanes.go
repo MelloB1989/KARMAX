@@ -82,6 +82,7 @@ type laneStore interface {
 	EndTurnSend(id string, sent bool) error
 	TurnSends(batchID string) ([]store.TurnSend, error)
 	OtherSends(batchID string, since time.Time) ([]store.TurnSend, error)
+	OtherSendsTried(batchID string, since time.Time) ([]store.TurnSend, error)
 	BeginTurnRun(id, batchID string) error
 	RunIn(id, agentID, owner string) error
 	EndTurnRun(id string) error

@@ -29,7 +29,7 @@ func TestWhichSendIsTheAnswer(t *testing.T) {
 				if c.record == none && status != "sent" {
 					continue // no record, no status
 				}
-				if status == "failed" { // as if it were not on record
+				if status == "failed" && c.record != anothers { // as if it were not on record
 					want = session != another
 				}
 				t.Run(fmt.Sprintf("record %q, session of %s, %s", c.record, session, status), func(t *testing.T) {
@@ -59,5 +59,20 @@ func TestWhichSendIsTheAnswer(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The same words are on record as b's, which arrived, and as another turn's,
+// which failed: the one message is b's.
+func TestAnothersFailedSendDoesNotTakeTheAnswer(t *testing.T) {
+	r := laneAgent(t, "0s", nil)
+	l := r.a.laneSet()
+	began := time.Now().Truncate(time.Second)
+	b := &turnBatch{id: "mine"}
+	l.recordSend(&turnBatch{id: "another"}, "whatsapp", "ana", "", "It is ready.", false)(false)
+	l.recordSend(b, "whatsapp", "ana", "", "It is ready.", false)(true)
+	r.shellSend("ana", "It is ready.")
+	if !r.a.answeredSince(b, "ana", began, nil) {
+		t.Error("b's own answer does not count, and would go out again")
 	}
 }
