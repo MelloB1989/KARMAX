@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
@@ -235,5 +237,42 @@ func TestQueueBoxedIsTold(t *testing.T) {
 	why(fleetapi.WhyAsks, 0)
 	if got := told(); !strings.HasSuffix(got, "(read)") {
 		t.Errorf("the box is free, and still told: %q", got)
+	}
+}
+
+type lossyDesk struct {
+	fakeSessions
+	lost []desk.LostWords
+}
+
+func (d *lossyDesk) LostWords() []desk.LostWords { return slices.Clone(d.lost) }
+func (d *lossyDesk) ToldLost(l desk.LostWords) {
+	d.lost = slices.DeleteFunc(d.lost, func(o desk.LostWords) bool { return o.At.Equal(l.At) })
+}
+
+// Words that went with a Claude Code are told to the operators once, by the session's name, also when that is gone.
+func TestLostWordsAreTold(t *testing.T) {
+	for _, there := range []bool{true, false} {
+		m := newNotifyRig(t)
+		s := fleetapi.DeskSession{Name: "lead-x", Label: "the shop", Claude: "c1"}
+		d := &lossyDesk{lost: []desk.LostWords{{Session: s, At: time.Now()}}}
+		if there {
+			d.l.Sessions = []fleetapi.DeskSession{s}
+		}
+		x := &Notices{N: m.notes, Of: m.fleet, Desk: d, Log: t.Logf}
+		for range 2 {
+			if err := x.Look(context.Background(), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := m.kinds(opIP); strings.Count(got, fleetapi.NotifyQuestion) != 1 || len(d.lost) != 0 {
+			t.Errorf("there %v: told %q, left %+v", there, got, d.lost)
+		}
+		if all := fmt.Sprint(m.inbox(opIP).Items); !strings.Contains(all, "in the session the shop, and had not sent, were lost") {
+			t.Errorf("it says %s", all)
+		}
+		if all := fmt.Sprint(m.inbox(bobIP).Items); strings.Contains(all, "were lost") {
+			t.Errorf("Bob is told: %s", all)
+		}
 	}
 }

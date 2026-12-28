@@ -265,7 +265,7 @@ While Claude Code works, the message is given to it at once and waits there for 
 one after another, each alone and once, in the order in which fleetd took them. While the session takes none (a dialog
 is up, or somebody's words stand in the input box at its terminal, which are never sent or changed), they wait
 in fleetd's ledger, over a restart too. Words there that nobody touched for a minute make room for a message, and stand
-there again after it.
+there again after it; if Claude Code ends in between they are lost, and the operators are told so, without the words.
 
 - Send `"queue": true` when your client shows messages that wait. What is not in within 2 s is then answered with
   `{"ok":true,"message":"w-…","queued":true,"why":"box","place":2}`, and goes by itself later.

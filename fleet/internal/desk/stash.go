@@ -3,18 +3,22 @@ package desk
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
 // Words that somebody typed into a session's input box and left there keep
 // everybody's messages out. Claude Code can put them away itself (ctrl+s), and
 // gives them back whole, pastes and pictures too, with the next message that
 // is sent. Say does that for words that nobody touched for stashAfter, and
-// Claude Code or back brings them back. The pane has their mark from before
-// they are put away until they are back, so that a fleetd that was stopped in
-// between finds them again.
+// Claude Code or back brings them back. The desk's file has their mark from
+// before they are put away until they are back, so that a fleetd that was
+// stopped in between finds them again. They are lost when that Claude Code
+// ends meanwhile, and the operators are told (LostWords).
 //
 // On a doubt the words stay, and the message waits. ctrl+s in a box with words
 // while others are put away loses those: it is pressed only on what was just
@@ -25,7 +29,6 @@ var stashAfter = time.Minute
 const (
 	stashShow = 2 * time.Second  // how long Claude Code may take to show what a ctrl+s did
 	stashBack = 10 * time.Second // bounds the way back
-	stashMark = "@fleet_stash"   // the pane's option
 	stashNote = "draft stashed"  // Claude Code's, right above its input box
 )
 
@@ -117,7 +120,7 @@ func (m *Manager) aside(ctx context.Context, name, box, text string) bool {
 
 // back brings the words that aside put away back into the input box of session
 // name, unless Claude Code did. While they cannot be, for a dialog or somebody
-// at the terminal, the pane keeps their mark and Run tries again.
+// at the terminal, the desk keeps their mark and Run tries again.
 func (m *Manager) back(ctx context.Context, name string) {
 	mark := m.stash(ctx, name)
 	if mark == "" {
@@ -157,24 +160,30 @@ func (m *Manager) back(ctx context.Context, name string) {
 			return
 		}
 		box, from, err := m.inputBox(ctx, name)
-		if err != nil || box != "" || !m.atRest(ctx, name) || m.askPress(ctx, name, from, askKey{key: "C-s"}) != nil {
+		if err != nil || box != "" || !m.atRest(ctx, name) {
 			return
 		}
-		pressed++
+		switch err := m.askPress(ctx, name, from, askKey{key: "C-s"}); {
+		case err == nil:
+			pressed++
+		case !errors.Is(err, ErrNotTaking): // else its screen had just changed, and nothing was pressed: look again
+			return
+		}
 	}
 }
 
 // allBack brings back what a fleetd left put away, or could not bring back then.
 func (m *Manager) allBack(ctx context.Context) {
-	out, err := m.tmux(ctx, "list-panes", "-a", "-F", "#{session_name} #{"+stashMark+"}")
-	if err != nil {
-		return // no server runs
-	}
-	for l := range strings.Lines(string(out)) {
-		name, mark, _ := strings.Cut(strings.TrimSpace(l), " ")
-		if mark == "" {
-			continue
+	var names []string
+	m.mu.Lock()
+	m.loadAll()
+	for _, r := range m.st.Sessions {
+		if r.Aside != nil {
+			names = append(names, r.Name)
 		}
+	}
+	m.mu.Unlock()
+	for _, name := range names {
 		func() {
 			ctx, cancel := context.WithTimeout(ctx, stashBack)
 			defer cancel()
@@ -186,19 +195,90 @@ func (m *Manager) allBack(ctx context.Context) {
 	}
 }
 
+// aside is what the desk keeps of words that are put away: their mark, never
+// the words, and the Claude Code that has them (0 when it is not known).
+type aside struct {
+	Mark  string `json:"mark"`
+	PID   int    `json:"pid,omitempty"`
+	Start string `json:"start,omitempty"`
+}
+
+// gone says that the Claude Code that had the words has ended.
+func (a *aside) gone() bool {
+	if a.PID == 0 {
+		return false
+	}
+	start, ok := procStart(a.PID)
+	return !ok || !sameStart(a.Start, start)
+}
+
+// LostWords says that words which somebody had typed in Session, and had not
+// sent, went with its Claude Code while they were put away.
+type LostWords struct {
+	Session fleetapi.DeskSession `json:"session"`
+	At      time.Time            `json:"at"`
+}
+
+// maxLost bounds the losses that wait to be told.
+const maxLost = 50
+
+// lose notes that the words put away in r are lost. m.mu is held; the caller saves.
+func (m *Manager) lose(r *record) {
+	r.Aside = nil
+	m.logf("%s: words from its input box that were put away for a message are lost: its Claude Code ended", r.Name)
+	m.st.Lost = append(m.st.Lost, LostWords{r.view(), m.Now()})
+	m.st.Lost = m.st.Lost[max(0, len(m.st.Lost)-maxLost):]
+}
+
+// LostWords are the losses that nobody was told of yet.
+func (m *Manager) LostWords() []LostWords {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loadAll()
+	return slices.Clone(m.st.Lost)
+}
+
+// ToldLost forgets a loss that was told.
+func (m *Manager) ToldLost(l LostWords) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.st.Lost = slices.DeleteFunc(m.st.Lost, func(o LostWords) bool { return o.Session.Name == l.Session.Name && o.At.Equal(l.At) })
+	m.save()
+}
+
 // stash is the mark of the words that are put away in session name, "" for none.
-func (m *Manager) stash(ctx context.Context, name string) string {
-	out, _ := m.tmux(ctx, "show-options", "-pqv", "-t", "="+name+":", stashMark)
-	return strings.TrimSpace(string(out))
+func (m *Manager) stash(_ context.Context, name string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loadAll()
+	if i := m.find(name); i >= 0 && m.st.Sessions[i].Aside != nil {
+		return m.st.Sessions[i].Aside.Mark
+	}
+	return ""
 }
 
 func (m *Manager) setStash(ctx context.Context, name, mark string) error {
-	args := []string{"set-option", "-p", "-t", "=" + name + ":", stashMark, mark}
-	if mark == "" {
-		args = []string{"set-option", "-p", "-t", "=" + name + ":", "-u", stashMark}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	live, err := m.sync(context.WithoutCancel(ctx))
+	if err != nil && mark != "" {
+		return err
 	}
-	_, err := m.tmux(context.WithoutCancel(ctx), args...)
-	return err
+	i := m.find(name)
+	if i < 0 {
+		return missingf("%w %q", ErrNoSession, name)
+	}
+	r := &m.st.Sessions[i]
+	r.Aside = nil
+	if mark != "" {
+		r.Aside = &aside{Mark: mark}
+		if pid := live[name].proc; pid != 0 {
+			if start, ok := procStart(pid); ok {
+				r.Aside.PID, r.Aside.Start = pid, start
+			}
+		}
+	}
+	return m.write()
 }
 
 // isBack says that box holds the words that were put away in session name, and

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -355,6 +356,70 @@ func TestLeftWordsUnderADialog(t *testing.T) {
 			d.boxIs(t, "words of a person")
 			if typed, err := d.Typed(ctx, "chat-1", "hello"); typed == TypedStands || err != nil {
 				t.Errorf("%v, %v", typed, err)
+			}
+		})
+	}
+}
+
+// Claude Code ends while it has the words: that is noted once, over a restart of fleetd too, and never with the words.
+func TestLeftWordsLost(t *testing.T) {
+	t.Parallel()
+	for name, x := range map[string]struct {
+		end  func(t *testing.T, d *testDesk)
+		lost int
+	}{
+		"its session closes": {func(_ *testing.T, d *testDesk) { d.tmux("kill-session", "-t", "=chat-1") }, 1},
+		"a shell is left": {func(t *testing.T, d *testDesk) {
+			pid := d.record("chat-1").Aside.PID
+			if pid == 0 {
+				t.Fatal("its process is not known")
+			}
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "it is gone", func() bool { _, ok := procStart(pid); return !ok })
+		}, 1},
+		"the machine starts again": {func(_ *testing.T, d *testDesk) {
+			d.tmux("kill-server")
+			d.boot = "boot-2"
+		}, 1},
+		"somebody ends it": {func(t *testing.T, d *testDesk) {
+			if err := d.End(context.Background(), "chat-1"); err != nil {
+				t.Fatal(err)
+			}
+		}, 0},
+		"it goes on": {func(*testing.T, *testDesk) {}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			d, _, keys := stashDesk(t)
+			keys("-l", "words of a person")
+			d.boxIs(t, "words of a person")
+			d.taking(t, 10*time.Second)
+			if !d.aside(ctx, "chat-1", "words of a person", "hello") {
+				t.Fatal("not put away")
+			}
+			x.end(t, d)
+			for range 2 {
+				d.restart()
+				if err := d.Sync(ctx); err != nil {
+					t.Fatal(err)
+				}
+				l := d.LostWords()
+				if len(l) != x.lost || x.lost > 0 && l[0].Session.Name != "chat-1" {
+					t.Fatalf("%+v", l)
+				}
+			}
+			if b, _ := os.ReadFile(d.State); strings.Contains(string(b), "words of a person") {
+				t.Error("the desk's file has the words")
+			}
+			for _, l := range d.LostWords() {
+				d.ToldLost(l)
+			}
+			d.restart()
+			if l := d.LostWords(); len(l) != 0 {
+				t.Errorf("told, and still there: %+v", l)
 			}
 		})
 	}

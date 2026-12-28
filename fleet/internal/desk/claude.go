@@ -128,6 +128,7 @@ func claudeUnderBy(pid int, sessionOf func(int) (claudeSession, bool)) (claudeSe
 		queue = queue[1:]
 		seen++
 		if s, ok := sessionOf(p); ok {
+			s.PID = p
 			return s, true
 		}
 		queue = append(queue, children(p)...)

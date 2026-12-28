@@ -200,6 +200,7 @@ type pane struct {
 	title    string    // the pane's title, as the program in it set it
 	tty      string    // its terminal
 	claude   bool      // a Claude Code with a session file runs in it
+	proc     int       // its process
 	line     string    // what has its terminal now, as kept (run.go); "" when not told
 	shown    string    // its name, as listed
 }
