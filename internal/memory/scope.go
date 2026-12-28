@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"strings"
+	"sync"
 
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
@@ -30,6 +31,8 @@ type Scopes struct {
 	store   *store.Store
 	agentID string
 	global  string
+	putting sync.Mutex        // one Put or TakeBack at a time
+	shared  map[string]string // the namespace of what each boundary shares (UseShared)
 	log     *zap.Logger
 }
 

@@ -52,6 +52,9 @@ type Asker struct {
 	// at is the chat itself, for a source that names the chat and not the
 	// account it was read through.
 	at Source
+	// own says a fact came from this person themselves. Only a read of their
+	// own namespace sets it (person.go).
+	own func(Source) bool
 }
 
 type (
@@ -107,6 +110,9 @@ func (a Asker) may(s Source) bool {
 	case AudienceBoundary:
 		return a.Boundary != "" && a.Boundary == s.Boundary
 	default:
+		if a.own != nil {
+			return a.own(s)
+		}
 		return a.Conversation == audience || audience == s.Conversation && sameChat(a.at, s)
 	}
 }

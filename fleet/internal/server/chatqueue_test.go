@@ -170,8 +170,9 @@ type queueRig struct {
 	q    *ChatQueue
 	stop func()
 	dev  *flakyDevices
-	att  *attachRig // nil: nothing can be attached
-	at   WhoIs      // nil: chatRig's who
+	att  *attachRig  // nil: nothing can be attached
+	at   WhoIs       // nil: chatRig's who
+	mem  *DeskMemory // nil: the sessions have no memory
 }
 
 // whoNow is tailscaled, with somebody else, or nobody, at ip.
@@ -251,6 +252,9 @@ func (c *queueRig) start() {
 	if c.att != nil {
 		ops = WithChatFiles(ops, c.att.Manager)
 		c.att.Over = ChatFilesOver(ops)
+	}
+	if c.mem != nil {
+		ops = WithDeskMemory(ops, c.mem)
 	}
 	c.api = Handler(WithChatQueue(ops, c.q), Tokens{Full: "full"}, nil)
 	c.cfg = &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: c.t.TempDir()}

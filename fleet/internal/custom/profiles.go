@@ -24,9 +24,11 @@ type Profile struct {
 	// Trusted lets the profile name agents that are not sandboxes.
 	Trusted bool `yaml:"trusted,omitempty"`
 	// Brief is the agent's instruction: a file beside customize.yaml.
-	Brief string   `yaml:"brief,omitempty"`
-	Model string   `yaml:"model,omitempty"`
-	Repos []string `yaml:"repos,omitempty"` // under the code directory
+	Brief string `yaml:"brief,omitempty"`
+	// Persona false leaves out fleet.yaml's persona, which goes before the brief.
+	Persona *bool    `yaml:"persona,omitempty"`
+	Model   string   `yaml:"model,omitempty"`
+	Repos   []string `yaml:"repos,omitempty"` // under the code directory
 	// MoreRepos are those a chat may open while it runs (more.go).
 	MoreRepos MoreRepos `yaml:"more_repos,omitempty"`
 	// Exclude leaves files of the repos out, by name or path, beside DefaultExclude's.
@@ -274,6 +276,39 @@ func ReadBrief(dir, name string) (string, error) {
 type Fleet interface {
 	// SandboxAgent says an agent is in fleet.yaml, and whether it is a sandbox.
 	SandboxAgent(name string) (known, sandbox bool)
+}
+
+// MemoryFault is why the memory rights of c do not count: fleet.yaml does not
+// say whose fleet it is (boundary), or one gives more than what a company
+// shares and fleet.yaml does not allow that (wide).
+func (c Config) MemoryFault(boundary string, wide bool) error {
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(c.Groups)) {
+		for _, r := range c.Groups[name].Allow {
+			if r.API != allow.MemoryRecall {
+				continue
+			}
+			at := "groups." + name
+			if boundary == "" {
+				errs = append(errs, fmt.Errorf("%s%s: memory.recall: fleet.yaml does not say whose fleet this is; write there memory: {boundary: acme}, with the company's name from memory.shared in karmax.yaml", c.line(at+".allow"), at))
+			}
+			if r.Reach != allow.ReachShared && !wide {
+				errs = append(errs, fmt.Errorf("%s%s: memory.recall: reach %q is not switched on in this fleet; write reach: %s, or switch the others on with memory: {wide: true} in fleet.yaml", c.line(at+".allow"), at, r.Reach, allow.ReachShared))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// WithoutMemory is c with no right to memory in any group.
+func (c Config) WithoutMemory() Config {
+	groups := make(map[string]Group, len(c.Groups))
+	for name, g := range c.Groups {
+		g.Allow = slices.DeleteFunc(slices.Clone(g.Allow), func(r allow.Rule) bool { return r.API == allow.MemoryRecall })
+		groups[name] = g
+	}
+	c.Groups = groups
+	return c
 }
 
 // Fits is what of c does not fit the fleet: an agent it has not, or one that

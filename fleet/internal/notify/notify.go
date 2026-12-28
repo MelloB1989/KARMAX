@@ -645,6 +645,15 @@ func (s *Service) Register(of Device, in fleetapi.NotifyRegister) (fleetapi.Noti
 	return l[i], nil
 }
 
+// Forget ends the registration of a push token, whoever's it is: only the phone that has the token knows it, and it may
+// have been registered by another login or tailnet device before. Whether there was one is not said.
+func (s *Service) Forget(token string) error {
+	if !tokenOK.MatchString(token) {
+		return fmt.Errorf("%w: token: want an Expo push token", ErrBad)
+	}
+	return s.DB.DropNotifyToken(token)
+}
+
 // Devices are a login's.
 func (s *Service) Devices(login string) ([]fleetapi.NotifyDevice, error) {
 	l, err := s.DB.NotifyDevices(login)

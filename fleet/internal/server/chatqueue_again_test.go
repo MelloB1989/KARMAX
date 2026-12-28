@@ -193,3 +193,47 @@ func TestQueueStuckIsTold(t *testing.T) {
 		t.Errorf("Bob: %q", b)
 	}
 }
+
+// Somebody's words in the box keep the others' messages out for long: the operators are told once, until they are gone.
+func TestQueueBoxedIsTold(t *testing.T) {
+	m := newNotifyRig(t)
+	s := fleetapi.DeskSession{Name: "lead-x", Label: "the shop", Claude: "c1", Running: true}
+	x := &Notices{N: m.notes, Of: m.fleet, Desk: &fakeSessions{l: fleetapi.DeskList{Sessions: []fleetapi.DeskSession{s}}}, Queue: m.db, Log: t.Logf}
+	told := func() string {
+		t.Helper()
+		for range 2 {
+			if err := x.Look(context.Background(), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return m.kinds(opIP)
+	}
+	if _, err := m.db.Enqueue(ledger.Queued{ID: "w-1", Session: s.Name, Of: deskAt(s).Of, Login: "bob@example.org", Text: "the words", Stays: true, At: time.Now().Add(-time.Hour)}, 5, 20); err != nil {
+		t.Fatal(err)
+	}
+	why := func(why string, ago time.Duration) {
+		t.Helper()
+		if is, err := m.db.QueueWhy("w-1", why, time.Now().Add(-ago)); !is || err != nil {
+			t.Fatal(is, err)
+		}
+	}
+	why(fleetapi.WhyBox, queueBoxed-time.Minute)
+	if got := told(); got != "" {
+		t.Errorf("told too early: %q", got)
+	}
+	why(fleetapi.WhyAsks, 0)
+	why(fleetapi.WhyBox, queueBoxed+time.Minute)
+	if got := told(); strings.Count(got, fleetapi.NotifyQuestion) != 1 || strings.HasSuffix(got, "(read)") {
+		t.Errorf("told %q, want it once", got)
+	}
+	if all := fmt.Sprint(m.inbox(opIP).Items); strings.Contains(all, "the words") || !strings.Contains(all, "words stand in it that nobody sent") {
+		t.Errorf("it says %s", all)
+	}
+	if all := fmt.Sprint(m.inbox(bobIP).Items); strings.Contains(all, "needs a look") {
+		t.Errorf("Bob is told of the box: %s", all)
+	}
+	why(fleetapi.WhyAsks, 0)
+	if got := told(); !strings.HasSuffix(got, "(read)") {
+		t.Errorf("the box is free, and still told: %q", got)
+	}
+}

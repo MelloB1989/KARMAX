@@ -176,3 +176,30 @@ func TestAStartThatArrivedIsNotTakenWithAnotherFile(t *testing.T) {
 	}
 	m.wantFiles(adaIP, s.ID, old)
 }
+
+// A file that goes along and is named in the words too is there once, so the same start again is the same.
+func TestAFileNamedInTheWordsIsThereOnce(t *testing.T) {
+	t.Parallel()
+	m, _, r := newStartFilesRig(t, subjectGroups)
+	s := m.chat(adaIP, `{"profile":"helpdesk","subject":"order:1","text":"hello"}`)
+	id := r.attach(adaIP, "", "the notes")
+	start := fmt.Sprintf(`{"profile":"helpdesk","subject":"order:1","text":"look at %s","id":"request-2","files":[%q]}`, id, id)
+	for range 2 {
+		if rec := m.do(adaIP, "POST", chats, start); rec.Code != 200 {
+			t.Errorf("%d %s", rec.Code, rec.Body)
+		}
+	}
+	m.wantFiles(adaIP, s.ID, id)
+	id = r.attach(adaIP, "", "more notes")
+	send := fmt.Sprintf(`{"text":"and %s","id":"request-3","files":[%q]}`, id, id)
+	for range 2 {
+		if rec := m.do(adaIP, "POST", chats+"/"+s.ID+"/messages", send); rec.Code != 200 {
+			t.Errorf("%d %s", rec.Code, rec.Body)
+		}
+	}
+	var ms fleetapi.ChatMessages
+	json.Unmarshal(m.do(adaIP, "GET", chats+"/"+s.ID+"/messages", "").Body.Bytes(), &ms)
+	if last := ms.Messages[len(ms.Messages)-1]; len(last.Files) != 1 {
+		t.Errorf("the message's files: %+v", last.Files)
+	}
+}

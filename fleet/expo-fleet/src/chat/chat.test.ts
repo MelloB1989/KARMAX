@@ -197,6 +197,59 @@ test('refusals say why, and keep what was written', async () => {
   await gone.until('gone', (s) => s.connection === 'gone');
 });
 
+test('one that failed is not taken for an earlier one with the same words', async (t) => {
+  const own = createFleet({ pace: 0.02, sessions: [{ id: 'same', kind: 'lead', messages: [{ role: 'user', text: 'Go on' }, { role: 'assistant', text: 'Done.' }] }] as never });
+  const failed: Entry = { id: 'client-id-0040', role: 'user', text: 'Go on', at: Date.now(), done: true, sent: 'failed' };
+  const { line, until } = open('same', true, [failed], await own.listen());
+  t.after(() => (line.stop(), own.close()));
+  const mine = (s: ChatState) => s.entries.filter(({ role }) => role === 'user').map(({ id, sent }) => [id === failed.id, sent]);
+  const state = await until('open', (s) => s.loaded && s.connection === 'live');
+  assert.deepEqual(mine(state), [[false, 'sent'], [true, 'failed']]);
+  // What comes now can be it: its answer was lost, and it did arrive.
+  own.say('same', { role: 'user', text: 'Go on' });
+  const now = await until('it is there', (s) => s.entries.every(({ sent }) => sent !== 'failed'));
+  assert.deepEqual(mine(now), [[false, 'sent'], [true, 'sent']]);
+});
+
+for (const late of [false, true])
+  test(`one that arrived while the app was dead is there once, told ${late ? 'after' : 'before'} the list is read`, async (t) => {
+    const own = createFleet({ pace: 0.02, sessions: [{ id: 'dead', kind: 'lead' }] as never });
+    const at = Date.now() - 3_600_000;
+    const say = (text: string, when: number) => own.say('dead', { role: 'user', text, time: new Date(when).toISOString() });
+    say('Deploy it', at - 60_000);
+    say('Deploy it', at + 1_000);
+    say('Go on', at - 60_000);
+    const { line, until } = open('dead', true, undefined, await own.listen());
+    t.after(() => (line.stop(), own.close()));
+    const tell = () => {
+      line.unsent('client-id-0041', 'Deploy it', [], at);
+      line.unsent('client-id-0042', 'Go on', [], at);
+      // The same words once more, and that one did not arrive.
+      line.unsent('client-id-0043', 'Deploy it', [], at + 500);
+      line.unsent('client-id-0041', 'Deploy it', [], at);
+    };
+    if (!late) tell();
+    await until('open', (s) => s.loaded && s.connection === 'live');
+    if (late) tell();
+    const state = await until('told', (s) => s.entries.some(({ id }) => id === 'client-id-0043'));
+    assert.deepEqual(state.entries.map(({ text, sent }) => [text, sent]), [['Deploy it', 'sent'], ['Deploy it', 'sent'], ['Go on', 'sent'], ['Go on', 'failed'], ['Deploy it', 'failed']]);
+  });
+
+// Of agent-12's review: the app dies while it sends.
+test('one that was sent and arrived does not stand there as failed too', async (t) => {
+  const own = createFleet({ pace: 0.02, sessions: [{ id: 'dead', kind: 'agent', messages: [{ role: 'user', text: 'Hi' }, { role: 'assistant', text: 'Done.' }] }] as never });
+  const at = await own.listen();
+  const first = open('dead', true, undefined, at);
+  await first.until('open', (s) => s.loaded && s.connection === 'live');
+  assert.ok((await first.line.send('client-id-0041', 'Deploy it')).ok);
+  first.line.stop();
+  const next = open('dead', true, undefined, at);
+  t.after(() => (next.line.stop(), own.close()));
+  next.line.unsent('client-id-0041', 'Deploy it', []);
+  const state = await next.until('open again', (s) => s.loaded && s.connection === 'live');
+  assert.deepEqual(state.entries.filter(({ role }) => role === 'user').map(({ text, sent }) => [text, sent]), [['Hi', 'sent'], ['Deploy it', 'sent']]);
+});
+
 test('a chat that has ended is removed, one that goes on is not', async () => {
   const made = await startChat(ask, { profile: 'helper', id: 'client-id-0030', text: 'Begin' });
   assert.ok(made.ok);

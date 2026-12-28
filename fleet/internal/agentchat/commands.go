@@ -123,7 +123,7 @@ const (
 
 // serveCalls answers what a turn asks of its commands until the turn is over. It is safe to ask for again.
 func (m *Manager) serveCalls(ctx context.Context, c Chat) {
-	if p := m.Config().Profiles[c.Profile]; len(p.Commands) == 0 && !p.HasMore() {
+	if p := m.withRecall(m.Config().Profiles[c.Profile]); len(p.Commands) == 0 && !p.HasMore() {
 		return
 	}
 	h, ok := m.Host(c.Turn.Agent).(PoolHost)
@@ -184,7 +184,7 @@ func (m *Manager) runs(c Chat) bool {
 
 // call runs one command and answers with what the model is told.
 func (m *Manager) call(ctx context.Context, h PoolHost, c Chat, call Call) string {
-	p := m.Config().Profiles[c.Profile]
+	p := m.withRecall(m.Config().Profiles[c.Profile])
 	x, ok := p.Commands[call.Name]
 	switch {
 	case call.lost:
@@ -197,6 +197,12 @@ func (m *Manager) call(ctx context.Context, h PoolHost, c Chat, call Call) strin
 		return m.openRepo(ctx, h, c, call.Args)
 	case !ok:
 		return "Refused: there is no such command."
+	}
+	if len(x.Run) == 0 && call.Name == RecallTool {
+		return m.recall(ctx, c, call.Args)
+	}
+	if len(x.Run) == 0 && call.Name == RememberTool {
+		return m.remember(ctx, c, call.Args)
 	}
 	if err := x.Takes(call.Args); err != nil {
 		m.Log("chat %s: command %s refused: %v", c.ID, call.Name, err)

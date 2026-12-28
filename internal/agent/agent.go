@@ -960,6 +960,7 @@ func (a *Agent) Stop() error {
 	cancel()
 	if l != nil {
 		l.close()
+		l.tellAllLeft(nil)
 	}
 
 	// Wait briefly for goroutine to exit
@@ -1714,7 +1715,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			if !has {
 				// Its session's late answer is the turn's. What this sent is
 				// still reported.
-				a.deliverTurnReport(bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, turnStart, "", in.older)
+				a.sendReport(a.reportOf(in, bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, turnStart, "", urgentHeader))
 				return
 			}
 			defer a.laneSet().spoken(end)
@@ -1892,31 +1893,62 @@ func (a *Agent) repliedSince(target string, since time.Time, older map[string]bo
 
 // repliesSince is the text of each message repliedSince counts, newest first.
 func (a *Agent) repliesSince(target string, since time.Time, older map[string]bool) (said []string) {
-	return a.repliesOf(nil, target, since, older)
+	said, _ = a.repliesOf(nil, target, since, older)
+	return said
 }
 
-// answeredSince is repliedSince for lane turn b: a send on record as another
-// turn's is that turn's answer, not b's. A send no turn made still counts: one
-// nobody has on record (a shell command), and one on record as nobody's turn
-// (a delegated session sending through KARMAX), so the chat does not hear the
-// answer twice.
+// answeredSince is repliedSince for lane turn b: whether a send to the chat is
+// the answer to what b was asked. It goes by whose the send is on record
+// (turn_sends) and, only when that says nothing, by who had the session when it
+// came (whosesend.go):
+//
+//	on record as             b had the session   another had it   nobody had it
+//	b's                      answer              answer           answer
+//	another turn's           no                  no               no
+//	nobody's                 answer              answer           answer
+//	not on record            answer              no               answer
+//
+// Nobody's is a send through KARMAX by a session that is not the lanes' (a
+// group's own, a delegated one). One not on record is a shell command's. A record
+// still "sending" counts as one that was sent. One that failed is no record of
+// b's or nobody's, but another turn's stays another's: a send whose outcome
+// nobody knows is closed as failed too, and may have arrived.
+//
+// Each record stands for one message of the same words: another turn's first,
+// then b's, then nobody's, and another's failed ones last. When what others sent
+// cannot be read, or the chat's history cannot, nothing counts as the answer. When
+// what was on record as the turn began could not be read, a send of that second
+// counts only if it is on record as b's: it may be the turn before's.
+// Where it is in doubt the chat may hear an answer twice, but never none. With no
+// turn to ask for (b is nil) every other send counts.
 func (a *Agent) answeredSince(b *turnBatch, target string, since time.Time, older map[string]bool) bool {
-	return len(a.repliesOf(b, target, since, older)) > 0
+	said, _ := a.repliesOf(b, target, since, older)
+	return len(said) > 0
 }
 
 // repliesOf is repliesSince, less what other turns than b are on record as
-// sending to target.
-func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older map[string]bool) (said []string) {
+// sending to target. known is false when there may be more than it says, for
+// something could not be read.
+func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older map[string]bool) (said []string, known bool) {
 	if a.store == nil || target == "" {
-		return nil
+		return nil, true
 	}
-	theirs := a.othersSent(b, target, since)
+	known = true
+	l := a.laneSet()
+	others, err := a.othersSent(b, target, since)
+	if err != nil {
+		// What another turn sent would pass for the answer, and b's own would
+		// not go out.
+		a.log.Warn("could not read what other turns sent", zap.String("chat", target), zap.Error(err))
+		return nil, false
+	}
+	ours := a.ownSent(b, target)
 	rows, err := a.store.ListChannelMessages(target, 10)
 	if err != nil {
 		// An unreadable history is not evidence of an answer: ghosting the
 		// operator is worse than repeating KARMAX.
 		a.log.Warn("could not check what already went to this chat", zap.Error(err))
-		return nil
+		return nil, false
 	}
 	for _, r := range rows {
 		if !strings.EqualFold(r.Direction, "outbound") {
@@ -1934,39 +1966,83 @@ func (a *Agent) repliesOf(b *turnBatch, target string, since time.Time, older ma
 		if !comms.IsAnswerProducer(r.SenderID) {
 			continue
 		}
-		if k := truncateStr(r.Content, laneSendLength); theirs[k] > 0 {
-			theirs[k]--
+		k := truncateStr(r.Content, laneSendLength)
+		switch {
+		case others.turns[k] > 0:
+			others.turns[k]--
 			continue
+		case ours[k] > 0:
+			ours[k]--
+		case older[olderUnread] && r.CreatedAt.Unix() <= since.Unix():
+			known = false
+			continue
+		case others.nobodys[k] > 0:
+			others.nobodys[k]--
+		case others.failed[k] > 0:
+			others.failed[k]--
+			continue
+		case b != nil && l != nil && l.mayBeAnothers(b, r):
+			continue // nothing shows it to be b's
 		}
 		said = append(said, r.Content)
 	}
-	return said
+	return said, known
 }
 
-// othersSent counts, by their recorded text, what turns other than b are on
-// record as sending to chat since a time. The record of messages is kept to
-// the second, and a turn records a send just before it makes it, hence the
-// second of grace (sentDuringBy). Unreadable, it counts nothing: the chat may
-// then hear a turn's answer twice, but never none.
-func (a *Agent) othersSent(b *turnBatch, chat string, since time.Time) map[string]int {
+// ownSent counts, by their recorded text, what b is on record as sending to chat.
+func (a *Agent) ownSent(b *turnBatch, chat string) map[string]int {
 	l := a.laneSet()
 	if b == nil || l == nil {
 		return nil
 	}
-	others, err := l.st.OtherSends(b.id, since.Truncate(time.Second).Add(-time.Second))
+	own, err := l.st.TurnSends(b.id)
 	if err != nil {
-		a.log.Warn("could not read what other turns sent", zap.String("turn", b.id), zap.Error(err))
+		a.log.Warn("could not read what a turn is on record as sending", zap.String("turn", b.id), zap.Error(err))
 		return nil
 	}
-	theirs := map[string]int{}
-	for _, s := range others {
-		// Nobody's send is on record only so that no turn takes it for its
-		// own; it is no other turn's answer either.
-		if s.Chat == chat && s.BatchID != nobodysTurn {
-			theirs[s.Content]++
+	ours := map[string]int{}
+	for _, s := range own {
+		if s.Chat == chat && s.Status != store.SendFailed {
+			ours[s.Content]++
 		}
 	}
-	return theirs
+	return ours
+}
+
+// sendsOfOthers counts, by their recorded text, what others than b are on record
+// as sending to a chat.
+type sendsOfOthers struct {
+	turns, failed map[string]int // other turns', and those of them that failed
+	nobodys       map[string]int // no turn's: none may take it for its own
+}
+
+// othersSent is what others than b sent to chat since a time. The record of
+// messages is kept to the second, and a turn records a send just before it makes
+// it, hence the second of grace (sentDuringBy). An error means that nobody can
+// say whose a send to the chat is.
+func (a *Agent) othersSent(b *turnBatch, chat string, since time.Time) (o sendsOfOthers, err error) {
+	l := a.laneSet()
+	if b == nil || l == nil {
+		return o, nil
+	}
+	sends, err := l.st.OtherSendsTried(b.id, since.Truncate(time.Second).Add(-time.Second))
+	if err != nil {
+		return o, err
+	}
+	o = sendsOfOthers{turns: map[string]int{}, failed: map[string]int{}, nobodys: map[string]int{}}
+	for _, s := range sends {
+		failed := s.Status == store.SendFailed
+		switch {
+		case s.Chat != chat || (failed && s.BatchID == nobodysTurn):
+		case s.BatchID == nobodysTurn:
+			o.nobodys[s.Content]++
+		case failed:
+			o.failed[s.Content]++
+		default:
+			o.turns[s.Content]++
+		}
+	}
+	return o, nil
 }
 
 // lateEcho reports a send known only by its echo, made in the second a turn

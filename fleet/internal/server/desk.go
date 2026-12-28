@@ -128,6 +128,7 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := d.End(r.Context(), r.PathValue("name")); err != nil {
 			return nil, err
 		}
+		deskMemoryOf(ops).ended(r.PathValue("name"))
 		return map[string]bool{"ok": true}, nil
 	})
 	handle("POST "+fleetapi.PathDesk+"/{name}"+fleetapi.PathDeskTell, func(r *http.Request) (any, error) {

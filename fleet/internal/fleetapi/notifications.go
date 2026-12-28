@@ -4,7 +4,7 @@ import "time"
 
 // Notifications (docs/FLEET-ACCESS.md): each route is about the caller's own, but the one that sends.
 const (
-	PathNotifyDevices  = "/v1/devices"                   // GET: []NotifyDevice; POST NotifyRegister: NotifyDevice; DELETE {id}
+	PathNotifyDevices  = "/v1/devices"                   // GET: []NotifyDevice; POST NotifyRegister: NotifyDevice; DELETE NotifyForget, or {id}
 	PathNotifications  = "/v1/notifications"             // GET [?before=<id>&wait=50s]: Inbox, with an ETag, held as the approvals' board is
 	PathNotifyRead     = PathNotifications + "/read"     // POST NotifyRead: Inbox
 	PathNotifySettings = PathNotifications + "/settings" // GET, PUT: NotifySettings
@@ -28,6 +28,11 @@ type NotifyRegister struct {
 	Token    string `json:"token"`    // Expo's push token
 	Platform string `json:"platform"` // ios, android
 	Version  string `json:"version,omitempty"`
+}
+
+// NotifyForget is a push token that nobody is to be told at any more.
+type NotifyForget struct {
+	Token string `json:"token"`
 }
 
 // NotifyDevice is one of the caller's devices.

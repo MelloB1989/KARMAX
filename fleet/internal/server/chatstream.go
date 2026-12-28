@@ -323,11 +323,14 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 
 // deskPos is where a client is in a session's transcript: "<Claude Code
 // session>.<byte>" as in /messages, and ".<n>" after it when it has the first
-// n events of the line that begins there.
+// n events of the line that begins there. The byte is written with a 0 before
+// it since what Claude Code writes in a person's place is no message any more:
+// a client with a place from before that may have kept such a one (gaveWrong).
 type deskPos struct {
 	claude string
 	at     int64
 	had    int
+	marked bool // read with that 0
 }
 
 func parseDeskPos(s string) (p deskPos, err error) {
@@ -342,6 +345,7 @@ func parseDeskPos(s string) (p deskPos, err error) {
 	if p.at, err = strconv.ParseInt(f[1], 10, 64); err != nil || p.at < 0 {
 		return p, badCursor(s)
 	}
+	p.marked = f[1][0] == '0'
 	if len(f) == 3 {
 		if p.had, err = strconv.Atoi(f[2]); err != nil || p.had < 0 {
 			return p, badCursor(s)
@@ -351,7 +355,11 @@ func parseDeskPos(s string) (p deskPos, err error) {
 }
 
 func (p deskPos) String() string {
-	s := p.claude + "." + strconv.FormatInt(p.at, 10)
+	s := p.claude + "."
+	if p.at > 0 {
+		s += "0"
+	}
+	s += strconv.FormatInt(p.at, 10)
 	if p.had > 0 {
 		s += "." + strconv.Itoa(p.had)
 	}
@@ -528,7 +536,11 @@ func chatStream(w http.ResponseWriter, r *http.Request, d ChatDesk, c chatRights
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		moved = err == nil && !good
+		if moved = err == nil && !good; err == nil && good {
+			if moved, err = gaveWrong(r.Context(), d, s, pos); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if pos.at > 0 && pos.claude == s.Claude && !moved { // what began before the cursor may end after it
 		back := deskPos{claude: pos.claude, at: max(0, pos.at-streamBack)}

@@ -66,6 +66,7 @@ var (
 	queueFiles  = 10 * time.Minute       // and for a file of it that cannot be fetched, with all the others behind it
 	queueAway   = time.Minute            // and for its writer's device, once the tailnet does not know it any more
 	queueStands = 3 * time.Minute        // and stands in the box, not sent, before those behind it are told whose it is
+	queueBoxed  = 10 * time.Minute       // and waits for somebody's words in the box to go, before the operators are told
 	queueProof  = 10 * time.Second       // how long a transcript has to show a message after fleetd was stopped
 	queueTells  = 24 * time.Hour         // how long a message that did not go is shown to its writer after they first saw it
 	queueLate   = 5 * time.Second        // how far a transcript's clock may be off
@@ -277,6 +278,9 @@ func (q *ChatQueue) isOver(s fleetapi.DeskSession, now time.Time) bool {
 	return now.Sub(since) >= queueGrace
 }
 
+// memory is told whose message goes into a session; it may be nil.
+func (q *ChatQueue) memory() *DeskMemory { return deskMemoryOf(q.files.ops) }
+
 // end has x be over, or waiting again, and says so.
 func (q *ChatQueue) end(x ledger.Queued, state, why string) (bool, error) {
 	is, err := q.DB.QueueMove(x.ID, state, why, time.Now(), ledger.QueueWaiting, ledger.QueueGoing)
@@ -293,7 +297,7 @@ func (q *ChatQueue) end(x ledger.Queued, state, why string) (bool, error) {
 
 // waits has x wait on, and say why.
 func (q *ChatQueue) waits(x ledger.Queued, why string) (bool, error) {
-	is, err := q.DB.QueueWhy(x.ID, why)
+	is, err := q.DB.QueueWhy(x.ID, why, time.Now())
 	if is {
 		q.moved()
 	}
@@ -410,6 +414,7 @@ func (q *ChatQueue) out(r *http.Request, c chatRights, s fleetapi.DeskSession, i
 	if _, found, err := q.inTranscript(ctx, s, x); err == nil && found { // an Enter from before was only taken now
 		return nil, conflict{errors.New("the message was sent just before: it is in the chat")}
 	}
+	q.memory().unwritten(s.Name, x.ID)
 	state, why := ledger.QueueBack, ""
 	if !mine {
 		state, why = ledger.QueueRefused, fleetapi.WhyOut
@@ -575,7 +580,11 @@ func (q *ChatQueue) enter(ctx context.Context, r *http.Request, look deskLooker,
 			if refused = q.lets(ctx, r, s, x); refused != nil {
 				return refused
 			}
-			return ctx.Err()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			q.memory().writesOf(r.Context(), s.Name, text, x.ID)
+			return nil
 		})
 	})
 	switch {
@@ -620,6 +629,7 @@ func (q *ChatQueue) say(ctx context.Context, r *http.Request, s fleetapi.DeskSes
 				return errQueueOut
 			}
 			went = true
+			q.memory().writesOf(r.Context(), s.Name, text, x.ID) // what memory has on it is looked up once the session reads it, for who may read there then
 			q.moved()
 			return nil
 		})
@@ -657,6 +667,7 @@ func (q *ChatQueue) say(ctx context.Context, r *http.Request, s fleetapi.DeskSes
 	}
 	switch typed {
 	case desk.TypedNot:
+		q.memory().unwritten(s.Name, x.ID)
 		_, e := q.end(x, ledger.QueueWaiting, fleetapi.WhyScreen)
 		return false, errors.Join(err, e)
 	case desk.TypedStands:
@@ -741,33 +752,8 @@ func (q *ChatQueue) inTranscript(ctx context.Context, s fleetapi.DeskSession, x 
 		return "", false, nil // there is none yet, or it cannot be read: no proof
 	}
 	for line := range bytes.Lines(b) {
-		var l struct {
-			Type      string    `json:"type"`
-			Timestamp time.Time `json:"timestamp"`
-			Content   string    `json:"content"` // of a queue-operation
-			Message   struct {
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
-			Attachment struct {
-				Prompt json.RawMessage `json:"prompt"`
-			} `json:"attachment"`
-		}
-		if json.Unmarshal(line, &l) != nil || l.Timestamp.Before(x.Went.Add(-queueLate)) || l.Type == fleetapi.TurnAssistant {
-			continue
-		}
-		said := []string{l.Content}
-		for _, raw := range []json.RawMessage{l.Message.Content, l.Attachment.Prompt} {
-			var one string
-			var blocks []struct{ Text string }
-			if json.Unmarshal(raw, &one) == nil {
-				said = append(said, one)
-			} else if json.Unmarshal(raw, &blocks) == nil {
-				for _, bl := range blocks {
-					said = append(said, bl.Text)
-				}
-			}
-		}
-		if slices.ContainsFunc(said, func(t string) bool { return queueSum(pastedTag.ReplaceAllString(t, "")) == x.Sum }) {
+		said, at := desk.Said(line)
+		if !at.Before(x.Went.Add(-queueLate)) && slices.ContainsFunc(said, func(t string) bool { return queueSum(t) == x.Sum }) {
 			return "", true, nil
 		}
 	}

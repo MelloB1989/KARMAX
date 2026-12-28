@@ -154,7 +154,7 @@ func (db *DB) DropNotifyDevice(login, id string) (bool, error) {
 	return n > 0, err
 }
 
-// DropNotifyToken removes the device of a token that the push service knows no more.
+// DropNotifyToken removes the device of a token, whoever's it is: the push service knows it no more, or the phone that has it says so.
 func (db *DB) DropNotifyToken(token string) error {
 	_, err := db.sql.Exec(`DELETE FROM notify_devices WHERE token=?`, token)
 	return err

@@ -84,6 +84,15 @@ export async function forgetDevice(ask: Ask, id: string): Promise<{ kind: 'done'
   return answer.ok || answer.status === 404 ? { kind: 'done' } : noOf(answer);
 }
 
+/**
+ * Ends the registration of this phone's push token, whoever made it: for a phone that somebody else uses now. A fleet
+ * older than this has no such route and answers 404 or 405, which is a failure here: nothing was ended.
+ */
+export async function forgetToken(ask: Ask, token: string): Promise<{ kind: 'done' } | FleetNo> {
+  const answer = await ask('/v1/devices', { method: 'DELETE', body: { token } });
+  return answer.ok ? { kind: 'done' } : noOf(answer);
+}
+
 const settingsSchema = z.object({
   /** The kinds that stay in the inbox. */
   off: rowsOf(z.string()),

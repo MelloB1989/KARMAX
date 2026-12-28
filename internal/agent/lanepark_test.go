@@ -171,8 +171,14 @@ func TestAnEditOfParkedNewsComesAfterIt(t *testing.T) {
 	eventually(t, "all taken back", func() bool { return r.parked() == 0 })
 	r.waitIdle()
 	all := strings.Join(r.session.turns(), "\n")
-	if i, j := strings.Index(all, "server is down"), strings.Index(all, "back up"); j < 0 || (i >= 0 && j < i) {
-		t.Errorf("the edit was lost or read before what it edits:\n%s", all)
+	// The turn that reads the original may already name the edit under "What came
+	// after", above it, which is not a reading of it.
+	const down, up = "Detail: the payment server is down", "Detail: the payment server is back up"
+	if i, j := strings.Count(all, down), strings.Count(all, up); i != 1 || j != 1 {
+		t.Fatalf("the original was read %d times and its edit %d times, want once each:\n%s", i, j, all)
+	}
+	if strings.Index(all, up) < strings.Index(all, down) {
+		t.Errorf("the edit was read before what it edits:\n%s", all)
 	}
 }
 

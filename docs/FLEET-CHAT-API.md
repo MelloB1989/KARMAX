@@ -281,7 +281,7 @@ in fleetd's ledger, over a restart too.
 
 | `state` | |
 |---|---|
-| `waiting` | it can be taken back. `why`: `behind` others, words in the `box` (with `holds`, who wrote it: a message of the queue that stands there and was not sent; the operators who may write there get a notification), the session `asks` something, is `starting`, has no input box on its `screen`; `files`: one cannot be fetched, which is tried for 10 minutes; `rights` or `fleet`: they cannot be read, or fleetd failed, and it is tried again |
+| `waiting` | it can be taken back. `why`: `behind` others, words in the `box` (with `holds`, who wrote it: a message of the queue that stands there and was not sent; the operators who may write there get a notification, and after 10 minutes also when they are anybody else's words), the session `asks` something, is `starting`, has no input box on its `screen`; `files`: one cannot be fetched, which is tried for 10 minutes; `rights` or `fleet`: they cannot be read, or fleetd failed, and it is tried again |
 | `going` | it is being typed in. `stands`: it is in the box, and was not sent yet: Enter did nothing, or something may stand beside it. After 3 minutes of that it is `unsure`, and those behind it go on waiting |
 | `sent` | Claude Code has it, and will read it when its turn allows |
 | `expired` | it waited for 6 hours |

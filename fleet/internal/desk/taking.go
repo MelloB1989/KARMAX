@@ -1,10 +1,12 @@
 package desk
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
@@ -143,48 +145,58 @@ func (m *Manager) Enter(ctx context.Context, name, text string, may func() error
 		}
 	}()
 	_, paste := m.marks(ctx, name)
-	pressed := false
+	var since time.Time // of the first Enter
 	for range sayTries {
+		if !since.IsZero() {
+			if err := pause(ctx, saySettle); err != nil {
+				return notKnown(err)
+			}
+			if sent, err := m.taken(ctx, name, text, since); err != nil {
+				return err
+			} else if sent {
+				_ = m.setMarks(ctx, name, "", "")
+				m.touch()
+				return nil
+			}
+		}
 		box, from, err := m.inputBox(ctx, name)
 		switch {
-		case pressed && err != nil && !errors.Is(err, ErrNotTaking):
-			return notKnown(err)
-		case pressed && (err != nil || !holdsText(box, text)): // sent: its turn may ask something already
-			_ = m.setMarks(ctx, name, "", "")
-			m.touch()
-			return nil
-		case pressed && !wholeOf(box, text, paste): // it was not taken at once, and somebody types there now
-			return notKnown(ErrDoubt)
+		case !since.IsZero() && (err != nil || !wholeOf(box, text, paste)): // it was not taken at once, and a dialog is up or somebody types there now
+			return notKnown(cmp.Or(err, ErrDoubt))
 		case err != nil:
 			return err
 		case !wholeOf(box, text, paste):
 			return ErrDoubt
 		}
 		// Only while the screen is still the one that was just read, with the text in it.
+		began := time.Now()
 		out, err := m.runIn(ctx, from, append([]string{"/bin/sh", "-c", pressScript, "sh", "=" + name + ":", "", m.Tmux}, m.tmuxArgs()...))
 		if err != nil {
-			if pressed || !refused(err) {
+			if !since.IsZero() || !refused(err) {
 				return notKnown(err)
 			}
 			return fmt.Errorf("tmux: %w", err)
 		}
-		if strings.TrimSpace(string(out)) == "moved" {
-			continue
-		}
-		pressed = true
-		if err := pause(ctx, saySettle); err != nil {
-			return notKnown(err)
+		if strings.TrimSpace(string(out)) != "moved" && since.IsZero() {
+			since = began
 		}
 	}
-	if box, _, err := m.inputBox(ctx, name); pressed && (errors.Is(err, ErrNotTaking) || err == nil && !holdsText(box, text)) {
-		_ = m.setMarks(ctx, name, "", "")
-		m.touch()
-		return nil
+	if since.IsZero() {
+		return fmt.Errorf("%w: its screen keeps changing", ErrNotTaking)
 	}
-	if pressed {
-		return notKnown(errors.New("the text still stands in its input box"))
+	if err := pause(ctx, saySettle); err != nil {
+		return notKnown(err)
 	}
-	return fmt.Errorf("%w: its screen keeps changing", ErrNotTaking)
+	sent, err := m.taken(ctx, name, text, since)
+	if err == nil && !sent {
+		err = notKnown(errors.New("the text still stands in its input box"))
+	}
+	if err != nil {
+		return err
+	}
+	_ = m.setMarks(ctx, name, "", "")
+	m.touch()
+	return nil
 }
 
 // TakeOut takes text, which stands in session name's input box since a Say that

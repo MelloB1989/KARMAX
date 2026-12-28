@@ -225,7 +225,8 @@ test('ended while a message was on its way: it has arrived, or it waits for a pr
     const second = make('');
     assert.equal(second.current().length, 0);
     const unsent = await second.settle(arrived ? [files?.[0]?.id as string] : ['another']);
-    assert.deepEqual(unsent, arrived ? [] : [{ id: 'm1', text: 'Look at this', files }]);
+    assert.deepEqual(unsent, arrived ? [] : [{ id: 'm1', text: 'Look at this', files, at: unsent[0]?.at }]);
+    if (!arrived) assert.ok(Math.abs(Date.now() - (unsent[0]?.at ?? 0)) < 10_000, 'with the time it was sent');
     assert.equal(own.size, arrived ? 0 : 1);
     assert.deepEqual(second.unsettled, arrived ? [] : ['m1']);
     if (arrived) continue;

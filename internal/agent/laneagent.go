@@ -394,7 +394,10 @@ func (a *Agent) takeSession(in turnInput, brain Brain) func() {
 		// Another circle's turn never uses the agent's session.
 		return func() {}
 	}
-	in.batch.past = !l.enter(in.set.ctx, rankOperator, a.sessionWait(brain), in.batch)
+	if in.batch.past = !l.enter(in.set.ctx, rankOperator, a.sessionWait(brain), in.batch); !in.batch.past {
+		now := time.Now()
+		l.tookSession(in.batch, now, a.sentInSecond(now))
+	}
 	return func() { l.letGo(in.batch) }
 }
 
@@ -490,6 +493,12 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 	b.end = &turnEnd{}
 	l.mu.Unlock()
 	in.older = a.sentInSecond(started)
+	l.mu.Lock()
+	has := b.session
+	l.mu.Unlock()
+	if has {
+		l.tookSession(b, started, in.older)
+	}
 	func() {
 		// One that panics ends as any other turn does: nobody knows what it did.
 		defer func() {
@@ -541,7 +550,7 @@ func (a *Agent) runLaneTurn(b *turnBatch) (err error) {
 		}
 		l.leaveOpen(b, did, a.leftLines(a.unanswered(in.events, did)))
 		l.remember(b, did)
-		in.acted = true
+		in.acted, in.did = true, did
 		// An event nobody reads is told of here too, once.
 		in.told = len(in.events) == 1 && !a.isOperatorMessage(lead)
 		var text string

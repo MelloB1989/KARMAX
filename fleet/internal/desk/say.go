@@ -200,26 +200,23 @@ func (m *Manager) Say(ctx context.Context, name, text string, may func() error) 
 	if shown != "" {
 		_ = m.setMarks(ctx, name, mark, shown)
 	}
-	for try := 1; ; try++ {
-		if try > 1 {
-			if err := pause(ctx, saySettle); err != nil {
-				return notKnown(err)
-			}
-			box, _, err := m.inputBox(ctx, name)
-			if err != nil && !errors.Is(err, ErrNotTaking) {
-				return notKnown(err)
-			}
-			if err != nil || !holdsText(box, text) {
-				break // sent: its turn may ask something already
-			}
-			if try > sayTries {
-				return notKnown(errors.New("the text still stands in its input box"))
-			}
+	since := time.Now()
+	for try, sent := 1, false; !sent; try++ {
+		if try > sayTries {
+			return notKnown(errors.New("the text still stands in its input box"))
 		}
-		if did, err := m.press(ctx, name, "", text); err != nil {
-			if did || try > 1 {
-				return notKnown(err)
-			}
+		did, err := m.press(ctx, name, "", text)
+		switch {
+		case err == nil:
+		case !did && try == 1:
+			return err
+		case did || !errors.Is(err, ErrNotTaking) || errors.Is(err, errTyping):
+			return notKnown(err)
+		} // else a dialog came up over it, and nothing was pressed: it may be in by now
+		if err := pause(ctx, saySettle); err != nil {
+			return notKnown(err)
+		}
+		if sent, err = m.taken(ctx, name, text, since); err != nil {
 			return err
 		}
 	}
@@ -591,14 +588,14 @@ func readBox(screen string) (box, from string, err error) {
 
 // holdsText says an input box holds text: its start, or a paste's placeholder.
 func holdsText(box, text string) bool {
-	first, _, _ := strings.Cut(text, "\n")
+	first, _, _ := strings.Cut(text, "\n") // the box may break it anywhere
 	if r := []rune(first); len(r) > 30 {
 		first = string(r[:30])
 	}
 	if _, _, _, is := scrolled(box); is {
 		return isOf(box, text)
 	}
-	return strings.Contains(box, "[Pasted text") || strings.Contains(box, strings.TrimSpace(first))
+	return strings.Contains(box, "[Pasted text") || strings.Contains(loose(box), loose(first))
 }
 
 // loadBuffer puts text in tmux buffer buf, from stdin: it is in no command line.

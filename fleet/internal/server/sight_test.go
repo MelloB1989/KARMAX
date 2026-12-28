@@ -1005,6 +1005,7 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/approvals/{id}/decide":                     {no, no, no, ""}, // an admin's, or approvals.decide: approvals_test.go
 	"POST /v1/notifications/send":                        {no, no, no, ""}, // an admin's, or notify.send: notifications_test.go
 	"POST /v1/devices":                                   {no, itself, no, ""},
+	"DELETE /v1/devices":                                 {no, itself, no, ""}, // by the token, which only its phone knows: notifications_test.go
 	"DELETE /v1/devices/{id}":                            {no, itself, no, ""},
 	"POST /v1/notifications/read":                        {no, itself, no, ""},
 	"PUT /v1/notifications/settings":                     {no, itself, no, ""},
@@ -1036,14 +1037,14 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/files/{id}/done":                           {no, no, no, ""},
 	"POST /v1/chat/sessions/{id}/messages":               {no, no, no, ""},
 	"POST /v1/chat/sessions/{id}/answer":                 {no, no, no, ""},
-	"DELETE /v1/chat/sessions/{id}/messages/{message}":   {no, no, no, ""},
-	"POST /v1/chat/sessions/{id}/messages/{message}/out": {no, no, no, ""},
 	"POST /v1/chat/sessions/{id}/settings":               {no, no, no, ""},
 	"POST /v1/agents/{slot}/chat/messages":               {no, no, no, ""}, // agents.steer: agentwatch_test.go
 	"POST /v1/agents/{slot}/chat/answer":                 {no, no, no, ""},
 	"DELETE /v1/chat/sessions/{id}":                      {no, no, no, ""},
 	"PATCH /v1/chat/sessions/{id}":                       {no, no, no, ""},
 	"POST /v1/merges/cancel":                             {no, no, no, ""},
+	"DELETE /v1/chat/sessions/{id}/messages/{message}":   {no, no, no, ""},
+	"POST /v1/chat/sessions/{id}/messages/{message}/out": {no, no, no, ""},
 }
 
 // Every route that writes, asked by a lead, a guest and an agent for each

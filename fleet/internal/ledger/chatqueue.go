@@ -18,14 +18,14 @@ import (
 // (internal/server/chatqueue.go). ord is the order in which they go in, one for
 // everybody in a session. of tells a later session of the same name apart, as
 // with files. sum is of the text as it was typed in; msg is the transcript's
-// message that it became.
+// message that it became; whysince is since when it waits for why.
 const queueSchema = `
 CREATE TABLE IF NOT EXISTS chat_queue (
   id TEXT PRIMARY KEY, ord INTEGER NOT NULL, session TEXT NOT NULL, of TEXT NOT NULL, login TEXT NOT NULL, client TEXT NOT NULL,
   who TEXT NOT NULL, way TEXT NOT NULL, by TEXT NOT NULL, asked TEXT NOT NULL, text TEXT NOT NULL, files TEXT NOT NULL, stays INTEGER NOT NULL,
   at INTEGER NOT NULL, state TEXT NOT NULL, why TEXT NOT NULL DEFAULT '', went INTEGER NOT NULL DEFAULT 0, ended INTEGER NOT NULL DEFAULT 0,
   sum TEXT NOT NULL DEFAULT '', msg TEXT NOT NULL DEFAULT '', away INTEGER NOT NULL DEFAULT 0,
-  addr TEXT NOT NULL DEFAULT '', seen INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0);
+  addr TEXT NOT NULL DEFAULT '', seen INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0, whysince INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_queue_ord ON chat_queue(session, ord);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_queue_client ON chat_queue(session, of, login, client) WHERE client<>'';
 CREATE INDEX IF NOT EXISTS chat_queue_state ON chat_queue(state, session);
@@ -302,8 +302,14 @@ func (db *DB) QueueGo(id, sum string, at time.Time) (bool, error) {
 }
 
 // QueueWhy says why a message still waits, and whether that is new.
-func (db *DB) QueueWhy(id, why string) (bool, error) {
-	return moved(db.sql.Exec(`UPDATE chat_queue SET why=? WHERE id=? AND why<>? AND state IN (?, ?)`, why, id, why, QueueWaiting, QueueGoing))
+func (db *DB) QueueWhy(id, why string, at time.Time) (bool, error) {
+	return moved(db.sql.Exec(`UPDATE chat_queue SET why=?, whysince=? WHERE id=? AND why<>? AND state IN (?, ?)`, why, at.UnixMilli(), id, why, QueueWaiting, QueueGoing))
+}
+
+// QueueBoxed are the messages that have waited since before for words of
+// somebody's in the input box of their session to be sent or taken out.
+func (db *DB) QueueBoxed(before time.Time) ([]Queued, error) {
+	return db.queued(`state=? AND why='box' AND whysince>0 AND whysince<=? ORDER BY session, ord`, QueueWaiting, before.UnixMilli())
 }
 
 // QueueEnd ends the messages that wait for a session: of all of them, or of all but one of.

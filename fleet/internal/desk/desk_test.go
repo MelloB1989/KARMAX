@@ -436,10 +436,14 @@ func TestASessionsClaudeCodeIsToldByItsOwnName(t *testing.T) {
 	d := newTestDesk(t)
 	type told struct{ to, from, text string }
 	var got []told
+	var noted []string
 	d.Relay = func(_ context.Context, to, from, text string) error {
-		got = append(got, told{to, from, text})
+		if got = append(got, told{to, from, text}); len(noted) != len(got) {
+			t.Errorf("%q went before Told knew of it", text)
+		}
 		return nil
 	}
+	d.Told = func(session, text string) { noted = append(noted, session+": "+text) }
 	s := d.create(fleetapi.DeskCreate{Dir: "~/code/api"})
 	sh := d.create(fleetapi.DeskCreate{Dir: "~/code", Command: "shell"})
 	eventually(t, "claude's name", func() bool { return d.list(0)[0].Peer == "api-7c" })
@@ -468,6 +472,9 @@ func TestASessionsClaudeCodeIsToldByItsOwnName(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Fatalf("a refused message was relayed: %+v", got)
+	}
+	if want := []string{s.Name + ": which branch are you on?", s.Name + ": and is it pushed?"}; !slices.Equal(noted, want) {
+		t.Errorf("noted %q, want %q", noted, want)
 	}
 }
 

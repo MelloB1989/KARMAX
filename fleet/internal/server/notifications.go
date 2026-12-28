@@ -486,6 +486,13 @@ func notifyRoutes(route func(string, func(http.ResponseWriter, *http.Request) (a
 		}
 		return n.svc.Register(notify.Device{Login: c.Login, ID: c.StableID, Shared: c.Shared}, in)
 	})
+	own("DELETE "+fleetapi.PathNotifyDevices, func(_ http.ResponseWriter, r *http.Request, _ *Caller) (any, error) {
+		var in fleetapi.NotifyForget
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, n.svc.Forget(in.Token)
+	})
 	own("DELETE "+fleetapi.PathNotifyDevices+"/{id}", func(_ http.ResponseWriter, r *http.Request, c *Caller) (any, error) {
 		was, err := n.svc.DB.DropNotifyDevice(c.Login, r.PathValue("id"))
 		if err == nil && !was {
@@ -1057,7 +1064,7 @@ func frees(c *Caller, s fleetapi.DeskSession) bool {
 	return ofAdmin(c) && c.chat().may(custom.ChatSend, s) == nil
 }
 
-// stuck tells the operators once that a message stands in the input box of a session, which keeps everybody's out.
+// stuck tells the operators once that a message, or for long somebody's words, stand in the input box of a session, which keeps everybody's out.
 func (x *Notices) stuck(all map[string]known, sessions map[string]fleetapi.DeskSession, now time.Time) error {
 	if x.Queue == nil {
 		return nil
@@ -1066,18 +1073,30 @@ func (x *Notices) stuck(all map[string]known, sessions map[string]fleetapi.DeskS
 	if err != nil {
 		return err
 	}
-	open := map[string]bool{}
-	for _, m := range l {
+	boxed, err := x.Queue.QueueBoxed(now.Add(-queueBoxed))
+	if err != nil {
+		return err
+	}
+	open, told := map[string]bool{}, map[string]bool{}
+	for i, m := range append(l, boxed...) {
 		s, there := sessions[m.Session]
 		if !there || deskAt(s).Of != m.Of {
 			continue
 		}
+		body := "a message stands in it that fleetd could not send, and the next ones wait."
+		if i >= len(l) {
+			if told[m.Session] { // of what is in the box
+				continue
+			}
+			body = "words stand in it that nobody sent, and messages wait for them to be sent or taken out."
+		}
+		told[m.Session] = true
 		key := stuckKeys + m.Session + ":" + m.ID
 		open[key] = true
 		for login, p := range all {
 			if p.any(func(c *Caller) bool { return frees(c, s) }) {
 				err = errors.Join(err, x.tell(login, short(notify.Note{Kind: fleetapi.NotifyQuestion, Key: key, Title: "The input box of a session needs a look",
-					Body: sessionTitle(s) + ": a message stands in it that fleetd could not send, and the next ones wait.", Link: "/chat/" + s.Name})))
+					Body: sessionTitle(s) + ": " + body, Link: "/chat/" + s.Name})))
 			}
 		}
 	}

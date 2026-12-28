@@ -584,6 +584,88 @@ The orchestrator keeps the operator's long-term memory in a gitloom namespace. f
   error -32602 before fleetd is asked. fleetd still decides each call; this only keeps a session from
   being offered tools it would be refused. A whoami that fails is asked again on the next request.
 
+## Memory in people's sessions
+
+Desk and lead sessions, and chats with agents, are told what KARMAX's memory has on a message. It is read for the person who
+wrote that message, by the right `memory.recall` ([FLEET-ACCESS.md](FLEET-ACCESS.md)), and asked of KARMAX
+(`karmax.api_url`), not of gitloom. The fleet's workers are not part of it.
+
+**Reach `shared`** is what a company shares, and nothing else: KARMAX reads that section alone, whatever fleetd asks. It is the only reach unless
+fleet.yaml says `wide: true`.
+
+    memory:                # in fleet.yaml; both work without the url, key_env and namespace of the operator's memory
+      boundary: acme       # a must: whose fleet this is, a name of memory.shared in karmax.yaml
+      wide: false          # true allows reach own, organisation and all
+
+- **The right `memory.recall` is the permission to read that company's section.** No login is looked up, so give it to nobody of another company,
+  by a login, a domain or a device. An admin of the fleet has it too. A login that is not plain ASCII has no memory.
+- **A memory right that does not fit fleet.yaml** (there is no `boundary`, or the reach is not switched on) is refused by `fleetd -check` and
+  `fleetctl access check`. A running or restarted fleetd takes the memory right from every group, says so to the operator, and keeps all else of the
+  file. A file that is wrong in another way is broken as before.
+- **Everybody who may read the session needs the right**, its owner too. Else it gets nothing, and says so once, by the group's name. Who shares the
+  OS user, who wrote there before, and the admins of the fleet are not asked about: do not put into the section what one of them may not know.
+- **`memory keep` is refused.** `memory suggest` hands the text to the orchestrator with the writer's name; nothing is shared before a yes.
+- **A session's rules** say how to search, once a group has the right. The persona (`persona:` in fleet.yaml) needs none of this, and this needs no persona.
+
+What follows on people's own notes, and the tables, is for `wide: true`.
+
+- **Who asks** is what fleetd knows: the caller whose message it typed in, or whose Enter came through it. A `From:` line in a text
+  proves nothing. When it is not sure, no memory is read and the session is told so. That is so for two people's words in one message, for
+  words typed on fleetd's host itself, while somebody else's message waits, one of an agent's or of fleetd's too, and after somebody else typed
+  at the session's terminal. After a start of fleetd the first Enter in an older session is not sure either: what stood in its box is not known.
+  A login with characters that are not plain ASCII is nobody's.
+- **What they are told**: `own` is their member namespace in KARMAX, `organisation` that and their company's shared section, `all` that and the
+  operator's memory. The directory must map their login (`karmax directory map tailnet <login> <member>`), and their person needs the company.
+- **Where others may read the session**, what is the writer's alone never comes into it, whatever those others have. A search says that it was left
+  out, and that a chat of their own is the place to ask. On the rest the reader with the fewest rights decides: `all` is cut to `organisation` where
+  one has only that, and where one has no right to memory the session gets none, and says so once and at each search.
+- **Others are** the session's owner when somebody else writes, the people whose groups may read it, and those who can read the files of its OS
+  user: whoever has a session there, may start one by `user:` or `as_operator`, or may write or answer in another session of that OS user
+  (`desk.send`, `desk.answer`, `chat.send`), whose Claude Code runs commands for them. Somebody who once had one there counts too, but only for what
+  is the writer's alone; `desk.json` remembers them. Where an OS user is shared like that, `memory keep` is refused. While it cannot be told who
+  shares it, the session gets no memory.
+- **An admin of the fleet reads every session**, with what its writer was told of their own in it. They count as others only where a group names them too, and then have `all`. The notes say so
+  where a person's own can be among them.
+- **Readers added later** can read what the session was told before, its answers too. From then on nothing of the writer's own is added. To keep
+  the earlier ones from them, end the session before you give the right.
+- **Beside a message** stand at most 5 notes of 1,500 characters, within 300 ms. In a session: `fleetctl memory recall`, `memory keep` (the
+  writer's own memory) and `memory suggest` (for all, after a yes). In a chat: the tools `recall` and `remember`.
+- **The app** shows only "Looked into memory".
+- **An older KARMAX** gives no memories, and the log says why.
+
+Which set-up gives a person their **own** notes in a session of the desk:
+
+| The session | Their own notes |
+|---|---|
+| Theirs, under an OS user of their own, and no group lets anybody else read it, or write in any session of that OS user | Yes |
+| The same, and a group lets others see, write or answer in it | No |
+| The same, and others may write or answer in **another** session of that OS user | No |
+| Theirs, under an OS user that a group's `user:` gives to others too, or to a whole domain or device | No |
+| Theirs, under an OS user where somebody else has a session, or once had one | No |
+| Somebody else's | No |
+| Under fleetd's own user, its owner no admin of the fleet | No memory at all: it can read that user's files, fleetd's tokens too |
+| Under fleetd's own user, an admin's or the desk's own, and only that one person may write in the sessions of that user or start them | Yes |
+| Under fleetd's own user, and a group lets anybody else, another admin too, write or answer in any session of that user | No |
+| Any, and one of those others has no `memory.recall` for this session | No memory at all, for nobody |
+| A chat with an agent, theirs, and no group lets others read the chats of its profile | Yes |
+
+So give each person an OS user of their own. A lead runs under one user with every other lead: who may write to one of them counts in all. Where
+a group may write in one session of an OS user, give it `memory.recall` for all sessions of that user, or the others there lose memory altogether.
+
+Each session has a key of its own, in its environment (`FLEET_DESK_MEMORY`). It ends with the session. A session that ran before gets one when it
+is started again.
+
+In karmax.yaml:
+
+    memory:
+      shared: {acme: acme-shared}            # what each boundary shares: a namespace of its own
+      sources: [{boundary: acme, repo: acme/web}, {boundary: acme, channel: slack, chat: C0123}]   # their facts may be shared; never a direct chat
+
+    karmax memory open propose --boundary acme --dry-run          # how many calls of the model it would take
+    karmax memory open propose --boundary acme --out list.json    # sorts the notes, opens nothing
+    karmax memory open --boundary acme --list list.json           # after you have read and cut the list: it has each note whole
+    karmax memory close --boundary acme --list list.json          # all of it back; or close <id>...
+
 ## From anyone's machine — the tailnet
 
 fleetd has a fourth listener, on Kali's Tailscale address (`tailnet:` in fleet.yaml). It takes no token:

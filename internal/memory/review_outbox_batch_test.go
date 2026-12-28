@@ -81,8 +81,8 @@ func TestReviewAnAnswerWhoseRequestNeverLeftIsNotSaved(t *testing.T) {
 func TestReviewADirectWriteIsNotHeldByABatch(t *testing.T) {
 	r := newOutRig(t)
 	r.many(60, 50)
+	r.timeout = 500 * time.Millisecond
 	r.restart(false)
-	r.m.remote.cfg.Timeout = 500 * time.Millisecond
 	reading := make(chan struct{}, 1000)
 	r.st.extra = func(w http.ResponseWriter, q *http.Request) bool {
 		if q.Method == http.MethodGet {
@@ -144,13 +144,14 @@ func TestReviewSomeBadDocumentsDoNotHoldTheOthers(t *testing.T) {
 // given up, the operator is told once, and it is no flood when it is back.
 func TestReviewAStoreThatHangsIsToldOfOnce(t *testing.T) {
 	r := newOutRig(t)
-	r.m.remote.cfg.Timeout = 20 * time.Millisecond
+	r.timeout = 200 * time.Millisecond // long enough for the store once it is back
+	r.restart(true)
 	told := 0
 	r.o.notify = func(string, string) { told++ }
 	hang := true
 	r.st.extra = func(w http.ResponseWriter, q *http.Request) bool {
 		if hang && isWrite(q) {
-			time.Sleep(60 * time.Millisecond)
+			time.Sleep(300 * time.Millisecond)
 			return true
 		}
 		return false
@@ -161,7 +162,6 @@ func TestReviewAStoreThatHangsIsToldOfOnce(t *testing.T) {
 		t.Errorf("told %d times in 5 hours", told)
 	}
 	r.st.set(func() { hang = false })
-	r.m.remote.cfg.Timeout = 5 * time.Second
 	_, before := r.count()
 	r.run(6 * 60)
 	r.all(100)

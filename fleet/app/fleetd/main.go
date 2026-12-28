@@ -6,6 +6,7 @@ package fleetd
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,6 +28,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/awsdash"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
@@ -85,6 +87,9 @@ func Main() {
 		if err := c.Fits(daemon.AgentsOf(cfg)); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
+		if err := c.MemoryFault(cfg.Memory.People()); err != nil {
+			log.Fatalf("%s: %v", customFile(*cfgPath), err)
+		}
 		if err := exthost.Check(c); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
@@ -94,6 +99,11 @@ func Main() {
 		}
 		for _, w := range slices.Concat(c.Warnings(), daemon.OpenToChats(cfg, c), missing) {
 			fmt.Printf("%s: warning: %s\n", customFile(*cfgPath), w)
+		}
+		if says, err := cfg.Persona.Says(); err != nil {
+			log.Fatal(err)
+		} else if says != "" {
+			fmt.Println(says)
 		}
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
@@ -215,7 +225,7 @@ func run(cfgPath string, once bool) error {
 			log.Printf("karmax.asks: %s is not set in %s; approvals go out through notify", a.TokenEnv, cfg.EnvFile)
 		}
 	}
-	if m := cfg.Memory; m != nil {
+	if m := cfg.Memory; m.Reads() {
 		if key := env[m.KeyEnv]; key != "" {
 			f.Memory = &memory.Client{URL: m.URL, Key: key, Namespace: m.Namespace}
 		} else {
@@ -293,6 +303,7 @@ func run(cfgPath string, once bool) error {
 	if cfg.Desk.On() {
 		dk = desk.New(cfg.Desk.Socket, cfg.StateDir)
 		dk.Log = log.Printf
+		dk.Persona = cfg.Persona.Read
 		if n := cfg.ChatFetch.TokenEnv; n != "" {
 			dk.Hide = []string{n}
 		}
@@ -357,7 +368,8 @@ func run(cfgPath string, once bool) error {
 	})
 	if cfg.Tailnet != nil {
 		fits := daemon.AgentsOf(cfg)
-		groups = &server.Groups{Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
+		boundary, wide := cfg.Memory.People()
+		groups = &server.Groups{WideMemory: wide, Boundary: boundary, Path: customFile(cfgPath), Settle: server.GroupsSettle, Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
 			Fits: func(c custom.Config) error {
 				for name, g := range c.Groups {
 					if err := daemon.GroupUserIsNoLead(cfg, g.User); err != nil {
@@ -377,14 +389,25 @@ func run(cfgPath string, once bool) error {
 					}()
 				}
 			}}
-		chats := &agentchat.Manager{Dir: filepath.Dir(cfgPath), Config: groups.Config, MaySet: groups.ChatMaySet, Turns: groups.ChatTurns, Wake: groups.ChatWake, May: func(c agentchat.Chat) bool {
-			return groups.MayChat(c, func(device string) bool {
+		isAdmin := func(login string) bool {
+			l, err := f.AccessList()
+			return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {
+				return d.Role == fleetapi.RoleAdmin && strings.EqualFold(d.Login, login)
+			})
+		}
+		ownAdmin := func(c agentchat.Chat) func(device string) bool {
+			return func(device string) bool {
 				l, err := f.AccessList()
 				return err == nil && slices.ContainsFunc(l.Devices, func(d fleetapi.Device) bool {
 					return d.StableID == device && d.Role == fleetapi.RoleAdmin && strings.EqualFold(d.Login, c.Owner)
 				})
-			})
-		}}
+			}
+		}
+		chats := &agentchat.Manager{SharedMemory: !wide, Persona: cfg.Persona.Read, Dir: filepath.Dir(cfgPath), Config: groups.Config, MaySet: groups.ChatMaySet, Turns: groups.ChatTurns, Wake: groups.ChatWake,
+			May: func(c agentchat.Chat) bool { return groups.MayChat(c, ownAdmin(c)) }}
+		if cfg.Karmax.APIURL != "" {
+			chats.Memory = server.ChatMemory{Admins: isAdmin, Groups: groups, Ask: karmax.RecallFor, KeepOwn: karmax.KeepFor, Suggest: f.SuggestShared, Admin: func(c agentchat.Chat) bool { return ownAdmin(c)(c.Device) }}
+		}
 		rights = &server.RepoRights{Groups: groups, Log: log.Printf, Ask: func(ctx context.Context, name string, who ext.Person, repos []string) (map[string]bool, error) {
 			return hosts.Load().MayRead(ctx, name, who, repos)
 		}, Runs: func(name string) error { return hosts.Load().Runs(name) }}
@@ -402,6 +425,38 @@ func run(cfgPath string, once bool) error {
 			f.AttachToChats(chats, attached)
 		}
 		ops = server.WithAccess(ops, groups)
+		if dk != nil && cfg.Karmax.APIURL != "" {
+			secret, err := deskMemorySecret(cfg.StateDir)
+			if err != nil {
+				return err
+			}
+			dk.MemoryURL, dk.MemorySecret = "http://"+cfg.Listen, secret
+			memory := &server.DeskMemory{Began: time.Now(), Owners: dk.Owners, Groups: groups, Ask: karmax.RecallFor, Keep: karmax.KeepFor, Suggest: f.SuggestShared, Secret: secret, Log: log.Printf,
+				Sessions: func(ctx context.Context) ([]fleetapi.DeskSession, error) {
+					l, err := dk.List(ctx, 0)
+					return l.Sessions, err
+				},
+				Admin:    isAdmin,
+				Operator: func(s fleetapi.DeskSession) bool { return ownAdmin(agentchat.Chat{Owner: s.Owner})(s.OwnerDevice) },
+				Session: func(ctx context.Context, name string) (fleetapi.DeskSession, bool) {
+					l, err := dk.List(ctx, 0)
+					i := slices.IndexFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == name })
+					if err != nil || name == "" || i < 0 {
+						return fleetapi.DeskSession{}, false
+					}
+					return l.Sessions[i], true
+				}}
+			ops = server.WithDeskMemory(ops, memory)
+			dk.Told = memory.Told
+			dk.MayRecall = func() bool {
+				for _, g := range groups.Config().Groups {
+					if slices.ContainsFunc(g.Allow, func(r allow.Rule) bool { return r.API == allow.MemoryRecall }) {
+						return true
+					}
+				}
+				return false
+			}
+		}
 		sender := &notes.Service{DB: db, Content: cfg.Notifications.Content, Clean: f.Clean, Log: log.Printf}
 		if cfg.Notifications.Expo {
 			sender.Push = &notes.Expo{Token: env[cfg.Notifications.ExpoTokenEnv]}
@@ -638,4 +693,22 @@ func claudeLogin(file string) func() string {
 		}
 		return c.Oauth.Token
 	}
+}
+
+// deskMemorySecret is what the keys of the desk's memory hooks are made with,
+// made once and kept in the state folder.
+func deskMemorySecret(dir string) ([]byte, error) {
+	file := filepath.Join(dir, "desk-memory-secret")
+	b, err := os.ReadFile(file)
+	if err == nil && len(b) == 32 {
+		return b, nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	b = make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return b, os.WriteFile(file, b, 0o600)
 }

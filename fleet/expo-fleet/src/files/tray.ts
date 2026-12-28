@@ -23,8 +23,8 @@ type Kept = {
 /** `when`: it was sent then. `task`: what the watched agent was at for which it was written. */
 type Going = { id: string; text: string; files: Kept[]; when?: number; task?: string };
 
-/** A message that did not arrive. */
-export type Unsent = { id: string; text: string; files: FleetFile[] };
+/** A message that did not arrive. `at`: it was first sent then. */
+export type Unsent = { id: string; text: string; files: FleetFile[]; at?: number };
 type Shelf = { files: Kept[]; going: Going[] };
 
 export type TrayOptions = {
@@ -284,7 +284,12 @@ export class FileTray {
     }
     return open
       .filter(({ id }) => this.left.has(id))
-      .map(({ id, text, files }) => ({ id, text, files: files.map((file) => ({ ...named(file), id: file.server ?? file.id })) }));
+      .map(({ id, text, files, when }) => ({
+        id,
+        text,
+        files: files.map((file) => ({ ...named(file), id: file.server ?? file.id })),
+        ...(when === undefined ? {} : { at: when }),
+      }));
   }
 
   // ------------------------------------------------------------------------------ the uploads
