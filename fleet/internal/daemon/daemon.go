@@ -231,7 +231,7 @@ type Fleet struct {
 	dead     map[string]reconcile.DeadLogin // signedout.go: account → its login that does not work; under mu
 	logins   map[string]*loginWatch         // signedout.go: account → what was heard of its login lately; under mu
 	loginWG  sync.WaitGroup                 // the tries of logins under way (checkLogins)
-	outage   bool                           // signedout.go: you were told that the provider refuses all logins; under mu
+	outage   outage                         // signedout.go; under mu
 	attached sync.Map                       // task → its RunRequest, while its brief waits for its files (Brief)
 
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors

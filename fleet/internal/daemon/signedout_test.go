@@ -294,7 +294,7 @@ func TestWhenTheProviderRefusesAllNobodyIsHeld(t *testing.T) {
 		f.ProbeQuota(b, tokens, time.Minute)
 		return f, b
 	}
-	none := func(f *Fleet, when string, alerts int) {
+	none := func(f *Fleet, when string, want ...string) {
 		t.Helper()
 		for _, n := range []string{"agent-01", "agent-02", "agent-03"} {
 			if r := signedRow(t, f, n); !r.SignedOut.IsZero() {
@@ -302,11 +302,16 @@ func TestWhenTheProviderRefusesAllNobodyIsHeld(t *testing.T) {
 			}
 		}
 		a := alertsOf(f)
-		if len(a) != alerts || alerts == 1 && !strings.Contains(a[0], "the provider refuses all logins") {
-			t.Errorf("%s: told %q", when, a)
+		if len(a) != len(want) {
+			t.Fatalf("%s: told %q", when, a)
+		}
+		for i := range want {
+			if !strings.Contains(a[i], want[i]) {
+				t.Errorf("%s: told %q, want %q", when, a[i], want[i])
+			}
 		}
 	}
-	ctx := context.Background()
+	ctx, all := context.Background(), "the provider refuses all logins"
 
 	f, b := setup()
 	for _, n := range []string{"agent-01", "agent-02", "agent-03"} {
@@ -315,10 +320,10 @@ func TestWhenTheProviderRefusesAllNobodyIsHeld(t *testing.T) {
 	for i := range 60 {
 		f.probeAll(ctx, t0.Add(time.Duration(i)*time.Minute))
 	}
-	none(f, "all refused for an hour", 1)
+	none(f, "all refused for an hour", all)
 	delete(b.err, "agent-01")
 	f.probeAll(ctx, t0.Add(60*time.Minute))
-	none(f, "one works again", 1)
+	none(f, "one works again", all)
 
 	f, b = setup()
 	f.probeAll(ctx, t0)
@@ -328,7 +333,7 @@ func TestWhenTheProviderRefusesAllNobodyIsHeld(t *testing.T) {
 	for i := 2; i < 8; i++ {
 		f.probeAll(ctx, t0.Add(time.Duration(i)*time.Minute))
 	}
-	none(f, "most within minutes", 1)
+	none(f, "most within minutes", "agent-01: log its account in again, then fleetctl enable agent-01; agent-02: log its account in again, then fleetctl enable agent-02")
 
 	f, _ = setup()
 	for i := range 6 {
@@ -339,7 +344,7 @@ func TestWhenTheProviderRefusesAllNobodyIsHeld(t *testing.T) {
 		}
 	}
 	f.probeAll(ctx, t0.Add(6*time.Minute))
-	none(f, "at every relay, with good probes", 1)
+	none(f, "at every relay, with good probes", all)
 
 	// One dead login among good ones is held, and so is another one a day later.
 	f, b = setup()
@@ -808,4 +813,79 @@ func TestAnOpenQuestionIsSeenFromBothSides(t *testing.T) {
 	open(false, "not in it", "agent-03")
 	say("agent-02", "agent-01", ledger.KindAnswer, t0)
 	open(false, "answered", "agent-01", "agent-02")
+}
+
+// Two of three logins die together: named at once, held after 2 hours. After
+// an outage of all, the one that is still refused is held 5 minutes later.
+func TestAnOutageEnds(t *testing.T) {
+	t.Parallel()
+	names := []string{"agent-01", "agent-02", "agent-03"}
+	setup := func() (*Fleet, *byToken, func(from, to int), func(string) bool) {
+		f, _ := newPool(t)
+		b, tokens := &byToken{err: map[string]error{}}, map[string]func() string{}
+		for _, n := range names {
+			tokens[f.worker(n).Account] = func() string { return n }
+		}
+		f.ProbeQuota(b, tokens, time.Minute)
+		return f, b, func(from, to int) {
+			for i := from; i < to; i++ {
+				f.probeAll(context.Background(), t0.Add(time.Duration(i)*time.Minute))
+			}
+		}, func(n string) bool { return !signedRow(t, f, n).SignedOut.IsZero() }
+	}
+
+	f, b, probe, held := setup()
+	probe(0, 1)
+	b.err["agent-01"], b.err["agent-02"] = loginDenied, loginDenied
+	probe(1, 120)
+	if held("agent-01") || held("agent-02") {
+		t.Fatal("held within 2 hours")
+	}
+	if a := alertsOf(f); len(a) != 1 || !strings.Contains(a[0], "agent-01") || !strings.Contains(a[0], "agent-02") || strings.Contains(a[0], "agent-03") {
+		t.Fatalf("told %q", a)
+	}
+	probe(120, 124)
+	if !held("agent-01") || !held("agent-02") || held("agent-03") {
+		t.Fatal("not held after 2 hours, or the healthy one is")
+	}
+	probe(124, 140)
+	if a := alertsOf(f); len(a) != 3 || !held("agent-01") || !held("agent-02") {
+		t.Fatalf("the holds do not stay: told %q", a)
+	}
+	// The holds outlive a restart: they do not pass for a new outage.
+	g, err := New(f.cfg, f.db, f.box, f.push, f.notify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.ProbeQuota(b, f.qprobe.tokens, time.Minute)
+	for i := 140; i < 150; i++ {
+		g.probeAll(context.Background(), t0.Add(time.Duration(i)*time.Minute))
+	}
+	for _, n := range names[:2] {
+		if signedRow(t, g, n).SignedOut.IsZero() {
+			t.Errorf("%s was let go by a restart", n)
+		}
+	}
+	if a := alertsOf(g); len(a) != 3 {
+		t.Errorf("told %q", a)
+	}
+
+	f, b, probe, held = setup()
+	for _, n := range names {
+		b.err[n] = loginDenied
+	}
+	probe(0, 180) // all are refused for 3 hours
+	delete(b.err, "agent-02")
+	delete(b.err, "agent-03")
+	probe(180, 184)
+	if held("agent-01") {
+		t.Fatal("held within 5 minutes of the outage")
+	}
+	probe(184, 190)
+	if !held("agent-01") || held("agent-02") || held("agent-03") {
+		t.Fatal("the dead login is not held after the outage, or a healthy one is")
+	}
+	if a := alertsOf(f); len(a) != 2 {
+		t.Errorf("told %q", a)
+	}
 }

@@ -582,6 +582,8 @@ type DeadLogin struct {
 	// probe's login was refused, and because one of its containers' was.
 	Probe   time.Time `json:"probe,omitzero"`
 	Session time.Time `json:"session,omitzero"`
+	// Began is when the refusals that led to the hold began.
+	Began time.Time `json:"began,omitzero"`
 	// ProbeTold and SessionTold outlive the hold: you were told, and that login has not worked since.
 	ProbeTold   bool `json:"probe_told,omitempty"`
 	SessionTold bool `json:"session_told,omitempty"`
@@ -836,7 +838,7 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			st.Prompted = e.Session
 			st.HookIdle = false
 		case "PreToolUse", "PostToolUse", "PostToolUseFailure":
-			st.HookIdle = false
+			st.HookIdle, st.Prompted = false, e.Session
 		case "Stop", "StopFailure":
 			st.TurnOpen = false
 			st.HookIdle, st.Prompted = true, ""
@@ -937,6 +939,7 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		st.CarriedOn = false
 	}
 
+	inTurn := st.TurnOpen && !st.HookIdle // before this look: a dialog looks busy by itself
 	if busy {
 		st.TurnOpen, st.TurnProc = true, o.Proc
 	} else {
@@ -953,7 +956,10 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			st.LastBusy, idle = o.Now, 0
 		}
 		if cut || (st.TurnOpen && idle > turnSettle) {
-			st.TurnOpen, st.Prompted = false, "" // over; with no Stop when a person pressed Escape
+			st.TurnOpen = false                  // over; with no Stop when a person pressed Escape
+			if cut || Blocking(o.Screen) == "" { // at a dialog the turn waits
+				st.Prompted = ""
+			}
 		}
 	}
 
@@ -969,20 +975,31 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 	// command it left keeps the session busy (one that never ends would keep
 	// the agent out of the pool for good) — and after doneGrace, regardless.
 	doneNow := st.Done && (st.HookIdle || (!st.DoneAt.IsZero() && o.Now.Sub(st.DoneAt) >= doneGrace))
+	blocked := Blocking(o.Screen)
 	if st.Task != "" {
 		delete(st.Alerted, "dialog")
 	}
-	blocked := Blocking(o.Screen)
+	if st.Task != "" || blocked == "" {
+		delete(st.Alerted, "dialog_turn")
+	}
 	if st.Task != "" || o.Attached || o.Taken != "" || blocked != otherDialog && blocked != SwitchDialog {
 		st.DialogSince = time.Time{}
 	} else if st.DialogSince.IsZero() {
 		st.DialogSince = o.Now
+		if inTurn {
+			st.Prompted = st.SessionID
+		}
 	}
 	// A dialog can leave the session busy for ever, so this comes first.
 	// Not while someone may still need the session: a turn it was given, a
 	// question to or from it, a person who has only just left.
-	needed := st.Prompted != "" && st.Prompted == st.SessionID || o.Asking || !st.AttachedAt.IsZero() && o.Now.Sub(st.AttachedAt) < leftWait
-	deaf := !st.DialogSince.IsZero() && o.Now.Sub(st.DialogSince) >= dialogWait && !needed
+	openTurn := st.Prompted != "" && st.Prompted == st.SessionID
+	needed := o.Asking || !st.AttachedAt.IsZero() && o.Now.Sub(st.AttachedAt) < leftWait
+	stands := !st.DialogSince.IsZero() && o.Now.Sub(st.DialogSince) >= dialogWait && !needed
+	if stands && openTurn && !doneNow {
+		alertOnce("dialog_turn", fmt.Sprintf("%s has stood in the middle of a turn at %s fleetd does not know for %s: its session is kept, and hears nothing until someone answers: fleetctl attach %s", st.Name, blocked, round(dialogWait), st.Name))
+	}
+	deaf := stands && !openTurn
 	if busy && !doneNow && !deaf {
 		st.NudgedAt = time.Time{}
 		return st, acts

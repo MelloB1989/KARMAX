@@ -31,6 +31,10 @@ const (
 	loginTryEvery = 5 * time.Minute
 	// outageSpan is how close together logins begin to be refused when it is the provider's trouble.
 	outageSpan = 10 * time.Minute
+	// outageFor is how long logins refused together pass for the provider's trouble while others work.
+	outageFor = 2 * time.Hour
+	// outageAfter is how long after an outage nobody is held: the logins do not all come back at once.
+	outageAfter = 5 * time.Minute
 	// openQuestionFor is how long an unanswered question keeps a session without a task.
 	openQuestionFor = time.Hour
 )
@@ -62,6 +66,14 @@ func (w *loginWatch) began(now time.Time) time.Time {
 		}
 	}
 	return t
+}
+
+// outage is what fleetd knows of the provider's trouble with logins.
+type outage struct {
+	at      time.Time       // when it was last seen
+	all     time.Time       // when no login worked at all, last
+	toldAll bool            // you were told that all are refused
+	told    map[string]bool // the accounts you were told of, refused while others worked
 }
 
 // login is an account's loginWatch. The caller holds f.mu.
@@ -111,49 +123,110 @@ func (f *Fleet) doubtLogin(name string, now time.Time) {
 
 // judgeLogins holds those of the accounts whose login is dead: refused in a
 // row, refusedApart or more. When all logins are refused, or most of them began
-// to be at about the same time, it is the provider's trouble: nobody is held
-// for it, and you are told that once.
+// to be at about the same time, it may be the provider's trouble: nobody is
+// held for it or shortly after it, and you are told once. It passes for that no
+// longer than outageFor while other logins work.
 func (f *Fleet) judgeLogins(ctx context.Context, accounts []string, now time.Time) {
 	for _, account := range accounts {
-		f.mu.Lock()
-		w := f.login(account)
-		began := w.began(now)
-		heard, refused := 0, 0
-		var together []string
-		for a, x := range f.logins {
-			if b := x.began(now); !b.IsZero() {
-				heard, refused = heard+1, refused+1
-				if b.Sub(began).Abs() <= outageSpan {
-					together = append(together, a)
-				}
-			} else if !x.good.IsZero() && now.Sub(x.good) <= refusedStale {
-				heard++
-			}
+		hold, on, drop, text := f.judgeLogin(account, now)
+		for _, a := range drop {
+			f.dropHold(a)
 		}
-		outage := !began.IsZero() && refused >= 2 && (refused == heard || len(together) >= 2 && 2*len(together) > heard)
-		tell := outage && !f.outage
-		f.outage = f.outage || outage
-		// The container's own login says more than the probe's of what a task there meets.
-		probe := w.probe.live(now) && w.probe.last.Sub(w.probe.first) >= refusedApart && !w.proved.After(w.probe.first)
-		container := w.container.live(now) && w.container.last.Sub(w.container.first) >= refusedApart
-		on := w.on
-		f.mu.Unlock()
-		if outage {
-			for _, a := range together {
-				f.dropHold(a)
-			}
-			if tell {
-				f.alert(context.WithoutCancel(ctx), f.cfg.Orchestrator.Name, fmt.Sprintf("the provider refuses all logins (%d of %d accounts at about the same time): no agent is held back for it", refused, heard))
-			}
-			continue
+		if text != "" {
+			f.alert(context.WithoutCancel(ctx), f.cfg.Orchestrator.Name, text)
 		}
-		if probe {
+		if hold.probe {
 			f.signOut(ctx, account, "", now)
 		}
-		if container {
+		if hold.container {
 			f.signOut(ctx, account, on, now)
 		}
 	}
+}
+
+// deadLogins says which logins of an account are dead.
+type deadLogins struct{ probe, container bool }
+
+// judgeLogin is judgeLogins for one account: what to hold it for, whose holds
+// to drop, and what to tell you.
+func (f *Fleet) judgeLogin(account string, now time.Time) (hold deadLogins, on string, drop []string, text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w := f.login(account)
+	// A hold from before counts too: after a restart it is all that is known.
+	began := func(a string) time.Time {
+		b := f.login(a).began(now)
+		if d := f.dead[a]; !b.IsZero() && !d.Since().IsZero() && !d.Began.IsZero() && d.Began.Before(b) {
+			return d.Began
+		}
+		return b
+	}
+	mine := began(account)
+	if mine.IsZero() {
+		return
+	}
+	var refused, together []string
+	heard := 0
+	for a, x := range f.logins {
+		if b := began(a); !b.IsZero() {
+			heard++
+			refused = append(refused, a)
+			if b.Sub(mine).Abs() <= outageSpan {
+				together = append(together, a)
+			}
+		} else if !x.good.IsZero() && now.Sub(x.good) <= refusedStale {
+			heard++
+		}
+	}
+	slices.Sort(together)
+	all := len(refused) >= 2 && len(refused) == heard
+	if all {
+		f.outage.all = now
+	}
+	// overdue: refused for outageFor while others worked.
+	overdue := func(a string) bool {
+		since := began(a)
+		if f.outage.all.After(since) {
+			since = f.outage.all
+		}
+		return now.Sub(since) >= outageFor
+	}
+	// The container's own login says more than the probe's of what a task there meets.
+	dead := deadLogins{
+		probe:     w.probe.live(now) && w.probe.last.Sub(w.probe.first) >= refusedApart && !w.proved.After(w.probe.first),
+		container: w.container.live(now) && w.container.last.Sub(w.container.first) >= refusedApart,
+	}
+	if !all && (overdue(account) || len(together) < 2 || 2*len(together) <= heard) {
+		if overdue(account) || f.outage.at.IsZero() || now.Sub(f.outage.at) >= outageAfter {
+			return dead, w.on, nil, ""
+		}
+		return
+	}
+	if f.outage.at.IsZero() || now.Sub(f.outage.at) > refusedStale {
+		f.outage.toldAll, f.outage.told = false, map[string]bool{}
+	}
+	f.outage.at = now
+	for _, a := range together { // not a hold from before the outage
+		if s := f.dead[a].Since(); !s.IsZero() && now.Sub(s) <= 2*outageSpan && !overdue(a) {
+			drop = append(drop, a)
+		}
+	}
+	switch news := slices.ContainsFunc(together, func(a string) bool { return !f.outage.told[a] }); {
+	case !dead.probe && !dead.container: // one refusal is no news
+	case all && !f.outage.toldAll:
+		f.outage.toldAll = true
+		text = fmt.Sprintf("the provider refuses all logins (%d of %d accounts at about the same time): no agent is held back for it", len(refused), heard)
+	case !all && news && (f.outage.all.IsZero() || now.Sub(f.outage.all) >= outageAfter):
+		var each []string
+		for _, a := range together {
+			f.outage.told[a] = true
+			name, who := f.accountAgents(a)
+			each = append(each, fmt.Sprintf("%s: log its account in again, then fleetctl enable %s", who, name))
+		}
+		text = fmt.Sprintf("the logins of %d of %d accounts are refused since about the same time, while others work. It may be the provider's trouble, so they are not held back for it until it has lasted %s. If it does not pass: %s",
+			len(together), heard, Dur(outageFor), strings.Join(each, "; "))
+	}
+	return deadLogins{}, "", drop, text
 }
 
 // checkLogins tries, beside the tick, the login of every account that is held
@@ -292,6 +365,9 @@ func (f *Fleet) editLogin(account string, edit func(*reconcile.DeadLogin)) (was,
 // by its own proof: probeWorked, loginWorked. You are told once until then.
 func (f *Fleet) signOut(ctx context.Context, account, on string, now time.Time) {
 	was, is := f.editLogin(account, func(d *reconcile.DeadLogin) {
+		if d.Since().IsZero() {
+			d.Began = cmp.Or(f.login(account).began(now), now)
+		}
 		switch {
 		case on == "" && d.Probe.IsZero():
 			d.Probe, d.ProbeTold = now, true
@@ -317,19 +393,8 @@ func (f *Fleet) probeWorked(ctx context.Context, account string, now time.Time) 
 	f.mu.Lock()
 	w := f.login(account)
 	w.probe, w.good = refusals{}, now
-	f.outageOver(now)
 	f.mu.Unlock()
 	f.loginBack(ctx, account, func(d *reconcile.DeadLogin) { d.Probe, d.ProbeTold = time.Time{}, false })
-}
-
-// outageOver has the next outage told again, once no login is refused. The caller holds f.mu.
-func (f *Fleet) outageOver(now time.Time) {
-	for _, w := range f.logins {
-		if !w.began(now).IsZero() {
-			return
-		}
-	}
-	f.outage = false
 }
 
 // loginWorked is a turn, a relay or a try that got through in name's
@@ -343,7 +408,6 @@ func (f *Fleet) loginWorked(ctx context.Context, name string, now time.Time) {
 	if mine(x.on) {
 		x.container, x.on, x.doubt, x.proved = refusals{}, "", time.Time{}, now
 	}
-	f.outageOver(now)
 	f.mu.Unlock()
 	f.loginBack(ctx, w.Account, func(d *reconcile.DeadLogin) {
 		if mine(d.On) {
