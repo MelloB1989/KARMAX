@@ -71,6 +71,11 @@ func requestCmd(args []string) error {
 		word = "asked before, nothing new was sent"
 	}
 	fmt.Printf("request %d: %s: %s\n", out.Request, word, strings.Join(to, ", "))
+	for _, p := range out.People {
+		if p.Error != "" && p.Chat == "" {
+			fmt.Printf("  %s: %s\n", firstOf(p.Name, p.Login), p.Error)
+		}
+	}
 	return nil
 }
 

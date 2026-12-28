@@ -488,7 +488,9 @@ what is `urgent` pass a person's quiet hours.
 Who is no contact any more reads and answers nothing of the project's.
 
 fleetd asks the first contact of the role; after `next_after` the next one: of the same role, its `_backup`, then whoever is asked about the
-topic or the kind; after `operators_after` every admin. At night the clock stands still, and nothing goes to a chat, but for `urgent` ones.
+topic or the kind; after `operators_after` every admin. Somebody who has no way into the
+fleet, nor a chat, is passed over at once, and whoever asked is told; so they are when there is no admin to ask. A deadline before anybody is
+asked is refused. At night the clock stands still, and nothing goes to a chat, but for `urgent` ones.
 Updates are in the inbox at once, and go to phones and chats once a day, all in one.
 
 ```yaml

@@ -38,6 +38,12 @@ const (
 	RequestTold      = "told" // it asks for no answer
 )
 
+// What a request's asker is still to be told.
+const (
+	TellEnd     = 1 // how it ended
+	TellUnheard = 2 // it is open, or only told, and somebody or everybody was not reached
+)
+
 // Where a request stands in a person's chat.
 const (
 	ChatNone    = ""        // it does not go there
@@ -98,6 +104,7 @@ type Request struct {
 	Step                               int       // how often more people were asked
 	State                              string
 	Answer                             RequestAnswer
+	Tell                               int // what its asker is still to be told: TellEnd, TellUnheard or nothing
 	People                             []RequestPerson
 }
 
@@ -197,9 +204,9 @@ func (db *DB) AddRequest(r Request, replaces int64, class string, push time.Time
 				}
 			}
 		}
-		res, err := tx.Exec(`INSERT INTO requests(key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) WHERE key <> '' DO NOTHING`, r.Key, r.Asker, r.Project, r.Role, r.Topic, r.Kind, r.Title, r.Body, r.Link,
-			string(choices), string(about), r.Authority, r.Urgent, r.Created.Unix(), unixOr0(r.Deadline), r.Step, unixOr0(r.Next), r.State)
+		res, err := tx.Exec(`INSERT INTO requests(key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, tell)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) WHERE key <> '' DO NOTHING`, r.Key, r.Asker, r.Project, r.Role, r.Topic, r.Kind, r.Title, r.Body, r.Link,
+			string(choices), string(about), r.Authority, r.Urgent, r.Created.Unix(), unixOr0(r.Deadline), r.Step, unixOr0(r.Next), r.State, r.Tell)
 		if err != nil {
 			return err
 		}
@@ -227,8 +234,8 @@ func (db *DB) AddRequest(r Request, replaces int64, class string, push time.Time
 func ask(tx *sql.Tx, r Request, people []RequestPerson, class string, push time.Time) error {
 	for _, p := range people {
 		login := strings.ToLower(p.Login)
-		res, err := tx.Exec(`INSERT INTO request_people(request, login, email, name, role, at, chat, chat_key, token, due) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
-			r.ID, login, p.Email, p.Name, p.Role, p.At.Unix(), p.Chat, p.ChatKey, p.Token, unixOr0(p.Due))
+		res, err := tx.Exec(`INSERT INTO request_people(request, login, email, name, role, at, chat, chat_key, token, due, error) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+			r.ID, login, p.Email, p.Name, p.Role, p.At.Unix(), p.Chat, p.ChatKey, p.Token, unixOr0(p.Due), p.Error)
 		if err != nil {
 			return err
 		}
@@ -246,7 +253,7 @@ func ask(tx *sql.Tx, r Request, people []RequestPerson, class string, push time.
 	return nil
 }
 
-// AskMore asks more people of an open request that still stands at r.Step, and sets when the next are.
+// AskMore asks more people of an open request that still stands at r.Step, and sets when the next are. A Tell of r's is written too.
 func (db *DB) AskMore(r Request, people []RequestPerson, next time.Time, class string, push time.Time) (bool, error) {
 	moved := false
 	err := db.inTx(func(tx *sql.Tx) error {
@@ -256,6 +263,11 @@ func (db *DB) AskMore(r Request, people []RequestPerson, next time.Time, class s
 		}
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
 			return err
+		}
+		if r.Tell != 0 {
+			if _, err := tx.Exec(`UPDATE requests SET tell=? WHERE id=?`, r.Tell, r.ID); err != nil {
+				return err
+			}
 		}
 		moved = true
 		return ask(tx, r, people, class, push)
@@ -309,7 +321,7 @@ func closeRequest(tx *sql.Tx, id int64, state string, a RequestAnswer, tell bool
 	return err == nil, err
 }
 
-const requestCols = `id, key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, choice, words, by, surface, closed`
+const requestCols = `id, key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, choice, words, by, surface, closed, tell`
 
 func (db *DB) requests(where string, args ...any) ([]Request, error) {
 	rows, err := db.sql.Query(`SELECT `+requestCols+` FROM requests WHERE `+where, args...)
@@ -324,7 +336,7 @@ func (db *DB) requests(where string, args ...any) ([]Request, error) {
 		var choices, about string
 		var created, deadline, next, closed int64
 		if err := rows.Scan(&r.ID, &r.Key, &r.Asker, &r.Project, &r.Role, &r.Topic, &r.Kind, &r.Title, &r.Body, &r.Link, &choices, &about, &r.Authority, &r.Urgent,
-			&created, &deadline, &r.Step, &next, &r.State, &r.Answer.Choice, &r.Answer.Words, &r.Answer.By, &r.Answer.Surface, &closed); err != nil {
+			&created, &deadline, &r.Step, &next, &r.State, &r.Answer.Choice, &r.Answer.Words, &r.Answer.By, &r.Answer.Surface, &closed, &r.Tell); err != nil {
 			return nil, err
 		}
 		if err := errors.Join(json.Unmarshal([]byte(choices), &r.Choices), json.Unmarshal([]byte(about), &r.About)); err != nil {
@@ -410,11 +422,18 @@ func (db *DB) RequestsByID(ids []int64) (map[int64]Request, error) {
 // RequestsClosed asks Requests for those that were answered, withdrawn or expired.
 const RequestsClosed = "closed"
 
-// Requests are those in a state, of a project and to a login, each unless it is "", the newest first.
-func (db *DB) Requests(state, project, login string, limit int) ([]Request, error) {
+// Requests are those in a state, of a project and to a login, each unless it is "", the newest first; those below an
+// id unless it is 0.
+func (db *DB) Requests(state, project, login string, below int64, limit int) ([]Request, error) {
 	return db.requests(`id IN (SELECT id FROM requests WHERE (?='' OR state=? OR ?='closed' AND state NOT IN ('open','told')) AND (?='' OR project=?)
-		AND (?='' OR EXISTS (SELECT 1 FROM request_people p WHERE p.request=requests.id AND p.login=lower(?))) ORDER BY id DESC LIMIT ?) ORDER BY id DESC`,
-		state, state, state, project, project, login, login, limit)
+		AND (?='' OR EXISTS (SELECT 1 FROM request_people p WHERE p.request=requests.id AND p.login=lower(?))) AND (?=0 OR id<?) ORDER BY id DESC LIMIT ?) ORDER BY id DESC`,
+		state, state, state, project, project, login, login, below, below, limit)
+}
+
+// HasNotification says somebody has, or had, a notification with a key.
+func (db *DB) HasNotification(key string) (ok bool, err error) {
+	err = db.sql.QueryRow(`SELECT EXISTS (SELECT 1 FROM notifications WHERE key=?)`, key).Scan(&ok)
+	return ok, err
 }
 
 // RequestItem is a login's notification of a request: its id, and when it came and was read. None is all zero.
@@ -433,12 +452,18 @@ func (db *DB) DueRequests(now time.Time) ([]Request, error) {
 	return db.requests(`state='open' AND (next>0 AND next<=? OR deadline>0 AND deadline<=?)`, now.Unix(), now.Unix())
 }
 
-// UntoldRequests are the ended ones whose asker is still to be told.
-func (db *DB) UntoldRequests() ([]Request, error) { return db.requests(`tell=1`) }
+// UntoldRequests are those whose asker is still to be told something.
+func (db *DB) UntoldRequests() ([]Request, error) { return db.requests(`tell<>0`) }
 
-// RequestWasTold says a request's asker knows how it ended.
-func (db *DB) RequestWasTold(id int64) error {
-	_, err := db.sql.Exec(`UPDATE requests SET tell=0 WHERE id=?`, id)
+// RequestWasTold says a request's asker knows what (TellEnd, TellUnheard), unless there is something else to tell by now.
+func (db *DB) RequestWasTold(id int64, what int) error {
+	_, err := db.sql.Exec(`UPDATE requests SET tell=0 WHERE id=? AND tell=?`, id, what)
+	return err
+}
+
+// RequestUnheard has the asker of a request told that somebody was not reached, unless it is over.
+func (db *DB) RequestUnheard(id int64) error {
+	_, err := db.sql.Exec(`UPDATE requests SET tell=? WHERE id=? AND state IN (?,?)`, TellUnheard, id, RequestOpen, RequestTold)
 	return err
 }
 
@@ -457,34 +482,48 @@ func (db *DB) SetChat(p RequestPerson, was string) (bool, error) {
 type ProjectPeople struct {
 	Contacts []Contact
 	Brief    string
+	New      int // not 0 when the contacts changed and the lead does not know it
 }
 
-// SetContacts writes a project's contacts.
+// AddProject writes a new project with its contacts and brief, all or nothing.
+func (db *DB) AddProject(p Project, l []Contact, brief string) error {
+	b, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	return db.inTx(func(tx *sql.Tx) error {
+		if err := putProject(tx, p); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE projects SET contacts=?, brief=? WHERE id=?`, string(b), brief, p.ID)
+		return err
+	})
+}
+
+// SetContacts writes a project's contacts, and that its lead is to hear of them when they are others.
 func (db *DB) SetContacts(project string, l []Contact, now time.Time) error {
 	b, err := json.Marshal(l)
 	if err != nil {
 		return err
 	}
-	ok, err := db.changed(`UPDATE projects SET contacts=?, updated=? WHERE id=?`, string(b), now.Unix(), project)
+	ok, err := db.changed(`UPDATE projects SET contacts_new=CASE WHEN COALESCE(contacts,'[]')=? THEN contacts_new ELSE COALESCE(contacts_new,0)+1 END,
+		contacts=?, updated=? WHERE id=?`, string(b), string(b), now.Unix(), project)
 	if err == nil && !ok {
 		err = ErrNoProject
 	}
 	return err
 }
 
-// SetLeadBrief writes what a project's lead is told with its first message.
-func (db *DB) SetLeadBrief(project, brief string) error {
-	ok, err := db.changed(`UPDATE projects SET brief=? WHERE id=?`, brief, project)
-	if err == nil && !ok {
-		err = ErrNoProject
-	}
+// ContactsHeard says a project's lead knows its contacts as they were read with people, unless they changed again.
+func (db *DB) ContactsHeard(project string, people ProjectPeople) error {
+	_, err := db.sql.Exec(`UPDATE projects SET contacts_new=0 WHERE id=? AND contacts_new=?`, project, people.New)
 	return err
 }
 
 // ProjectPeople reads a project's contacts and brief.
 func (db *DB) ProjectPeople(project string) (out ProjectPeople, err error) {
 	var s string
-	err = db.sql.QueryRow(`SELECT COALESCE(contacts,''), COALESCE(brief,'') FROM projects WHERE id=?`, project).Scan(&s, &out.Brief)
+	err = db.sql.QueryRow(`SELECT COALESCE(contacts,''), COALESCE(brief,''), COALESCE(contacts_new,0) FROM projects WHERE id=?`, project).Scan(&s, &out.Brief, &out.New)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNoProject
 	}

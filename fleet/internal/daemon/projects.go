@@ -103,6 +103,7 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 				f.importFailed(ctx, p, err, now)
 			}
 		}
+		f.tellContacts(ctx, p)
 		f.advanceWith(ctx, p.ID, now, &room)
 		f.closeCheck(ctx, p.ID, now)
 	}
@@ -180,10 +181,7 @@ func (f *Fleet) AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time
 	}
 	p := ledger.Project{ID: in.ID, Repo: in.Repo, PlanPath: planPath, Base: base,
 		State: ledger.ProjectActive, Created: now, Updated: now}
-	if err := f.db.PutProject(p); err != nil {
-		return nil, err
-	}
-	if err := errors.Join(f.db.SetContacts(p.ID, contacts, now), f.db.SetLeadBrief(p.ID, brief)); err != nil {
+	if err := f.db.AddProject(p, contacts, brief); err != nil {
 		return nil, err
 	}
 	f.event("", "fleet.project_add", "", map[string]string{"project": p.ID, "repo": p.Repo})
