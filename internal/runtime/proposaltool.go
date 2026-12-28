@@ -33,7 +33,7 @@ type proposalDecideTool struct {
 	// refused tells the operator why their yes or no (word) was not taken, and
 	// what to write. Nil when they have no chat for it.
 	refused func(p store.StoredProposal, word, why string) error
-	counted bool              // the wrong codes in msg are counted
+	counted bool              // the wrong codes in msg are counted, also by an earlier run of the turn
 	settled map[string]bool   // what this turn decided, or told the operator of
 	decided map[string]string // what this turn decided, and how
 	// which asks the operator which of several approvals they answered.
@@ -63,16 +63,13 @@ func (t *proposalDecideTool) first(ctx context.Context) {
 	if t.decide == nil {
 		return
 	}
-	own, _, _ := comms.OwnWords(t.msg.text)
-	if !answersByCode(own) {
-		return
-	}
 	// Wrong codes count here, whatever the turn's model makes of the message.
-	t.countWrong(own)
-	id := approvalCodes.whose(own)
+	t.countWrong()
+	id := t.answered()
 	if id == "" {
 		return
 	}
+	own, _, _ := comms.OwnWords(t.msg.text)
 	decision := "approve"
 	if names("no", approvalCodes.given(id), own) {
 		decision = "reject"
@@ -80,13 +77,29 @@ func (t *proposalDecideTool) first(ctx context.Context) {
 	_, _ = t.Execute(ctx, map[string]any{"id": id, "decision": decision})
 }
 
-// countWrong counts the wrong codes in the turn's message, once a turn. A
-// message nobody vouches for uses up no code that takes a proven sender.
-func (t *proposalDecideTool) countWrong(own string) {
+// byCode is the message's own words when a code in them can answer, "" for a
+// forwarded message or a quote with no sure end: those are somebody else's
+// words, so a code in them decides nothing and a wrong one does not count.
+func (t *proposalDecideTool) byCode() string {
+	own, _, sure := comms.OwnWords(t.msg.text)
+	if !sure || t.msg.forwarded != nil && *t.msg.forwarded {
+		return ""
+	}
+	return own
+}
+
+// answered is the approval that the message answers with its code, "" for none.
+func (t *proposalDecideTool) answered() string { return approvalCodes.whose(t.byCode()) }
+
+// countWrong counts the wrong codes in the turn's message, once for a message
+// (see operatorTurnTools). A message nobody vouches for uses up no code that
+// takes a proven sender.
+func (t *proposalDecideTool) countWrong() {
 	if t.counted || t.unproven != "" {
 		return
 	}
 	t.counted = true
+	own := t.byCode()
 	approvalCodes.attempt(own, func(id string) bool {
 		p, err := t.store.GetProposal(id)
 		if err != nil || p == nil || p.Kind != api.WorkProposal && p.Kind != api.HowtoProposal {
@@ -181,7 +194,8 @@ func (t *proposalDecideTool) nothingElseSince(shown approvalShown, written time.
 
 // conditional reports a yes with its code and words of more: a condition, a
 // limit or a change ("yes CODE but only the old ones"). A sign or a question
-// is no condition; it is refused as before.
+// is no condition; it is refused as before. The code is in one word right after
+// the yes: in "ok, see you at 5 pm" or "yes, book BA 245" nothing is a code.
 func conditional(own, code string) bool {
 	if strings.ContainsAny(own, "?¿؟") || answerOf(own) == saysNo {
 		return false
@@ -190,7 +204,12 @@ func conditional(own, code string) bool {
 	if !ok {
 		return false
 	}
-	words := slices.DeleteFunc(spoken(own[:from]+" "+own[to:]), func(w string) bool { return w == "reply" })
+	isReply := func(w string) bool { return w == "reply" }
+	if !plainYes(own[:from], slices.DeleteFunc(spoken(own[:from]), isReply)) ||
+		slices.ContainsFunc(lettersOf(own[from:to])[1:], func(l codeLetter) bool { return l.starts }) {
+		return false
+	}
+	words := slices.DeleteFunc(spoken(own[:from]+" "+own[to:]), isReply)
 	for len(words) > 0 {
 		n := phrase(words, courtesies)
 		if n == 0 {
@@ -255,11 +274,9 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 	}
 	// The approval is the one whose code the operator wrote, whichever the
 	// model guessed.
-	if own, _, _ := comms.OwnWords(t.msg.text); own != "" {
-		if named := approvalCodes.whose(own); named != "" && named != p.ID {
-			if q, err := t.store.GetProposal(named); err == nil && q != nil {
-				p, id = q, q.ID
-			}
+	if named := t.answered(); named != "" && named != p.ID {
+		if q, err := t.store.GetProposal(named); err == nil && q != nil {
+			p, id = q, q.ID
 		}
 	}
 	if t.decided[id] == decision {
@@ -285,9 +302,7 @@ func (t *proposalDecideTool) Execute(ctx context.Context, in map[string]any) (to
 			return t.refuse(*p, word, err.Error()), nil
 		}
 	}
-	if said, _, _ := comms.OwnWords(t.msg.text); word == "yes" || answersByCode(said) {
-		t.countWrong(said)
-	}
+	t.countWrong()
 	own, why := t.answers(*p, word)
 	if errors.Is(why, errLate) && t.namesCode(*p) && t.msg.arrived.After(t.msg.written) {
 		// The phone's clock may be minutes behind. The right code, from the
@@ -416,15 +431,10 @@ func messageOf(evt bus.Event) operatorAnswer {
 	return m
 }
 
-// namesCode reports the operator's message naming the code this process gave p.
+// namesCode reports the operator's message to be an answer with the code this
+// process gave p.
 func (t *proposalDecideTool) namesCode(p store.StoredProposal) bool {
-	own, _, _ := comms.OwnWords(t.msg.text)
-	code := approvalCodes.given(p.ID)
-	if own == "" || code == "" {
-		return false
-	}
-	_, _, named := codeSpan(own, map[string]bool{strings.ToLower(code): true})
-	return named
+	return answersWith(t.byCode(), approvalCodes.given(p.ID))
 }
 
 var errLate = errors.New("this was asked after the operator's message was written, so that does not answer it; wait for their next message")
@@ -450,7 +460,7 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 		return "", errInApp
 	}
 	if code := approvalCodes.given(p.ID); code != "" {
-		if _, _, named := codeSpan(own, map[string]bool{strings.ToLower(code): true}); named {
+		if answersWith(own, code) {
 			if approvalCodes.spent(p.ID) {
 				return "", codeAnswer(approvalCodes.take(p, own)) // before anything tells that it is the right one
 			}
@@ -470,7 +480,7 @@ func (t *proposalDecideTool) answers(p store.StoredProposal, word string) (own s
 			return "", codeAnswer(approvalCodes.take(p, own))
 		}
 	}
-	if word == "yes" || looksLikeCode(own) {
+	if len(codesTried(own)) > 0 && (word == "yes" || looksLikeCode(own)) {
 		if v := approvalCodes.take(p, own); v != codeNone {
 			return "", codeAnswer(v)
 		}
@@ -917,7 +927,10 @@ func (rt *KarmaxRuntime) operatorTurnTools(evt bus.Event) []tools.Tool {
 		}
 		// No people.confirm: integration took it out (1899d35a); only the
 		// operator's own words confirm a handle (peoplecommand.go).
-		if decidedFirst(evt.ID) {
+		// A turn that runs again answers the same message: its wrong codes are
+		// counted, and the right one is used up and would count as a wrong one.
+		decide.counted = !decidedFirst(evt.ID)
+		if !decide.counted {
 			if rt.mirror != nil && decide.unproven == "" && proven() == nil {
 				rt.mirror.dropOld(decide.msg)
 			}

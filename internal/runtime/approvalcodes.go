@@ -96,7 +96,7 @@ func (k *codeKeeper) codeFor(p store.StoredProposal, now time.Time) string {
 		for i := range code {
 			code[i] = codeLetters[int(sum[i])%len(codeLetters)]
 		}
-		if !taken[string(code)] && hasDigitAndLetter(string(code)) {
+		if !taken[string(code)] && hasDigitAndLetter(string(code)) && !numberWord(string(code)) {
 			k.by[p.ID] = &givenCode{code: string(code), text: text, at: now, asks: map[string]bool{}}
 			return string(code)
 		}
@@ -122,8 +122,8 @@ func (k *codeKeeper) asks(id, text string) {
 	}
 }
 
-// whose is the approval whose code own names, "" when it names none or more
-// than one.
+// whose is the approval that own answers with its code, "" when it answers none
+// so or names more than one. A code in other words is passed over (answersWith).
 func (k *codeKeeper) whose(own string) string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -135,6 +135,9 @@ func (k *codeKeeper) whose(own string) string {
 			}
 			found = id
 		}
+	}
+	if found == "" || !answersWith(own, k.by[found].code) {
+		return ""
 	}
 	return found
 }
@@ -289,21 +292,18 @@ func (k *codeKeeper) spent(id string) bool {
 }
 
 // take reads the code in own as an answer to p. The right one is used up. The
-// wrong ones are counted before (attempt).
+// wrong ones are counted before (attempt). A right code that is no answer where
+// it stands ("yes WRONG RIGHT") is not seen: one message tries one code.
 func (k *codeKeeper) take(p store.StoredProposal, own string) codeVerdict {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	codes := map[string]bool{}
-	for _, g := range k.by {
-		codes[strings.ToLower(g.code)] = true
-	}
 	g := k.by[p.ID]
 	if g != nil && g.wrong >= wrongCodesMost && len(codeRuns(own)) > 0 {
 		delete(k.by, p.ID)
 		return codeVoid
 	}
 	if g != nil {
-		if _, _, ok := codeSpan(own, map[string]bool{strings.ToLower(g.code): true}); ok {
+		if answersWith(own, g.code) {
 			switch {
 			case !g.named.IsZero():
 				delete(k.by, p.ID)
@@ -316,8 +316,10 @@ func (k *codeKeeper) take(p store.StoredProposal, own string) codeVerdict {
 			return codeRight
 		}
 	}
-	if _, _, ok := codeSpan(own, codes); ok {
-		return codeOther
+	for _, o := range k.by {
+		if answersWith(own, o.code) {
+			return codeOther
+		}
 	}
 	if !looksLikeCode(own) {
 		return codeNone
@@ -374,47 +376,63 @@ func codeRuns(own string) []codeRun {
 	return out
 }
 
-// wrongCodes is how many wrong codes own tries; codes are the right ones. A
-// run with a word of an answer in it ("yes K7") is most likely none, and counts
-// only when there is nothing else, so that no way of writing goes uncounted.
+// answersWith reports own to be an answer with code: a yes or a no with it and
+// nothing more, or a yes with it and a condition. This is the one rule for where
+// a code is read at all. A wrong code counts where the right one would be taken,
+// and only there; anywhere else both are words like any other, so talk uses up
+// no code, and no reply tells the right one from a wrong one that did not count.
+func answersWith(own, code string) bool {
+	return names("yes", code, own) || names("no", code, own) || conditional(own, code)
+}
+
+// codesTried are the runs in own that would answer an approval if they were its
+// code. No word of an answer has a digit and a condition comes after the code,
+// so only a run with the first digit in own can be one.
+func codesTried(own string) []codeRun {
+	letters := lettersOf(own)
+	first := slices.IndexFunc(letters, func(l codeLetter) bool { return unicode.IsDigit(l.r) })
+	if first < 0 {
+		return nil
+	}
+	at := letters[first].from
+	return slices.DeleteFunc(codeRuns(own), func(r codeRun) bool {
+		return r.from > at || r.to <= at || numberWord(r.read) || !answersWith(own, r.read)
+	})
+}
+
+// wrongCodes is how many wrong codes own tries; codes are the right ones.
 func wrongCodes(own string, codes map[string]bool) int {
-	runs := codeRuns(own)
+	runs := codesTried(own)
 	var right []codeRun
 	for _, r := range runs {
 		if codes[r.read] {
 			right = append(right, r)
 		}
 	}
-	n, doubtful := 0, 0
+	n := 0
 	for _, r := range runs {
-		switch {
-		case slices.ContainsFunc(right, func(o codeRun) bool { return r.from < o.to && o.from < r.to }):
-		case len(r.words) > 1 && slices.ContainsFunc(r.words, isAnswerWord):
-			doubtful = 1
-		default:
+		if !slices.ContainsFunc(right, func(o codeRun) bool { return r.from < o.to && o.from < r.to }) {
 			n++
 		}
 	}
-	return max(n, doubtful)
+	return n
 }
 
-// answersByCode reports a message that is to be read as an answer with a code,
-// right or wrong: a code in one word, or one in pieces beside a yes or a no.
-// Pieces alone are not: "at 5 pm" in a talk about something else is no answer.
-func answersByCode(own string) bool {
-	if looksLikeCode(own) {
-		return true
-	}
-	if len(codeRuns(own)) == 0 {
-		return false
-	}
-	words := spoken(own)
-	for i := range words {
-		if phrase(words[i:], yesWords) > 0 || phrase(words[i:], refusals) > 0 {
-			return true
-		}
-	}
-	return strings.ContainsAny(own, yesSigns)
+// everydayWords stand beside a number in short answers: "ok 5 baje", "yes, 3
+// days", "ok 2:45 pm", "ok by 445". Only words of a code's letters matter.
+var everydayWords = wordList(
+	"am", "pm", "baje", "bje", "sec", "secs", "hr", "hrs", "day", "days", "week", "year", "yr", "yrs",
+	"jan", "feb", "mar", "apr", "may", "jun", "june", "jul", "july", "aug", "sep", "sept", "dec", "st", "nd", "rd", "th",
+	"rs", "usd", "eur", "aed", "lakh", "kg", "kgs", "km", "kms", "cm", "mm", "ft", "ml", "gb", "mb", "pcs", "ppl", "each", "max",
+	"at", "by", "tak", "gate", "seat", "flat", "lane", "page", "part", "step", "bus", "cab",
+)
+
+// numberWord reports what reads as numbers beside such words or words of an
+// answer: "3days", "245pm", "at5pm". It is never given as a code, so it is no
+// try at one either.
+func numberWord(read string) bool {
+	words := strings.FieldsFunc(strings.ToLower(read), unicode.IsDigit)
+	return len(words) > 0 && !slices.ContainsFunc(words, func(w string) bool { return !everydayWords[w] && !isAnswerWord(w) })
 }
 
 // mask masks the codes given here in text, but for those that keep says may
