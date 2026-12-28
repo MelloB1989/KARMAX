@@ -25,6 +25,7 @@ type SchedulerTool struct {
 func (t *SchedulerTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
 		Name:        "scheduler.add",
+		NotesReads:  true,
 		Description: "Schedule a task to run at a future time. Use this when the user asks you to do something later, in N minutes, at a specific time, or on a recurring schedule. The payload will be delivered back to you as an event.",
 		Parameters: json.RawMessage(`{
 			"type": "object",

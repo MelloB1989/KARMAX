@@ -104,3 +104,12 @@ func TestChannelsReportWhetherTheBotCanPost(t *testing.T) {
 		t.Errorf("membership not reported: %#v", list[0])
 	}
 }
+
+// A post gives back only where it went; what the others read is somebody's.
+func TestOnlyThePostSaysThatItReadsNothing(t *testing.T) {
+	for _, tool := range New().Tools() {
+		if tool.NotesReads != (tool.Name == "slack.post") {
+			t.Errorf("%s: NotesReads %v", tool.Name, tool.NotesReads)
+		}
+	}
+}

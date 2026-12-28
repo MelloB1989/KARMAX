@@ -346,7 +346,7 @@ type connectorTool struct {
 
 func (t *connectorTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: t.tool.Name, StartsNothing: t.tool.StartsNothing,
+		Name: t.tool.Name, StartsNothing: t.tool.StartsNothing, NotesReads: t.tool.NotesReads,
 		Description: t.tool.Description,
 		Parameters:  comms.RepeatParam(t.tool.Name, t.tool.Parameters),
 		ReadOnly:    t.tool.ReadOnly,
