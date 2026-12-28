@@ -270,3 +270,67 @@ func TestNoCodeReadsAsAnEverydayNumber(t *testing.T) {
 		}
 	}
 }
+
+// A yes to two approvals decides neither, uses up no code and no try, and is
+// told once, whichever the model takes it for. Each code then still answers.
+func TestAYesToTwoIsToldToAnswerEach(t *testing.T) {
+	for _, form := range []string{"yes % @", "yes %, yes @", "yes %\nyes @", "ok % and @ please", "do it %, do it @"} {
+		for _, decision := range []string{"approve", "reject"} {
+			c := newChat(t)
+			p, q := c.pending("p1", "delete the old bucket", time.Hour), c.pending("p2", "delete the new bucket", time.Hour)
+			a, b := shownCode(c, p), shownCode(c, q)
+			var told []string
+			tool := &proposalDecideTool{store: c.db, msg: said10(strings.NewReplacer("%", a, "@", b).Replace(form), time.Now()),
+				refused: func(_ store.StoredProposal, _, why string) error { told = append(told, why); return nil },
+				decide:  func(store.StoredProposal, string, string, string) error { t.Errorf("%q decided", form); return nil }}
+			tool.first(context.Background())
+			for _, x := range []store.StoredProposal{p, q} {
+				if _, err := tool.Execute(context.Background(), map[string]any{"id": x.ID, "decision": decision}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(told) != 1 || told[0] != errTwoCodes.Error() {
+				t.Errorf("%q, %s: told %q", form, decision, told)
+			}
+			if wrongSoFar(p.ID)+wrongSoFar(q.ID) != 0 || approvalCodes.given(p.ID) != a || approvalCodes.given(q.ID) != b {
+				t.Errorf("%q, %s: a try or a code is used up", form, decision)
+			}
+			for x, code := range map[*store.StoredProposal]string{&p: a, &q: b} {
+				if ok, why := c.says(*x, "yes "+code); !ok {
+					t.Errorf("%q: %s is refused afterwards: %s", form, x.ID, why)
+				}
+			}
+		}
+	}
+}
+
+// A second code that is nobody's is told apart only at the price of the first.
+func TestAGuessBesideARightCodeClosesIt(t *testing.T) {
+	c := newChat(t)
+	p, q := c.pending("p1", "delete the old bucket", time.Hour), c.pending("p2", "delete the new bucket", time.Hour)
+	a, b := shownCode(c, p), shownCode(c, q)
+	guess := wrongOnes(b, 1)[0]
+	c.says(p, "yes "+a+" "+guess)
+	if c.status(p) != "rejected" || c.status(q) != "pending" {
+		t.Errorf("p is %s, q is %s", c.status(p), c.status(q))
+	}
+}
+
+// The words that say nothing are dropped only outside a phrase, for a no as well.
+func TestFillersBesideACode(t *testing.T) {
+	for said, want := range map[string]string{
+		"do it K7QMX": "yes", "K7QMX go for it": "yes", "yes K7QMX, do it please": "yes", "send it now K7QMX": "yes", "i approve it K7QMX": "yes",
+		"yes to K7QMX": "yes", "good to go K7QMX": "yes", "please do it K7QMX": "yes", "no to it K7QMX": "no", "i reject it K7QMX": "no",
+		"it K7QMX": "", "don't do it K7QMX": "", "do it later K7QMX": "", "do it K7QMX for Dana": "",
+	} {
+		got := ""
+		for _, w := range []string{"yes", "no"} {
+			if names(w, "K7QMX", said) {
+				got += w
+			}
+		}
+		if got != want {
+			t.Errorf("%q reads as %q, want %q", said, got, want)
+		}
+	}
+}
