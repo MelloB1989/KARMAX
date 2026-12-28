@@ -518,6 +518,21 @@ func TestAskingForTheAssistantsCodeIsNeverTheYes(t *testing.T) {
 	if now := m.board(adaIP).Open; len(now) != 2 || now[0].NeedsCode || now[0].State != "pending" {
 		t.Errorf("the board has not what the answer said: %+v", now)
 	}
+	var events []string
+	all, err := m.db.EventsWhere(ledger.EventQuery{Kinds: []string{"assistant.code"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range all {
+		events = append(events, e.Detail)
+	}
+	want := func(code string) string {
+		return fmt.Sprintf(`{"approval":%d,"by":"ada@example.com","code":%q}`, one.ID, code)
+	}
+	slices.Sort(events)
+	if !slices.Equal(events, []string{want("not_needed"), want("not_needed"), want("sent")}) {
+		t.Errorf("the events: %q", events)
+	}
 	const sent = `{"code_only":true,"seen":"seen-a","by":{"login":"ada@example.com","name":"Ada"}}`
 	k.set(func() {
 		if len(k.got) != 0 || !slices.Equal(k.asked, []string{sent, sent, sent}) {

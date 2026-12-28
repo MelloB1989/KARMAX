@@ -387,6 +387,7 @@ func (f *Fleet) AskCode(ctx context.Context, id int64, who Decider, in fleetapi.
 		f.Log("a request for the code of approval %d of the assistant got no answer: %v", id, err)
 		return none, fmt.Errorf("%w: %s. It is not known whether a code was sent: look in the operator's chat", ErrAssistantAway, assistantWhy(err))
 	}
+	f.event(f.cfg.Orchestrator.Name, "assistant.code", "", map[string]any{"approval": id, "code": code, "by": who.Login})
 	if b, err := f.assistantRow(now); err == nil && now.ID == x.ID {
 		f.assist.keep(b)
 		f.db.ApprovalsMoved()

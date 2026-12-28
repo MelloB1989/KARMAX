@@ -572,8 +572,9 @@ on an open one, `why_not` says why. `id` is a whole number below 2^53, and the s
 
 **An entry of the assistant** has besides:
 
-- `action`: what will be done, in the exact words that a yes is to. It is never shortened: show all of it before the
-  buttons, as plain text. `masked: true` says that a secret in the words is shown as `[secret]`.
+- `action`: what will be done, in the exact words that a yes is to. fleetd never shortens it: show all of it before the
+  buttons, as plain text. Title, reason and action have at most 20,000 characters together. KARMAX cuts what is longer
+  when it is asked for, and says so at the cut; a yes is to the text as it is then. `masked: true` says that a secret in the words is shown as `[secret]`.
 - `reason`: why, as the assistant put it. It may be missing.
 - `floor`: whether it falls under a rule that always needs a person. `state` is `on`, `off`, or `unknown` when nothing
   has judged it yet; `rule` names the rule when the one that asked did.
@@ -611,8 +612,10 @@ curl -d '{"approve":false,"seen":"4be0c9a1772d3f58","reason":"Already paid"}' $F
   200 `{"code":"sent"}`: the code is under the request in the operator's chat, or on its way there. 200
   `{"code":"not_needed"}`: a yes takes no code now. Nothing was decided and no code sent: have the person press yes
   anew. Everything else is refused as a yes would be: 403 with why, 409 when it was decided or its text is another, 503
-  when KARMAX does not answer. With `approve: false`, a `reason` or a `code` it is 400; `approve: true` beside it counts
-  for nothing. Send it only where the entry has `code_only: true`: a fleetd from before does not know it. A yes without
+  when KARMAX does not answer. With `approve: false`, a `reason` or a `code` it is 400. **Never send `approve` beside
+  it**, not even `true`: this fleetd ignores that, but one from before knows no `code_only` and takes it for the yes.
+  For the same reason send it only where the entry has `code_only: true`. Each request is an event of fleetd,
+  `assistant.code`, with who asked, and the operator's chat names them. A yes without
   the code still has it sent (403), but is a whole yes when none is needed any more: do not use it to ask.
 - `yes_elsewhere` is set too when a word is masked, or can be read as another than it is (turned round, letters of two
   alphabets): nobody can agree here to what they cannot see. A no is taken.
