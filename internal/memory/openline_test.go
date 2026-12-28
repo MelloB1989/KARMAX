@@ -11,7 +11,7 @@ import (
 func TestTheLineOfOneNote(t *testing.T) {
 	p, ctx := somePeople(t), context.Background()
 	g := p.Global()
-	p.write(g, "Merlin deploys on Friday, SHARED.", Internal("test"))
+	p.write(g, "Merlin deploys on Friday, SHARED.", Internal(CorrectionChannel))
 	p.write(g, "Osprey deploys, ADA said.", ChatSource("slack", "work", "D1", "U1", "m", time.Now()))
 	listed := p.propose(&wordJudge{}, 0, false).Lines
 	if len(listed) != 1 {

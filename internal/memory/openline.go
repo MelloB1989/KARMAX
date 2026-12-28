@@ -16,7 +16,7 @@ func lineOf(e MemoryEntry, from string) OpenLine {
 	if at.IsZero() {
 		at = e.CreatedAt
 	}
-	return OpenLine{ID: e.ID, Sum: textSum(e.Content), Folder: folder, Title: title, Date: at, From: from, Text: onOneLine(e.Content)}
+	return OpenLine{ID: e.ID, Sum: lineSum(e.Content, from), Folder: folder, Title: title, Date: at, From: from, Warning: warnings[from], Text: onOneLine(e.Content)}
 }
 
 // LineOf is the line of one note as Propose would list it now; why says why no
@@ -31,7 +31,7 @@ func (s *Scopes) LineOf(ctx context.Context, id string) (line OpenLine, why stri
 	case err != nil:
 		return OpenLine{}, "", err
 	}
-	not, from, err := g.closedToAll(ctx, *e)
+	not, from, err := g.closedToAll(ctx, *e, nil, false)
 	if err != nil {
 		return OpenLine{}, "", err
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -40,7 +41,10 @@ type OpenLine struct {
 	Folder string    `json:"folder"`
 	Title  string    `json:"title"`
 	Date   time.Time `json:"date,omitzero"`
-	From   string    `json:"from"`
+	// From is where it is from, or notRecorded or fromSchedule. Sum is of
+	// those two too. Warning is what they mean to who reads the list.
+	From    string `json:"from"`
+	Warning string `json:"warning,omitempty"`
 	// Text is the whole note, on one line: who opens it has read all of it. A
 	// line with other words than the note's opens nothing.
 	Text string `json:"text"`
@@ -52,12 +56,15 @@ type OpenLine struct {
 type Proposal struct {
 	Lines           []OpenLine `json:"lines"`
 	Private, Unsure int
-	Unknown         int // left out: where some of it is from was never recorded
-	Outdated        int // left out: another note says that some of it is so no more
-	Open            int // that are open and unchanged
-	Known           int // judged by an earlier run, and not asked again
-	Calls           int // of the judge: made, or to be made in a dry run
-	Left            int // not judged, for the calls ran out
+	Unknown         int  // where some of it is from was never recorded: left out, or with OnlyUnknown looked at
+	Scheduled       int  // the same, of what a loop or a timer wrote down
+	OnlyUnknown     bool // the list is of those two alone
+	Recorded        int  // left out with OnlyUnknown: they are for the usual list
+	Outdated        int  // left out: another note says that some of it is so no more
+	Open            int  // that are open and unchanged
+	Known           int  // judged by an earlier run, and not asked again
+	Calls           int  // of the judge: made, or to be made in a dry run
+	Left            int  // not judged, for the calls ran out
 }
 
 const (
@@ -80,6 +87,29 @@ func textSum(text string) string {
 	return hex.EncodeToString(s[:8])
 }
 
+// What a list says of a note that only a person who has read it may open.
+const (
+	notRecorded  = "not recorded"
+	fromSchedule = "a scheduled run"
+)
+
+var warnings = map[string]string{
+	notRecorded:  "may come from a direct chat",
+	fromSchedule: "from a scheduled run: may repeat a direct chat",
+}
+
+// unsure reports one of those two.
+func unsure(from string) bool { return warnings[from] != "" }
+
+// lineSum is the sum of a line: of the note's text, and of from when that is unsure.
+func lineSum(content, from string) string {
+	if !unsure(from) {
+		return textSum(content)
+	}
+	s := sha256.Sum256([]byte(openText(content) + "\x00" + from))
+	return hex.EncodeToString(s[:8])
+}
+
 func openTrail(boundary, id string) string { return openPrefix + boundary + ":" + id }
 
 // whyNot is why no list may hold a note, empty when one may.
@@ -88,34 +118,61 @@ type whyNot string
 const (
 	notPrivate  whyNot = "it is private: a person's page, a direct chat's, or it has a secret"
 	notUnknown  whyNot = "where some of it is from was never recorded, so it may be from a direct chat"
+	notSchedule whyNot = "a scheduled run wrote some of it down, and may have read it in a direct chat"
 	notOutdated whyNot = "another note says that some of it is so no more"
 )
 
-// closedToAll says why no list may hold a note: it is a person's page or a rule,
-// was said in a direct chat, has a secret or something outdated, or is not
-// known to be none of these. from is where it is from.
-func (m *Manager) closedToAll(ctx context.Context, e MemoryEntry) (why whyNot, from string, err error) {
-	if _, _, person := PersonOfPath(e.ID); person || isRule(e) || isNote(e.ID) || IsLoopLog(e) || len(safety.Secrets(e.Content)) > 0 {
+// personal reports a note of a person or of the operator, by where it is or by
+// its category, for a note may have no path.
+func personal(e MemoryEntry, at string) bool {
+	private := func(dir string) bool {
+		dir = strings.ToLower(dir) + "/"
+		return strings.HasPrefix(dir, "facts/people/") || strings.HasPrefix(dir, "facts/operator/")
+	}
+	return e.Person != "" || private(topicFor(e.Category, time.Time{})) || private(e.ID) || private(e.path) || private(at)
+}
+
+// closedToAll says why nobody but the operator may be told these facts of a note,
+// all of it for none: it is of a person or a rule, was said in a direct chat, has
+// a secret or something outdated, or is not known to be none of these. from is
+// where it is from. With read, for a person who has read it, it is no reason that
+// from is unsure; every other reason stands.
+func (m *Manager) closedToAll(ctx context.Context, e MemoryEntry, only []string, read bool) (why whyNot, from string, err error) {
+	at, _, err := m.stands(ctx, e.ID)
+	if err != nil {
+		return "", "", err
+	}
+	at, _, _ = strings.Cut(at, "#")
+	facts, text := factsIn(e.Content), e.Content
+	if len(only) > 0 {
+		facts = only
+		text = strings.Join(slices.DeleteFunc(textsOf(e.Content), func(t string) bool { return !slices.Contains(only, factHash(t)) }), "\n")
+	}
+	if personal(e, at) || isRule(e) || isRulesPath(at) || isNote(e.ID) || IsLoopLog(e) || len(safety.Secrets(text)) > 0 || len(safety.Suspected(text)) > 0 {
 		return notPrivate, "", nil
 	}
-	at, _, _ := strings.Cut(m.placeOf(ctx, e.ID), "#")
 	known, err := m.sourcesOf([]string{docKey(m.namespace, at)})
 	if err != nil {
 		return "", "", err
 	}
-	of, facts, names := known[docKey(m.namespace, at)], factsIn(e.Content), []string{}
-	for _, all := range of {
-		if slices.ContainsFunc(all, Source.apart) {
+	of, names := known[docKey(m.namespace, at)], []string{}
+	unknown, scheduled := false, false
+	for f, all := range of {
+		if len(only) > 0 && !slices.Contains(only, f) {
+			continue
+		}
+		if slices.ContainsFunc(all, func(s Source) bool { return s.origin() == originDirect }) {
 			return notPrivate, "", nil
 		}
 	}
 	for _, f := range facts {
-		if len(of[f]) == 0 {
-			return notUnknown, "", nil
-		}
+		unknown = unknown || len(of[f]) == 0
 		for _, s := range of[f] {
-			if s.Channel == "" && !s.Mixed { // a record that says it is not known
-				return notUnknown, "", nil
+			switch s.origin() {
+			case originUnknown:
+				unknown = true
+			case originScheduled:
+				scheduled = true
 			}
 			if s.Channel == "" {
 				s.Channel = "several"
@@ -125,13 +182,24 @@ func (m *Manager) closedToAll(ctx context.Context, e MemoryEntry) (why whyNot, f
 			}
 		}
 	}
+	slices.Sort(names)
+	from = strings.Join(names, ", ")
+	switch {
+	case unknown && !read:
+		return notUnknown, notRecorded, nil
+	case unknown:
+		from = notRecorded
+	case scheduled && !read:
+		return notSchedule, fromSchedule, nil
+	case scheduled:
+		from = fromSchedule
+	}
 	if old, err := m.outdated(ctx, e.ID, facts); err != nil {
 		return "", "", err
 	} else if old {
-		return notOutdated, "", nil
+		return notOutdated, from, nil
 	}
-	slices.Sort(names)
-	return "", strings.Join(names, ", "), nil
+	return "", from, nil
 }
 
 // toOpen is a note word for word, without what the marks say of it: nil for none.
@@ -147,6 +215,21 @@ func (m *Manager) toOpen(ctx context.Context, id string) (*MemoryEntry, error) {
 // Propose sorts the notes of the global namespace, and opens nothing. With
 // dry it asks the judge nothing and only counts the calls.
 func (s *Scopes) Propose(ctx context.Context, boundary string, judge ShareJudge, maxCalls int, dry bool) (Proposal, error) {
+	return s.ProposeOf(ctx, boundary, judge, ProposeOptions{MaxCalls: maxCalls, Dry: dry})
+}
+
+// ProposeOptions are what a proposal is of. WithUnknown lists the notes of which
+// it is not known where some is from, and no others, for a person to read. Only,
+// unless it is empty, are the ids to look at.
+type ProposeOptions struct {
+	MaxCalls         int
+	Dry, WithUnknown bool
+	Only             []string
+}
+
+// ProposeOf is Propose with every option.
+func (s *Scopes) ProposeOf(ctx context.Context, boundary string, judge ShareJudge, o ProposeOptions) (Proposal, error) {
+	maxCalls, dry := o.MaxCalls, o.Dry
 	if s.shared[boundary] == "" {
 		return Proposal{}, fmt.Errorf("%w: %s", ErrNoShared, boundary)
 	}
@@ -165,10 +248,10 @@ func (s *Scopes) Propose(ctx context.Context, boundary string, judge ShareJudge,
 	if err != nil {
 		return Proposal{}, err
 	}
-	said := map[string]string{} // by trail, what was open
+	said := map[string]store.MemoryCopy{} // by trail, what is open
 	for _, c := range copies {
 		if c.State == store.CopyThere {
-			said[c.Trail] = c.Said
+			said[c.Trail] = c
 		}
 	}
 	answers, err := s.store.KVList(judgedGroup)
@@ -179,7 +262,7 @@ func (s *Scopes) Propose(ctx context.Context, boundary string, judge ShareJudge,
 	for _, a := range answers {
 		judged[a.Key] = NoteKind(a.Value)
 	}
-	var out Proposal
+	out := Proposal{OnlyUnknown: o.WithUnknown}
 	var lines []OpenLine // to be judged
 	put := func(l OpenLine, k NoteKind) {
 		switch {
@@ -196,27 +279,38 @@ func (s *Scopes) Propose(ctx context.Context, boundary string, judge ShareJudge,
 		if err != nil {
 			return Proposal{}, err
 		}
-		if e == nil {
-			continue
-		}
-		why, from, err := g.closedToAll(ctx, *e)
-		if err != nil {
-			return Proposal{}, err
-		}
-		switch why {
-		case notPrivate:
-			out.Private++
-			continue
-		case notUnknown:
-			out.Unknown++
-			continue
-		case notOutdated:
-			out.Outdated++
+		if e == nil || len(o.Only) > 0 && !slices.Contains(o.Only, e.ID) {
 			continue
 		}
 		was, open := said[openTrail(boundary, e.ID)]
-		if open && was == factHash(openText(e.Content)) {
+		why, from, err := g.closedToAll(ctx, *e, nil, o.WithUnknown || open && was.Basis == store.CopyByReading)
+		switch {
+		case err != nil:
+			return Proposal{}, err
+		case why == notPrivate:
+			out.Private++
+			continue
+		case why == notUnknown:
+			out.Unknown++
+			continue
+		case why == notSchedule:
+			out.Scheduled++
+			continue
+		case why == notOutdated:
+			out.Outdated++
+			continue
+		case open && was.Said == factHash(openText(e.Content)):
 			out.Open++
+			continue
+		case o.WithUnknown && !unsure(from):
+			out.Recorded++
+			continue
+		case from == notRecorded:
+			out.Unknown++
+		case from == fromSchedule:
+			out.Scheduled++
+		}
+		if unsure(from) && !o.WithUnknown { // one opened by reading, that says more now
 			continue
 		}
 		l := lineOf(*e, from)
@@ -295,12 +389,39 @@ func listParts(list string) (file, sum string) {
 // Open copies the notes of a list into the shared section. by is the person
 // who read the list. The original stays as it is.
 func (s *Scopes) Open(ctx context.Context, boundary, list, by string, lines []OpenLine) (Opened, error) {
+	return s.open(ctx, boundary, list, by, lines, false)
+}
+
+// OpenUnknownRead opens a list of notes of which it is not known where they are
+// from (ProposeOptions.WithUnknown), and no other: by is a person who has read
+// each and knows that it is for all. The record of each such copy says so
+// (store.CopyByReading). No source is written for the original, which would make
+// it known for ever.
+func (s *Scopes) OpenUnknownRead(ctx context.Context, boundary, list, by string, lines []OpenLine) (Opened, error) {
+	return s.open(ctx, boundary, list, by, lines, true)
+}
+
+func (s *Scopes) open(ctx context.Context, boundary, list, by string, lines []OpenLine, unknownRead bool) (Opened, error) {
 	if strings.TrimSpace(by) == "" || strings.TrimSpace(list) == "" {
 		return Opened{}, errors.New("memory: an opening needs its list's name and who read it")
 	}
 	if s.shared[boundary] == "" {
 		return Opened{}, fmt.Errorf("%w: %s", ErrNoShared, boundary)
 	}
+	of := 0
+	for _, l := range lines {
+		if unsure(l.From) {
+			of++
+		}
+	}
+	if of > 0 && of < len(lines) {
+		return Opened{}, errors.New("memory: the list has notes of which it is not known where they are from beside others. Make a list for each kind")
+	}
+	if unknownRead && of == 0 {
+		return Opened{}, errors.New("memory: none of these notes says that it is not known where it is from. Open the list without --unknown-read, or make one with 'open propose --with-unknown'")
+	}
+	s.factory.opening.Lock()
+	defer s.factory.opening.Unlock()
 	g := s.Global()
 	out := Opened{List: ListID(list, lines)}
 	not := func(l OpenLine, why string) { out.Not = append(out.Not, l.ID+": "+why) }
@@ -311,14 +432,20 @@ func (s *Scopes) Open(ctx context.Context, boundary, list, by string, lines []Op
 			not(l, "it is not there")
 			continue
 		}
-		why, _, err := g.closedToAll(ctx, *e)
+		why, from, err := g.closedToAll(ctx, *e, nil, unknownRead)
 		switch {
 		case err != nil:
 			return out, err
+		case why == notUnknown, why == notSchedule:
+			not(l, string(why)+". Only a person who has read it can open it: from a list made with 'open propose --with-unknown', by 'open --unknown-read'")
+			continue
 		case why != "":
 			not(l, string(why))
 			continue
-		case l.Sum != textSum(e.Content):
+		case l.From != from && (unsure(from) || unsure(l.From)):
+			not(l, fmt.Sprintf("the list says that it is from %q, and the record says otherwise. Make the list anew", l.From))
+			continue
+		case l.Sum != lineSum(e.Content, from):
 			not(l, changed)
 			continue
 		case l.Text != onOneLine(e.Content):
@@ -333,15 +460,20 @@ func (s *Scopes) Open(ctx context.Context, boundary, list, by string, lines []Op
 		if at.IsZero() {
 			at = e.CreatedAt
 		}
+		basis := ""
+		if unsure(from) {
+			basis = store.CopyByReading
+		}
 		text := openText(e.Content)
 		if _, err := s.Put(ctx, MemoryEntry{Role: "system", Content: text, Category: e.Category, OccurredAt: at, Source: Internal("open")},
-			For{Shared: boundary}, Trail{ID: trail, Origin: l.ID, List: out.List, By: "person:" + by}); err != nil {
+			For{Shared: boundary}, Trail{ID: trail, Origin: l.ID, List: out.List, By: "person:" + by, Basis: basis}); err != nil {
 			not(l, err.Error())
 			continue
 		}
 		// It may have changed while it was copied, when there was no copy yet to
 		// take back.
-		if ok, err := g.stillSays(ctx, l.ID, factsIn(text)); err != nil || !ok {
+		copied := store.MemoryCopy{Origin: l.ID, Facts: strings.Join(factsIn(text), " "), Basis: basis}
+		if e, err := g.stillStands(ctx, copied); err != nil || e == nil {
 			if _, err := s.TakeBack(ctx, trail); err != nil {
 				return out, err
 			}
@@ -353,29 +485,23 @@ func (s *Scopes) Open(ctx context.Context, boundary, list, by string, lines []Op
 	return out, nil
 }
 
-// Close takes the copies of these notes away, or those of a whole list. A list
-// is named as Opened names it, or by its file name if only one was opened by it.
+// Close takes away what was opened, by the list it came by or by the ids of the
+// originals. A list or an id by which nothing is open is an error, which says
+// what is shared still.
 func (s *Scopes) Close(ctx context.Context, boundary, list string, ids []string) (n int, err error) {
 	if (list == "") == (len(ids) == 0) {
 		return 0, errors.New("memory: close takes ids or a list, and not both")
 	}
-	all, err := s.store.MemoryCopies("")
+	s.factory.opening.Lock()
+	defer s.factory.opening.Unlock()
+	open, err := s.opened(boundary)
 	if err != nil {
 		return 0, err
 	}
 	file, sum := listParts(list)
-	var lists, trails []string
-	for _, c := range all {
-		if c.State == store.CopyTaken || !strings.HasPrefix(c.Trail, openTrail(boundary, "")) {
-			continue
-		}
-		if list == "" {
-			if slices.Contains(ids, c.Origin) {
-				trails = append(trails, c.Trail)
-			}
-			continue
-		}
-		if name, is := listParts(c.List); sum != "" && is == sum || sum == "" && name == file {
+	var lists, trails, none []string
+	for _, c := range open {
+		if name, is := listParts(c.List); list != "" && (sum != "" && is == sum || sum == "" && name == file) {
 			trails = append(trails, c.Trail)
 			if !slices.Contains(lists, c.List) {
 				lists = append(lists, c.List)
@@ -385,6 +511,81 @@ func (s *Scopes) Close(ctx context.Context, boundary, list string, ids []string)
 	if sum == "" && len(lists) > 1 {
 		return 0, fmt.Errorf("memory: several lists were opened by that file name; say which: %s", strings.Join(lists, ", "))
 	}
+	if list != "" && len(trails) == 0 {
+		none = append(none, list)
+	}
+	g := s.Global()
+	for _, id := range ids {
+		at, found := g.placeOf(ctx, id), false
+		for _, c := range open {
+			was := g.placeOf(ctx, c.Origin) // a note that was moved has another id now
+			if doc, _, _ := strings.Cut(was, "#"); c.Origin == id || was == at || doc == at {
+				trails, found = append(trails, c.Trail), true
+			}
+		}
+		if !found {
+			none = append(none, id)
+		}
+	}
+	n, err = s.closeTrails(ctx, trails)
+	if len(none) > 0 {
+		still, serr := s.StillOpen(boundary)
+		if len(still) == 0 {
+			still = []string{"nothing"}
+		}
+		err = errors.Join(err, serr, fmt.Errorf("memory: nothing is open by %s. Shared with %s still: %s", strings.Join(none, ", "), boundary, strings.Join(still, ", ")))
+	}
+	return n, err
+}
+
+// CloseEvery takes away all that was opened for a boundary, or with byReading
+// only what was opened by a person's reading alone (OpenUnknownRead).
+func (s *Scopes) CloseEvery(ctx context.Context, boundary string, byReading bool) (int, error) {
+	if s.shared[boundary] == "" {
+		return 0, fmt.Errorf("%w: %s", ErrNoShared, boundary)
+	}
+	s.factory.opening.Lock()
+	defer s.factory.opening.Unlock()
+	open, err := s.opened(boundary)
+	if err != nil {
+		return 0, err
+	}
+	var trails []string
+	for _, c := range open {
+		if !byReading || c.Basis == store.CopyByReading {
+			trails = append(trails, c.Trail)
+		}
+	}
+	return s.closeTrails(ctx, trails)
+}
+
+// StillOpen are the lists by which something is open for a boundary, each with
+// how many notes.
+func (s *Scopes) StillOpen(boundary string) ([]string, error) {
+	open, err := s.opened(boundary)
+	if err != nil {
+		return nil, err
+	}
+	of := map[string]int{}
+	for _, c := range open {
+		of[c.List]++
+	}
+	var out []string
+	for _, l := range slices.Sorted(maps.Keys(of)) {
+		out = append(out, fmt.Sprintf("%s (%d)", l, of[l]))
+	}
+	return out, nil
+}
+
+// opened are the copies that were opened for a boundary and not taken back.
+func (s *Scopes) opened(boundary string) ([]store.MemoryCopy, error) {
+	all, err := s.store.MemoryCopies("")
+	return slices.DeleteFunc(all, func(c store.MemoryCopy) bool {
+		return c.State == store.CopyTaken || !strings.HasPrefix(c.Trail, openTrail(boundary, ""))
+	}), err
+}
+
+func (s *Scopes) closeTrails(ctx context.Context, trails []string) (n int, err error) {
 	var errs []error
 	for _, t := range trails {
 		k, err := s.TakeBack(ctx, t)

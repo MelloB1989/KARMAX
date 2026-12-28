@@ -25,8 +25,9 @@ type For struct {
 
 // Trail says how a note came to be put. ID takes it back again. Origin is the
 // handle of the note of the global namespace it is a copy of, List the list it
-// came by, and By who or what decided it: "person:<login>" for a person.
-type Trail struct{ ID, Origin, List, By string }
+// came by, and By who or what decided it: "person:<login>" for a person. Basis
+// is that of the copy's row.
+type Trail struct{ ID, Origin, List, By, Basis string }
 
 var (
 	// ErrNoShared: the boundary has no shared section in the config.
@@ -135,7 +136,7 @@ func (s *Scopes) Put(ctx context.Context, e MemoryEntry, to For, t Trail) ([]Sav
 		}
 		saved, err := m.putCopy(e, p.audience, "put-"+id, func(handle string, state string) error {
 			return s.store.SaveMemoryCopy(store.MemoryCopy{ID: id, Trail: t.ID, Namespace: p.ns, Handle: handle, Origin: t.Origin, From: s.global, Facts: strings.Join(factsIn(e.Content), " "),
-				Said: factHash(e.Content), List: t.List, By: t.By, State: state, At: time.Now().UnixMilli()})
+				Said: factHash(e.Content), List: t.List, By: t.By, Basis: t.Basis, State: state, At: time.Now().UnixMilli()})
 		})
 		if err != nil {
 			return out, err
@@ -221,7 +222,7 @@ type OrgSource struct{ Boundary, Repo, Channel, Chat string }
 // SharedBy is the boundary whose place a fact came from, "" for none. A source
 // that is not known to be before several people is never one.
 func SharedBy(places []OrgSource, s Source) string {
-	if s.apart() {
+	if s.apart() || s.Unsure {
 		return ""
 	}
 	for _, p := range places {

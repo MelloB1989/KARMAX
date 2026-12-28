@@ -665,10 +665,20 @@ In karmax.yaml:
     karmax memory open propose --boundary acme --dry-run          # how many calls of the model it would take
     karmax memory open propose --boundary acme --out list.json    # sorts the notes, opens nothing
     karmax memory open --boundary acme --list list.json           # after you have read and cut the list: it has each note whole
-    karmax memory close --boundary acme --list list.json          # all of it back; or close <id>...
+    karmax memory close --boundary acme --list list.json          # all of it back; or close <id>..., or --unknown, or --all
 
 - **What no list holds:** a person's page, a rule, a secret, what was said in a direct chat, a note of which any part has no recorded
   source, and one that another note outdates. `propose` says how many of the last two there are, the dry run too.
+- **Notes of which it is not known where they are from.** Older notes have no recorded source, and a scheduled run may have written down
+  what it read in a direct chat. They are left out and counted. `propose --with-unknown` makes a list of those alone, each with a
+  warning: any may come from a direct chat, and that the model sorted it to the organisation is no reason to open it. Only a person at a
+  terminal who has read every one opens that list, with `open --unknown-read`; no agent, loop or script may. The daemon takes the
+  operator's full token and believes who it is told has read the list, so keep that token from them too. What is private or outdated
+  stays out with the flag as well. `close --unknown` takes back all that were opened so.
+- **A list from an older version** is made anew for the same notes: `propose --from-list old.json --out new.json`, with `--with-unknown`
+  where they have no recorded source. The model judges them again.
+- **Closing.** `close --boundary acme --all` takes back everything. A list or an id by which nothing is open is an error that names what is
+  shared still.
 - **Whole notes only.** Take whole entries out of the list. One whose text was changed in the list is not opened.
 - **`--max-calls`.** What the model said of a note is remembered by its text, so the next run goes on with the rest.
 - **A copy follows its note.** When the note is forgotten, corrected or outdated, the copy is taken back at once, and what the note says now

@@ -52,21 +52,49 @@ func (m *Manager) outdated(ctx context.Context, handle string, facts []string) (
 	return false, nil
 }
 
-// stillSays reports that a note says all these facts, and that they are so.
-func (m *Manager) stillSays(ctx context.Context, handle string, facts []string) (bool, error) {
-	e, err := m.load(ctx, handle)
+// stillStands is the original of a copy, in this namespace, as long as it says
+// what the copy says and nothing forbids to tell that: closedToAll is asked
+// again, for the note may have been moved to a person's page, or be known by now
+// to be from a direct chat. nil is for a copy that has to go.
+func (m *Manager) stillStands(ctx context.Context, c store.MemoryCopy) (*MemoryEntry, error) {
+	facts := strings.Fields(c.Facts)
+	e, err := m.load(ctx, c.Origin)
 	switch {
 	case isAbsent(err), errors.Is(err, ErrNotStored), err == nil && (e == nil || e.over()), len(facts) == 0:
-		return false, nil
+		return nil, nil
 	case err != nil:
-		return false, err
+		return nil, err
 	}
 	now := factsIn(e.Content)
 	if slices.ContainsFunc(facts, func(f string) bool { return !slices.Contains(now, f) }) {
-		return false, nil
+		return nil, nil
 	}
-	old, err := m.outdated(ctx, handle, facts)
-	return !old && err == nil, err
+	as := *e
+	as.ID, as.Content = c.Origin, m.asWritten(e.Content)
+	if why, _, err := m.closedToAll(ctx, as, facts, c.Basis == store.CopyByReading); err != nil || why != "" {
+		return nil, err
+	}
+	return e, nil
+}
+
+// saysOnly reports that a text says nothing but these facts of an original. A
+// store may have cut the text.
+func saysOnly(text, original string, facts []string) bool {
+	plain := func(s string) string { return prefixRe.ReplaceAllString(withoutLive(s), "") }
+	words := func(t string) string {
+		_, t = sectionOf(t)
+		return strings.Trim(oneLine(prefixRe.ReplaceAllString(WithoutFactMeta(t), "")), ".… ")
+	}
+	var said []string
+	for _, t := range textsOf(plain(original)) {
+		if slices.Contains(facts, factHash(t)) {
+			said = append(said, words(t))
+		}
+	}
+	return !slices.ContainsFunc(textsOf(plain(text)), func(t string) bool {
+		w := words(t)
+		return !slices.Contains(facts, factHash(t)) && !slices.ContainsFunc(said, func(s string) bool { return strings.Contains(s, w) })
+	})
 }
 
 func isOpening(c store.MemoryCopy) bool { return strings.HasPrefix(c.Trail, openPrefix) }
@@ -117,8 +145,8 @@ func (m *Manager) followed(ctx context.Context, copies []store.MemoryCopy) error
 		if c.State == store.CopyTaken || c.From != m.namespace || !isOpening(c) {
 			continue
 		}
-		ok, err := m.stillSays(ctx, c.Origin, strings.Fields(c.Facts))
-		if err == nil && !ok {
+		e, err := m.stillStands(ctx, c)
+		if err == nil && e == nil {
 			_, err = m.factory.takeBack(ctx, m.agentID, c.Trail)
 		}
 		errs = append(errs, err)
@@ -150,7 +178,7 @@ func (m *Manager) recallKept(ctx context.Context, q Query, who Asker) (Recalled,
 	keep, errs := make([]bool, len(got.Results)), make([]error, len(got.Results))
 	var wg sync.WaitGroup
 	for i, r := range got.Results {
-		wg.Go(func() { keep[i], errs[i] = m.standing(ctx, r.Entry.ID) })
+		wg.Go(func() { keep[i], errs[i] = m.standing(ctx, r.Entry) })
 	}
 	wg.Wait()
 	var out []SearchResult
@@ -169,8 +197,11 @@ func (m *Manager) recallKept(ctx context.Context, q Query, who Asker) (Recalled,
 	return got, nil
 }
 
-// standing reports that what is at a handle is no copy, or one to be told.
-func (m *Manager) standing(ctx context.Context, handle string) (bool, error) {
+// standing reports that what was found is no copy, or one to be told: its
+// original stands, and the text found is of that. A store may still give what an
+// earlier copy at the same place said.
+func (m *Manager) standing(ctx context.Context, found MemoryEntry) (bool, error) {
+	handle := found.ID
 	if handle == "" {
 		return true, nil
 	}
@@ -186,9 +217,15 @@ func (m *Manager) standing(ctx context.Context, handle string) (bool, error) {
 			return true, nil
 		}
 		from := m.factory.For(m.agentID, c.From)
-		ok, err := from.stillSays(ctx, c.Origin, strings.Fields(c.Facts))
-		if err != nil || ok {
-			return ok, err
+		e, err := from.stillStands(ctx, c)
+		if err != nil {
+			return false, err
+		}
+		if e != nil {
+			if saysOnly(m.asWritten(found.Content), from.asWritten(e.Content), strings.Fields(c.Facts)) {
+				return true, nil
+			}
+			continue
 		}
 		if err := from.followed(context.WithoutCancel(ctx), []store.MemoryCopy{c}); err != nil {
 			m.log.Warn("memory: could not take back the copy of a note that changed; it is not told", zap.Error(err))

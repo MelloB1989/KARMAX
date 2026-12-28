@@ -30,10 +30,10 @@ func somePeople(t *testing.T) people {
 	p.person("ada", "ada@example.com", "acme")
 	p.person("bob", "bob@example.com", "acme")
 	p.person("zoe", "zoe@example.net", "other")
-	p.write(s.Global(), "Kestrel PRIVATE of the operator.", Internal("test"))
+	p.write(s.Global(), "Kestrel PRIVATE of the operator.", Internal(CorrectionChannel))
 	p.put("Kestrel SHARED at acme.", For{Shared: "acme"}, "t-acme")
 	p.put("Kestrel ELSEWHERE at other.", For{Shared: "other"}, "t-other")
-	p.write(s.factory.For("x", "acme-shared"), "Kestrel PRIVATE that got into the section by another way.", Internal("test"))
+	p.write(s.factory.For("x", "acme-shared"), "Kestrel PRIVATE that got into the section by another way.", Internal(CorrectionChannel))
 	for _, m := range []string{"ada", "bob", "zoe"} {
 		p.write(s.ForMember(m), "Kestrel word of "+strings.ToUpper(m)+".", fleetSaid(m))
 	}

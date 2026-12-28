@@ -74,7 +74,7 @@ func TestReviewOpenTakenBackBeforeItArrived(t *testing.T) {
 func TestReviewOpenTwiceAtOnce(t *testing.T) {
 	p, ctx := somePeople(t), context.Background()
 	for i := range 20 {
-		p.write(p.Global(), fmt.Sprintf("Merlin deploys number %d.", i), Internal("test"))
+		p.write(p.Global(), fmt.Sprintf("Merlin deploys number %d.", i), Internal(CorrectionChannel))
 	}
 	got, err := p.Propose(ctx, "acme", &wordJudge{}, 0, false)
 	if err != nil || len(got.Lines) == 0 {
@@ -117,7 +117,7 @@ func TestReviewOpenTwiceAtOnce(t *testing.T) {
 func TestReviewOpenProposeGoesOn(t *testing.T) {
 	p, ctx := somePeople(t), context.Background()
 	for i := range 45 {
-		p.write(p.Global(), fmt.Sprintf("Merlin pay number %d.", i), Internal("test"))
+		p.write(p.Global(), fmt.Sprintf("Merlin pay number %d.", i), Internal(CorrectionChannel))
 	}
 	first, err := p.Propose(ctx, "acme", &wordJudge{}, 1, false)
 	if err != nil {
@@ -185,7 +185,7 @@ func TestReviewOpenTwiceAtOnceWithGitLoom(t *testing.T) {
 // Who takes a sentence out of a note's text in the list does not have that sentence opened.
 func TestReviewOpenATextThatWasCut(t *testing.T) {
 	p, ctx := somePeople(t), context.Background()
-	p.write(p.Global(), "Merlin deploys on Friday. BOB earns too little.", Internal("test"))
+	p.write(p.Global(), "Merlin deploys on Friday. BOB earns too little.", Internal(CorrectionChannel))
 	got, err := p.Propose(ctx, "acme", &wordJudge{}, 0, false)
 	if err != nil || len(got.Lines) != 1 {
 		t.Fatal(got, err)

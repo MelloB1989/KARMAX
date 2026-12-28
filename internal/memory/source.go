@@ -77,6 +77,9 @@ type Source struct {
 	// is why Channel may be empty, and Apart that one of them was a direct chat.
 	Mixed bool `json:"mixed,omitempty"`
 	Apart bool `json:"apart,omitempty"`
+	// Unsure says that where some of the fact is from is not known, whatever
+	// the other fields say of the rest.
+	Unsure bool `json:"unsure,omitempty"`
 	// At is when the triggering message was sent, which is when what the agent
 	// learns from it happened.
 	At time.Time `json:"at,omitzero"`
@@ -238,8 +241,10 @@ func Narrowest(of ...Source) Source {
 	out := of[0]
 	out.Audience = out.audience()
 	for _, s := range of[1:] {
-		out.Apart = out.apart() || s.apart() // before what they differ in is dropped
-		out.Mixed = (out.Mixed || out.Channel != "") && (s.Mixed || s.Channel != "")
+		x, y := out.origin(), s.origin() // before what they differ in is dropped
+		out.Apart = x == originDirect || y == originDirect
+		out.Unsure = out.Unsure || s.Unsure || x == originUnknown || y == originUnknown
+		out.Mixed = x == originKnown && y == originKnown
 		a := s.audience()
 		switch {
 		case sameAudience(out, s) && s.Boundary == out.Boundary:
