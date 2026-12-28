@@ -11,6 +11,7 @@ export class FileShelf {
   /** For those the network was away. */
   private late = new Map<string, FleetFile>();
   private listeners = new Set<() => void>();
+  private cleared = 0;
   private soon?: ReturnType<typeof setTimeout>;
 
   constructor(private ask: Ask, private device: FileDevice) {}
@@ -22,11 +23,16 @@ export class FileShelf {
   readonly current = () => this.pictures;
 
   want(files: FleetFile[]) {
+    const before = this.cleared;
     for (const file of files) {
       if (this.pictures[file.id]) continue;
       void this.get(file).then(
-        ({ uri, picture }) => this.show(file.id, picture ?? uri),
-        (error) => (error instanceof Gone ? this.show(file.id, '') : void this.late.set(file.id, file)),
+        ({ uri, picture }) => this.cleared === before && this.show(file.id, picture ?? uri),
+        (error) => {
+          if (this.cleared !== before) return;
+          if (error instanceof Gone) this.show(file.id, '');
+          else this.late.set(file.id, file);
+        },
       );
     }
   }
@@ -38,29 +44,48 @@ export class FileShelf {
     this.want(files);
   }
 
+  /** All of it goes from the device, also what is being fetched now. */
+  clear() {
+    this.cleared += 1;
+    this.asked.clear();
+    this.late.clear();
+    this.pictures = {};
+    this.device.clearShelf?.();
+    this.tell();
+  }
+
   /** The file itself. Throws `Gone` when there is none, anything else when nobody answered. */
   get(file: FleetFile): Promise<{ uri: string; picture?: string }> {
     const there = this.device.shelved(file);
     if (there) return Promise.resolve(there);
     const going = this.asked.get(file.id);
     if (going) return going;
-    const now = this.fetch(file).finally(() => this.asked.delete(file.id));
+    const now = this.fetch(file).finally(() => {
+      if (this.asked.get(file.id) === now) this.asked.delete(file.id);
+    });
     this.asked.set(file.id, now);
     return now;
   }
 
   private async fetch(file: FleetFile) {
+    const before = this.cleared;
     const response = await this.ask(`/v1/files/${encodeURIComponent(file.id)}`);
     if ([401, 403, 404, 410].includes(response.status)) throw new Gone();
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const { get } = (await response.json()) as { get?: { url?: string } };
     if (!get?.url) throw new Gone();
+    // Cleared while the server was asked: nothing is put there again.
+    if (this.cleared !== before) throw new Error('cleared');
     return this.device.fetch(get.url, file);
   }
 
   /** Several come at once; the chat hears of them together. */
   private show(id: string, uri: string) {
     this.pictures = { ...this.pictures, [id]: uri };
+    this.tell();
+  }
+
+  private tell() {
     this.soon ??= setTimeout(() => {
       this.soon = undefined;
       for (const listener of this.listeners) listener();

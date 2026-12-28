@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBundledFonts } from './fonts';
 import { Linking, StatusBar, StyleSheet, useColorScheme, View } from 'react-native';
 import {
@@ -26,7 +26,8 @@ import { ANSWER, asked, BURST, card, long, opening, paste, pasted, question, ste
  * answer at once), pasted (prompts of 200 kB; a long text is in the field, to be sent),
  * files (pictures and files in messages and at the field, with a made-up upload),
  * colours (500 items, and every two seconds another set of colours: scroll, and nothing
- * may move). `&lines=` is `promptLines` (0 shows every prompt whole), `&look=` the set.
+ * may move). `&lines=` is `promptLines` (0 shows every prompt whole), `&look=` the set,
+ * `&moon=1` a moon with a picture for its surface (made up, too).
  */
 export default function App() {
   const ready = useBundledFonts();
@@ -37,9 +38,13 @@ export default function App() {
   const [state, setState] = useState<Presence['state']>('idle');
   const [choices, setChoices] = useState(CHOICES);
   const [look, setLook] = useState(0);
+  const [own, setOwn] = useState(false);
   const [files, setFiles] = useState<ComposerFile[]>([]);
   const [pictures, setPictures] = useState<Record<string, string>>({});
-  const theme = LOOKS[look % LOOKS.length]!;
+  const theme = useMemo(
+    () => ({ ...LOOKS[look % LOOKS.length]!, ...(own ? { moon: { picture: MOON } } : {}) }),
+    [look, own],
+  );
   const system = useColorScheme() !== 'light';
   const dark = theme.scheme ? theme.scheme === 'dark' : system;
   // The answer that is being written, and what there is of it.
@@ -50,6 +55,7 @@ export default function App() {
       const given = (name: string) => new RegExp(`[?&]${name}=(\\w+)`).exec(url ?? '')?.[1];
       setLines(given('lines') ? Number(given('lines')) : undefined);
       setLook(Number(given('look')) || 0);
+      setOwn(given('moon') === '1');
       setScene(given('scene') ?? 'play');
     });
   }, []);
@@ -354,6 +360,8 @@ const THEME: ThemeInput = {
     mono: 'GeistMono-Regular',
   },
 };
+
+const MOON = require('./assets/moon.png') as number;
 
 /** What `?scene=colours` goes through; the first is the example's own. */
 const LOOKS: ThemeInput[] = [

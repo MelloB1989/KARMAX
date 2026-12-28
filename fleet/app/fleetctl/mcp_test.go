@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -332,5 +333,38 @@ func TestMCPOffersNoKarmaxToolWhenTheyAreOff(t *testing.T) {
 		if saw := fleetdSaw(f); len(saw) != 0 {
 			t.Errorf("%s: fleetd was asked %q", scope, saw)
 		}
+	}
+}
+
+// A person whose groups give them the shared memory has its two tools, told as
+// what they are, and its skill; nothing of the operator's.
+func TestAPersonWithTheSharedMemoryIsOfferedItAlone(t *testing.T) {
+	const who = `{"scope":"guest","name":"ram@example.com","memory":"shared"}`
+	f := &fakeFleetd{reply: map[string]string{"/v1/whoami": who, "/v1/memory/recall": recallReply}}
+	r := byID(mcpSession(t, f,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_recall","arguments":{"query":"who is ram"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"karmax_call","arguments":{"tool":"google.mail.send","reason":"x"}}}`,
+	))
+	said, _ := json.Marshal([]any{r["1"], r["2"]})
+	if s := string(said); !strings.Contains(s, "memory_recall") || !strings.Contains(s, "memory_suggest") || strings.Contains(s, "karmax_") || strings.Contains(s, "operator's") {
+		t.Errorf("offered %s", s)
+	}
+	if r["3"]["error"] != nil || r["4"]["error"] == nil {
+		t.Errorf("recall %v, karmax_call %v", r["3"], r["4"])
+	}
+
+	dir := t.TempDir()
+	if _, err := fleetctl(t, &fakeFleetd{reply: map[string]string{"/v1/whoami": whoOperator}}, "skill", "install", "--dir", dir); err != nil {
+		t.Fatal(err)
+	}
+	out, err := fleetctl(t, f, "skill", "install", "--dir", dir)
+	b, _ := os.ReadFile(dir + "/fleet-memory/SKILL.md")
+	if err != nil || !strings.Contains(string(b), "# The shared memory") || strings.Contains(string(b), "operator") {
+		t.Fatalf("%q, %v: %s", out, err, b)
+	}
+	if _, err := os.Stat(dir + "/karmax"); err == nil {
+		t.Fatal("the operator's karmax skill is still there")
 	}
 }

@@ -129,6 +129,7 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		deskMemoryOf(ops).ended(r.PathValue("name"))
+		queueOf(ops).forget(r.PathValue("name"))
 		return map[string]bool{"ok": true}, nil
 	})
 	handle("POST "+fleetapi.PathDesk+"/{name}"+fleetapi.PathDeskTell, func(r *http.Request) (any, error) {
@@ -217,6 +218,14 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 
 // conflict is an error the API answers 409.
 type conflict struct{ error }
+
+// namedConflict is a conflict with a word in "code" by which a client knows it.
+type namedConflict struct {
+	error
+	code string
+}
+
+func (namedConflict) Is(t error) bool { return t == daemon.ErrConflict }
 
 func (conflict) Is(t error) bool { return t == daemon.ErrConflict }
 

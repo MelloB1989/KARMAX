@@ -363,14 +363,13 @@ export function createFleet({
       if ((!body.text && !body.files?.length) || body.text?.length > LIMIT_TEXT) return no(400, 'no text, or too long');
       const bound = files ? files.bind(body.files, slot ? slot.agent : session.id) : {};
       if (bound.status) return send(bound.status, bound.body);
-      // As fleetd has it: a session on the host takes no id, and does not say which message it was.
-      if (session.kind !== 'agent') {
-        if (body.id) return no(400, 'id is for chats with a fleet agent (profile): a session here takes none');
-        take(session, body.text, bound.files);
-        return send(200, { ok: true });
-      }
+      // As fleetd has it: a session on the host does not say which message it was, and an older
+      // fleet takes no id for one.
+      const host = session.kind !== 'agent';
+      if (host && session.old && body.id) return no(400, 'id is for chats with a fleet agent (profile): a session here takes none');
+      const taken = (message) => send(200, host ? { ok: true } : { ok: true, message });
       const known = body.id && session.made.get(body.id);
-      if (known) return known.text === body.text ? send(200, { ok: true, message: known.message }) : no(409, 'this id was another text');
+      if (known) return known.text === body.text ? taken(known.message) : no(409, 'this id was another text');
       const message = take(session, body.text, bound.files);
       if (body.id) session.made.set(body.id, { text: body.text, message });
       // Once in a while the answer is lost, and only the id saves it from being sent twice.
@@ -378,7 +377,7 @@ export function createFleet({
         session.loses = false;
         return response.destroy();
       }
-      return send(200, { ok: true, message });
+      return taken(message);
     }
     const asked = readPlace(session, request.headers['last-event-id'] || url.searchParams.get('after') || '');
     const { at: after, had } = asked;

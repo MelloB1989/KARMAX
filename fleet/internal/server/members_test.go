@@ -261,8 +261,6 @@ GET /v1/archives/{id...}
 DELETE /v1/archives
 POST /v1/cleanup
 POST /v1/cleanup/release
-GET /v1/memory/recall
-POST /v1/memory/suggest
 POST /v1/secrets
 GET /v1/secrets
 POST /v1/secrets/{name}/grant

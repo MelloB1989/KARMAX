@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -298,8 +299,12 @@ func chatErr(r *http.Request, err error) error {
 	if errors.Is(err, desk.ErrNotTaking) || errors.Is(err, desk.ErrNotAsked) {
 		err = conflict{err}
 	}
+	if errors.Is(err, desk.ErrUnsure) {
+		chatLog("chat: %s %q: %v", r.Method, r.URL.Path, err)
+		return unavailable{desk.ErrUnsure}
+	}
 	switch err = deskErr(attachErr(err)); err.(type) {
-	case nil, badRequest, forbidden, notFound, conflict, tooMany, tooLarge, unavailable, unsupported:
+	case nil, badRequest, forbidden, notFound, conflict, namedConflict, tooMany, tooLarge, unavailable, unsupported:
 		return err
 	}
 	if r.Context().Err() == nil {
@@ -308,12 +313,24 @@ func chatErr(r *http.Request, err error) error {
 	return errChatFailed
 }
 
+// firstUnsaid is the warning of a session that runs, and whose first message did not go for certain.
+func firstUnsaid(r *http.Request, err error) string {
+	if errors.Is(err, desk.ErrUnsure) {
+		return "the session runs, but of its first message " + desk.ErrUnsure.Error()
+	}
+	return "the session runs, but its first message was not delivered: " + chatErr(r, err).Error()
+}
+
 // chatRoutes registers the chat API.
 func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any, error), ...scope),
 	long func(func(http.ResponseWriter, *http.Request) (any, error)) func(http.ResponseWriter, *http.Request) (any, error), ops Ops) {
 	d, _ := deskOf(ops).(ChatDesk)
 	memory := deskMemoryOf(ops)
 	files := newChatFiles(ops)
+	queue := queueOf(ops)
+	if queue != nil {
+		queue.d, queue.files = d, files
+	}
 	ac := agentChats{ops: ops, last: &lastSaid{}, streams: &held{}, files: files}
 	handle := func(pattern string, h func(w http.ResponseWriter, r *http.Request, c chatRights) (any, error)) {
 		route(pattern, long(live(func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -322,6 +339,9 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 				return nil, err
 			}
 			usedAPI(r, chatAPI(r))
+			if queue != nil {
+				r = r.WithContext(context.WithValue(r.Context(), queueKey{}, queue))
+			}
 			if v, done, err := ac.serve(w, r, c); done {
 				return v, chatErr(r, err)
 			}
@@ -350,7 +370,8 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		return fleetapi.ChatList{Sessions: ac.sessions(r.Context(), d, c, chatSeen(c, l.Sessions)...)}, nil
+		undone, err := queue.undone(c.login)
+		return fleetapi.ChatList{Sessions: ac.sessions(r.Context(), d, c, chatSeen(c, l.Sessions)...), Undone: undone}, err
 	})
 	handle("GET "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatView)
@@ -454,7 +475,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if strings.TrimSpace(in.Text) != "" || len(with) > 0 {
 			if err := files.give(r, d, s, c.who, in.Text, with, still); err != nil {
 				chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
-				out.Warning = "the session runs, but its first message was not delivered: " + chatErr(r, err).Error()
+				out.Warning = firstUnsaid(r, err)
 			} else {
 				out.Status = fleetapi.ChatWorking
 			}
@@ -507,6 +528,9 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		if queue != nil {
+			return queue.post(r, c, s, in)
+		}
 		return files.onces.once(r, c.login, in.ID, s.Name, []any{in.Text, in.Files}, func(r *http.Request) (any, error) {
 			still := func() error {
 				c, err := chatNow(r)
@@ -526,9 +550,10 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return map[string]bool{"ok": true}, nil
 		})
 	})
-	chatAnswerRoute(handle, d, memory, &writes)
+	chatAnswerRoute(handle, d, memory, &writes, queue)
 	chatSettingsRoute(handle, d, &writes, ac.last.forget)
 	chatSubjectRoute(handle)
+	chatQueueRoute(route, d, queue)
 	watchedRoutes(route, long, ops)
 	handle("DELETE "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatDelete)
@@ -542,6 +567,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		memory.ended(s.Name)
+		queue.forget(s.Name)
 		chatLog("chat: %q ended session %s", c.login, s.Name)
 		return map[string]bool{"ok": true}, nil
 	})
@@ -624,14 +650,16 @@ func chatStatus(s fleetapi.DeskSession) string {
 // every look: one taken away ends it.
 func chatRead(r *http.Request, d ChatDesk, after string, page chatPage, wait time.Duration) (any, error) {
 	ctx, deadline := r.Context(), time.Now().Add(wait)
+	var queued []fleetapi.QueuedMessage
 	for first := true; ; first = false {
 		renewed := standingOf(r).renewal() // before the rights are read
+		var c chatRights
 		look := func() (fleetapi.DeskSession, error) {
 			if err := standingOf(r).check(); err != nil {
 				return fleetapi.DeskSession{}, forbidden{err}
 			}
-			c, err := chatCaller(r)
-			if err != nil {
+			var err error
+			if c, err = chatCaller(r); err != nil {
 				return fleetapi.DeskSession{}, err
 			}
 			return chatFind(r, d, c, custom.ChatView)
@@ -652,9 +680,17 @@ func chatRead(r *http.Request, d ChatDesk, after string, page chatPage, wait tim
 		if _, err := look(); err != nil { // the read took a while
 			return nil, err
 		}
+		q := queueIn(ctx)
+		moves := q.moves()
+		if out.Queue, err = q.shown(s, c); err != nil {
+			return nil, err
+		}
 		after = out.Cursor
 		left := time.Until(deadline)
-		if page.back() || out.Anew || len(out.Messages) > 0 || out.More || out.Status == fleetapi.ChatEnded || left <= 0 || ctx.Err() != nil {
+		if first {
+			queued = out.Queue
+		}
+		if !reflect.DeepEqual(queued, out.Queue) || page.back() || out.Anew || len(out.Messages) > 0 || out.More || out.Status == fleetapi.ChatEnded || left <= 0 || ctx.Err() != nil {
 			return out, nil
 		}
 		every := chatPoll
@@ -665,6 +701,7 @@ func chatRead(r *http.Request, d ChatDesk, after string, page chatPage, wait tim
 		select {
 		case <-ctx.Done():
 		case <-renewed:
+		case <-moves:
 		case <-t.C:
 		}
 		t.Stop()
@@ -795,7 +832,7 @@ func wroteIn(d any) wroteBy {
 }
 
 // pastedTag is what Claude Code puts around a long paste: every long message is one here.
-var pastedTag = regexp.MustCompile(`</?pasted_content[^>]*>\n?`)
+var pastedTag = desk.PastedTag
 
 // deskMemoryUse is a session's own search: what it looked for is not for whoever reads along.
 var deskMemoryUse = regexp.MustCompile(`fleetctl\s+memory\s`)
@@ -852,12 +889,17 @@ type chatReader struct {
 	show  chatShow
 	wrote wroteBy
 	files chatFileOf
+	named func(id, text string, at time.Time) (string, *who.Person) // the id that a message had while it waited, and its writer
 	// peer is a message of the fleet's to an agent, as the viewer may see it. cut takes the note of files off its whole text.
 	peer func(from, words string, at time.Time, m *fleetapi.ChatMessage, cut func(string) string) (*fleetapi.ChatBy, string)
 }
 
 func deskSeen(ctx context.Context, d ChatDesk, s fleetapi.DeskSession) chatReader {
-	return chatReader{wrote: wroteIn(d), files: filesIn(ctx, s.Name)}
+	seen := chatReader{wrote: wroteIn(d), files: filesIn(ctx, s.Name)}
+	if q := queueIn(ctx); q != nil {
+		seen.named = func(id, text string, at time.Time) (string, *who.Person) { return q.named(s.Name, id, text, at) }
+	}
+	return seen
 }
 
 func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessage, int) {
@@ -901,6 +943,7 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 		}
 		id := cmp.Or(l.UUID, strconv.FormatInt(at, 10))
 		add := func(n int, m fleetapi.ChatMessage) {
+			was := ""
 			if m.Role == fleetapi.TurnUser {
 				m.Text = pastedTag.ReplaceAllString(m.Text, "")
 			}
@@ -913,7 +956,13 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 				}
 			}
 			if m.Text = strings.TrimSpace(m.Text); m.Role == fleetapi.TurnUser {
-				if by := seen.wrote.of(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp); by != nil {
+				by := seen.wrote.of(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp)
+				if seen.named != nil { // the desk may not know one that was sent at the terminal
+					var writer *who.Person
+					was, writer = seen.named(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp)
+					by = cmp.Or(by, writer)
+				}
+				if by != nil {
 					_, m.Text = who.Read(m.Text)
 					m.By = chatBy(by)
 				}
@@ -929,7 +978,7 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 			if m.Text = strings.TrimSpace(m.Text); m.Text == "" && m.Tool == "" && len(m.Files) == 0 {
 				return
 			}
-			m.ID, m.Time = id+"-"+strconv.Itoa(n), l.Timestamp
+			m.ID, m.Time = cmp.Or(was, id+"-"+strconv.Itoa(n)), l.Timestamp
 			out = append(out, m)
 		}
 		var s string

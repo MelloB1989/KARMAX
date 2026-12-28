@@ -710,6 +710,12 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 	case p.peer == "":
 		return invalidf("no Claude Code in %s is taking messages (it is a shell, or still starting)", r.Name)
 	}
+	// It does not go through the input box, and still not between a paste there and its Enter.
+	leave, err := m.saying.enter(ctx, r.Name)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	if r.User != "" {
 		if m.RelayAs == nil {
 			return invalidf("this fleetd cannot message sessions of %s", r.User)

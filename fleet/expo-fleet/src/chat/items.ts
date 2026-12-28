@@ -1,5 +1,5 @@
 import type { CardItem, Item, WorkStep } from '@karmax/expo-chat';
-import type { ChatState, Entry, Writer } from './types';
+import type { ChatState, Entry, QueuedMessage, Writer } from './types';
 
 export type ItemOptions = {
   /** What a tool's use is called: "Reading the fee report". `input` is its JSON, cut when long. */
@@ -57,6 +57,7 @@ export class ItemMaker {
         out.push(this.work(run, entries[at + 1], state));
       } else out.push(...this.said(entry));
     }
+    for (const one of state.queue ?? []) out.push(this.queued(one));
     return out;
   }
 
@@ -76,6 +77,21 @@ export class ItemMaker {
         ...this.options.step(entry.tool ?? '', entry.text),
         state: over || entry.done || n < run.length - 1 ? 'done' : 'running',
       })),
+    }));
+  }
+
+  /** What waits for the session stands last; why it waits, or did not go, is in `state.queue`. */
+  private queued({ id, client, text, files, time, by, mine, state }: QueuedMessage): Item {
+    const author = !mine && by && this.options.author?.(by);
+    const at = Date.parse(time) || 0;
+    const shown = { waiting: 'waiting', going: 'waiting', sent: 'sent' } as const;
+    return this.keep(`queue-${id}`, `${state} ${author}`, () => ({
+      kind: 'mine',
+      id: client ?? id,
+      text: text || (files ?? []).join(', '),
+      at,
+      state: state in shown ? shown[state as keyof typeof shown] : 'failed',
+      ...(author ? { author } : {}),
     }));
   }
 

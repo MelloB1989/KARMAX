@@ -32,7 +32,7 @@ const (
 	TasksCancel = "tasks.cancel"
 	Projects    = "projects.view"
 	FilesGet    = "files.get"
-	// MemoryRecall has no route: it is about what fleetd adds to a session.
+	// MemoryRecall is about what fleetd adds to a session, too.
 	MemoryRecall = "memory.recall"
 	// ApprovalsView and ApprovalsDecide are the fleet's approvals: ApprovalView names the kind that is a command on
 	// fleetd's host.
@@ -104,6 +104,8 @@ const (
 	chats    = "/v1/chat/sessions"
 	chatOne  = chats + "/{id}"
 	chatMsgs = chatOne + "/messages"
+	chatBack = chatMsgs + "/{message}"
+	chatOut  = chatBack + "/out"
 	chatAnsw = chatOne + "/answer"
 	chatLive = chatOne + "/stream"
 	chatSets = chatOne + "/settings"
@@ -134,7 +136,7 @@ var Table = []API{
 	{Name: ChatView, Access: true, About: "list and read chat sessions on fleetd's host",
 		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, filesOpen)},
 	{Name: ChatCreate, Access: true, About: "start a chat session on fleetd's host", Routes: with([]string{"POST " + chats}, filesAttach)},
-	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: with([]string{"POST " + chatMsgs, "POST " + chatAnsw}, filesAttach)},
+	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: with([]string{"POST " + chatMsgs, "DELETE " + chatBack, "POST " + chatOut, "POST " + chatAnsw}, filesAttach)},
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
 		Routes: with([]string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets}, filesAttach, filesOpen),
@@ -154,7 +156,7 @@ var Table = []API{
 	{Name: DeskView, Named: true, About: "list and read the named sessions of the desk, a project's lead among them",
 		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, filesOpen), Limits: []string{Sessions, ProjectN}},
 	{Name: DeskSend, Named: true, About: "write to the named sessions of the desk: a shell as the OS user each runs as",
-		Routes: with([]string{"POST " + chatMsgs, "POST " + chatSets}, filesAttach), Limits: []string{Sessions, ProjectN, Models, Efforts}},
+		Routes: with([]string{"POST " + chatMsgs, "DELETE " + chatBack, "POST " + chatOut, "POST " + chatSets}, filesAttach), Limits: []string{Sessions, ProjectN, Models, Efforts}},
 	{Name: DeskAnswer, Named: true, About: "answer the questions of the named sessions of the desk, in one's own words too",
 		Routes: []string{"POST " + chatAnsw}, Limits: []string{Sessions, ProjectN}},
 	{Name: DeskCreate, Named: true, About: "start a session of the desk by one of these names: a shell as the group's OS user, or as fleetd's own with as_operator",
@@ -163,7 +165,8 @@ var Table = []API{
 		Routes: []string{"DELETE " + chatOne}, Limits: []string{Sessions, ProjectN}},
 	{Name: FleetBoard, About: "the board: each agent, its state and the title, project and repo of its task, never a brief",
 		Routes: []string{"GET /v1/board"}, Limits: []string{Agents, ProjectN}},
-	{Name: MemoryRecall, Named: true, About: "what memory tells the person in the named sessions of the desk, and in their chats with an agent by these profiles",
+	{Name: MemoryRecall, Named: true, About: "what memory tells the person in the named sessions of the desk, and in their chats with an agent by these profiles; what is shared of it also at their own machine, and to agents on their tasks",
+		Routes: []string{"GET /v1/memory/recall", "POST /v1/memory/suggest"},
 		Limits: []string{Sessions, ProjectN, Profiles, Reach}, Needs: []string{Reach}},
 	{Name: ApprovalsView, About: "the approvals that wait and the ones decided in the last 7 days, with their arguments: what an agent wants to send too",
 		Routes: []string{"GET /v1/approvals/board", "GET /v1/approvals/{id}/detail"}, Limits: []string{Agents, ProjectN, Kinds}},

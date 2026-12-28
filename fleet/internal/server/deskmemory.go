@@ -81,6 +81,8 @@ type deskWriter struct {
 	sum   [32]byte
 	told  string // the letters of a message told to the session, which reads it in words around it
 	at    time.Time
+	id    string       // the queue's, of a message that waited there
+	with  []deskWriter // whose messages may stand before the words that this one typed at the terminal
 }
 
 type deskWriters struct {
@@ -169,6 +171,12 @@ func (d *DeskMemory) is(now fleetapi.DeskSession) {
 // writes notes that the caller of ctx is about to have text typed into a
 // session. It stays when that fails: the text may have got there all the same.
 func (d *DeskMemory) writes(ctx context.Context, session, text string) {
+	d.writesOf(ctx, session, text, "")
+}
+
+// writesOf is writes for the queue's message id, which can be typed again, or
+// sent long after it was typed: it is noted once, as of now.
+func (d *DeskMemory) writesOf(ctx context.Context, session, text, id string) {
 	if d == nil {
 		return
 	}
@@ -176,7 +184,22 @@ func (d *DeskMemory) writes(ctx context.Context, session, text string) {
 	if w == nil {
 		w = nobody()
 	}
+	w.id = id
 	d.waits(session, text, w)
+}
+
+// unwritten forgets the queue's message id, which is surely not in the session.
+func (d *DeskMemory) unwritten(session, id string) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.of(session).without(id)
+}
+
+func (s *deskWriters) without(id string) {
+	s.waits = slices.DeleteFunc(s.waits, func(w deskWriter) bool { return w.id == id })
 }
 
 // nobody is the writer of what no person wrote.
@@ -189,6 +212,9 @@ func (d *DeskMemory) waits(session, text string, w *deskWriter) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	s := d.of(session)
+	if w.id != "" {
+		s.without(w.id)
+	}
 	if s.waits = append(s.waits, *w); len(s.waits) > writtenMost {
 		s.waits = s.waits[1:]
 	}
@@ -282,7 +308,15 @@ func (d *DeskMemory) reads(session, text string) *deskWriter {
 	}
 	if by := s.enter; by != nil && time.Since(by.at) < enterFor && (s.clean || !s.made.Before(d.Began)) {
 		s.now = by
-		s.waits = slices.DeleteFunc(s.waits, func(w deskWriter) bool { return w.at.Before(by.at) }) // read before it
+		s.waits = slices.DeleteFunc(s.waits, func(w deskWriter) bool {
+			if !w.at.Before(by.at) {
+				return false
+			}
+			if w.told == "" && (w.login == "" || w.login != by.login) { // it may stand in the box still, and went with this Enter
+				by.with = append(by.with, w)
+			}
+			return true // read by now
+		})
 	}
 	s.enter = nil
 	if s.entered { // else no Enter of theirs sent it, and their words stand there still
@@ -394,6 +428,14 @@ func (d *DeskMemory) who(ctx context.Context, w *deskWriter, session string) (c 
 	}
 	if s.Owner != "" && !sameLogin(s.Owner, c.Login) {
 		is = is.readByOne(s.Owner, d.ownerReach(s, s), ownerOf)
+	}
+	for _, o := range w.with {
+		_, theirs, err := d.who(ctx, &o, session)
+		if err != nil {
+			return nil, is, err
+		}
+		is.None = is.None || theirs.None
+		is = is.readByOne(o.login, theirs.Reach, "the writer of what stood in the input box before it")
 	}
 	if is.only() { // nobody's own, so it does not matter who else could reach its files
 		return c, is, nil

@@ -166,6 +166,9 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 				return nil, true, err
 			}
 		}
+		if out.Undone, err = queueOf(a.ops).undone(c.Login); err != nil {
+			return nil, true, err
+		}
 		for _, x := range m.All() {
 			if a.may(c, m, x) {
 				out.Sessions = append(out.Sessions, a.kind(c, m, x))

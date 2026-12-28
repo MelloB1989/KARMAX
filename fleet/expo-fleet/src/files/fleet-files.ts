@@ -8,7 +8,7 @@ export type FleetFilesOptions = {
   /** Who it is, and at which fleet: nobody else gets their drafts. */
   whose: string;
   ask: Ask;
-  device: FileDevice & { clear?: () => void };
+  device: FileDevice;
   store: FileStore & { keys(): string[] };
   newId: () => string;
 };
@@ -46,11 +46,22 @@ export class FleetFiles {
     this.trays.clear();
   }
 
-  /** Signed out: nothing of it stays on the device, of nobody. */
-  clear() {
+  /** One may not read any more: what came with messages goes. One's own files stay, and go on. */
+  clearShelf() {
+    this.shelf.clear();
+  }
+
+  /** What was chosen here and has not arrived goes, and its uploads end. */
+  clearDrafts() {
     this.close();
     const { store, device } = this.options;
     for (const key of store.keys()) if (key.startsWith(KEY)) store.remove(key);
-    device.clear?.();
+    device.clearDrafts?.();
+  }
+
+  /** Signed out: nothing of it stays on the device, of nobody. */
+  clear() {
+    this.clearDrafts();
+    this.clearShelf();
   }
 }

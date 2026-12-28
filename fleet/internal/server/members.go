@@ -74,6 +74,8 @@ func memberRoutes(ops Ops) map[string]memberHandler {
 		"GET /v1/tasks/{id}":                             m.task,
 		"GET /v1/wait":                                   m.wait,
 		"POST /v1/run":                                   m.run,
+		"GET /v1/memory/recall":                          m.recall,
+		"POST /v1/memory/suggest":                        m.suggest,
 		"POST /v1/tasks/{id}/followup":                   m.followup,
 		"POST /v1/tasks/{id}/answer":                     m.answer,
 		"POST /v1/tasks/{id}/cancel":                     m.cancel,
@@ -417,7 +419,7 @@ func (m members) run(w http.ResponseWriter, r *http.Request, c *Caller) (any, er
 	ctx, cancel := context.WithTimeout(r.Context(), queue+3*time.Minute)
 	defer cancel()
 	rep, err := m.ops.Run(ctx, daemon.RunRequest{Brief: in.Brief, Repo: in.Repo, Agent: in.Agent, From: memberFrom(c, in.From),
-		Task: in.Task, Model: in.Model, Queue: queue, Among: among, Still: still}, time.Now())
+		Task: in.Task, Model: in.Model, Queue: queue, Among: among, Still: still, Given: givenBy(r, c)}, time.Now())
 	if nf := (*daemon.NoFreeAgent)(nil); errors.As(err, &nf) { // why each is taken names others' work
 		return nil, conflict{errors.New("none of your agents is free now: try again, or give queue a time to wait")}
 	}
@@ -601,7 +603,7 @@ func (t told) Unwrap() error { return t.error }
 // others' tasks, hosts and paths, which only its log gets.
 func memberErr(r *http.Request, err error) error {
 	switch err.(type) {
-	case nil, badRequest, forbidden, notFound, conflict, tooMany, tooLarge, told, lostRights:
+	case nil, badRequest, forbidden, notFound, conflict, tooMany, tooLarge, told, lostRights, unavailable:
 		return err
 	}
 	if h := (*daemon.Held)(nil); errors.As(err, &h) { // it is delivered when the agent is back; why it is away is the log's

@@ -306,6 +306,8 @@ type RunRequest struct {
 	// device): its task may use the operator's data, unless its agent is a
 	// sandbox or it is run for a login (ledger.Task.AdminWork, adminWork).
 	AdminWork bool `json:"-"`
+	// Given is the device of the group's member who runs it (ledger.Task.Given).
+	Given string `json:"-"`
 	// Attach says files are about to be copied into the task's inbox: the
 	// task is placed, but its brief waits for Brief.
 	Attach bool
@@ -578,6 +580,9 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 	if err := f.db.SetTaskAdminWork(rep.Task, in.AdminWork && f.adminWork(rep.Agent, in.From)); err != nil {
 		return RunReply{}, err
 	}
+	if err := f.db.SetTaskGiven(rep.Task, in.Given); err != nil {
+		return RunReply{}, err
+	}
 	if err := f.db.SetTaskRepo(rep.Task, in.Repo); err != nil {
 		return RunReply{}, err
 	}
@@ -620,6 +625,9 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 		text += own("\n\n[fleetd] " + note)
 	}
 	if err == nil {
+		if n := f.briefNotes(ctx, rep.Task, in.Brief); n != "" {
+			text += "\n\n" + n // memory's words, not fleetd's: quoted like the brief
+		}
 		err = f.tell(asBrief(ctx, giver), in.From, rep.Agent, text, rep.Task, now)
 	}
 	if err != nil {
