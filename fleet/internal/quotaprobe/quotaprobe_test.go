@@ -47,14 +47,42 @@ func TestAnAnswerWithoutLimitsIsAnErrorThatNamesNoSecret(t *testing.T) {
 	}
 }
 
-func TestOnlyARefusedTokenIsDenied(t *testing.T) {
-	for status, want := range map[int]bool{401: true, 403: true, 429: false, 500: false, 529: false} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+func TestOnlyTheAPIsOwnRefusalIsDenied(t *testing.T) {
+	const auth = `{"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired"}}`
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   bool
+	}{
+		"401":                   {401, auth, true},
+		"403":                   {403, `{"type":"error","error":{"type":"permission_error","message":"no"}}`, true},
+		"a proxy's page, 403":   {403, "<html>blocked by proxy</html>", false},
+		"a proxy's page, 401":   {401, "<html>authentication_error</html>", false},
+		"a proxy's JSON":        {403, `{"error":"blocked"}`, false},
+		"another type, 403":     {403, `{"type":"error","error":{"type":"request_forbidden"}}`, false},
+		"an empty 401":          {401, "", false},
+		"the words, not status": {500, auth, false},
+		"429":                   {429, `{"type":"error","error":{"type":"rate_limit_error"}}`, false},
+		"529":                   {529, `{"type":"error","error":{"type":"overloaded_error"}}`, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
 		_, err := Prober{URL: srv.URL}.Read(context.Background(), "tok-fake")
 		srv.Close()
-		if err == nil || errors.Is(err, ErrDenied) != want {
-			t.Errorf("HTTP %d: %v", status, err)
+		if err == nil || errors.Is(err, ErrDenied) != tc.want {
+			t.Errorf("%s: read: %v", name, err)
 		}
+		if v := Verdict(tc.status, []byte(tc.body)); errors.Is(v, ErrDenied) != tc.want || (v == nil) != (tc.status == 429) {
+			t.Errorf("%s: verdict: %v", name, v)
+		}
+	}
+	if err := Verdict(200, []byte(`{"type":"message","content":[]}`)); err != nil {
+		t.Errorf("a good answer: %v", err)
+	}
+	if err := Verdict(200, []byte("<html>log in to the wifi</html>")); err == nil || errors.Is(err, ErrDenied) {
+		t.Errorf("a portal's page: %v", err)
 	}
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()

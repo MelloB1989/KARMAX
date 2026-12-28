@@ -3,6 +3,8 @@ package reconcile
 import (
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/observe"
 )
 
 const unknownDialog = "● ok\n\n  Try the new thing?\n  ❯ 1. Yes\n    2. No\n  enter to confirm · esc to cancel\n"
@@ -32,11 +34,18 @@ func TestAnEmptySlotAtAnUnknownDialogIsRotatedAndToldOnce(t *testing.T) {
 
 func TestADialogIsLeftToWhoeverItIsFor(t *testing.T) {
 	for name, set := range map[string]func(*State, *Obs){
-		"a task":         func(s *State, _ *Obs) { s.Task = "T1" },
-		"a person there": func(_ *State, o *Obs) { o.Attached = true },
-		"a draft":        func(_ *State, o *Obs) { o.Taken = "a draft stands in its input box" },
-		"a permission":   func(_ *State, o *Obs) { o.Screen = "Do you want to proceed?\n" + unknownDialog },
-		"no dialog":      func(_ *State, o *Obs) { o.Screen = "──────\n❯ \n──────\n" },
+		"a task":           func(s *State, _ *Obs) { s.Task = "T1" },
+		"a person there":   func(_ *State, o *Obs) { o.Attached = true },
+		"a draft":          func(_ *State, o *Obs) { o.Taken = "a draft stands in its input box" },
+		"a permission":     func(_ *State, o *Obs) { o.Screen = "Do you want to proceed?\n" + unknownDialog },
+		"no dialog":        func(_ *State, o *Obs) { o.Screen = "──────\n❯ \n──────\n" },
+		"a question waits": func(_ *State, o *Obs) { o.Asking = true },
+		"an open turn": func(_ *State, o *Obs) {
+			if o.Now.Equal(t0) {
+				o.Events = []observe.Event{{T: t0.Unix(), Event: "UserPromptSubmit", Session: "s1"}}
+			}
+		},
+		"a person left a minute ago": func(s *State, _ *Obs) { s.AttachedAt = t0.Add(-time.Minute) },
 		"gone in between": func(_ *State, o *Obs) {
 			if o.Now.Equal(t0.Add(time.Minute)) {
 				o.Screen = ""

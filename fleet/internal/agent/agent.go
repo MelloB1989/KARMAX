@@ -805,7 +805,7 @@ type asFileKey struct{}
 
 // ErrSignedOut is a relay whose claude the API refused for its login: nothing
 // gets through on this account until it is logged in again.
-var ErrSignedOut = errors.New("its Claude login no longer works")
+var ErrSignedOut = errors.New("its Claude login was refused")
 
 // AsFile is ctx for a Relay that lays the message down as a file at once,
 // where it can, as its model did not get to sending the whole of it.

@@ -90,6 +90,9 @@ type State struct {
 	Proc     string `json:"proc,omitempty"`
 	TurnOpen bool   `json:"turn_open,omitempty"`
 	TurnProc string `json:"turn_proc,omitempty"`
+	// Prompted is the session that was given a prompt and has not ended its
+	// turn, by its hooks alone: a dialog can make a session look busy.
+	Prompted string `json:"prompted,omitempty"`
 	// StartTried is when fleetd last started the container Docker had left
 	// stopped, and StartFailing since when it has been failing to start.
 	StartTried   time.Time `json:"start_tried,omitzero"`
@@ -352,7 +355,8 @@ type Obs struct {
 	// Owes: the agent owes its open task the next word (the ledger's last
 	// message on the task was to it), so it was still working on it.
 	Owes bool
-	// Asking: the agent has a question out under its task that nobody has
+	// Asking: the agent has a question out under its task (without a task: any
+	// question to or from it, lately) that nobody has
 	// answered (it is blocked in fleetctl ask, or waits for an answer): it is
 	// not idle, only waiting on someone else, and is not nudged to report or
 	// archived for it. AnsweredAt is when its latest question was answered:
@@ -425,6 +429,9 @@ const otherDialog = "a dialog"
 // dialogWait is how long a session without a task may show a dialog fleetd does not get past before a fresh one takes
 // its place.
 const dialogWait = 2 * time.Minute
+
+// leftWait is how long after a person left its pane a session at a dialog is still theirs.
+const leftWait = 10 * time.Minute
 
 // pickedOption is a dialog's selected numbered option.
 var pickedOption = regexp.MustCompile(`^❯ \d+\. `)
@@ -596,9 +603,8 @@ func (d DeadLogin) Since() time.Time {
 // Told says you know of a login that has not worked since.
 func (d DeadLogin) Told() bool { return d.ProbeTold || d.SessionTold }
 
-// ReasonAuth is the DisabledReason of a session whose login was refused. It is
-// its account's trouble: fleetd tells you once for all its workers, and lets
-// them go on when the login works again.
+// ReasonAuth is the StopFailure of a session whose login was refused, and the
+// DisabledReason an older fleetd gave for it.
 const ReasonAuth = "authentication_failed"
 
 // Reasons a session ends.
@@ -702,7 +708,7 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			continue
 		}
 		switch kind := e.ErrorType(); kind {
-		case ReasonAuth, "billing_error", "account_on_hold":
+		case "billing_error", "account_on_hold": // a refused login is fleetd's to judge (daemon/signedout.go)
 			// Only the agent's own session speaks for its subscription: a
 			// claude it runs in a tool call has no login there, and fails.
 			if st.SessionID != "" && e.Session != "" && e.Session != st.SessionID {
@@ -710,11 +716,7 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			}
 			st.Phase, st.DisabledReason = Disabled, kind
 			push("disabled", st.Name+" disabled: "+kind)
-			if kind == ReasonAuth {
-				st.Alerted["disabled"] = true
-			} else {
-				alertOnce("disabled", fmt.Sprintf("%s disabled: %s — its subscription needs you", st.Name, kind))
-			}
+			alertOnce("disabled", fmt.Sprintf("%s disabled: %s — its subscription needs you", st.Name, kind))
 			return st, acts
 		case "rate_limit":
 			until := st.Quota.FiveHourResets
@@ -831,12 +833,13 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		switch e.Event {
 		case "UserPromptSubmit":
 			st.TurnOpen, st.TurnProc = true, firstOf(st.Proc, o.Proc)
+			st.Prompted = e.Session
 			st.HookIdle = false
 		case "PreToolUse", "PostToolUse", "PostToolUseFailure":
 			st.HookIdle = false
 		case "Stop", "StopFailure":
 			st.TurnOpen = false
-			st.HookIdle = true
+			st.HookIdle, st.Prompted = true, ""
 		}
 	}
 
@@ -950,7 +953,7 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			st.LastBusy, idle = o.Now, 0
 		}
 		if cut || (st.TurnOpen && idle > turnSettle) {
-			st.TurnOpen = false // over; with no Stop when a person pressed Escape
+			st.TurnOpen, st.Prompted = false, "" // over; with no Stop when a person pressed Escape
 		}
 	}
 
@@ -976,9 +979,17 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 		st.DialogSince = o.Now
 	}
 	// A dialog can leave the session busy for ever, so this comes first.
-	deaf := !st.DialogSince.IsZero() && o.Now.Sub(st.DialogSince) >= dialogWait
+	// Not while someone may still need the session: a turn it was given, a
+	// question to or from it, a person who has only just left.
+	needed := st.Prompted != "" && st.Prompted == st.SessionID || o.Asking || !st.AttachedAt.IsZero() && o.Now.Sub(st.AttachedAt) < leftWait
+	deaf := !st.DialogSince.IsZero() && o.Now.Sub(st.DialogSince) >= dialogWait && !needed
 	if busy && !doneNow && !deaf {
 		st.NudgedAt = time.Time{}
+		return st, acts
+	}
+
+	if !st.SignedOut.IsZero() && !st.Done { // it can do nothing: that is not idleness, and its task is kept
+		st.IdleAway = max(o.Now.Sub(idleSince), 0)
 		return st, acts
 	}
 

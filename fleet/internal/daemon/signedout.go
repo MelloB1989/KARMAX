@@ -2,20 +2,253 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
-// deniedProbes is how many quota probes in a row must refuse an account's
-// login before it counts as dead: one may be the API's own trouble.
-const deniedProbes = 2
+// In doubt an account is not held: a hold takes a healthy agent away, a dead
+// login only sends a run on to the next one.
+const (
+	// refusedApart is how far apart the first and the last of the refusals in a
+	// row must be before a login counts as dead.
+	refusedApart = 2 * time.Minute
+	// refusedStale is when a refusal is too old to be in a row with the next one.
+	refusedStale = 30 * time.Minute
+	// loginTryEvery is how often a held account's login is tried in its container.
+	loginTryEvery = 5 * time.Minute
+	// outageSpan is how close together logins begin to be refused when it is the provider's trouble.
+	outageSpan = 10 * time.Minute
+	// openQuestionFor is how long an unanswered question keeps a session without a task.
+	openQuestionFor = time.Hour
+)
+
+// refusals are refusals in a row of one login: the quota probe's, or a container's.
+type refusals struct{ first, last time.Time }
+
+func (r refusals) live(now time.Time) bool {
+	return !r.first.IsZero() && now.Sub(r.last) <= refusedStale
+}
+
+// loginWatch is what fleetd heard of an account's login lately. It is not
+// kept over a restart: then the refusals are counted anew.
+type loginWatch struct {
+	probe, container refusals
+	on               string    // the worker whose container's login was refused, or is in doubt
+	doubt            time.Time // since when on's login is to be tried, for a refusal that does not count by itself
+	good, proved     time.Time // when any login of it last worked, and when a container's did
+	tried            time.Time
+	trying           bool
+}
+
+// began is when the account's refusals began, or zero.
+func (w *loginWatch) began(now time.Time) time.Time {
+	var t time.Time
+	for _, r := range []refusals{w.probe, w.container} {
+		if r.live(now) && (t.IsZero() || r.first.Before(t)) {
+			t = r.first
+		}
+	}
+	return t
+}
+
+// login is an account's loginWatch. The caller holds f.mu.
+func (f *Fleet) login(account string) *loginWatch {
+	w := f.logins[account]
+	if w == nil {
+		w = &loginWatch{}
+		f.logins[account] = w
+	}
+	return w
+}
+
+// noteRefusal counts the API's own refusal of a login: the quota probe's, or
+// that of on's container. judgeLogins says what follows.
+func (f *Fleet) noteRefusal(account, on string, now time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w := f.login(account)
+	r := &w.probe
+	if on != "" {
+		r, w.on = &w.container, on
+	}
+	if !r.live(now) || now.Before(r.first) {
+		r.first = now
+	}
+	r.last = now
+}
+
+// probeUnclear is a probe that says nothing of the login: the refusals before it are not in a row with the next.
+func (f *Fleet) probeUnclear(account string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if w := f.logins[account]; w != nil {
+		w.probe = refusals{}
+	}
+}
+
+// doubtLogin has the login of name's container tried soon: something there
+// said that it was refused, but not in the API's own words.
+func (f *Fleet) doubtLogin(name string, now time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if w := f.login(f.worker(name).Account); w.doubt.IsZero() {
+		w.on, w.doubt = name, now
+	}
+}
+
+// judgeLogins holds those of the accounts whose login is dead: refused in a
+// row, refusedApart or more. When all logins are refused, or most of them began
+// to be at about the same time, it is the provider's trouble: nobody is held
+// for it, and you are told that once.
+func (f *Fleet) judgeLogins(ctx context.Context, accounts []string, now time.Time) {
+	for _, account := range accounts {
+		f.mu.Lock()
+		w := f.login(account)
+		began := w.began(now)
+		heard, refused := 0, 0
+		var together []string
+		for a, x := range f.logins {
+			if b := x.began(now); !b.IsZero() {
+				heard, refused = heard+1, refused+1
+				if b.Sub(began).Abs() <= outageSpan {
+					together = append(together, a)
+				}
+			} else if !x.good.IsZero() && now.Sub(x.good) <= refusedStale {
+				heard++
+			}
+		}
+		outage := !began.IsZero() && refused >= 2 && (refused == heard || len(together) >= 2 && 2*len(together) > heard)
+		tell := outage && !f.outage
+		f.outage = f.outage || outage
+		// The container's own login says more than the probe's of what a task there meets.
+		probe := w.probe.live(now) && w.probe.last.Sub(w.probe.first) >= refusedApart && !w.proved.After(w.probe.first)
+		container := w.container.live(now) && w.container.last.Sub(w.container.first) >= refusedApart
+		on := w.on
+		f.mu.Unlock()
+		if outage {
+			for _, a := range together {
+				f.dropHold(a)
+			}
+			if tell {
+				f.alert(context.WithoutCancel(ctx), f.cfg.Orchestrator.Name, fmt.Sprintf("the provider refuses all logins (%d of %d accounts at about the same time): no agent is held back for it", refused, heard))
+			}
+			continue
+		}
+		if probe {
+			f.signOut(ctx, account, "", now)
+		}
+		if container {
+			f.signOut(ctx, account, on, now)
+		}
+	}
+}
+
+// checkLogins tries, beside the tick, the login of every account that is held
+// or in doubt in its container, so that no hold outlives a login that works.
+func (f *Fleet) checkLogins(now time.Time) {
+	f.mu.Lock()
+	var due []string
+	for account, d := range f.dead {
+		if !d.Since().IsZero() {
+			f.login(account)
+		}
+	}
+	for account, w := range f.logins {
+		held := !f.dead[account].Since().IsZero()
+		if !held && !w.doubt.IsZero() && now.Sub(w.doubt) > refusedStale {
+			w.doubt = time.Time{} // nothing came of it
+		}
+		every := loginTryEvery
+		if !held {
+			every = refusedApart
+		}
+		if (held || !w.doubt.IsZero() || w.container.live(now)) && !w.trying && (w.tried.IsZero() || now.Sub(w.tried).Abs() >= every) {
+			w.trying, w.tried = true, now
+			due = append(due, account)
+		}
+	}
+	f.mu.Unlock()
+	for _, account := range due {
+		done := func() { f.mu.Lock(); f.login(account).trying = false; f.mu.Unlock() }
+		if !f.goPass(&f.loginWG, func(ctx context.Context) { defer done(); f.tryLogin(ctx, account, now) }) {
+			done()
+		}
+	}
+}
+
+// tryLogin asks the API with the login of the account's containers, the one in
+// doubt first; the next one only when there is no answer from that.
+func (f *Fleet) tryLogin(ctx context.Context, account string, now time.Time) {
+	f.mu.Lock()
+	first := cmp.Or(f.dead[account].On, f.login(account).on)
+	f.mu.Unlock()
+	names := []string{}
+	if f.worker(first).Account == account && first != "" {
+		names = append(names, first)
+	}
+	for _, w := range f.cfg.Workers() {
+		if w.Account == account && !slices.ContainsFunc(names, func(n string) bool { return f.worker(n).Agent == w.Agent }) {
+			names = append(names, w.Name)
+		}
+	}
+	for i, name := range names {
+		err := askLogin(ctx, f.box(name))
+		switch {
+		case err == nil && (i == 0 || first == ""):
+			f.loginWorked(ctx, name, now)
+		case err == nil:
+			f.liftLogin(account) // the refused one cannot be asked, and this one works
+		case errors.Is(err, quotaprobe.ErrDenied):
+			f.noteRefusal(account, name, now)
+			f.judgeLogins(ctx, []string{account}, now)
+		default:
+			continue
+		}
+		return
+	}
+}
+
+// askScript sends the request $1 to $2 with the container's own login, which
+// curl reads from its stdin: it is in no argument and nowhere in the output.
+// A login of the file that has expired says nothing: Claude Code renews it.
+const askScript = `t=$CLAUDE_CODE_OAUTH_TOKEN
+[ -n "$t" ] || t=$(jq -r '.claudeAiOauth | select(.expiresAt > now * 1000) | .accessToken // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json" 2>/dev/null)
+[ -n "$t" ] || exit 3
+printf 'header = "Authorization: Bearer %s"\n' "$t" | curl -q -sS -m 20 -K - -H 'anthropic-beta: oauth-2025-04-20' -H 'anthropic-version: 2023-06-01' \
+  -H 'content-type: application/json' --data "$1" -w '\n%{http_code}' "$2"`
+
+// askLogin is quotaprobe.Verdict of the login in a container.
+func askLogin(ctx context.Context, b Box) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	res, err := b.Rsh(ctx, []string{"sh", "-c", askScript, "sh", quotaprobe.Body(), quotaprobe.URL}, nil, &out)
+	if err != nil {
+		return err
+	}
+	at := bytes.LastIndexByte(out.Bytes(), '\n')
+	if res.Exit != 0 || at < 0 {
+		return fmt.Errorf("no answer (exit %d)", res.Exit)
+	}
+	status, err := strconv.Atoi(strings.TrimSpace(out.String()[at:]))
+	if err != nil {
+		return err
+	}
+	return quotaprobe.Verdict(status, out.Bytes()[:at])
+}
 
 // signedOutSince is since when an account's login does not work, or zero.
 func (f *Fleet) signedOutSince(account string) time.Time {
@@ -80,16 +313,41 @@ func (f *Fleet) signOut(ctx context.Context, account, on string, now time.Time) 
 }
 
 // probeWorked is a quota probe that read the account: the probe's login works.
-func (f *Fleet) probeWorked(ctx context.Context, account string) {
+func (f *Fleet) probeWorked(ctx context.Context, account string, now time.Time) {
+	f.mu.Lock()
+	w := f.login(account)
+	w.probe, w.good = refusals{}, now
+	f.outageOver(now)
+	f.mu.Unlock()
 	f.loginBack(ctx, account, func(d *reconcile.DeadLogin) { d.Probe, d.ProbeTold = time.Time{}, false })
 }
 
-// loginWorked is a turn or a relay that got through in name's container.
-func (f *Fleet) loginWorked(ctx context.Context, name string) {
+// outageOver has the next outage told again, once no login is refused. The caller holds f.mu.
+func (f *Fleet) outageOver(now time.Time) {
+	for _, w := range f.logins {
+		if !w.began(now).IsZero() {
+			return
+		}
+	}
+	f.outage = false
+}
+
+// loginWorked is a turn, a relay or a try that got through in name's
+// container: whatever the probe says, a task there can be done.
+func (f *Fleet) loginWorked(ctx context.Context, name string, now time.Time) {
 	w := f.worker(name)
+	mine := func(on string) bool { return on == "" || f.worker(on).Agent == w.Agent }
+	f.mu.Lock()
+	x := f.login(w.Account)
+	x.good = now
+	if mine(x.on) {
+		x.container, x.on, x.doubt, x.proved = refusals{}, "", time.Time{}, now
+	}
+	f.outageOver(now)
+	f.mu.Unlock()
 	f.loginBack(ctx, w.Account, func(d *reconcile.DeadLogin) {
-		if d.On != "" && f.worker(d.On).Agent == w.Agent {
-			*d = reconcile.DeadLogin{Probe: d.Probe, ProbeTold: d.ProbeTold}
+		if mine(d.On) {
+			*d = reconcile.DeadLogin{}
 		}
 	})
 }
@@ -114,27 +372,56 @@ func (f *Fleet) loginBack(ctx context.Context, account string, edit func(*reconc
 // liftLogin ends an account's hold without proof (enable, a new login in the
 // container): should the login be refused again, you are not told again.
 func (f *Fleet) liftLogin(account string) {
+	f.mu.Lock()
+	if w := f.logins[account]; w != nil { // the refusals until now do not count any more
+		w.probe, w.container, w.on, w.doubt = refusals{}, refusals{}, "", time.Time{}
+	}
+	f.mu.Unlock()
+	f.dropHold(account)
+}
+
+// dropHold ends an account's hold; its refusals still count.
+func (f *Fleet) dropHold(account string) {
 	f.editLogin(account, func(d *reconcile.DeadLogin) { d.Probe, d.Session, d.Print = time.Time{}, time.Time{}, "" })
+}
+
+// lastRefused is when a login of the account was last refused, or zero.
+func (f *Fleet) lastRefused(account string) time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t := f.dead[account].Refused
+	if w := f.logins[account]; w != nil {
+		for _, x := range []time.Time{w.probe.last, w.container.last, w.doubt} {
+			if x.After(t) {
+				t = x
+			}
+		}
+	}
+	return t
 }
 
 // tickLogin looks, on a worker's tick, whether its dead login works again: a
 // turn of a session ended well since, or the container has another login. It
 // returns the worker's state, let go when it was disabled for the login alone.
 // The caller holds the worker's lock.
-func (f *Fleet) tickLogin(ctx context.Context, name string, b Box, o reconcile.Obs) reconcile.State {
+func (f *Fleet) tickLogin(ctx context.Context, name string, b Box, o reconcile.Obs, now time.Time) reconcile.State {
 	account := f.worker(name).Account
-	d := f.deadLogin(account)
 	for _, e := range o.Events {
-		if d.On != "" && e.Event == "Stop" && e.T > d.Refused.Unix() {
-			f.loginWorked(ctx, name)
-			break
+		own := f.State(name).SessionID
+		mine := own == "" || e.Session == "" || e.Session == own // a claude in a tool call has no login of its own
+		switch {
+		case !mine:
+		case e.Event == "Stop" && e.T > f.lastRefused(account).Unix():
+			f.loginWorked(ctx, name, now)
+		case e.Event == "StopFailure" && e.ErrorType() == reconcile.ReasonAuth:
+			f.doubtLogin(name, now)
 		}
 	}
-	if d = f.deadLogin(account); d.On == name && !d.Session.IsZero() && o.ContainerUp && o.Unreachable == "" {
+	if d := f.deadLogin(account); d.On == name && !d.Session.IsZero() && o.ContainerUp && o.Unreachable == "" {
 		if p := loginPrint(ctx, b); p != "" && p != d.Print {
 			if d.Print != "" {
 				f.event(name, "fleet.login_changed", "", map[string]string{"account": account})
-				f.editLogin(account, func(d *reconcile.DeadLogin) { d.Session, d.Print = time.Time{}, "" })
+				f.liftLogin(account)
 			} else {
 				f.editLogin(account, func(d *reconcile.DeadLogin) { d.Print = p })
 			}
@@ -165,15 +452,21 @@ func loginPrint(ctx context.Context, b Box) string {
 	return p
 }
 
+// apiRefusal is the API's own JSON error in what a relay said.
+var apiRefusal = regexp.MustCompile(`"type"\s*:\s*"(authentication|permission)_error"`)
+
 // relayLogin learns from a relay to a worker whether its container's login works.
 func (f *Fleet) relayLogin(ctx context.Context, to string, err error, now time.Time) {
 	w, ok := f.cfg.Worker(to)
 	switch {
 	case !ok:
 	case err == nil:
-		f.loginWorked(ctx, to)
+		f.loginWorked(ctx, to, now)
+	case errors.Is(err, agent.ErrSignedOut) && apiRefusal.MatchString(err.Error()):
+		f.noteRefusal(w.Account, to, now)
+		f.judgeLogins(ctx, []string{w.Account}, now)
 	case errors.Is(err, agent.ErrSignedOut):
-		f.signOut(ctx, w.Account, to, now)
+		f.doubtLogin(to, now)
 	}
 }
 

@@ -6,8 +6,10 @@ package quotaprobe
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -30,20 +32,49 @@ type Prober struct {
 	Client *http.Client // default one with a 20s timeout
 }
 
-// ErrDenied is an answer that refuses the token itself (HTTP 401 or 403).
+// ErrDenied is the API itself refusing the token: HTTP 401 or 403 with its own
+// JSON error of an authentication or permission type. A proxy's page is none.
 var ErrDenied = errors.New("the login is refused")
 
+// URL is where the API is asked.
+const URL = "https://api.anthropic.com/v1/messages"
+
 const body = `{"model":%q,"max_tokens":1,"system":"You are Claude Code, Anthropic's official CLI for Claude.","messages":[{"role":"user","content":"."}]}`
+
+const haiku = "claude-haiku-4-5"
+
+// Body is the cheapest request that shows whether a login works.
+func Body() string { return fmt.Sprintf(body, haiku) }
+
+// Verdict is what the API's answer to Body says of the login: nil, it works;
+// ErrDenied, it is refused; any other error, the answer does not say.
+func Verdict(status int, answer []byte) error {
+	var a struct {
+		Type  string
+		Error struct{ Type string }
+	}
+	if json.Unmarshal(answer, &a) == nil {
+		denied := a.Error.Type == "authentication_error" || a.Error.Type == "permission_error"
+		switch {
+		case status == http.StatusOK && a.Type == "message",
+			status == http.StatusTooManyRequests && a.Type == "error" && a.Error.Type == "rate_limit_error":
+			return nil
+		case (status == http.StatusUnauthorized || status == http.StatusForbidden) && a.Type == "error" && denied:
+			return fmt.Errorf("%w (HTTP %d)", ErrDenied, status)
+		}
+	}
+	return fmt.Errorf("the answer does not say (HTTP %d)", status)
+}
 
 // Read is the account's windows, by its OAuth token. Neither the token nor
 // the answer's body is ever in an error.
 func (p Prober) Read(ctx context.Context, token string) (Reading, error) {
 	url, model, cl := p.URL, p.Model, p.Client
 	if url == "" {
-		url = "https://api.anthropic.com/v1/messages"
+		url = URL
 	}
 	if model == "" {
-		model = "claude-haiku-4-5"
+		model = haiku
 	}
 	if cl == nil {
 		cl = &http.Client{Timeout: 20 * time.Second}
@@ -60,7 +91,14 @@ func (p Prober) Read(ctx context.Context, token string) (Reading, error) {
 	if err != nil {
 		return Reading{}, errors.New("unreachable")
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if err := Verdict(resp.StatusCode, b); errors.Is(err, ErrDenied) {
+			return Reading{}, err
+		}
+		return Reading{}, fmt.Errorf("HTTP %d, and not from the API", resp.StatusCode)
+	}
 	return parse(resp.Header, resp.StatusCode)
 }
 
@@ -86,9 +124,6 @@ func parse(h http.Header, status int) (Reading, error) {
 	r.FiveHour, r.NoFive = pct("5h")
 	r.SevenDay, r.NoSeven = pct("7d")
 	r.FiveResets, r.SevenResets = at("5h"), at("7d")
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return Reading{}, fmt.Errorf("%w (HTTP %d)", ErrDenied, status)
-	}
 	if got == 0 {
 		return Reading{}, fmt.Errorf("no rate limits in the answer (HTTP %d)", status)
 	}

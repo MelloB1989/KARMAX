@@ -229,6 +229,9 @@ type Fleet struct {
 	beforeStandingClose func()
 
 	dead     map[string]reconcile.DeadLogin // signedout.go: account → its login that does not work; under mu
+	logins   map[string]*loginWatch         // signedout.go: account → what was heard of its login lately; under mu
+	loginWG  sync.WaitGroup                 // the tries of logins under way (checkLogins)
+	outage   bool                           // signedout.go: you were told that the provider refuses all logins; under mu
 	attached sync.Map                       // task → its RunRequest, while its brief waits for its files (Brief)
 
 	links linkState // links.go: hosts over fleetd's own ssh, and their code mirrors
@@ -251,7 +254,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		return box(name)
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
-		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, dead: map[string]reconcile.DeadLogin{}, Log: func(string, ...any) {}, startLog: log.Printf,
+		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, dead: map[string]reconcile.DeadLogin{}, logins: map[string]*loginWatch{}, Log: func(string, ...any) {}, startLog: log.Printf,
 		waitEvery: 500 * time.Millisecond, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
@@ -390,6 +393,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	}
 	defer func() { f.tickEnded(now, max(time.Since(began)-last, 0)) }() // the waiting is no work
 	f.probeDue(now)
+	f.checkLogins(now) // signedout.go
 	var wg sync.WaitGroup
 	for i, name := range names {
 		wg.Add(1)
@@ -520,7 +524,13 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 			f.Log("ack events %s: %v", name, err)
 		}
 	}
-	old := f.tickLogin(ctx, name, b, o)
+	old := f.tickLogin(ctx, name, b, o, now)
+	if old.Task == "" && !old.DialogSince.IsZero() { // is anyone waiting for it? (reconcile: deaf)
+		if o.Asking, err = f.db.OpenQuestion(name, now.Add(-openQuestionFor)); err != nil {
+			f.Log("ledger: questions of %s: %v", name, err)
+			o.Asking = true
+		}
+	}
 	if old.Task != "" {
 		if o.Owes, err = f.db.Owes(old.Task); err != nil {
 			f.Log("ledger: owes %s: %v", old.Task, err)
@@ -542,9 +552,6 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	o.Sibling = w.Slot > 1
 	next, acts := reconcile.Decide(f.cfg.Thresholds, f.sharedQuota(f.sharedCooling(old, now), now), o)
 	next = f.sharedQuota(next, now)
-	if next.Phase == reconcile.Disabled && next.DisabledReason == reconcile.ReasonAuth && old.Phase != reconcile.Disabled {
-		f.signOut(ctx, w.Account, name, now)
-	}
 	if o.Sibling && o.Unreachable == "" && !o.ContainerUp {
 		next = followContainer(next, f.State(w.Agent))
 	}

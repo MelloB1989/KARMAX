@@ -1145,6 +1145,15 @@ func (db *DB) Asking(task string) (asking bool, answeredAt time.Time, err error)
 	return false, fromUnix(at), err
 }
 
+// OpenQuestion reports whether a question to or from an agent, asked since
+// then, got no word back from the one who was asked.
+func (db *DB) OpenQuestion(agent string, since time.Time) (open bool, err error) {
+	err = db.sql.QueryRow(`SELECT EXISTS (SELECT 1 FROM relays q WHERE q.kind=? AND q.at>=? AND (q.sender=? OR q.recipient=?)
+		AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.id>q.id AND a.sender=q.recipient AND a.recipient=q.sender))`,
+		KindQuestion, since.Unix(), agent, agent).Scan(&open)
+	return open, err
+}
+
 // MarkEscalated records when a question went to the orchestrator.
 func (db *DB) MarkEscalated(id int64, at time.Time) error {
 	_, err := db.sql.Exec(`UPDATE relays SET escalated=? WHERE id=?`, at.Unix(), id)

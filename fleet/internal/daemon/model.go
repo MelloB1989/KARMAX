@@ -532,6 +532,15 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string, patient boo
 			if !ok {
 				return errUnknownDialog
 			}
+			if taken, err = b.Taken(ctx); err != nil {
+				return err
+			}
+			if taken != "" && !patient {
+				return &paneTaken{taken}
+			}
+			if taken != "" {
+				break // never a key into a person's pane
+			}
 			if answered < 2 {
 				err := b.Keys(ctx, key)
 				if err != nil && !errors.Is(err, agent.ErrDialog) {
@@ -602,6 +611,9 @@ func (f *Fleet) answerSwitch(ctx context.Context, name string, b Box, want strin
 			f.alert(ctx, name, text)
 		}
 		return
+	}
+	if taken, err := b.Taken(ctx); err != nil || taken != "" {
+		return // a person's to answer
 	}
 	if err := b.Keys(ctx, key); err != nil {
 		f.Log("model %s: answer the switch: %v", name, err)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,7 +42,7 @@ func (a *answers) Read(context.Context, string) (quotaprobe.Reading, error) {
 
 var (
 	loginDenied  = fmt.Errorf("%w (HTTP 401)", quotaprobe.ErrDenied)
-	loginRefused = fmt.Errorf("relay to x: not delivered: %w: Please run /login", agent.ErrSignedOut)
+	loginRefused = fmt.Errorf(`relay to x: not delivered: %w: API Error: 401 {"type":"error","error":{"type":"authentication_error"}}`, agent.ErrSignedOut)
 )
 
 // probes makes agent-01's account answer so, a minute apart from t0 on.
@@ -86,13 +87,13 @@ func TestTwoRefusedProbesInARowHoldTheAccountUntilAGoodOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	down := errors.New("no rate limits in the answer (HTTP 503)")
-	probes(f, loginDenied, down, loginDenied, errors.New("unreachable"), down, down)
+	probes(f, loginDenied, down, loginDenied, loginDenied, errors.New("unreachable"), loginDenied, loginDenied, down)
 	if r := signedRow(t, f, "agent-01"); !r.SignedOut.IsZero() || len(alertsOf(f)) != 0 {
 		t.Fatalf("held without two refusals in a row: %+v, told %q", r, alertsOf(f))
 	}
-	probes(f, loginDenied, loginDenied, loginDenied, down)
+	probes(f, loginDenied, loginDenied, loginDenied, loginDenied, down)
 	r := signedRow(t, f, "agent-01")
-	if want := t0.Add(time.Minute); !r.SignedOut.Equal(want) || !strings.Contains(strings.Join(r.Hold().Why, ""), "signed out, needs a login (since ") {
+	if want := t0.Add(2 * time.Minute); !r.SignedOut.Equal(want) || !strings.Contains(strings.Join(r.Hold().Why, ""), "signed out, needs a login (since ") {
 		t.Fatalf("row %+v, hold %+v", r, r.Hold())
 	}
 	if a := alertsOf(f); len(a) != 1 || !strings.Contains(a[0], "agent-01") {
@@ -126,35 +127,306 @@ func TestTwoRefusedProbesInARowHoldTheAccountUntilAGoodOne(t *testing.T) {
 	}
 }
 
-func TestASessionsAuthErrorHoldsAllItsAccount(t *testing.T) {
+// asked is a box whose container's login is answered by the API with say.
+type asked struct {
+	*box
+	mu   sync.Mutex
+	say  string
+	n    int
+	hash string
+}
+
+const (
+	sayRefused = `{"type":"error","error":{"type":"authentication_error"}}` + "\n401"
+	sayGood    = `{"type":"message"}` + "\n200"
+	sayProxy   = "<html>blocked by proxy</html>\n403"
+)
+
+func (a *asked) Rsh(_ context.Context, argv []string, _ io.Reader, w io.Writer) (target.Result, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if argv[2] != askScript {
+		_, err := io.WriteString(w, a.hash+"  -\n")
+		return target.Result{}, err
+	}
+	a.n++
+	_, err := io.WriteString(w, a.say)
+	return target.Result{}, err
+}
+
+func (a *asked) answer(say string) { a.mu.Lock(); a.say = say; a.mu.Unlock() }
+func (a *asked) tries() int        { a.mu.Lock(); defer a.mu.Unlock(); return a.n }
+
+// asking puts agent-01's container behind an asked box.
+func asking(f *Fleet, boxes map[string]*box, say string) *asked {
+	a, inner := &asked{box: boxes["agent-01"], say: say, hash: "aa"}, f.box
+	f.box = func(n string) Box {
+		if n == "agent-01" {
+			return a
+		}
+		return inner(n)
+	}
+	return a
+}
+
+// tries is a tick's look at the logins, waited for.
+func tries(f *Fleet, at time.Time) {
+	f.checkLogins(at)
+	f.loginWG.Wait()
+}
+
+// A session's authentication error is no refusal by itself: the login is
+// tried in the container, and only the API's own word, twice, holds it.
+func TestASessionsAuthErrorHoldsOnlyWhenTheAPISaysSoTwice(t *testing.T) {
 	t.Parallel()
-	f, boxes, _ := newSlots(t)
-	boxes["agent-01"].obs.Events = []observe.Event{{T: t0.Unix(), Event: "StopFailure", Session: "s-agent-01", Raw: json.RawMessage(`{"error_type":"authentication_failed"}`)}}
-	f.Tick(context.Background(), t0)
-	boxes["agent-01"].obs.Events = nil
-	for _, n := range []string{"agent-01", "agent-01:2"} {
-		if r := signedRow(t, f, n); r.SignedOut.IsZero() || !strings.Contains(f.ineligible(r), "signed out") {
-			t.Errorf("%s: %+v", n, r)
+	for say, want := range map[string]bool{sayRefused: true, sayGood: false, sayProxy: false} {
+		f, boxes, _ := newSlots(t)
+		asking(f, boxes, say)
+		boxes["agent-01"].obs.Events = []observe.Event{{T: t0.Unix(), Event: "StopFailure", Session: "s-agent-01", Raw: json.RawMessage(`{"error_type":"authentication_failed"}`)}}
+		f.tickOne(context.Background(), "agent-01", t0)
+		boxes["agent-01"].obs.Events = nil
+		tries(f, t0.Add(30*time.Second))
+		if r := signedRow(t, f, "agent-01"); !r.SignedOut.IsZero() || r.State == string(reconcile.Disabled) {
+			t.Fatalf("%s: held at one refusal: %+v", say, r)
+		}
+		tries(f, t0.Add(3*time.Minute))
+		for _, n := range []string{"agent-01", "agent-01:2"} {
+			if r := signedRow(t, f, n); r.SignedOut.IsZero() == want {
+				t.Errorf("%s: %s: %+v", say, n, r)
+			}
+		}
+		if r := signedRow(t, f, "agent-02"); !r.SignedOut.IsZero() {
+			t.Errorf("another account's agent is held: %+v", r)
+		}
+		if n := len(alertsOf(f)); n != map[bool]int{true: 1}[want] {
+			t.Errorf("%s: told %q", say, alertsOf(f))
+		}
+		if !want {
+			continue
+		}
+		boxes["agent-01"].obs.Events = []observe.Event{{T: t0.Add(4 * time.Minute).Unix(), Event: "Stop", Session: "s-agent-01"}}
+		f.tickOne(context.Background(), "agent-01", t0.Add(4*time.Minute))
+		if r := signedRow(t, f, "agent-01"); !r.SignedOut.IsZero() {
+			t.Errorf("not let go after a good turn: %+v", r)
 		}
 	}
-	if r := signedRow(t, f, "agent-02"); !r.SignedOut.IsZero() {
-		t.Errorf("another account's agent is held: %+v", r)
+}
+
+// One 401 at one relay, then a healthy day: never held (review, TestZOneRelay401ThenHealthy).
+func TestOneRefusedRelayHoldsNobody(t *testing.T) {
+	t.Parallel()
+	f, boxes := newPool(t)
+	a, ctx := asking(f, boxes, sayGood), context.Background()
+	f.relayLogin(ctx, "agent-01", loginRefused, t0)
+	for i := range 288 {
+		if r := signedRow(t, f, "agent-01"); !r.SignedOut.IsZero() {
+			t.Fatalf("held at look %d: %+v", i, r)
+		}
+		tries(f, t0.Add(time.Duration(i)*5*time.Minute))
 	}
-	if a := alertsOf(f); len(a) != 1 {
-		t.Errorf("told %q, want once", a)
+	if n := a.tries(); n != 1 || len(alertsOf(f)) != 0 {
+		t.Errorf("%d tries, told %q", n, alertsOf(f))
 	}
-	probes(f, nil)
-	f.Tick(context.Background(), t0.Add(time.Minute))
-	if st := f.State("agent-01"); st.Phase != reconcile.Disabled || st.SignedOut.IsZero() {
-		t.Fatalf("a good probe let it go: %+v", st)
+}
+
+// Two refusals minutes apart hold; the login is then tried every 5 minutes,
+// also after a restart, and the hold ends when it works.
+func TestAHoldEndsAtTheFirstTryThatWorks(t *testing.T) {
+	t.Parallel()
+	f, boxes := newPool(t)
+	a, ctx := asking(f, boxes, sayRefused), context.Background()
+	f.relayLogin(ctx, "agent-01", loginRefused, t0)
+	f.relayLogin(ctx, "agent-01", loginRefused, t0.Add(10*time.Second))
+	if r := signedRow(t, f, "agent-01"); !r.SignedOut.IsZero() {
+		t.Fatalf("held by two refusals in 10 seconds: %+v", r)
 	}
-	boxes["agent-01"].obs.Events = []observe.Event{{T: t0.Add(2 * time.Minute).Unix(), Event: "Stop", Session: "s-agent-01"}}
-	f.Tick(context.Background(), t0.Add(2*time.Minute))
-	if st := f.State("agent-01"); st.Phase == reconcile.Disabled || !st.SignedOut.IsZero() {
-		t.Errorf("not let go after a good turn: %+v", st)
+	f.relayLogin(ctx, "agent-01", loginRefused, t0.Add(3*time.Minute))
+	if r := signedRow(t, f, "agent-01"); r.SignedOut.IsZero() {
+		t.Fatal("not held by two refusals 3 minutes apart")
 	}
-	if a := alertsOf(f); len(a) != 2 || !strings.Contains(a[1], "works again") {
-		t.Errorf("told %q, want its end once", a)
+	for i := range 61 { // half an hour, a tick each 30s
+		tries(f, t0.Add(4*time.Minute+time.Duration(i)*30*time.Second))
+	}
+	if n := a.tries(); n != 7 {
+		t.Errorf("%d tries in half an hour, want one every 5 minutes", n)
+	}
+	a.answer(sayProxy)
+	tries(f, t0.Add(40*time.Minute))
+	if r := signedRow(t, f, "agent-01"); r.SignedOut.IsZero() {
+		t.Error("a proxy's page ended the hold")
+	}
+	g, err := New(f.cfg, f.db, f.box, f.push, f.notify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.answer(sayGood)
+	tries(g, t0.Add(41*time.Minute))
+	if r := signedRow(t, g, "agent-01"); !r.SignedOut.IsZero() || g.ineligible(r) != "" {
+		t.Errorf("still held: %+v", r)
+	}
+	if al := alertsOf(g); len(al) != 2 || !strings.Contains(al[1], "works again") {
+		t.Errorf("told %q", al)
+	}
+}
+
+// byToken answers the probe of each account by its token.
+type byToken struct {
+	mu  sync.Mutex
+	err map[string]error
+}
+
+func (b *byToken) Read(_ context.Context, tok string) (quotaprobe.Reading, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return quotaprobe.Reading{FiveHour: 5}, b.err[tok]
+}
+
+// All logins refused at once, or most of them within minutes, is the
+// provider's trouble (review, TestZOutageForAll, TestZOutageByRelayHoldsAllForGood).
+func TestWhenTheProviderRefusesAllNobodyIsHeld(t *testing.T) {
+	t.Parallel()
+	setup := func() (*Fleet, *byToken) {
+		f, _ := newPool(t)
+		b, tokens := &byToken{err: map[string]error{}}, map[string]func() string{}
+		for _, n := range []string{"agent-01", "agent-02", "agent-03"} {
+			tokens[f.worker(n).Account] = func() string { return n }
+		}
+		f.ProbeQuota(b, tokens, time.Minute)
+		return f, b
+	}
+	none := func(f *Fleet, when string, alerts int) {
+		t.Helper()
+		for _, n := range []string{"agent-01", "agent-02", "agent-03"} {
+			if r := signedRow(t, f, n); !r.SignedOut.IsZero() {
+				t.Errorf("%s: %s is held", when, n)
+			}
+		}
+		a := alertsOf(f)
+		if len(a) != alerts || alerts == 1 && !strings.Contains(a[0], "the provider refuses all logins") {
+			t.Errorf("%s: told %q", when, a)
+		}
+	}
+	ctx := context.Background()
+
+	f, b := setup()
+	for _, n := range []string{"agent-01", "agent-02", "agent-03"} {
+		b.err[n] = loginDenied
+	}
+	for i := range 60 {
+		f.probeAll(ctx, t0.Add(time.Duration(i)*time.Minute))
+	}
+	none(f, "all refused for an hour", 1)
+	delete(b.err, "agent-01")
+	f.probeAll(ctx, t0.Add(60*time.Minute))
+	none(f, "one works again", 1)
+
+	f, b = setup()
+	f.probeAll(ctx, t0)
+	b.err["agent-01"], b.err["agent-02"] = loginDenied, nil
+	f.probeAll(ctx, t0.Add(time.Minute))
+	b.err["agent-02"] = loginDenied
+	for i := 2; i < 8; i++ {
+		f.probeAll(ctx, t0.Add(time.Duration(i)*time.Minute))
+	}
+	none(f, "most within minutes", 1)
+
+	f, _ = setup()
+	for i := range 6 {
+		at := t0.Add(time.Duration(i) * time.Minute)
+		f.probeAll(ctx, at)
+		for _, n := range []string{"agent-01", "agent-02", "agent-03"} {
+			f.relayLogin(ctx, n, loginRefused, at)
+		}
+	}
+	f.probeAll(ctx, t0.Add(6*time.Minute))
+	none(f, "at every relay, with good probes", 1)
+
+	// One dead login among good ones is held, and so is another one a day later.
+	f, b = setup()
+	b.err["agent-01"] = loginDenied
+	for i := range 24 * 6 {
+		f.probeAll(ctx, t0.Add(time.Duration(i)*10*time.Minute))
+	}
+	b.err["agent-02"] = loginDenied
+	for i := range 3 {
+		f.probeAll(ctx, t0.Add(24*time.Hour+time.Duration(i)*2*time.Minute))
+	}
+	for n, want := range map[string]bool{"agent-01": true, "agent-02": true, "agent-03": false} {
+		if r := signedRow(t, f, n); r.SignedOut.IsZero() == want {
+			t.Errorf("dead logins on two days: %s held %v, want %v", n, !want, want)
+		}
+	}
+}
+
+// A refresh right after a probe is not a second refusal, and enable forgets those before it.
+func TestARefreshAndEnableDoNotMakeASecondRefusal(t *testing.T) {
+	t.Parallel()
+	f, _ := newPool(t)
+	at := func(d time.Duration) {
+		r := &answers{errs: []error{loginDenied}}
+		if f.qprobe == nil {
+			f.ProbeQuota(r, map[string]func() string{f.worker("agent-01").Account: func() string { return "tok" }}, time.Minute)
+		}
+		f.qprobe.read = r
+		f.probeAll(context.Background(), t0.Add(d))
+	}
+	at(0)
+	at(time.Second)
+	if r := signedRow(t, f, "agent-01"); !r.SignedOut.IsZero() {
+		t.Fatalf("held by a probe and a refresh: %+v", r)
+	}
+	at(3 * time.Minute)
+	if err := f.Enable("agent-01"); err != nil {
+		t.Fatal(err)
+	}
+	at(4 * time.Minute)
+	if r := signedRow(t, f, "agent-01"); !r.SignedOut.IsZero() {
+		t.Errorf("held by one refusal after enable: %+v", r)
+	}
+}
+
+// The probe's token is refused, but the container's login works: tasks go there.
+func TestAWorkingContainerLoginOutweighsTheProbes(t *testing.T) {
+	t.Parallel()
+	f, boxes := newPool(t)
+	asking(f, boxes, sayGood)
+	probes(f, loginDenied, loginDenied, loginDenied)
+	if r := signedRow(t, f, "agent-01"); r.SignedOut.IsZero() {
+		t.Fatal("not held")
+	}
+	tries(f, t0.Add(3*time.Minute))
+	f.qprobe.read = &answers{errs: []error{loginDenied}}
+	f.probeAll(context.Background(), t0.Add(4*time.Minute))
+	if r := signedRow(t, f, "agent-01"); !r.SignedOut.IsZero() || len(alertsOf(f)) != 2 {
+		t.Errorf("%+v, told %q", r, alertsOf(f))
+	}
+}
+
+// The script asks with the container's own login and shows it nowhere.
+func TestTheTryKeepsTheLoginToItself(t *testing.T) {
+	t.Parallel()
+	bin, seen := t.TempDir(), filepath.Join(t.TempDir(), "seen")
+	curl := "#!/bin/sh\necho \"$@\" > " + seen + ".args\ncat > " + seen + "\nprintf '%s\\n401' '" + `{"type":"error","error":{"type":"authentication_error"}}` + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(curl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(env ...string) (string, error) {
+		c := exec.Command("sh", "-c", askScript, "sh", quotaprobe.Body(), "https://example.com/v1/messages")
+		c.Env = append([]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + bin}, env...)
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+	out, err := run("CLAUDE_CODE_OAUTH_TOKEN=tok-fake")
+	if err != nil || out != sayRefused {
+		t.Fatalf("%q, %v", out, err)
+	}
+	args, _ := os.ReadFile(seen + ".args")
+	in, _ := os.ReadFile(seen)
+	if strings.Contains(string(args), "tok-fake") || string(in) != "header = \"Authorization: Bearer tok-fake\"\n" {
+		t.Errorf("args %q, stdin %q", args, in)
+	}
+	if _, err := run(); err == nil {
+		t.Error("a container without a login gave an answer")
 	}
 }
 
@@ -188,7 +460,7 @@ func TestABriefADeadLoginRefusesGoesToAnotherAgent(t *testing.T) {
 	if tk, err := f.db.Task("T1"); err != nil || !tk.Closed.IsZero() || tk.Agent != "agent-02" {
 		t.Errorf("task %+v, %v", tk, err)
 	}
-	if st := f.State("agent-01"); st.Task != "" || st.SignedOut.IsZero() {
+	if st := f.State("agent-01"); st.Task != "" || !st.SignedOut.IsZero() {
 		t.Errorf("agent-01 %+v", st)
 	}
 	if n := len(boxes["agent-01"].calls); n != 1 {
@@ -249,29 +521,12 @@ func TestAMessageToASignedOutAgentWaits(t *testing.T) {
 	}
 }
 
-// loginBox is a box whose container has a login to hash.
-type loginBox struct {
-	*box
-	print *string
-}
-
-func (b loginBox) Rsh(_ context.Context, _ []string, _ io.Reader, w io.Writer) (target.Result, error) {
-	_, err := io.WriteString(w, *b.print+"  -\n")
-	return target.Result{}, err
-}
-
 // Whatever ends and starts the hold of one dead login, you are told once, and
 // again only once it has worked.
 func TestOneDeadLoginIsToldOnceUntilItWorked(t *testing.T) {
 	t.Parallel()
 	f, boxes := newPool(t)
-	print, inner := "aa", f.box
-	f.box = func(n string) Box {
-		if n == "agent-01" {
-			return loginBox{boxes[n], &print}
-		}
-		return inner(n)
-	}
+	a := asking(f, boxes, sayRefused)
 	ctx, account := context.Background(), f.worker("agent-01").Account
 	held := func(want bool, when string) {
 		t.Helper()
@@ -279,13 +534,19 @@ func TestOneDeadLoginIsToldOnceUntilItWorked(t *testing.T) {
 			t.Fatalf("%s: held %v, want %v", when, got, want)
 		}
 	}
-	refuse := func() { f.relayLogin(ctx, "agent-01", loginRefused, t0) }
+	refuse := func() {
+		for _, d := range []time.Duration{0, 3 * time.Minute} {
+			f.relayLogin(ctx, "agent-01", loginRefused, t0.Add(d))
+		}
+	}
 	refuse()
 	f.tickOne(ctx, "agent-01", t0)
 	f.tickOne(ctx, "agent-01", t0.Add(time.Minute))
 	probes(f, nil)
 	held(true, "the same login, and a good probe")
-	print = "bb"
+	a.mu.Lock()
+	a.hash = "bb"
+	a.mu.Unlock()
 	f.tickOne(ctx, "agent-01", t0.Add(2*time.Minute))
 	held(false, "another login")
 	refuse()
@@ -295,7 +556,7 @@ func TestOneDeadLoginIsToldOnceUntilItWorked(t *testing.T) {
 	}
 	held(false, "enabled")
 	refuse()
-	probes(f, loginDenied, loginDenied, nil)
+	probes(f, loginDenied, loginDenied, loginDenied, nil)
 	held(true, "the probe's own trouble came and went")
 	if a := alertsOf(f); len(a) != 1 {
 		t.Fatalf("told %q, want once", a)
@@ -318,7 +579,7 @@ func TestANamedAgentsBriefWaitsForItsLoginAndTheGiverIsTold(t *testing.T) {
 	f, boxes := newPool(t)
 	boxes["agent-01"].relayErr = loginRefused
 	rep, err := f.Run(context.Background(), RunRequest{Brief: "do it", Agent: "agent-01", Task: "T1"}, t0)
-	if err != nil || rep.Agent != "agent-01" || !strings.Contains(rep.Why, "signed out, needs a login") {
+	if err != nil || rep.Agent != "agent-01" || !strings.Contains(rep.Why, "login was refused") {
 		t.Fatalf("%+v, %v", rep, err)
 	}
 	if tk, err := f.db.Task("T1"); err != nil || !tk.Closed.IsZero() || f.State("agent-01").Task != "T1" {
@@ -329,7 +590,7 @@ func TestANamedAgentsBriefWaitsForItsLoginAndTheGiverIsTold(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.resend(context.Background(), "agent-01", boxes["agent-01"], t0.Add(time.Hour))
-	if c := boxes["agent-01"].calls; len(c) != 2 || !strings.Contains(c[1], "Task T1 from operator. do it") {
+	if c := boxes["agent-01"].calls; len(c) != 3 || !strings.Contains(c[2], "Task T1 from operator. do it") {
 		t.Errorf("calls %q", c)
 	}
 }
@@ -377,7 +638,7 @@ func TestATaskWithFilesGoesOnWithThem(t *testing.T) {
 			}
 			rep, err = f.Brief(ctx, "T-f", "", "", "read them", t0)
 			switch {
-			case tc.agent != "" && (err != nil || !strings.Contains(rep.Why, "signed out, needs a login")),
+			case tc.agent != "" && (err != nil || !strings.Contains(rep.Why, "login was refused")),
 				!tc.wantOpen && !errors.Is(err, agent.ErrSignedOut),
 				tc.agent == "" && tc.wantOpen && (err != nil || rep.Agent != tc.wantAgent || !strings.Contains(rep.Why, "agent-01 was passed over")):
 				t.Fatalf("brief: %+v, %v", rep, err)
@@ -499,4 +760,52 @@ func TestBothCausesOneAfterTheOtherAreCountedTogether(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A person's own switch dialog gets no key, though it is for the run's model.
+func TestNoKeyGoesIntoAPersonsDialog(t *testing.T) {
+	t.Parallel()
+	f, boxes, _ := fourOnSonnet(t)
+	b := boxes["agent-05"]
+	b.mu.Lock()
+	b.screen, b.taken = live2356, "someone is typing in it"
+	b.mu.Unlock()
+	d := &dialogOn{box: b, screen: live2356, yes: true}
+	for _, patient := range []bool{false, true} {
+		if err := f.switchModel(context.Background(), d, "opus", patient); !errors.As(err, new(*paneTaken)) {
+			t.Errorf("patient %v: %v", patient, err)
+		}
+	}
+	f.answerSwitch(context.Background(), "agent-05", d, "opus")
+	if got := calls(b, "keys", "prompt"); len(got) != 0 {
+		t.Errorf("pressed %q", got)
+	}
+}
+
+// What makes a slot without a task needed: a question to or from it that nobody answered yet.
+func TestAnOpenQuestionIsSeenFromBothSides(t *testing.T) {
+	t.Parallel()
+	f, _ := newPool(t)
+	open := func(want bool, when string, names ...string) {
+		t.Helper()
+		for _, n := range names {
+			if got, err := f.db.OpenQuestion(n, t0.Add(-time.Hour)); err != nil || got != want {
+				t.Errorf("%s: %s: %v, %v", when, n, got, err)
+			}
+		}
+	}
+	say := func(from, to, kind string, at time.Time) {
+		t.Helper()
+		if err := f.db.AddRelay(ledger.Relay{From: from, To: to, Text: "x", Kind: kind, At: at, Delivered: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say("agent-01", "agent-02", ledger.KindQuestion, t0.Add(-2*time.Hour))
+	open(false, "an old one", "agent-01", "agent-02")
+	say("agent-01", "agent-02", ledger.KindQuestion, t0)
+	say("agent-02", "agent-03", ledger.KindProgress, t0)
+	open(true, "asked", "agent-01", "agent-02")
+	open(false, "not in it", "agent-03")
+	say("agent-02", "agent-01", ledger.KindAnswer, t0)
+	open(false, "answered", "agent-01", "agent-02")
 }

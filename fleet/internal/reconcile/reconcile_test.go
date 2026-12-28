@@ -311,11 +311,11 @@ func TestRateLimitedWithoutAKnownResetCoolsForTheDefault(t *testing.T) {
 }
 
 func TestAuthFailureDisablesAndAlertsOnce(t *testing.T) {
-	for _, kind := range []string{"authentication_failed", "billing_error", "account_on_hold"} {
+	for _, kind := range []string{"billing_error", "account_on_hold"} {
 		o := obs("idle")
 		o.Events = []observe.Event{stopFailure(kind)}
 		st, acts := Decide(th(), State{Name: "agent-03"}, o)
-		if st.Phase != Disabled || st.DisabledReason != kind || (has(acts, Alert) == nil) != (kind == ReasonAuth) || !st.Alerted["disabled"] { // fleetd tells of a login, once for its account
+		if st.Phase != Disabled || st.DisabledReason != kind || has(acts, Alert) == nil {
 			t.Fatalf("%s: phase=%s acts=%v", kind, st.Phase, kinds(acts))
 		}
 		// Disabled is left alone: no restarts fighting a dead token.
@@ -427,7 +427,7 @@ func TestTheAgentsOwnSessionIsNeverAStray(t *testing.T) {
 // not the subscription's.
 func TestAFailureInAnotherSessionDoesNotDisableTheAgent(t *testing.T) {
 	o := obs("busy")
-	e := stopFailure("authentication_failed")
+	e := stopFailure("billing_error")
 	e.Session = "a-nested-session"
 	o.Events = []observe.Event{e}
 	st, _ := Decide(th(), State{Name: "agent-03", SessionID: "s1"}, o)
@@ -1117,5 +1117,27 @@ func TestAnOutageAndAQuestionBothStayOutOfTheIdleClock(t *testing.T) {
 	o.Now = o.Now.Add(12 * time.Hour) // 26h awake
 	if _, acts = Decide(th(), st, o); has(acts, Rotate) == nil {
 		t.Fatalf("26h awake since the answer: %v", kinds(acts))
+	}
+}
+
+// One refused login disables nobody, and a session held for its login is not
+// taken for idle: its task is kept, and the clock starts when the hold ends.
+func TestARefusedLoginDisablesNobodyAndKeepsTheTask(t *testing.T) {
+	o := obs("idle")
+	o.Events = []observe.Event{stopFailure(ReasonAuth)}
+	st, acts := Decide(th(), State{Name: "agent-03", Task: "T1", SignedOut: t0}, o)
+	if st.Phase == Disabled || has(acts, Alert) != nil {
+		t.Fatalf("phase %s, %v", st.Phase, kinds(acts))
+	}
+	o.Events = nil
+	for _, d := range []time.Duration{24 * time.Hour, 72 * time.Hour} {
+		o.Now = t0.Add(d)
+		if st, acts = Decide(th(), st, o); st.Task != "T1" || has(acts, Rotate) != nil {
+			t.Fatalf("after %s held: %+v, %v", d, st, kinds(acts))
+		}
+	}
+	st.SignedOut, o.Now = time.Time{}, o.Now.Add(time.Minute)
+	if st, acts = Decide(th(), st, o); st.Task != "T1" || has(acts, Rotate) != nil {
+		t.Fatalf("after the hold: %+v, %v", st, kinds(acts))
 	}
 }
