@@ -55,6 +55,12 @@ type Extension struct {
 	// tells nobody which name is one they may not read. who has no Name and no
 	// Device.
 	MayRead func(ctx context.Context, h Host, who Person, repos []string) (map[string]bool, error)
+	// AsksOfLead, when there is one, says that the extension itself asks people
+	// what becomes of an open project whose lead was ended by somebody: fleetd
+	// then does not tell the operator of it. It is asked again and
+	// again while the lead is gone, and has five seconds. An error and no
+	// answer are a no.
+	AsksOfLead func(ctx context.Context, h Host, project string) (bool, error)
 }
 
 // API is one right that a group can be given in customize.yaml.

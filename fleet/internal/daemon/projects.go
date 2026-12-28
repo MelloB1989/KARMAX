@@ -26,7 +26,8 @@ import (
 type projState struct {
 	mu         sync.Mutex
 	desk       LeadDesk
-	leads      map[string]string // a lead token's hash to its project (lead.go)
+	asksOfLead func(ctx context.Context, project string) bool // see SetAsksOfLead
+	leads      map[string]string                              // a lead token's hash to its project (lead.go)
 	importAt   map[string]time.Time
 	importErr  map[string]string
 	loopAt     time.Time

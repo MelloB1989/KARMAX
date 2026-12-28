@@ -36,7 +36,8 @@ func (f *Fleet) sawLead(p ledger.Project, session string) {
 }
 
 // watchLead looks after an active project's lead: it records the conversation of one that is there. One that is
-// missing is resumed, once; one that was ended by hand, was resumed before or cannot be is told to the operator, once.
+// missing is resumed, once; one that was ended by hand, was resumed before or cannot be is told to the operator, once,
+// unless an extension asks people about the one that was ended.
 func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 	lc, ok := f.leadDesk().(leadCloser)
 	if !ok {
@@ -82,6 +83,12 @@ func (f *Fleet) watchLead(ctx context.Context, id string, now time.Time) {
 		gone(fmt.Sprintf("the desk has no record of %s, but tmux still runs it: end that tmux session by hand first", p.Lead))
 		return
 	case s == nil && lc.EndedByHand(p.Lead):
+		f.proj.mu.Lock()
+		asks := f.proj.asksOfLead
+		f.proj.mu.Unlock()
+		if asks != nil && asks(ctx, id) {
+			return // an extension asks people about it
+		}
 		gone(fmt.Sprintf("its desk session %s was ended", p.Lead))
 		return
 	case p.LeadSession == "":
