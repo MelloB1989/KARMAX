@@ -26,6 +26,7 @@ import (
 type shippedFrom struct {
 	Repo, Commit string
 	Clean        *bool
+	Only         bool // every file shipped is the commit's, though some may be missing
 }
 
 var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -53,9 +54,9 @@ func (f *Fleet) worktreeOf(ctx context.Context, agent, dir string) (repo, commit
 
 // shippedFrom checks the files in stage, about to be shipped, against the commit the worktree is on. The container only
 // names the commit: fleetd reads its tree from the repo itself and hashes the files it ships, so a wrong name is not
-// clean. repo is the repo of fleetd's own tree. held are the files compute.ship_deny kept back: the job's log names
-// them, and they do not make a tree unclean.
-func (f *Fleet) shippedFrom(ctx context.Context, agent, dir, repo, stage string, held []string) shippedFrom {
+// clean. repo is the repo of fleetd's own tree. A file of the commit that compute.ship_deny keeps back is missing like
+// any other: the job does not run on that commit.
+func (f *Fleet) shippedFrom(ctx context.Context, agent, dir, repo, stage string) shippedFrom {
 	at, commit := dir, ""
 	if agent == fleetdAgent {
 		out, err := f.git(ctx, dir, "rev-parse", "HEAD")
@@ -73,16 +74,17 @@ func (f *Fleet) shippedFrom(ctx context.Context, agent, dir, repo, stage string,
 		f.Log("job of %s: the tree of %s in %s is not read: %v", agent, shortSHA(commit), repo, err)
 		return shippedFrom{}
 	}
-	same, err := sameTree(ctx, stage, tree, held)
+	same, only, err := sameTree(ctx, stage, tree)
 	if err != nil {
 		f.Log("job of %s: its files are not checked against %s: %v", agent, shortSHA(commit), err)
 		return shippedFrom{Repo: repo, Commit: commit}
 	}
-	return shippedFrom{Repo: repo, Commit: commit, Clean: &same}
+	return shippedFrom{Repo: repo, Commit: commit, Clean: &same, Only: only}
 }
 
-// sameTree reports whether dir holds exactly the files of tree (git ls-tree -r -z), but for those held back.
-func sameTree(ctx context.Context, dir, tree string, held []string) (bool, error) {
+// sameTree reports whether dir holds exactly the files of tree (git ls-tree -r -z), and whether it holds only such.
+func sameTree(ctx context.Context, dir, tree string) (same, only bool, err error) {
+	committedDeps := false // committed dependency directories are never shipped: the job runs on less than the commit
 	type entry struct{ mode, id string }
 	want := map[string]entry{}
 	for line := range strings.SplitSeq(tree, "\x00") {
@@ -92,21 +94,16 @@ func sameTree(ctx context.Context, dir, tree string, held []string) (bool, error
 		meta, name, ok := strings.Cut(line, "\t")
 		m := strings.Fields(meta)
 		if !ok || len(m) != 3 {
-			return false, fmt.Errorf("git ls-tree said %q", clip(line, 100))
+			return false, false, fmt.Errorf("git ls-tree said %q", clip(line, 100))
 		}
 		if m[1] == "blob" { // a submodule's files are not in the tree: shipped, they make it another
-			if sched.InDepDir(name) { // committed, and never shipped: the job runs on less than the commit
-				return false, nil
-			}
+			committedDeps = committedDeps || sched.InDepDir(name)
 			want[name] = entry{m[0], m[2]}
 		}
 	}
-	for _, name := range held {
-		delete(want, name)
-	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer root.Close()
 	errOther := errors.New("not the commit's")
@@ -132,9 +129,9 @@ func sameTree(ctx context.Context, dir, tree string, held []string) (bool, error
 		return nil
 	})
 	if errors.Is(err, errOther) {
-		return false, nil
+		return false, false, nil
 	}
-	return err == nil && len(want) == 0, err
+	return err == nil && len(want) == 0 && !committedDeps, err == nil, err
 }
 
 // blobOf is a file's mode and id as git has them, unfiltered; idLen says which hash the repo uses.

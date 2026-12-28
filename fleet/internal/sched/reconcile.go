@@ -54,6 +54,9 @@ func Reconcile(cfg Config, jobs []Job, observed map[string][]Container, now time
 			case j.Host != host:
 				why = "job belongs on " + j.Host
 			}
+			if why != "" && c.Owner != cfg.OwnerOn(host) {
+				continue // another fleetd's, or this host is another one's machine: not ours to stop
+			}
 			if why != "" {
 				acts = append(acts, Action{Kind: ActKill, Job: c.Job, Host: host, Container: c.ID, Reason: why})
 				continue
