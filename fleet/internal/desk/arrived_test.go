@@ -178,3 +178,27 @@ func TestArrivedLines(t *testing.T) {
 		}
 	}
 }
+
+// A transcript that cannot be read proves nothing: it is waited for longer than one that lacks the message.
+func TestATranscriptThatCannotBeRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, _, _ := leftDesk(t)
+	dir := filepath.Join(d.ClaudeDir, "projects", "x")
+	f := filepath.Join(dir, d.list(0)[0].Claude+".jsonl")
+	if _, read := d.inTranscript(ctx, "chat-1", "hello", time.Now()); !read {
+		t.Error("none is there yet, and that is not known")
+	}
+	if err := os.WriteFile(f, []byte("{}\n"), 0); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	go func() {
+		time.Sleep(sayProof + time.Second)
+		os.Remove(f)
+		_ = os.WriteFile(f, fmt.Appendf(nil, `{"type":"user","timestamp":%q,"message":{"content":"hello"}}`+"\n", start.Add(time.Second).UTC().Format(time.RFC3339Nano)), 0o600)
+	}()
+	if is, err := d.taken(ctx, "chat-1", "hello", "", start); !is || err != nil {
+		t.Errorf("after %s: %v, %v", time.Since(start), is, err)
+	}
+}

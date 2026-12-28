@@ -19,6 +19,8 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 	"github.com/MelloB1989/karmax/fleet/internal/tmuxkeys"
 )
@@ -62,7 +64,7 @@ var leaves = []string{"exit", "quit", "logout"}
 // The space at the end keeps a last \ from turning Enter into a new line, and
 // a last word from being completed. "" when nothing is left.
 func plainMessage(text string) string {
-	text = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\t", "    ").Replace(strings.ToValidUTF8(text, ""))
+	text = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\t", "    ").Replace(norm.NFC.String(strings.ToValidUTF8(text, ""))) // composed, as Claude Code writes what its box has
 	text = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if r != '\n' && unicode.IsControl(r) {
 			return -1

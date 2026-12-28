@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -274,5 +276,102 @@ func TestLostWordsAreTold(t *testing.T) {
 		if all := fmt.Sprint(m.inbox(bobIP).Items); strings.Contains(all, "were lost") {
 			t.Errorf("Bob is told: %s", all)
 		}
+	}
+}
+
+func TestQueueSumOfWhatClaudeCodeWrites(t *testing.T) {
+	t.Parallel()
+	for sent, has := range map[string]string{
+		"cafe\u0301 is open": "caf\u00e9 is open",
+		"\u0958\u0932":       "\u0915\u093c\u0932",
+		"a\nb":               "\n<pasted_content id=\"1\">\na\nb\n</pasted_content>",
+		"<pasted_content> x": "<\\pasted_content> x",
+	} {
+		if queueSum(sent) != queueSum(has) {
+			t.Errorf("%q is not %q", sent, has)
+		}
+	}
+	if queueSum("cafe") == queueSum("caf\u00e9") {
+		t.Error("another word is the same")
+	}
+}
+
+// The client hangs up at the moment at which the box is free: its message goes
+// in, or is taken out and the next try goes in, and nothing is typed for a
+// request that was over before its turn.
+func TestQueueHungUpAsTheBoxIsFree(t *testing.T) {
+	t.Parallel()
+	c := newQueueRig(t)
+	in, out := 0, 0
+	for i := range 200 {
+		c.desk.blocks(fleetapi.WhyBox)
+		text, ip := fmt.Sprintf("message %d", i), writerIP(i%5+1) // each may ask only so often in a minute
+		ctx, hangUp := context.WithCancel(context.Background())
+		first := make(chan struct{})
+		go func() {
+			defer close(first)
+			req := httptest.NewRequestWithContext(ctx, "POST", queueChat+"/messages", strings.NewReader(fmt.Sprintf(`{"text":%q}`, text)))
+			req.RemoteAddr, req.Host = ip+":40000", "100.64.0.1:7878"
+			c.h.ServeHTTP(httptest.NewRecorder(), req)
+		}()
+		var id string
+		c.until("it waits", func() bool {
+			all, _ := c.db.QueueOpen("chat-mate")
+			if len(all) == 1 {
+				id = all[0].ID
+			}
+			return len(all) == 1
+		})
+		var both sync.WaitGroup
+		both.Go(func() {
+			time.Sleep(time.Duration(i%20) * time.Millisecond / 2) // before, while and after its turn comes
+			hangUp()
+		})
+		both.Go(func() {
+			c.desk.blocks("")
+			c.q.wake("chat-mate")
+		})
+		both.Wait()
+		<-first
+		var x ledger.Queued
+		c.until("it is over", func() bool { x, _ = c.db.QueuedByID(id); return x.Over() })
+		switch x.State {
+		case ledger.QueueSent:
+			in++
+		case ledger.QueueBack:
+			out++
+			if rec, _ := c.send(ip, "", text, false); rec.Code != 200 {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+		default:
+			t.Fatalf("%+v", x)
+		}
+		if got := words(c.desk.got()); len(got) != i+1 || got[i] != text {
+			t.Fatalf("message %d (%s): typed in %q", i, x.State, got[min(i, len(got)):])
+		}
+	}
+	if t.Logf("%d went in, %d were taken out", in, out); in == 0 || out == 0 {
+		t.Error("never the same moment")
+	}
+}
+
+// Its turn comes, and its client has hung up already, before anything else noticed that.
+func TestQueueNothingIsTypedForARequestThatIsOver(t *testing.T) {
+	t.Parallel()
+	c := newQueueRig(t)
+	x, err := c.db.Enqueue(ledger.Queued{ID: "w-1", Session: "chat-mate", Of: deskAt(c.f.sessions[4]).Of, Login: "w1@example.com", Who: c.who[writerIP(1)], Addr: writerIP(1) + ":40000", Text: "one", At: time.Now()}, 5, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, hangUp := context.WithCancel(context.Background())
+	hangUp()
+	defer c.q.asks(x.ID, ctx)()
+	c.until("it is out", func() bool {
+		c.q.wake("chat-mate") // more than once: the queue may not run yet
+		x, _ := c.db.QueuedByID("w-1")
+		return x.State == ledger.QueueBack
+	})
+	if got := c.desk.got(); len(got) != 0 {
+		t.Errorf("typed in: %q", got)
 	}
 }

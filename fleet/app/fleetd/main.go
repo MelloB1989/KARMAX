@@ -71,7 +71,7 @@ func Main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("fleetd: ")
 	if *check {
-		cfg, _, _, err := configure(*cfgPath, false)
+		cfg, env, _, err := configure(*cfgPath, false)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -105,6 +105,7 @@ func Main() {
 		} else if says != "" {
 			fmt.Println(says)
 		}
+		fmt.Println(cfg.KarmaxSays(env["KARMAX_API_TOKEN"] != ""))
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
 	}
@@ -276,7 +277,7 @@ func run(cfgPath string, once bool) error {
 		defer qcancel()
 		if p, live := f.Probed(o.Name, now, daemon.ProbeLive); live { // the tick has recorded it
 			orchQuota.Store(&outbound.Quota{FiveHour: p.FiveHour, FiveHourResets: p.FiveHourResets, SevenDay: p.SevenDay, SevenDayResets: p.SevenDayResets})
-		} else if q, err := karmax.Quota(qctx); err == nil {
+		} else if q := harnessQuota(qctx, cfg.Karmax, karmax); q != nil {
 			orchQuota.Store(q)
 			_ = db.AddQuota(ledger.Quota{Account: o.Name, At: now, FiveHour: q.FiveHour, FiveResets: q.FiveHourResets,
 				SevenDay: q.SevenDay, SevenResets: q.SevenDayResets, Source: "harness"})
@@ -625,6 +626,19 @@ func run(cfgPath string, once bool) error {
 			}
 		}
 	}
+}
+
+// harnessQuota is the orchestrator's windows as KARMAX has them, nil when it
+// does not say or is not to be asked.
+func harnessQuota(ctx context.Context, c config.Karmax, k outbound.Karmax) *outbound.Quota {
+	if !c.QuotaOn() {
+		return nil
+	}
+	q, err := k.Quota(ctx)
+	if err != nil {
+		return nil
+	}
+	return q
 }
 
 // writeDashboard rewrites the Fleet dashboard's data files.

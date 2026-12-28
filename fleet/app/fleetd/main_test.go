@@ -1,10 +1,16 @@
 package fleetd
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
 )
 
@@ -52,6 +58,27 @@ func TestTheOperatorTokenIsKeptAsItsHash(t *testing.T) {
 	} {
 		if err := checkTokens(c.tk, cfg); (err == nil) != c.ok {
 			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+// The quota read is a switch of its own: the gateway's leaves it alone.
+func TestTheQuotaReadHasItsOwnSwitch(t *testing.T) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		_, _ = io.WriteString(w, `{"ok":true,"output":{"rate_limits":{"five_hour":{"used":"42%"}}}}`)
+	}))
+	defer srv.Close()
+	off := false
+	for _, x := range []struct {
+		c    config.Karmax
+		asks int32
+	}{{config.Karmax{}, 1}, {config.Karmax{Gateway: &off}, 1}, {config.Karmax{Quota: &off}, 0}} {
+		asked.Store(0)
+		q := harnessQuota(context.Background(), x.c, outbound.Karmax{APIURL: srv.URL})
+		if asked.Load() != x.asks || (q != nil) != (x.asks == 1) {
+			t.Errorf("gateway %v, quota %v: asked %d times, got %+v", x.c.GatewayOn(), x.c.QuotaOn(), asked.Load(), q)
 		}
 	}
 }

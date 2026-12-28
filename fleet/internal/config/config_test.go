@@ -388,9 +388,73 @@ func TestNoToolsEntryOpensAnAlwaysDeniedTool(t *testing.T) {
 	}
 }
 
+func TestABareStarIsTheClassOfEveryToolNotListed(t *testing.T) {
+	c, err := Parse([]byte(example + "karmax:\n  tools: {'*': deny, 'google.*': write, google.mail.search: read}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"google.mail.search": "read", "google.calendar.list": "write",
+		"slack.history": "deny", "slack.channels": "deny", "1password.item_get": "deny", "_x.list": "deny",
+		"Crm.contacts_list": "deny", "-x.list": "deny", "list": "deny",
+	} {
+		if got := c.Karmax.ToolClass(name); got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+	}
+	// No class of it opens an always-denied tool.
+	for _, class := range []string{"read", "write"} {
+		k := Karmax{Tools: map[string]string{"*": class}}
+		if got := k.ToolClass("shell.exec"); got != ToolDeny {
+			t.Errorf("shell.exec under *: %s = %s", class, got)
+		}
+		if got := k.ToolClass("crm.anything"); got != class {
+			t.Errorf("crm.anything under *: %s = %s", class, got)
+		}
+	}
+	for _, entry := range []string{"'**': deny", "'*.list': deny", "'': deny", "'.*': deny"} {
+		if _, err := Parse([]byte(example + "karmax:\n  tools: {" + entry + "}\n")); err == nil {
+			t.Errorf("tools %s was accepted", entry)
+		}
+	}
+}
+
+func TestToolNamesAreClassedWithoutRegardToCase(t *testing.T) {
+	k := Karmax{Tools: map[string]string{"slack.*": "deny", "Notion.*": "deny", "Google.Mail.Send": "read"}}
+	for name, want := range map[string]string{
+		"Slack.history": "deny", "SLACK.HISTORY": "deny", "notion.search": "deny", "google.mail.send": "read",
+		"Activity.Recent": "read", "x.LIST": "read", "crm.SEND_status": "write", "crm.list_Delete": "write",
+	} {
+		if got := k.ToolClass(name); got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+	}
+	// Two entries that differ only in case: the stricter one, every time.
+	k = Karmax{Tools: map[string]string{"crm.list": "read", "CRM.list": "deny", "Crm.LIST": "write", "hr.*": "read", "HR.*": "write"}}
+	for range 50 {
+		if got := k.ToolClass("crm.list"); got != ToolDeny {
+			t.Fatalf("crm.list = %s, want deny", got)
+		}
+		if got := k.ToolClass("hr.list"); got != ToolWrite {
+			t.Fatalf("hr.list = %s, want write", got)
+		}
+	}
+}
+
+func TestAHyphenSplitsAToolsWords(t *testing.T) {
+	var k Karmax
+	for name, want := range map[string]string{
+		"crm.list_send-now": "write", "crm.get-and-delete": "write", "crm.contacts-list": "read", "crm.wipe-now": "write",
+	} {
+		if got := k.ToolClass(name); got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+	}
+}
+
 func TestToolsThatRunCodeOrStartAgentsAreAlwaysDenied(t *testing.T) {
-	k := Karmax{Tools: map[string]string{"build.*": "read", "saw.*": "write"}}
-	for _, name := range []string{"claude_code.call", "subagent.spawn", "orchestrator.send",
+	k := Karmax{Tools: map[string]string{"build.*": "read", "saw.*": "write", "codex.*": "read", "sandbox.*": "write"}}
+	for _, name := range []string{"claude_code.call", "codex.call", "sandbox.start", "Codex.Call", "subagent.spawn", "orchestrator.send",
 		"saw.run", "job.run", "docker.exec", "worker.spawn"} {
 		if got := k.ToolClass(name); got != ToolDeny {
 			t.Errorf("%s = %s, want deny", name, got)
@@ -403,8 +467,14 @@ func TestToolsThatRunCodeOrStartAgentsAreAlwaysDenied(t *testing.T) {
 			t.Errorf("%s = %s, want %s", name, got, want)
 		}
 	}
-	if _, err := Parse([]byte(example + "karmax:\n  tools: {claude_code.call: write}\n")); err == nil {
-		t.Error("an entry opened claude_code.call")
+	for _, name := range []string{"claude_code.call", "codex.call", "sandbox.start"} {
+		if _, err := Parse([]byte(example + "karmax:\n  tools: {" + name + ": write}\n")); err == nil {
+			t.Errorf("an entry opened %s", name)
+		}
+	}
+	// People's data: not a read fleetd lets through unasked.
+	if got := k.ToolClass("keka.employees"); got != ToolWrite {
+		t.Errorf("keka.employees = %s, want write", got)
 	}
 }
 
@@ -734,6 +804,27 @@ func TestAnAgentWithTooLittleMemoryForItsSlotsIsAWarning(t *testing.T) {
 		got := strings.Join(c.Warnings, "\n")
 		if tc.warn != strings.Contains(got, `agent "agent-04": memory`) {
 			t.Errorf("%s: warnings %q, want a memory warning %v", tc.agent, c.Warnings, tc.warn)
+		}
+	}
+}
+
+func TestWhatKarmaxIsUsedFor(t *testing.T) {
+	base := "home: /h\nhosts: {pc2: {exec: [docker]}}\norchestrator: {host: pc2, token_env: O}\nagents: {agent-01: {host: pc2, token_env: T}}\n"
+	for _, x := range []struct {
+		yaml, want string
+		key        bool
+	}{
+		{"", "karmax: tools on, quota read on, notify on, people's memory off", true},
+		{"", "karmax: tools off (KARMAX_API_TOKEN is not set), quota read on, notify on, people's memory off", false},
+		{"karmax: {gateway: false, quota: false, notify: false}\nmemory: {boundary: acme}\n", "karmax: tools off, quota read off, notify off, people's memory on for acme", true},
+		{"karmax: {gateway: true}\nmemory: {boundary: acme, wide: true}\n", "karmax: tools on, quota read on, notify on, people's memory on for acme, wide", true},
+	} {
+		c, err := Parse([]byte(base + x.yaml))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.KarmaxSays(x.key); got != x.want {
+			t.Errorf("%q: %q, want %q", x.yaml, got, x.want)
 		}
 	}
 }
