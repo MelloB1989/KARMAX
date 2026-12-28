@@ -408,10 +408,18 @@ func apiJob(j ledger.Job, red *redactor) fleetapi.Job {
 	for _, n := range j.Held {
 		held = append(held, red.Redact(n))
 	}
+	secrets := []string{}
+	if j.LogPath != "" && j.State != ledger.JobQueued && j.State != ledger.JobStarting { // it ran, so it was given them
+		for _, p := range j.Secrets {
+			if _, secret, ok := strings.Cut(p, "="); ok && !slices.Contains(secrets, secret) {
+				secrets = append(secrets, secret)
+			}
+		}
+	}
 	return fleetapi.Job{ID: j.ID, Task: j.Task, Project: j.Project, Agent: j.Agent, Kind: j.Kind, Cmd: red.Redact(j.Cmd),
 		CPU: j.CPU, MemGB: j.MemGB, DiskGB: j.DiskGB, Host: j.Host, State: j.State, ExitCode: j.ExitCode,
 		Queued: j.Queued, Started: j.Started, Ended: j.Ended, CacheHit: j.CacheHit, Error: red.Redact(j.Error),
-		Repo: j.Repo, Commit: j.Commit, Clean: j.Clean, Held: held, HeldCount: j.HeldCount}
+		Repo: j.Repo, Commit: j.Commit, Clean: j.Clean, Held: held, HeldCount: j.HeldCount, Secrets: secrets}
 }
 
 // JobBoard is the build hosts' load and the jobs a query picks.
@@ -1231,7 +1239,16 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		}
 		image := f.cfg.Compute.Image
 		var sh shipped
+		at := f.cleanCommit(ctx, j) // rules.go
 		sh, err = s.hosts.Ship(ctx, j.Agent, j.Dir, h, sc, j.ID, image)
+		if at != "" && (err != nil || f.cleanCommit(ctx, j) != at) { // it changed while it was packed
+			at = ""
+		}
+		if at != j.CleanCommit { // a job run again may have an earlier run's
+			if err := f.db.SetJobCommit(j.ID, at); err != nil {
+				f.Log("ledger: job %s: %v", j.ID, err)
+			}
+		}
 		mounts, skipped = sh.Mounts, sh.Skipped
 		if err == nil {
 			err = s.hosts.Start(ctx, h, sc, toSched(j), image, mounts, env)

@@ -84,7 +84,10 @@ type Job struct {
 	Clean     *bool         `json:"clean,omitempty"`     // and whether it was exactly its files, Held aside; nil is not known
 	Held      []string      `json:"held,omitempty"`      // the commit's files kept back by name, the first maxHeld
 	HeldCount int           `json:"held_count,omitempty"`
-	Public    bool          `json:"public,omitempty"` // may run on a host not marked private
+	// CleanCommit is what Dir was at when shipped, by git in the agent's container, with nothing uncommitted; "" when
+	// something was. Commit and Clean are fleetd's own look at the files.
+	CleanCommit string `json:"clean_commit,omitempty"`
+	Public      bool   `json:"public,omitempty"` // may run on a host not marked private
 }
 
 // Done reports whether a job has ended, however.
@@ -109,6 +112,12 @@ func (db *DB) AddJob(j Job) error {
 		return err
 	}
 	_, err = db.sql.Exec(`INSERT INTO job_specs(id, dir, artifacts) VALUES(?,?,?)`, j.ID, nullStr(j.Dir), nullStr(strings.Join(j.Artifacts, "\n")))
+	return err
+}
+
+// SetJobCommit records the commit a job's worktree was at, clean, when it was shipped.
+func (db *DB) SetJobCommit(id, commit string) error {
+	_, err := db.sql.Exec(`UPDATE job_specs SET commit_sha=? WHERE id=?`, nullStr(commit), id)
 	return err
 }
 
@@ -212,7 +221,7 @@ func (db *DB) KeepPrivate(id, host string) (bool, error) {
 // RerunJob puts a job placed on host back in the queue, once in its life: false when it is no longer placed there or
 // was put back before. Its wait starts again, so the queue timeout counts from now.
 func (db *DB) RerunJob(id, host string, now time.Time) (bool, error) {
-	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, queued=?, reruns=1, commit_sha=NULL, clean=NULL, held=NULL, held_count=NULL
+	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, queued=?, reruns=1, commit_sha=NULL, clean=NULL, held=NULL, held_count=NULL, log_path=NULL
 		WHERE id=? AND host=? AND state IN (?,?) AND COALESCE(reruns,0)=0`, JobQueued, now.Unix(), id, host, JobStarting, JobRunning)
 	if err != nil {
 		return false, err
@@ -225,7 +234,7 @@ const jobCols = `id, COALESCE(task,''), COALESCE(project,''), agent, kind, cmd, 
 	COALESCE(secrets,''), COALESCE(host,''), COALESCE(container,''), state, exit_code, queued, started, ended,
 	COALESCE(cache_key,''), COALESCE(cache_hit,0), COALESCE(log_path,''), COALESCE(error,''),
 	COALESCE(dir,''), COALESCE(artifacts,''), COALESCE(public,0),
-	COALESCE(commit_sha,''), clean, COALESCE(held,''), COALESCE(held_count,0)`
+	COALESCE(jobs.commit_sha,''), COALESCE(job_specs.commit_sha,''), clean, COALESCE(held,''), COALESCE(held_count,0)`
 
 const jobFrom = ` FROM jobs LEFT JOIN job_specs USING(id)`
 
@@ -235,7 +244,7 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var secrets, globs, held string
 	var exit, started, ended sql.NullInt64
 	err := row.Scan(&j.ID, &j.Task, &j.Project, &j.Agent, &j.Kind, &j.Cmd, &j.Repo, &j.CPU, &j.MemGB, &j.DiskGB, &timeout,
-		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error, &j.Dir, &globs, &j.Public, &j.Commit, &j.Clean, &held, &j.HeldCount)
+		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error, &j.Dir, &globs, &j.Public, &j.Commit, &j.CleanCommit, &j.Clean, &held, &j.HeldCount)
 	j.Timeout = time.Duration(timeout) * time.Second
 	if secrets != "" {
 		j.Secrets = strings.Split(secrets, ",")

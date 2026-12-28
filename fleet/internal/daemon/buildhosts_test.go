@@ -840,6 +840,52 @@ func TestAJobsRecordNamesWhatWasHeldBack(t *testing.T) {
 	}
 }
 
+// A job says which stored secrets it ran with, by name; one that did not run was given none.
+func TestAJobsRecordNamesItsSecretsAndNoValue(t *testing.T) {
+	t.Parallel()
+	f, h := spotFleet(t)
+	putSecret(t, f, "uat-admin", "hunter2-value")
+	putSecret(t, f, "npm", "npm-token-value")
+	for _, n := range []string{"uat-admin", "npm"} {
+		if err := f.SecretGrant(n, "T1", "", "operator", 0, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addSpot(t, f, "spot-1", private, t0.Add(8*time.Hour), t0)
+	ctx := context.Background()
+	names := []string{"LOGIN=uat-admin", "NPM_TOKEN=npm", "NODE_TOKEN=npm"}
+	j := submit(t, f, fleetapi.JobRequest{Cmd: "make", Secrets: names}, t0)
+	plain := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
+	if got := jobState(t, f, j.ID); len(got.Secrets) != 0 {
+		t.Errorf("queued, and given %v", got.Secrets)
+	}
+	f.tickJobs(ctx, t0.Add(time.Second))
+	f.sched.wg.Wait()
+	h.die("spot-1", true) // the next one never starts
+	late := submit(t, f, fleetapi.JobRequest{Cmd: "make", Secrets: names}, t0)
+	if err := f.CancelJob(ctx, late.ID, "operator", t0); err != nil {
+		t.Fatal(err)
+	}
+	board, err := f.JobBoard(fleetapi.JobQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{j.ID: {"uat-admin", "npm"}, plain.ID: nil, late.ID: nil}
+	for _, b := range board.Jobs {
+		for _, got := range []*fleetapi.Job{&b, jobState(t, f, b.ID)} {
+			if !slices.Equal(got.Secrets, want[b.ID]) {
+				t.Errorf("job %s (%s): %v, want %v", b.ID, b.State, got.Secrets, want[b.ID])
+			}
+			if out, _ := json.Marshal(got); strings.Contains(string(out), "-value") || len(want[b.ID]) == 0 && !strings.Contains(string(out), `"secrets":[]`) {
+				t.Errorf("a value, or no list, in %s", out)
+			}
+		}
+	}
+	if len(board.Jobs) != 3 {
+		t.Errorf("%d jobs", len(board.Jobs))
+	}
+}
+
 // A committed test made a hard link to a denied file is kept back, so the job runs without it: that is not the commit.
 func TestAFileHeldBackByAHardLinkIsNotClean(t *testing.T) {
 	t.Parallel()

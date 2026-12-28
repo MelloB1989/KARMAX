@@ -287,6 +287,9 @@ type Job struct {
 	// Files the commit has and the job did not get, for compute.ship_deny lists their names: the first 20, and how many.
 	Held      []string `json:"held,omitempty"`
 	HeldCount int      `json:"held_count,omitempty"`
+	// The stored secrets the job ran with, by name and never by value; empty until it runs. Always
+	// there, so that a job without it is an older fleetd's.
+	Secrets []string `json:"secrets"`
 }
 
 // Artifact is a file a task or job made, kept on fleetd's machine; open Path with the Files API.
