@@ -547,21 +547,31 @@ func TestTheNoticeCountsEveryAttempt(t *testing.T) {
 	}
 }
 
-// A database of an older release gets the column by itself, with its runs.
+// A database of an older release gets the column by itself, with its runs,
+// whatever the zone of the host. The run is written the way a release writes
+// it, through the store: that is what puts its time in UTC.
 func TestAnOlderDatabaseGetsTheSentColumn(t *testing.T) {
-	dir := t.TempDir()
-	rt, _ := sentRuntime(t, dir)
-	if _, err := rt.store.DB().Exec(`ALTER TABLE loop_runs DROP COLUMN sent`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rt.store.DB().Exec(`INSERT INTO loop_runs (id, loop, trigger_kind, status, attempt, started_at)
-		VALUES ('old', 'tell-all', 'schedule', 'running', 1, ?)`, time.Now().Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	next, _ := sentRuntime(t, dir)
-	next.resumeInterruptedRuns()
-	if !retryDue(t, next) {
-		t.Error("a run of the older release, of which nothing is known, is no longer resumed")
+	for name, zone := range map[string]*time.Location{
+		"utc":  time.UTC,
+		"east": time.FixedZone("east", 5*3600+1800),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			rt, _ := sentRuntime(t, dir)
+			if _, err := rt.store.DB().Exec(`ALTER TABLE loop_runs DROP COLUMN sent`); err != nil {
+				t.Fatal(err)
+			}
+			if err := rt.store.StartLoopRun(store.LoopRun{ID: "old", Loop: "tell-all", Trigger: "schedule",
+				Attempt: 1, StartedAt: time.Now().Add(-time.Minute).In(zone)}); err != nil {
+				t.Fatal(err)
+			}
+			next, _ := sentRuntime(t, dir)
+			next.startedAt = next.startedAt.In(zone)
+			next.resumeInterruptedRuns()
+			if !retryDue(t, next) {
+				t.Error("a run of the older release, of which nothing is known, is no longer resumed")
+			}
+		})
 	}
 }
 

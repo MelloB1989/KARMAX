@@ -31,8 +31,7 @@ var guardedPaths = map[string][]string{
 	"internal/sources/googleacct/chat.go":      {"gchat.send"},
 	"internal/sources/googleacct/mail.go":      {"gmail.send", "gmail.reply"},
 	"internal/sources/slack/send.go":           {"slack.send_as_operator"},
-	// The door itself writes a call down.
-	"internal/tools/builtin/voicecall.go":      {"call.start"},
+	"internal/tools/builtin/voicecall.go":      {"call.start"}, // the door itself writes a call down
 	"internal/tools/builtin/email.go":          {"email.send"},
 	"internal/tools/builtin/whatsapp_route.go": {"whatsapp_send_message"},
 	"internal/connectors/slack/notify.go":      nil, // a loop's notice, not a tool
