@@ -29,11 +29,17 @@ type ToolResult struct {
 	Output  any    `json:"output"`
 	Error   string `json:"error,omitempty"`
 	IsError bool   `json:"is_error"`
+
+	cause error
 }
 
 func ErrorResult(err error) ToolResult {
-	return ToolResult{Error: err.Error(), IsError: true}
+	return ToolResult{Error: err.Error(), IsError: true, cause: err}
 }
+
+// Cause is the error an ErrorResult was made of, for code that asks what kind
+// it is. Its words are not masked as Error's are, so they are never shown.
+func (r ToolResult) Cause() error { return r.cause }
 
 func SuccessResult(output any) ToolResult {
 	return ToolResult{Output: output}

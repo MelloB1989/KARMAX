@@ -31,6 +31,7 @@ type LoopRun struct {
 	FinishedAt *time.Time
 	DurationMS int64
 	Error      string
+	Sent       string // what it put in front of people, as the runtime wrote it
 }
 
 // LoopState is the current standing of a loop, independent of any one run.
@@ -223,6 +224,37 @@ INSERT INTO loop_runs (id, loop, trigger_kind, status, attempt, started_at)
 VALUES (?, ?, ?, 'running', ?, ?)`,
 		r.ID, r.Loop, r.Trigger, r.Attempt, r.StartedAt)
 	return err
+}
+
+// SetLoopRunSent records what a run has put in front of people.
+func (s *Store) SetLoopRunSent(id, sent string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.exec(`UPDATE loop_runs SET sent = ? WHERE id = ?`, sent, id)
+	return err
+}
+
+// LoopRunsThatSent returns a loop's runs whose sends are still on record,
+// oldest first.
+func (s *Store) LoopRunsThatSent(loop string) ([]LoopRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.query(`
+SELECT id, loop, status, attempt, started_at, sent FROM loop_runs
+WHERE loop = ? AND sent IS NOT NULL ORDER BY started_at`, loop)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LoopRun
+	for rows.Next() {
+		var r LoopRun
+		if err := rows.Scan(&r.ID, &r.Loop, &r.Status, &r.Attempt, &r.StartedAt, &r.Sent); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // FinishLoopRun records the outcome and updates the loop's standing.
@@ -442,12 +474,15 @@ func (s *Store) PruneLoopRuns(before time.Time) (int64, error) {
 // so the caller can decide whether to resume the work rather than only record
 // that it stopped. Without this a killed daemon leaves rows that look like work
 // still in progress forever.
+//
+// A run that sent something is returned and left "running": its caller closes
+// it once the operator is told, and a stop before that finds it here again.
 func (s *Store) ReapStaleLoopRuns(olderThan time.Time) ([]LoopRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	rows, err := s.query(`
-SELECT id, loop, trigger_kind, attempt, started_at FROM loop_runs
+SELECT id, loop, trigger_kind, attempt, started_at, COALESCE(sent,'') FROM loop_runs
 WHERE status = 'running' AND started_at < ?`, olderThan)
 	if err != nil {
 		return nil, err
@@ -456,7 +491,7 @@ WHERE status = 'running' AND started_at < ?`, olderThan)
 	for rows.Next() {
 		var r LoopRun
 		var trigger sql.NullString
-		if err := rows.Scan(&r.ID, &r.Loop, &trigger, &r.Attempt, &r.StartedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Loop, &trigger, &r.Attempt, &r.StartedAt, &r.Sent); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -474,6 +509,6 @@ WHERE status = 'running' AND started_at < ?`, olderThan)
 	_, err = s.exec(`
 UPDATE loop_runs SET status = 'interrupted', finished_at = ?,
   error = 'interrupted: the daemon stopped while this run was in progress'
-WHERE status = 'running' AND started_at < ?`, time.Now(), olderThan)
+WHERE status = 'running' AND started_at < ? AND sent IS NULL`, time.Now(), olderThan)
 	return out, err
 }

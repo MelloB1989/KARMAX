@@ -29,6 +29,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/voice"
 )
@@ -82,7 +83,7 @@ func (l *line) Name() string { return l.name }
 func (l *line) Place(ctx context.Context, to string, opts voice.CallOptions) error {
 	t, err := l.target(ctx, to)
 	if err != nil {
-		return err
+		return comms.NotSent(err)
 	}
 	body := map[string]any{"to": t.dial, "peer": t.peer}
 	if t.name != "" {
@@ -111,7 +112,7 @@ func (l *line) Place(ctx context.Context, to string, opts voice.CallOptions) err
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := l.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("the %s line is not reachable (%v): is its daemon running?", l.name, err)
+		return fmt.Errorf("the %s line is not reachable (%w): is its daemon running?", l.name, err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -119,10 +120,14 @@ func (l *line) Place(ctx context.Context, to string, opts voice.CallOptions) err
 		var e struct {
 			Error string `json:"error"`
 		}
+		err := fmt.Errorf("the %s line could not place the call (%s): %.300s", l.name, resp.Status, raw)
 		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
-			return fmt.Errorf("the %s line could not place the call: %s", l.name, e.Error)
+			err = fmt.Errorf("the %s line could not place the call: %s", l.name, e.Error)
 		}
-		return fmt.Errorf("the %s line could not place the call (%s): %.300s", l.name, resp.Status, raw)
+		if comms.RefusedStatus(resp.StatusCode) {
+			return comms.NotSent(err)
+		}
+		return err
 	}
 	return nil
 }

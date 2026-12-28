@@ -11,6 +11,7 @@ import (
 // the tool's parameters and AskedAgain reads it.
 var SendingTools = map[string]bool{
 	"comms.send":             true,
+	"call.start":             true,
 	"email.send":             true,
 	"whatsapp_send_message":  true,
 	"gchat.send":             true,
