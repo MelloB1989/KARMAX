@@ -217,6 +217,7 @@ type Fleet struct {
 	// hostPoll is how often a removal looks whether a host's jobs have ended; hostLook spaces the looks at a machine
 	// that may be shutting down.
 	hostPoll, hostLook time.Duration
+	logsTail           time.Duration // how long a job's log may go on after the job has ended
 	snaps              snapState
 	merges             mergeState
 	bg                 bgState // the passes running beside the tick (big.go)
@@ -256,7 +257,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
 		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, Log: func(string, ...any) {}, startLog: log.Printf,
-		waitEvery: 500 * time.Millisecond, hostPoll: time.Second, hostLook: 10 * time.Second, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
+		waitEvery: 500 * time.Millisecond, hostPoll: time.Second, hostLook: 10 * time.Second, logsTail: time.Minute, hostPoll: time.Second, hostLook: 10 * time.Second, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
 		vault: vault.New(filepath.Join(cfg.StateDir, vault.KeyFile)), watch: newStream(), hosts: newHostSeries(),
