@@ -142,7 +142,9 @@ type Manager struct {
 	swept    time.Time             // pastes were last swept
 	optsSet  bool                  // the server's options are set (serverOptions)
 	models   modelList
-	saying   sayLocks             // one message at a time into a session (say.go)
+	saying   sayLocks // one message at a time into a session (say.go)
+	draftMu  sync.Mutex
+	drafts   map[string]draft     // what stands in input boxes, by session (stash.go)
 	gates    userGates            // calls as sessions' own users (bounded.go)
 	laying   userGates            // those with files, which may take long (files.go)
 	files    userFiles            // their Claude Code session files, as last read (bounded.go)
@@ -273,6 +275,7 @@ func (m *Manager) Run(ctx context.Context) {
 		m.serverOptions(ctx)
 		m.sweep()
 		m.mu.Unlock()
+		m.allBack(ctx)
 		if why != last && why != "" { // once per new failure, not every tick
 			m.logf("%s", why)
 		}

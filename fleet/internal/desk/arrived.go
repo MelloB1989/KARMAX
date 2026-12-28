@@ -66,7 +66,7 @@ func (m *Manager) taken(ctx context.Context, name, text string, since time.Time)
 		box, _, err := m.inputBox(ctx, name)
 		switch {
 		case err == nil:
-			return !holdsText(box, text), nil
+			return !holdsText(box, text) || m.isBack(ctx, name, box), nil
 		case !errors.Is(err, ErrNotTaking):
 			return false, notKnown(err)
 		case m.arrived(ctx, name, text, since):
