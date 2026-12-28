@@ -606,6 +606,117 @@ func TestSameTree(t *testing.T) {
 	}
 }
 
+func TestACommittedDependencyDirIsNeverClean(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, want := range map[string]bool{"web/node_modules/a.js": false, ".venv/x": false, "node_modules.md": true} {
+		os.RemoveAll(dir)
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("hi"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha1.Sum([]byte("blob 2\x00hi"))
+		tree := "100644 blob " + hex.EncodeToString(sum[:]) + "\t" + name + "\x00"
+		if got, err := sameTree(context.Background(), dir, tree, nil); err != nil || got != want {
+			t.Errorf("%s: %v, %v", name, got, err)
+		}
+	}
+}
+
+// localBox runs a container's command here.
+type localBox struct{ Box }
+
+func (localBox) Rsh(ctx context.Context, argv []string, in io.Reader, out io.Writer) (target.Result, error) {
+	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	c.Stdin, c.Stdout = in, out
+	if err := c.Run(); err != nil {
+		return target.Result{Exit: 1}, err
+	}
+	return target.Result{}, nil
+}
+
+// shipDocker is a docker whose `run … fleet-image <cmd>` runs cmd here.
+const shipDocker = `#!/bin/sh
+while [ "$1" != fleet-image ]; do shift; done
+shift
+exec "$@"
+`
+
+// The whole way of a worktree: git and tar in the agent's place, rsync to the host, and what fleetd says it sent.
+func TestShipSaysWhatItSent(t *testing.T) {
+	t.Parallel()
+	for _, bin := range []string{"rsync", "git", "tar"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skip("needs " + bin)
+		}
+	}
+	f, _ := spotFleet(t)
+	real := func(dir string) string {
+		t.Helper()
+		p, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	f.cfg.Code, f.cfg.StateDir = real(t.TempDir()), t.TempDir()
+	f.cfg.Compute.ShipTimeout, f.cfg.Compute.ShipMBps = time.Minute, 10
+	f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
+		out, err := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Output()
+		return string(out), err
+	}
+	f.box = func(string) Box { return localBox{} }
+	host := real(t.TempDir())
+	docker := filepath.Join(host, "docker")
+	if err := os.WriteFile(docker, []byte(shipDocker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(f.cfg.Code, "shop")
+	if err := os.MkdirAll(filepath.Join(repo, "cmd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put := func(dir, name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(repo, "cmd/main.go", "package main\n")
+	put(repo, ".gitignore", "out\n")
+	linkGit(t, repo, "init", "-q")
+	linkGit(t, repo, "config", "user.name", "ram")
+	linkGit(t, repo, "config", "user.email", "ram@example.com")
+	linkGit(t, repo, "add", "-A")
+	head := linkCommit(t, repo, "one")
+	wt := filepath.Join(f.cfg.Code, ".worktrees/agent-03/shop.x")
+	linkGit(t, repo, "worktree", "add", "-q", "-b", "x", wt)
+	put(wt, "out", "ignored")
+
+	h := sched.Host{Name: "spot-1", Exec: []string{docker}}
+	ship := func(id, agent string) shippedFrom {
+		t.Helper()
+		sc := f.schedConfig()
+		sc.JobRoot, sc.CacheRoot = filepath.Join(host, "jobs"), filepath.Join(host, "cache")
+		sh, err := (&dockerHosts{f}).Ship(context.Background(), agent, wt, h, sc, id, "fleet-image")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(filepath.Join(sc.JobDir(id), "src/cmd/main.go")); err != nil || string(b) != "package main\n" {
+			t.Fatalf("on the host: %q, %v", b, err)
+		}
+		return sh.From
+	}
+	if got := ship("j-1", "agent-03"); !reflect.DeepEqual(got, shippedFrom{"shop", head, ptr(true)}) {
+		t.Errorf("a clean worktree: %+v", got)
+	}
+	put(wt, "new.go", "package shop\n")
+	if got := ship("j-2", "agent-03"); !reflect.DeepEqual(got, shippedFrom{"shop", head, ptr(false)}) {
+		t.Errorf("with a file more: %+v", got)
+	}
+}
+
 // What fleetd records of a job is its own look: the container's word for the commit is checked against the files.
 func TestShippedFromIsCheckedByFleetd(t *testing.T) {
 	t.Parallel()

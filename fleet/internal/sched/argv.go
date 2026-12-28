@@ -33,6 +33,11 @@ exit "$rc"`
 // excluded also keeps rsync --delete off them.
 var depDirs = []string{"node_modules/", ".venv/"}
 
+// InDepDir reports whether a file of a worktree is in a dependency directory, which RsyncTo leaves out.
+func InDepDir(name string) bool {
+	return slices.ContainsFunc(depDirs, func(d string) bool { return strings.Contains("/"+name, "/"+d) })
+}
+
 // Mount binds a host path into a job container.
 type Mount struct {
 	Source   string
