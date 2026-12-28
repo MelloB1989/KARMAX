@@ -100,7 +100,7 @@ func TestTheRightCodeIsNoWrongOne(t *testing.T) {
 			t.Errorf("%q counts %d wrong codes", own, n)
 		}
 	}
-	for own, want := range map[string]int{"yes": 0, "yes TRULY": 0, "yes 23456": 0, "ok great, thanks": 0, "yes k7 qmy": 1, "yes K7QMY": 1, "yes 2ABCD 3ABCD": 2} {
+	for own, want := range map[string]int{"yes": 0, "yes TRULY": 0, "yes 23456": 0, "ok great, thanks": 0, "yes k7 qmy": 1, "yes K7QMY": 1, "yes YES K8": 1, "yes 2ABCD 3ABCD": 2} {
 		if n := wrongCodes(own, map[string]bool{"k7qmx": true}); n != want {
 			t.Errorf("%q counts %d wrong codes, want %d", own, n, want)
 		}
