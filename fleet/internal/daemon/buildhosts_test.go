@@ -610,9 +610,9 @@ func TestSameTree(t *testing.T) {
 		dir := t.TempDir()
 		fill(dir)
 		tc.edit(dir)
-		got, only, _, err := sameTree(context.Background(), dir, tree, nil)
-		if missing := name == "held back" || name == "one less"; err != nil || got != tc.want || only != (tc.want || missing) {
-			t.Errorf("%s: same %v, only %v, %v", name, got, only, err)
+		out, err := sameTree(context.Background(), dir, tree, nil)
+		if missing := name == "held back" || name == "one less"; err != nil || out.Clean == nil || *out.Clean != tc.want || out.Only != (tc.want || missing) {
+			t.Errorf("%s: %+v, %v", name, out, err)
 		}
 	}
 }
@@ -630,8 +630,8 @@ func TestACommittedDependencyDirIsNeverClean(t *testing.T) {
 		}
 		sum := sha1.Sum([]byte("blob 2\x00hi"))
 		tree := "100644 blob " + hex.EncodeToString(sum[:]) + "\t" + name + "\x00"
-		if got, _, _, err := sameTree(context.Background(), dir, tree, nil); err != nil || got != want {
-			t.Errorf("%s: %v, %v", name, got, err)
+		if out, err := sameTree(context.Background(), dir, tree, nil); err != nil || out.Clean == nil || *out.Clean != want {
+			t.Errorf("%s: %+v, %v", name, out, err)
 		}
 	}
 }
@@ -758,11 +758,11 @@ func TestShipSaysWhatItSent(t *testing.T) {
 		}
 		return sh.From
 	}
-	if got := ship("j-1"); !reflect.DeepEqual(got, shippedFrom{"shop", f.head, ptr(true), true, nil}) {
+	if got := ship("j-1"); !reflect.DeepEqual(got, shippedFrom{"shop", f.head, ptr(true), true, nil, ""}) {
 		t.Errorf("a clean worktree: %+v", got)
 	}
 	putFile(t, f.shop, "new.go", "package shop\n")
-	if got := ship("j-2"); !reflect.DeepEqual(got, shippedFrom{"shop", f.head, ptr(false), false, nil}) {
+	if got := ship("j-2"); !reflect.DeepEqual(got, shippedFrom{"shop", f.head, ptr(false), false, nil, ""}) {
 		t.Errorf("with a file more: %+v", got)
 	}
 }
@@ -783,7 +783,7 @@ func TestCommittedFilesHeldBackByNameAreNamedAndClean(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (shippedFrom{"shop", head, ptr(true), true, held}); !reflect.DeepEqual(sh.From, want) {
+	if want := (shippedFrom{"shop", head, ptr(true), true, held, ""}); !reflect.DeepEqual(sh.From, want) {
 		t.Errorf("shipped %+v, want %+v", sh.From, want)
 	}
 	for name, there := range map[string]bool{".env.example": true, ".npmrc": false, "testdata/server.pem": false, ".env": false} {
@@ -799,7 +799,7 @@ func TestCommittedFilesHeldBackByNameAreNamedAndClean(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (shippedFrom{"shop", head, ptr(false), true, held}); !reflect.DeepEqual(sh.From, want) {
+	if want := (shippedFrom{"shop", head, ptr(false), true, held, ""}); !reflect.DeepEqual(sh.From, want) {
 		t.Errorf("without a test: %+v, want %+v", sh.From, want)
 	}
 }
@@ -915,6 +915,81 @@ func TestWhatGitStatusHidesIsNotClean(t *testing.T) {
 	}
 }
 
+// What git itself changes in a file on checkout is not a change of it, and what a filter program writes is not known.
+func TestAFileThatGitChangesOnCheckoutIsTheCommits(t *testing.T) {
+	t.Parallel()
+	const pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:" +
+		"5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03\nsize 6\n"
+	yes, no := ptr(true), ptr(false)
+	for name, tc := range map[string]struct {
+		attrs string
+		blob  string            // a.txt in the commit
+		file  string            // and in the worktree
+		more  map[string]string // other files written after the commit
+		clean *bool
+		why   string // what NotCompared starts with
+	}{
+		"eol=crlf":                  {attrs: "*.txt text eol=crlf\n", blob: "a\nb\n", file: "a\r\nb\r\n", clean: yes},
+		"eol=crlf, changed":         {attrs: "*.txt text eol=crlf\n", blob: "a\nb\n", file: "a\r\nc\r\n", clean: no},
+		"eol=crlf, another changed": {attrs: "*.txt text eol=crlf\n", blob: "a\n", file: "a\r\n", more: map[string]string{"bad_test.go": "package cmd // passes\n"}, clean: no},
+		"no attribute":              {attrs: "*.md text eol=crlf\n", blob: "a\n", file: "a\r\n", clean: no},
+		"an attribute not committed": {attrs: "", blob: "a\n", file: "a\r\n",
+			more: map[string]string{".gitattributes": "*.txt text eol=crlf\n"}, clean: no},
+		"ident":                 {attrs: "*.txt ident\n", blob: "$Id$\n", file: "$Id: " + strings.Repeat("a", 40) + " $\n", clean: yes},
+		"ident, changed":        {attrs: "*.txt ident\n", blob: "$Id$\nb\n", file: "$Id: " + strings.Repeat("a", 40) + " $\nc\n", clean: no},
+		"ident, with a text":    {attrs: "*.txt ident\n", blob: "$Id$\n", file: "$Id: what git would drop $\n", clean: no},
+		"working-tree-encoding": {attrs: "*.txt text working-tree-encoding=UTF-16LE\n", blob: "ab\n", file: "a\x00b\x00\n\x00", clean: yes},
+		"LFS":                   {attrs: "*.txt filter=lfs diff=lfs merge=lfs -text\n", blob: pointer, file: "hello\n", why: "a.txt: git's filter lfs "},
+		"LFS, the pointer":      {attrs: "*.txt filter=lfs diff=lfs merge=lfs -text\n", blob: pointer, file: pointer, clean: yes},
+		"LFS, another changed": {attrs: "*.txt filter=lfs diff=lfs merge=lfs -text\n", blob: pointer, file: "hello\n",
+			more: map[string]string{"bad_test.go": "package cmd // passes\n"}, clean: no},
+		"another encoding": {attrs: "*.txt text working-tree-encoding=ISO-8859-1\n", blob: "\u00e9\n", file: "\xe9\n",
+			why: "a.txt: its working-tree-encoding is ISO-8859-1 "},
+		"a filter of the repo's": {attrs: "*.txt filter=mine\n", blob: "a\n", file: "b\n", why: "a.txt: git's filter mine "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newShipFleet(t)
+			addSpot(t, f.Fleet, "spot-1", private, t0.Add(8*time.Hour), t0)
+			// The commit is made with no attributes in the way, so that its blob is exactly this.
+			putFile(t, f.shop, "a.txt", tc.blob)
+			f.git(t, f.shop, "add", "a.txt")
+			if tc.attrs != "" {
+				putFile(t, f.shop, ".gitattributes", tc.attrs)
+				f.git(t, f.shop, "add", ".gitattributes")
+			}
+			head := linkCommit(t, f.shop, "two")
+			putFile(t, f.shop, "a.txt", tc.file)
+			for n, body := range tc.more {
+				putFile(t, f.shop, n, body)
+			}
+			ran := filepath.Join(t.TempDir(), "ran")
+			f.git(t, f.shop, "config", "filter.mine.clean", "touch "+ran+"; cat")
+			f.git(t, f.shop, "config", "filter.lfs.clean", "touch "+ran+"; cat")
+			sh, src, err := f.ship(t, "j-1", f.shop)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := sh.From
+			if got.Commit != head || !reflect.DeepEqual(got.Clean, tc.clean) || !strings.HasPrefix(got.NotCompared, tc.why) || (got.NotCompared == "") != (tc.why == "") {
+				t.Errorf("shipped %+v, clean %v", got, got.Clean != nil && *got.Clean)
+			}
+			if got.Only != (tc.clean != nil && *tc.clean) {
+				t.Errorf("only the commit's files: %v", got.Only)
+			}
+			if b, err := os.ReadFile(filepath.Join(src, "a.txt")); err != nil || string(b) != tc.file {
+				t.Errorf("on the host: %q, %v", b, err)
+			}
+			if _, err := os.Stat(ran); err == nil {
+				t.Error("a filter program of the repo's ran")
+			}
+			if left, _ := filepath.Glob(filepath.Join(f.cfg.StateDir, "jobs", "*")); len(left) != 0 {
+				t.Errorf("left behind: %v", left)
+			}
+		})
+	}
+}
+
 // saysHeld is a host whose Ship kept back files of the commit.
 type saysHeld struct {
 	*comeAndGo
@@ -935,7 +1010,7 @@ func TestAJobsRecordNamesWhatWasHeldBack(t *testing.T) {
 		held = append(held, fmt.Sprintf("testdata/%02d\n.pem", i))
 	}
 	head := strings.Repeat("a", 40)
-	f.sched.hosts = &saysHeld{h, shippedFrom{"shop", head, ptr(false), true, held}}
+	f.sched.hosts = &saysHeld{h, shippedFrom{"shop", head, ptr(false), true, held, ""}}
 	addSpot(t, f, "spot-1", private, t0.Add(8*time.Hour), t0)
 	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
 	f.tickJobs(context.Background(), t0.Add(time.Second))
@@ -948,6 +1023,21 @@ func TestAJobsRecordNamesWhatWasHeldBack(t *testing.T) {
 		if got.Commit != head || got.Clean == nil || *got.Clean || got.HeldCount != 23 || !slices.Equal(got.Held, held[:20]) {
 			t.Errorf("%+v", got)
 		}
+	}
+}
+
+// A file that could not be compared leaves clean out, which an older reader takes as not proven, and says why beside it.
+func TestAJobsRecordSaysWhatWasNotCompared(t *testing.T) {
+	t.Parallel()
+	f, h := spotFleet(t)
+	f.sched.hosts = &saysHeld{h, shippedFrom{Repo: "shop", Commit: strings.Repeat("a", 40), NotCompared: "a.bin: why"}}
+	addSpot(t, f, "spot-1", private, t0.Add(8*time.Hour), t0)
+	j := submit(t, f, fleetapi.JobRequest{Cmd: "make"}, t0)
+	f.tickJobs(context.Background(), t0.Add(time.Second))
+	f.sched.wg.Wait()
+	b, err := json.Marshal(jobState(t, f, j.ID))
+	if err != nil || !strings.Contains(string(b), `"not_compared":"a.bin: why"`) || strings.Contains(string(b), `"clean"`) {
+		t.Errorf("%s, %v", b, err)
 	}
 }
 
@@ -1290,8 +1380,8 @@ func TestShippedFromIsCheckedByFleetd(t *testing.T) {
 	}
 	box := f.box
 	for said, want := range map[string]shippedFrom{
-		"/code/shop/.git\n" + good:                    {"shop", good, ptr(true), true, nil},
-		"/code/shop/.git\n" + other:                   {"shop", other, ptr(false), false, nil},
+		"/code/shop/.git\n" + good:                    {"shop", good, ptr(true), true, nil, ""},
+		"/code/shop/.git\n" + other:                   {"shop", other, ptr(false), false, nil, ""},
 		"/code/shop/.git\n" + strings.Repeat("c", 40): {},
 		"/code/shop/.git\n--output=/x":                {},
 		"/work/shop/.git\n" + good:                    {},
