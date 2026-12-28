@@ -87,10 +87,8 @@ func Main() {
 		if err := c.Fits(daemon.AgentsOf(cfg)); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
-		if _, wide := cfg.Memory.People(); !wide {
-			if err := c.OnlySharedMemory(); err != nil {
-				log.Fatalf("%s: %v", customFile(*cfgPath), err)
-			}
+		if err := c.MemoryFault(cfg.Memory.People()); err != nil {
+			log.Fatalf("%s: %v", customFile(*cfgPath), err)
 		}
 		if err := exthost.Check(c); err != nil {
 			log.Fatalf("%s: %v", customFile(*cfgPath), err)
@@ -366,7 +364,7 @@ func run(cfgPath string, once bool) error {
 	if cfg.Tailnet != nil {
 		fits := daemon.AgentsOf(cfg)
 		boundary, wide := cfg.Memory.People()
-		groups = &server.Groups{WideMemory: wide, Boundary: boundary, Path: customFile(cfgPath), Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
+		groups = &server.Groups{WideMemory: wide, Boundary: boundary, Path: customFile(cfgPath), Settle: server.GroupsSettle, Log: log.Printf, Moved: f.RightsMoved, CheckUser: f.CheckGroupUser,
 			Fits: func(c custom.Config) error {
 				for name, g := range c.Groups {
 					if err := daemon.GroupUserIsNoLead(cfg, g.User); err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -40,6 +41,18 @@ func TestMemoryIsReadForSomebodyOrNotAtAll(t *testing.T) {
 		status, answer = x.status, x.answer
 		if got, err := k.RecallFor(context.Background(), "q", 5, ada); !errors.Is(err, ErrOldKarmax) || len(got.Notes) != 0 {
 			t.Errorf("%d %s: %v %v", x.status, x.answer, got, err)
+		}
+	}
+}
+
+// A session is told no address, and the log has it.
+func TestNoAddressIsToldWhenKarmaxIsAway(t *testing.T) {
+	k := Karmax{APIURL: "http://127.0.0.1:1"}
+	_, err := k.RecallFor(context.Background(), "x", 1, MemoryAsker{Login: "ada@example.com", Reach: "shared", Boundary: "acme"})
+	kept := k.KeepFor(context.Background(), MemoryAsker{Login: "ada@example.com"}, "x", "s")
+	for _, err := range []error{err, kept} {
+		if err == nil || strings.Contains(err.Error(), "127.0.0.1") || !strings.Contains(Detail(err), "127.0.0.1") {
+			t.Errorf("told %v", err)
 		}
 	}
 }

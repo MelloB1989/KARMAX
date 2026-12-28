@@ -44,12 +44,12 @@ func (m ChatMemory) reach(c agentchat.Chat, by who.Person) memoryReach {
 	}
 	is := m.Groups.ChatReach(m.Groups.Of(w), by.Login, admin, m.Admins, c)
 	if owns {
-		return m.Groups.known(is)
+		return is
 	}
 	if c.Admin && m.Admin != nil && m.Admin(c) {
-		return m.Groups.known(is.readByOne(c.Owner, reachAll, ownerOf))
+		return is.readByOne(c.Owner, reachAll, ownerOf)
 	}
-	return m.Groups.known(is.readByOne(c.Owner, reachOf(m.Groups.Of(tailnet.Who{Login: c.Owner, StableID: c.Device, Shared: c.Shared}), aboutProfile(c.Profile)), ownerOf))
+	return is.readByOne(c.Owner, reachOf(m.Groups.Of(tailnet.Who{Login: c.Owner, StableID: c.Device, Shared: c.Shared}), aboutProfile(c.Profile)), ownerOf)
 }
 
 func (m ChatMemory) Reach(c agentchat.Chat, by who.Person) string {
@@ -57,7 +57,7 @@ func (m ChatMemory) Reach(c agentchat.Chat, by who.Person) string {
 	if is.Reach == "" {
 		return ""
 	}
-	if is.only() && m.Groups.Boundary != "" { // the same for everybody
+	if is.only() { // the same for everybody
 		return fmt.Sprintf("%s %q %v", is.Reach, m.Groups.Boundary, is.None)
 	}
 	return fmt.Sprintf("%s %s %v %v", strings.ToLower(by.Login), is.Reach, is.Along, is.None)

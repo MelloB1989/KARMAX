@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "outDir": "build",
+    "rootDir": "src",
+    "jsx": "react-jsx",
+    "types": ["react"]
+  },
+  "include": ["src"],
+  "exclude": ["src/**/*.test.ts", "src/chat/review-old"]
+}

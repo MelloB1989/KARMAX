@@ -211,6 +211,9 @@ type outRig struct {
 	o     *outbox
 	clock *testClock
 	url   string
+	// timeout bounds a call from the next restart on, 0 as the program has it. A
+	// manager that runs reads its own at any time, so a test never changes that.
+	timeout time.Duration
 }
 
 func newOutRig(t testing.TB) *outRig {
@@ -232,7 +235,7 @@ func newOutRig(t testing.TB) *outRig {
 func (r *outRig) restart(on bool) {
 	r.t.Helper()
 	m := NewManager("test", "test-ns", r.t.TempDir(), r.db, zap.NewNop())
-	m.UseGitLoom(GitLoomConfig{APIKey: "test-key", BaseURL: r.url, Namespace: "test-ns"})
+	m.UseGitLoom(GitLoomConfig{APIKey: "test-key", BaseURL: r.url, Namespace: "test-ns", Timeout: r.timeout})
 	r.t.Cleanup(m.Stop)
 	o, err := newOutbox(r.db, zap.NewNop(), on, func(string, string) *gitloomBackend { return m.remote })
 	if err != nil {

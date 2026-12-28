@@ -689,6 +689,13 @@ func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor s
 		} else if err != nil {
 			return out, err
 		}
+		if good {
+			wrong, err := gaveWrong(ctx, d, s, pos)
+			if err != nil {
+				return out, err
+			}
+			good = !wrong
+		}
 	}
 	if !good {
 		out.Anew, pos = cursor != "", deskPos{}
@@ -704,7 +711,7 @@ func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor s
 	if used == 0 && len(b) == chatPiece {
 		used = len(b) // one line longer than a piece (an image): passed over
 	}
-	out.Cursor = s.Claude + "." + strconv.FormatInt(from+int64(used), 10)
+	out.Cursor = deskPos{claude: s.Claude, at: from + int64(used)}.String()
 	out.More = len(b) == chatPiece || bytes.IndexByte(b[used:], '\n') >= 0
 	return out, nil
 }
@@ -718,6 +725,7 @@ type chatLine struct {
 	Side      bool        `json:"isSidechain"`
 	Compact   bool        `json:"isCompactSummary"` // what a compacted session goes on from: all of it, tools' output too
 	Origin    *chatOrigin `json:"origin"`
+	Source    string      `json:"promptSource"`
 	Message   *struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
@@ -793,6 +801,40 @@ var deskMemoryUse = regexp.MustCompile(`fleetctl\s+memory\s`)
 // shellTag is in a line of what was run at the prompt itself (!command, /command), and what it put out.
 var shellTag = regexp.MustCompile(`</?(?:bash-(?:input|stdout|stderr)|local-command-(?:stdout|stderr))>`)
 
+// What Claude Code writes in its person's place, with no flag that says so: what a command or a key of theirs did.
+// It ends with a closing tag: words after that are the person's, who pasted what is before them.
+var (
+	commandTag = regexp.MustCompile(`(?s)^\s*<command-(?:name|message)>.*</(?:command-(?:name|message|args)|local-command-(?:stdout|stderr))>\s*$`)
+	commandIs  = regexp.MustCompile(`<command-name>\s*([^<]*?)\s*</command-name>`)
+	commandHas = regexp.MustCompile(`(?s)<command-args>(.*)</command-args>`)
+	shellInput = regexp.MustCompile(`(?s)^\s*<bash-input>(.*)</bash-input>\s*$`)
+	notTyped   = regexp.MustCompile(`(?s)^\s*(?:<(?:local-command|bash)-(?:stdout|stderr)>.*</(?:local-command|bash)-(?:stdout|stderr)>|\[Request interrupted by user(?: for tool use)?\])\s*$`)
+)
+
+// typed is what the person typed of a user's line: a command as they gave it, "" when Claude Code wrote all of it. A line
+// that says where it came from has their own words, whatever those look like.
+func (l chatLine) typed(text string) string {
+	switch {
+	case l.Origin != nil || l.Source != "":
+		return text
+	case notTyped.MatchString(text):
+		return ""
+	case commandTag.MatchString(text):
+		name := commandIs.FindStringSubmatch(text)
+		if name == nil {
+			return text
+		}
+		if args := commandHas.FindStringSubmatch(text); args != nil {
+			return strings.TrimSpace(name[1] + " " + args[1])
+		}
+		return name[1]
+	}
+	if in := shellInput.FindStringSubmatch(text); in != nil {
+		return "!" + in[1]
+	}
+	return text
+}
+
 // chatMessages is the messages of b's whole lines, b starting at byte from,
 // and how much of b they are.
 func chatMessages(b []byte, from int64, wrote wroteBy) ([]fleetapi.ChatMessage, int) {
@@ -843,10 +885,7 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 				continue
 			}
 		}
-		if show != nil && l.Compact {
-			continue
-		}
-		if l.Meta || l.Side || l.Origin != nil && l.Origin.Kind != "human" {
+		if l.Meta || l.Side || l.Compact || l.Origin != nil && l.Origin.Kind != "human" {
 			continue
 		}
 		role, content := l.Type, json.RawMessage(nil)
@@ -865,6 +904,11 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 			}
 			if show != nil && m.Role == fleetapi.TurnUser && shellTag.MatchString(m.Text) {
 				return
+			}
+			if l.Type == fleetapi.TurnUser {
+				if m.Text = l.typed(m.Text); m.Text == "" {
+					return
+				}
 			}
 			if m.Text = strings.TrimSpace(m.Text); m.Role == fleetapi.TurnUser {
 				if by := seen.wrote.of(id+"-"+strconv.Itoa(n), m.Text, l.Timestamp); by != nil {

@@ -591,16 +591,17 @@ wrote that message, by the right `memory.recall` ([FLEET-ACCESS.md](FLEET-ACCESS
 (`karmax.api_url`), not of gitloom. The fleet's workers are not part of it.
 
 **Reach `shared`** is what a company shares, and nothing else: KARMAX reads that section alone, whatever fleetd asks. It is the only reach unless
-fleet.yaml says `wide: true`; a customize.yaml that names another one is then refused, and the last good one stays.
+fleet.yaml says `wide: true`.
 
     memory:                # in fleet.yaml; both work without the url, key_env and namespace of the operator's memory
-      boundary: acme       # whose fleet this is: a name of memory.shared in karmax.yaml
+      boundary: acme       # a must: whose fleet this is, a name of memory.shared in karmax.yaml
       wide: false          # true allows reach own, organisation and all
 
-- **With `boundary`** the right `memory.recall` **is the permission to read that company's section**. No login is looked up, so give it to nobody of
-  another company, by a login, a domain or a device. An admin of the fleet has it too.
-- **Without it**, only the companies count that the writer and everybody else who may read the session belong to, by KARMAX's directory. Where a
-  group lets people read by a domain or a device, that is not known, and there is nothing.
+- **The right `memory.recall` is the permission to read that company's section.** No login is looked up, so give it to nobody of another company,
+  by a login, a domain or a device. An admin of the fleet has it too. A login that is not plain ASCII has no memory.
+- **A memory right that does not fit fleet.yaml** (there is no `boundary`, or the reach is not switched on) is refused by `fleetd -check` and
+  `fleetctl access check`. A running or restarted fleetd takes the memory right from every group, says so to the operator, and keeps all else of the
+  file. A file that is wrong in another way is broken as before.
 - **Everybody who may read the session needs the right**, its owner too. Else it gets nothing, and says so once, by the group's name. Who shares the
   OS user, who wrote there before, and the admins of the fleet are not asked about: do not put into the section what one of them may not know.
 - **`memory keep` is refused.** `memory suggest` hands the text to the orchestrator with the writer's name; nothing is shared before a yes.

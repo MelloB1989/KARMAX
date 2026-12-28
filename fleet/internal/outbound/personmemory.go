@@ -19,10 +19,8 @@ type MemoryAsker struct {
 	Reach string `json:"reach"`
 	// WithoutOwn leaves out what is theirs alone.
 	WithoutOwn bool `json:"without_own,omitempty"`
-	// Boundary is the company whose section reach shared is. Without one it is
-	// that of the companies that they and all Readers belong to.
-	Boundary string   `json:"boundary,omitempty"`
-	Readers  []string `json:"readers,omitempty"`
+	// Boundary is the company whose section reach shared is.
+	Boundary string `json:"boundary,omitempty"`
 }
 
 // PersonNote is one memory that a person may be told.
@@ -47,6 +45,22 @@ var (
 	ErrOldKarmax = errors.New("this KARMAX cannot read memory for one person; it needs an update")
 )
 
+// notReached is why KARMAX gave no answer. A session is told Error; the rest
+// has addresses in it, and is for the log (Detail).
+type notReached struct{ err error }
+
+func (notReached) Error() string   { return "KARMAX cannot be reached now" }
+func (e notReached) Unwrap() error { return e.err }
+
+// Detail is err for the log.
+func Detail(err error) string {
+	var e notReached
+	if errors.As(err, &e) {
+		return e.Error() + ": " + e.err.Error()
+	}
+	return err.Error()
+}
+
 // RecallFor reads KARMAX's memory for one person. It never asks without one,
 // and an answer that does not say it was cut for them is thrown away.
 func (k Karmax) RecallFor(ctx context.Context, query string, limit int, who MemoryAsker) (PersonNotes, error) {
@@ -59,7 +73,7 @@ func (k Karmax) RecallFor(ctx context.Context, query string, limit int, who Memo
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(k.APIURL, "/")+"/api/memory/recall-for", strings.NewReader(string(body)))
 	if err != nil {
-		return PersonNotes{}, err
+		return PersonNotes{}, notReached{err}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if k.APIToken != "" {
@@ -71,7 +85,7 @@ func (k Karmax) RecallFor(ctx context.Context, query string, limit int, who Memo
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return PersonNotes{}, fmt.Errorf("KARMAX unreachable: %w", err)
+		return PersonNotes{}, notReached{err}
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
@@ -83,7 +97,7 @@ func (k Karmax) RecallFor(ctx context.Context, query string, limit int, who Memo
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return PersonNotes{}, fmt.Errorf("KARMAX: %w", err)
+		return PersonNotes{}, notReached{err}
 	}
 	var out PersonNotes
 	if json.Unmarshal(b, &out) != nil || !out.Applied {
@@ -102,7 +116,7 @@ func (k Karmax) KeepFor(ctx context.Context, who MemoryAsker, text, session stri
 	}
 	in := map[string]any{"text": text, "session": session, "asker": map[string]string{"login": who.Login, "email": who.Email}}
 	if err := k.api(ctx, http.MethodPost, "/api/memory/keep-for", in, &out, 30*time.Second); err != nil {
-		return err
+		return notReached{err}
 	}
 	if !out.Kept {
 		return ErrOldKarmax

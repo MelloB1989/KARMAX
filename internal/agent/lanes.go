@@ -82,6 +82,7 @@ type laneStore interface {
 	EndTurnSend(id string, sent bool) error
 	TurnSends(batchID string) ([]store.TurnSend, error)
 	OtherSends(batchID string, since time.Time) ([]store.TurnSend, error)
+	OtherSendsTried(batchID string, since time.Time) ([]store.TurnSend, error)
 	BeginTurnRun(id, batchID string) error
 	RunIn(id, agentID, owner string) error
 	EndTurnRun(id string) error
@@ -174,7 +175,8 @@ type laneQueue struct {
 // turnBatch is one turn and the events it took.
 type turnBatch struct {
 	id string
-	// unrecorded: a call of it could not be written down (acting).
+	// unrecorded: a call or a send of it could not be written down (acting,
+	// recordSend).
 	unrecorded atomic.Bool
 	lanes      []*laneQueue
 	events     []*waiting
@@ -349,6 +351,8 @@ type lanes struct {
 	leased    bool
 	lost      bool                // another process took them while this one had them
 	atWork    map[*turnBatch]bool // turns begun and not yet returned
+	holds     []*sessionHold      // who had the session, oldest first (whosesend.go)
+	leftMu    sync.Mutex          // tellAllLeft; taken before mu
 	heldUntil time.Time           // how long the hold lasts at least, by this process's own clock
 	leaseTime func() (time.Time, error)
 	refused   bool
@@ -1010,7 +1014,9 @@ func (l *lanes) run(b *turnBatch) {
 	l.mu.Lock()
 	b.over = true
 	delete(l.atWork, b)
+	left := l.endHolds(b)
 	l.mu.Unlock()
+	l.a.tellLeft(left)
 	l.at("turn-over")
 	switch {
 	case errors.Is(err, errCut):
@@ -1855,6 +1861,7 @@ func (l *lanes) recordSend(b *turnBatch, channelID, chat, thread, content string
 	id := uuid.New().String()
 	if err := l.st.BeginTurnSend(store.TurnSend{ID: id, BatchID: b.id, ChannelID: channelID, Chat: chat, Thread: thread,
 		Content: truncateStr(content, laneSendLength), Final: final}); err != nil {
+		b.unrecorded.Store(true)
 		l.log.Warn("could not record a send before it goes", zap.String("turn", b.id), zap.Error(err))
 		return func(bool) {}
 	}

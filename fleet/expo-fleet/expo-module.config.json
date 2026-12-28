@@ -1,0 +1,8 @@
+{
+  "platforms": ["apple", "android", "web"],
+  "apple": {
+    "modules": ["KarmaxFleetModule"],
+    "appDelegateSubscribers": ["NoSharedCache"]
+  },
+  "android": { "modules": ["expo.modules.karmaxfleet.KarmaxFleetModule"] }
+}
