@@ -22,6 +22,7 @@ func (s *Server) handleOpenMemory(w http.ResponseWriter, r *http.Request) {
 		By       string            `json:"by"`
 		Lines    []memory.OpenLine `json:"lines"`
 		IDs      []string          `json:"ids"`
+		Read     int               `json:"read"` // open: how many of the lines a person has read, which is all
 		MaxCalls int               `json:"max_calls"`
 		Dry      bool              `json:"dry"`
 		// Of notes with no recorded source: propose them, open those of the lines, or close all.
@@ -50,6 +51,10 @@ func (s *Server) handleOpenMemory(w http.ResponseWriter, r *http.Request) {
 	case "propose":
 		out, err = scopes.ProposeOf(r.Context(), in.Boundary, s.shareJudge, memory.ProposeOptions{MaxCalls: in.MaxCalls, Dry: in.Dry, WithUnknown: in.WithUnknown, Only: in.IDs})
 	case "open":
+		if in.Read != len(in.Lines) {
+			err = errors.New("memory: nothing was opened: read has to say how many notes of the list a person has read, and it is not the number of them")
+			break
+		}
 		open := scopes.Open
 		if in.UnknownRead {
 			open = scopes.OpenUnknownRead

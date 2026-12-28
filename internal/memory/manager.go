@@ -604,21 +604,7 @@ func (m *Manager) recent(n int) ([]MemoryEntry, error) {
 		return nil, err
 	}
 
-	result := make([]MemoryEntry, 0, len(entries))
-	for _, e := range entries {
-		var tags []string
-		json.Unmarshal([]byte(e.Tags), &tags)
-
-		result = append(result, MemoryEntry{
-			ID:        e.ID,
-			AgentID:   e.AgentID,
-			Namespace: e.Namespace,
-			Role:      e.Role,
-			Content:   e.Content,
-			Tags:      tags,
-			CreatedAt: e.CreatedAt,
-		})
-	}
+	result := fromStored(entries)
 
 	// Reverse to chronological order (DB returns DESC)
 	for i, j := 0, len(result)-1; i < j; i, j = i+1, j-1 {

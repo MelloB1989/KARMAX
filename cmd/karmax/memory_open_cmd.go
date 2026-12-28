@@ -84,9 +84,31 @@ func readByPerson(c *cobra.Command, terminal bool, notes int, boundary string) e
 	return nil
 }
 
+// countedByPerson has whoever opens the usual list say how many notes they have
+// read: with --read (given), or typed at a terminal. A list that was not looked
+// at, or was cut since, has another number.
+func countedByPerson(c *cobra.Command, terminal bool, given *int, notes int, boundary string) error {
+	if given == nil {
+		if !terminal {
+			return fmt.Errorf("say with --read how many notes of the list you have read. %s", memory.JudgeByWords)
+		}
+		fmt.Fprintf(c.OutOrStdout(), "All of %s will be told each note of this list. %s If you have read every one and know that it is for all, type how many notes the list has: ", boundary, memory.JudgeByWords)
+		var said int
+		if _, err := fmt.Fscanln(c.InOrStdin(), &said); err != nil {
+			return errors.New("nothing was opened: that is no number")
+		}
+		given = &said
+	}
+	if *given != notes {
+		return fmt.Errorf("nothing was opened: the list does not have %d notes. Read it again, and count them", *given)
+	}
+	return nil
+}
+
 func memoryOpenCmd() *cobra.Command {
 	var boundary, list string
 	var unknown bool
+	var read int
 	cmd := &cobra.Command{
 		Use:   "open --list <file> --boundary <name>",
 		Short: "Copy the notes of a list that you have read into what a boundary shares",
@@ -100,13 +122,23 @@ func memoryOpenCmd() *cobra.Command {
 			if len(p.Lines) == 0 {
 				return errors.New("the list has no notes")
 			}
+			terminal := term.IsTerminal(int(os.Stdin.Fd()))
+			var given *int
+			if c.Flags().Changed("read") {
+				given = &read
+			}
+			if !unknown || given != nil {
+				if err := countedByPerson(c, terminal, given, len(p.Lines), boundary); err != nil {
+					return err
+				}
+			}
 			if unknown {
-				if err := readByPerson(c, term.IsTerminal(int(os.Stdin.Fd())), len(p.Lines), boundary); err != nil {
+				if err := readByPerson(c, terminal, len(p.Lines), boundary); err != nil {
 					return err
 				}
 			}
 			var o memory.Opened
-			if err := openCall(map[string]any{"do": "open", "boundary": boundary, "list": filepath.Base(list), "by": openBy(), "lines": p.Lines, "unknown_read": unknown}, &o); err != nil {
+			if err := openCall(map[string]any{"do": "open", "boundary": boundary, "list": filepath.Base(list), "by": openBy(), "lines": p.Lines, "read": len(p.Lines), "unknown_read": unknown}, &o); err != nil {
 				return err
 			}
 			fmt.Fprintf(c.OutOrStdout(), "%d opened. Take the list back with: karmax memory close --boundary %s --list %s\n", o.Opened, boundary, o.List)
@@ -119,6 +151,7 @@ func memoryOpenCmd() *cobra.Command {
 	cmd.Flags().StringVar(&boundary, "boundary", "", "whose shared section")
 	cmd.Flags().StringVar(&list, "list", "", "the file with the notes")
 	cmd.Flags().BoolVar(&unknown, "unknown-read", false, "open a list made with --with-unknown: you have read each note, and it is for all")
+	cmd.Flags().IntVar(&read, "read", 0, "how many notes the list has: you have read each, and it is for all. Without it you are asked at the terminal")
 	_, _ = cmd.MarkFlagRequired("boundary"), cmd.MarkFlagRequired("list")
 	cmd.AddCommand(memoryProposeCmd())
 	return cmd

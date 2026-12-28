@@ -297,3 +297,24 @@ func TestWhatAGroupSaidItselfIsItsOwnToCorrect(t *testing.T) {
 		t.Errorf("with one it never said: %+v", s)
 	}
 }
+
+// Without GitLoom the recent notes have what they were saved with, too.
+func TestRecentNotesKeepTheirImportance(t *testing.T) {
+	m := somePeople(t).Global()
+	if err := m.Write(MemoryEntry{Content: "Merlin deploys on Friday.", Category: "context", Importance: 4, Pinned: true, Source: aGroup()}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.As(TheOperator).Recent(context.Background(), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range got {
+		if strings.Contains(e.Content, "Merlin") {
+			if e.Importance != 4 || !e.Pinned || e.Category != "context" {
+				t.Errorf("%+v", e)
+			}
+			return
+		}
+	}
+	t.Error("it is not among the recent")
+}

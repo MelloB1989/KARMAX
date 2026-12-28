@@ -74,7 +74,7 @@ func TestWhatASessionReadsByTheAPIStaysBeforeIt(t *testing.T) {
 func TestWhatACallLooksUpCountsAsShown(t *testing.T) {
 	rt := sessionRuntime(t)
 	mgr := rt.memory.For("a", "a")
-	if _, err := mgr.Save(t.Context(), memory.MemoryEntry{Content: "zebra is told in private", Source: memory.ChatSource("slack", "w", "D1", "u", "m", time.Now())}); err != nil {
+	if _, err := mgr.Save(t.Context(), memory.MemoryEntry{Content: "zebra is told in private", Importance: 5, Source: memory.ChatSource("slack", "w", "D1", "u", "m", time.Now())}); err != nil {
 		t.Fatal(err)
 	}
 	for name, read := range map[string]func(*voiceBrain) bool{
@@ -82,10 +82,7 @@ func TestWhatACallLooksUpCountsAsShown(t *testing.T) {
 			return len((&voiceMemoryLookup{mem: mgr, who: memory.TheOperator, shown: b.shown}).search("zebra", 3)) > 0
 		},
 		"what it starts with": func(b *voiceBrain) bool {
-			// The local store's recent notes have no importance, so the brief is
-			// empty here; what was read for it counts all the same.
-			memoryBrief(memory.InTurn(context.Background(), b.shown), mgr, memory.TheOperator)
-			return true
+			return memoryBrief(memory.InTurn(context.Background(), b.shown), mgr, memory.TheOperator) != ""
 		},
 	} {
 		b := &voiceBrain{shown: new(memory.Turn)}
