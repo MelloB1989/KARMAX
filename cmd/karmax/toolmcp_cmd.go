@@ -20,7 +20,7 @@ import (
 // newToolMCPCmd is the MCP server of a session of another circle: Claude Code
 // starts it (circle.MCPConfig), and it is that session's only way to KARMAX.
 func newToolMCPCmd() *cobra.Command {
-	var tokenFile, api, only string
+	var tokenFile, api, only, fallback string
 	var memory bool
 	cmd := &cobra.Command{
 		Use:    "mcp",
@@ -33,8 +33,16 @@ func newToolMCPCmd() *cobra.Command {
 					return fmt.Errorf("refusing to serve with %s in the environment: the session's login is not this server's", k)
 				}
 			}
+			var raw *circle.RawServer
+			if fallback != "" {
+				r, err := circle.ParseRawServer(fallback)
+				if err != nil {
+					return fmt.Errorf("--fallback: %w", err)
+				}
+				raw = &r
+			}
 			token, err := circleToken(tokenFile)
-			if err != nil {
+			if err != nil && raw == nil {
 				return err
 			}
 			if strings.TrimSpace(api) == "" {
@@ -42,7 +50,7 @@ func newToolMCPCmd() *cobra.Command {
 			}
 			if memory {
 				h := &httpToolAPI{base: strings.TrimRight(api, "/"), token: token}
-				return circle.ServeMemory(c.Context(), c.InOrStdin(), c.OutOrStdout(), h.memory)
+				return circle.ServeMemory(c.Context(), c.InOrStdin(), c.OutOrStdout(), h.memory, raw)
 			}
 			return circle.Serve(c.Context(), os.Stdin, os.Stdout, &httpToolAPI{base: strings.TrimRight(api, "/"), token: token}, strings.Split(only, ","))
 		},
@@ -51,6 +59,7 @@ func newToolMCPCmd() *cobra.Command {
 	cmd.Flags().StringVar(&api, "api", "", "the daemon's API URL")
 	cmd.Flags().StringVar(&only, "only", "", "comma-separated tools this circle may see and call")
 	cmd.Flags().BoolVar(&memory, "memory", false, "serve recall_memory, save_memory and find_skill, for the turn the session is on")
+	cmd.Flags().StringVar(&fallback, "fallback", "", "with --memory: the server that answers when KARMAX does not, as KARMAX wrote it")
 	return cmd
 }
 
@@ -64,7 +73,7 @@ func (h *httpToolAPI) memory(ctx context.Context, route string, body map[string]
 		return "", true, err
 	}
 	if code >= 300 && asStr(out["text"]) == "" {
-		return "refused or failed: " + asStr(out["error"]), true, nil
+		return "", true, fmt.Errorf("it answered %d: %s", code, asStr(out["error"]))
 	}
 	failed, _ := out["failed"].(bool)
 	return asStr(out["text"]), failed, nil

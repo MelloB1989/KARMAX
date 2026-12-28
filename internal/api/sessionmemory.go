@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/memory"
+	"go.uber.org/zap"
 )
 
 // The memory tools of a session (karmax tool mcp --memory). Each request is
@@ -32,6 +33,17 @@ func misasked(w http.ResponseWriter, text string) {
 	writeJSON(w, http.StatusBadRequest, map[string]any{"text": text, "failed": true, "error": text})
 }
 
+// fellBack logs, once, that sessions' memory calls did not reach this server and
+// were answered by the server it stands in for: those are in no count.
+func (s *Server) fellBack(n int) {
+	if n > 0 {
+		s.toldFellBack.Do(func() {
+			s.log.Warn("memory: calls of a session did not reach KARMAX and were answered by harness.memory_server itself; they are not counted, and this is said once",
+				zap.Int("calls", n))
+		})
+	}
+}
+
 func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Query     string   `json:"query"`
@@ -42,11 +54,13 @@ func (s *Server) handleSessionRecall(w http.ResponseWriter, r *http.Request) {
 		TimeField string   `json:"time_field"`
 		Tiers     []string `json:"tiers"`
 		Paths     []string `json:"paths"`
+		FellBack  int      `json:"fell_back"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
 		misasked(w, "The arguments could not be read: "+err.Error())
 		return
 	}
+	s.fellBack(in.FellBack)
 	if s.mem == nil {
 		said(w, "The memory service failed: there is no memory here.", true)
 		return
@@ -118,11 +132,13 @@ func (s *Server) handleSessionSave(w http.ResponseWriter, r *http.Request) {
 		Fact       string   `json:"fact"`
 		Tags       []string `json:"tags"`
 		OccurredAt string   `json:"occurred_at"`
+		FellBack   int      `json:"fell_back"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
 		misasked(w, "The arguments could not be read: "+err.Error())
 		return
 	}
+	s.fellBack(in.FellBack)
 	if strings.TrimSpace(in.Fact) == "" {
 		misasked(w, "No fact was provided.")
 		return

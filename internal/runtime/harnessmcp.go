@@ -1,7 +1,7 @@
 package runtime
 
 import (
-	"encoding/json"
+	"maps"
 
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
@@ -12,31 +12,54 @@ import (
 
 // harnessMCPConfig is harness.mcp_servers as the --mcp-config every session
 // is limited to, or "" — the CLI's own servers — when unset or unusable. With
-// KARMAX_MEMORY_SCOPES=on KARMAX's own memory server is one of them.
+// KARMAX_MEMORY_SCOPES=on KARMAX's own memory server is one of them, in the
+// place of harness.memory_server if that names one; with count only in its
+// place, and with it to fall back on.
 func (rt *KarmaxRuntime) harnessMCPConfig() string {
 	h := rt.cfg.Harness
-	if rt.scopes() == memory.ScopesOn && rt.apiBaseURL != "" {
-		servers := map[string]any{circle.ServerName: circle.MemoryMCPServer(hostpaths.KarmaxBin(), rt.apiBaseURL)}
-		for name, server := range h.MCPServers {
-			if _, taken := servers[name]; taken {
-				rt.log.Warn("harness: the server of this name in mcp_servers is not used: it is KARMAX's own", zap.String("name", name))
-				continue
-			}
-			servers[name] = server
+	servers := maps.Clone(h.MCPServers)
+	if name, server := rt.memoryServer(); server != nil {
+		if servers == nil {
+			servers = map[string]map[string]any{}
 		}
-		b, err := json.Marshal(map[string]any{"mcpServers": servers})
-		if err == nil {
-			return string(b)
+		if _, taken := servers[name]; taken && name != h.MemoryServer {
+			rt.log.Warn("harness: the server of this name in mcp_servers is not used: it is KARMAX's own", zap.String("name", name))
 		}
-		rt.log.Warn("harness: ignoring mcp_servers", zap.Error(err))
-		return ""
+		servers[name] = server
 	}
+	h.MCPServers = servers
 	cfg, err := h.MCPConfigJSON()
 	if err != nil {
 		rt.log.Warn("harness: ignoring mcp_servers", zap.Error(err))
 		return ""
 	}
 	return cfg
+}
+
+// memoryServer is KARMAX's memory server and its name, nil when sessions get none.
+func (rt *KarmaxRuntime) memoryServer() (string, map[string]any) {
+	h, bin := rt.cfg.Harness, hostpaths.KarmaxBin()
+	theirs, named := h.MCPServers[h.MemoryServer]
+	if h.MemoryServer != "" && !named {
+		rt.log.Warn("harness: memory_server names no server of mcp_servers", zap.String("name", h.MemoryServer))
+	}
+	if rt.apiBaseURL == "" {
+		return "", nil
+	}
+	switch rt.scopes() {
+	case memory.ScopesOn:
+		if named {
+			return h.MemoryServer, circle.MemoryMCPServer(bin, rt.apiBaseURL, nil)
+		}
+		return circle.ServerName, circle.MemoryMCPServer(bin, rt.apiBaseURL, nil)
+	case memory.ScopesCount:
+		if raw, ok := circle.RawServerOf(theirs); named && ok {
+			return h.MemoryServer, circle.MemoryMCPServer(bin, rt.apiBaseURL, &raw)
+		} else if named {
+			rt.log.Warn("harness: memory_server is not started as a command, so what sessions read through it is not counted", zap.String("name", h.MemoryServer))
+		}
+	}
+	return "", nil
 }
 
 // scopes is how the rule of memory holds in this process.

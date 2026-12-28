@@ -19,6 +19,7 @@ import (
 	"runtime/pprof"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
@@ -64,6 +65,7 @@ type Server struct {
 	sessionActor   func(run string) (work.Actor, bool)
 	sessionTurn    func(sessiontoken.Bearer) context.Context
 	sessionNotes   func(run string) *memory.Turn
+	toldFellBack   sync.Once
 	strictSessions bool
 	onPaired       func(store.Device)
 	agents         *agent.Registry

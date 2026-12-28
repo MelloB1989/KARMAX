@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
+	"sync/atomic"
 
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -16,7 +18,8 @@ import (
 // one goes on working. This one asks the daemon with the session's token, and
 // the daemon answers for the turn the session is on.
 
-// MemoryPost asks one of the daemon's memory routes: "recall" or "save".
+// MemoryPost asks one of the daemon's memory routes: "recall" or "save". An
+// error is that the daemon gave no answer.
 type MemoryPost func(ctx context.Context, route string, body map[string]any) (text string, failed bool, err error)
 
 const recallSchema = `{"type":"object","properties":{
@@ -46,13 +49,29 @@ var memoryTools = []tools.ToolManifest{
 		"Call this before carrying out a multi-step task."},
 }
 
-// ServeMemory answers MCP requests for the memory tools until in ends.
-func ServeMemory(ctx context.Context, in io.Reader, out io.Writer, post MemoryPost) error {
+// ServeMemory answers MCP requests for the memory tools until in ends. raw, when
+// given, answers what the daemon does not.
+func ServeMemory(ctx context.Context, in io.Reader, out io.Writer, post MemoryPost, raw *RawServer) error {
 	var names []string
 	for _, t := range memoryTools {
 		names = append(names, t.Name)
 	}
-	return Serve(ctx, in, out, memoryAPI{post}, names)
+	if raw == nil {
+		return Serve(ctx, in, out, memoryAPI{post}, names)
+	}
+	var fell atomic.Int64
+	return Serve(ctx, in, out, withFallback{raw: *raw, fell: &fell, memoryAPI: memoryAPI{func(ctx context.Context, route string, body map[string]any) (string, bool, error) {
+		n := fell.Load()
+		if n > 0 {
+			body = maps.Clone(body)
+			body["fell_back"] = n
+		}
+		text, failed, err := post(ctx, route, body)
+		if err == nil {
+			fell.Add(-n)
+		}
+		return text, failed, err
+	}}}, names)
 }
 
 type memoryAPI struct{ post MemoryPost }
@@ -77,11 +96,15 @@ func (m memoryAPI) Call(ctx context.Context, name string, input map[string]any) 
 
 // MemoryMCPServer is the entry of an --mcp-config for ServeMemory. The session's
 // token is not in it, for anybody may read a command line: the server gets it
-// from the session's environment.
-func MemoryMCPServer(bin, apiURL string) map[string]any {
+// from the session's environment. raw is ServeMemory's, or nil.
+func MemoryMCPServer(bin, apiURL string, raw *RawServer) map[string]any {
 	args := []string{}
 	for _, k := range LoginEnv {
 		args = append(args, "-u", k)
 	}
-	return map[string]any{"type": "stdio", "command": "env", "args": append(args, bin, "tool", "mcp", "--memory", "--api", apiURL)}
+	args = append(args, bin, "tool", "mcp", "--memory", "--api", apiURL)
+	if raw != nil {
+		args = append(args, "--fallback", raw.flag())
+	}
+	return map[string]any{"type": "stdio", "command": "env", "args": args}
 }

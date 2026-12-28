@@ -57,3 +57,36 @@ func TestScopesAreNotInForceWithoutAnOperator(t *testing.T) {
 		}
 	}
 }
+
+// KARMAX's server stands in the place of the one that reads the store by itself,
+// under its name, so that what names its tools goes on working.
+func TestKarmaxsMemoryServerTakesThePlaceOfTheRawOne(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		scopes        memory.Scoping
+		raw           map[string]any
+		ours, falling bool
+	}{
+		{"off", memory.ScopesOff, map[string]any{"command": "theirs"}, false, false},
+		{"shadow", memory.ScopesShadow, map[string]any{"command": "theirs"}, false, false},
+		{"count", memory.ScopesCount, map[string]any{"command": "theirs"}, true, true},
+		{"count, a server that is no command", memory.ScopesCount, map[string]any{"type": "http", "url": "http://127.0.0.1:1"}, false, false},
+		{"on", memory.ScopesOn, map[string]any{"command": "theirs"}, true, false},
+	} {
+		rt := sessionRuntime(t)
+		rt.cfg.Harness.MCPServers = map[string]map[string]any{"store": c.raw, "notes": {"command": "x"}}
+		rt.cfg.Harness.MemoryServer = "store"
+		rt.memory.UseScopes(c.scopes)
+		var got struct{ McpServers map[string]map[string]any }
+		if err := json.Unmarshal([]byte(rt.harnessMCPConfig()), &got); err != nil {
+			t.Fatal(err)
+		}
+		is, _ := json.Marshal(got.McpServers["store"])
+		if ours := strings.Contains(string(is), "--memory"); len(got.McpServers) != 2 || ours != c.ours || strings.Contains(string(is), "--fallback") != c.falling {
+			t.Errorf("%s: %v", c.name, got.McpServers)
+		}
+		if rt.cfg.Harness.MCPServers["store"]["command"] != c.raw["command"] {
+			t.Errorf("%s: the config itself is changed", c.name)
+		}
+	}
+}

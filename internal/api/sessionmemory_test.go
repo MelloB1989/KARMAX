@@ -32,7 +32,7 @@ func overMCP(t *testing.T, srv *Server, cred, tool string, args map[string]any) 
 	}
 	req, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}})
 	var out bytes.Buffer
-	if err := circle.ServeMemory(t.Context(), bytes.NewReader(append(req, '\n')), &out, post); err != nil {
+	if err := circle.ServeMemory(t.Context(), bytes.NewReader(append(req, '\n')), &out, post, nil); err != nil {
 		t.Fatal(err)
 	}
 	var got struct {
