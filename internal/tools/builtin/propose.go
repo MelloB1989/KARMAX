@@ -91,7 +91,10 @@ func (t *ProposeTool) Execute(ctx context.Context, input map[string]any) (tools.
 		}), nil
 	}
 
-	id, err := raise(t.Store, store.StoredProposal{AgentID: t.AgentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, Floor: floor, RaisedBy: raiser, RaisedIn: RaisedIn(ctx)}, urgency)
+	// Whoever calls this is in a conversation, and what its earlier turns read
+	// is not noted for this one: so its turn is not known to have read nobody's.
+	raisedIn := RaisedIn(memory.InTurn(ctx, nil))
+	id, err := raise(t.Store, store.StoredProposal{AgentID: t.AgentID, Kind: kind, Title: title, Summary: summary, ProposedAction: action, Floor: floor, RaisedBy: raiser, RaisedIn: raisedIn}, urgency)
 	if err != nil {
 		return tools.ErrorResult(fmt.Errorf("create proposal: %w", err)), nil
 	}

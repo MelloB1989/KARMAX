@@ -190,11 +190,11 @@ func TestACodeOnItsWayIsNotSentTwice(t *testing.T) {
 func TestWhereARunByItselfAsks(t *testing.T) {
 	c := newChat(t)
 	rt := &KarmaxRuntime{log: zap.NewNop(), store: c.db, cfg: &config.KarmaxConfig{}}
-	raised := func(kind string, do func(w *wasmKit)) string {
+	raised := func(kind string, do func(w *wasmKit), payload map[string]any) string {
 		t.Helper()
 		w := &wasmKit{rt: rt, loop: "chat-sweep"}
 		title := fmt.Sprint("q", time.Now().UnixNano())
-		err := w.runGuest(context.Background(), &loopKit{rt: rt, trigger: loopkit.Trigger{Kind: kind}}, func(context.Context, time.Duration, string, map[string]any) error {
+		err := w.runGuest(context.Background(), &loopKit{rt: rt, trigger: loopkit.Trigger{Kind: kind, Payload: payload}}, func(context.Context, time.Duration, string, map[string]any) error {
 			do(w)
 			w.Calls(wasmloop.FnPropose)
 			return w.base().Propose(title, "", "do it")
@@ -214,33 +214,25 @@ func TestWhereARunByItselfAsks(t *testing.T) {
 		t.Fatal("not raised")
 		return ""
 	}
-	in := func(from ...memory.Source) context.Context {
-		ctx := memory.InTurn(context.Background(), new(memory.Turn))
-		for _, s := range from {
-			memory.Saw(ctx, s)
-		}
-		return ctx
-	}
-	chat := memory.ChatSource("whatsapp", "1", "15550101", "15550101", "m1", time.Now())
 	for name, tc := range map[string]struct {
 		do   func(w *wasmKit)
 		want string
 	}{
-		"nothing read":           {func(w *wasmKit) { w.Calls(wasmloop.FnLog); w.Calls(wasmloop.FnTrigger) }, store.RaisedOwn},
-		"a question, none read":  {func(w *wasmKit) { w.Calls(wasmloop.FnAsk); w.base().run.asked(in()) }, store.RaisedOwn},
-		"a question read a chat": {func(w *wasmKit) { w.Calls(wasmloop.FnAsk); w.base().run.asked(in(chat)) }, ""},
-		"it read a mail":         {func(w *wasmKit) { w.base().run.asked(in(memory.Source{})) }, ""},
-		"a question of no turn":  {func(w *wasmKit) { w.base().run.asked(context.Background()) }, ""},
-		"a tool":                 {func(w *wasmKit) { w.Calls(wasmloop.FnTool) }, ""},
-		"a summary of a chat":    {func(w *wasmKit) { w.Calls(wasmloop.FnChatGet) }, ""},
-		"a call that is new":     {func(w *wasmKit) { w.Calls("read_everything") }, ""},
+		"nothing read":        {func(w *wasmKit) { w.Calls(wasmloop.FnLog); w.Calls(wasmloop.FnTrigger) }, store.RaisedOwn},
+		"a question":          {func(w *wasmKit) { w.Calls(wasmloop.FnAsk) }, ""},
+		"a tool":              {func(w *wasmKit) { w.Calls(wasmloop.FnTool) }, ""},
+		"a summary of a chat": {func(w *wasmKit) { w.Calls(wasmloop.FnChatGet) }, ""},
+		"a call that is new":  {func(w *wasmKit) { w.Calls("read_everything") }, ""},
 	} {
-		if got := raised(loopkit.TriggerSchedule, tc.do); got != tc.want {
+		if got := raised(loopkit.TriggerSchedule, tc.do, nil); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
-	if got := raised(loopkit.TriggerTimer, func(*wasmKit) {}); got != "" {
-		t.Errorf("what an earlier run left for this one: %q", got)
+	left := map[string]any{"ask_for": "what Asha wrote"}
+	for _, kind := range []string{loopkit.TriggerTimer, loopkit.TriggerManual} {
+		if got := raised(kind, func(*wasmKit) {}, left); got != "" {
+			t.Errorf("%s: what an earlier run left for this one: %q", kind, got)
+		}
 	}
 	// A loop of this program's own can read without a word.
 	k := &loopKit{rt: rt, loopName: "l", run: &loopRunState{}, trigger: loopkit.Trigger{Kind: loopkit.TriggerSchedule}}
@@ -291,7 +283,7 @@ func TestAProposalKeepsWhereItWasRaised(t *testing.T) {
 		read []memory.Source
 		want string
 	}{
-		"by itself":               {memory.Internal("nightly"), new(memory.Turn), nil, store.RaisedOwn},
+		"by itself":               {memory.Internal("nightly"), new(memory.Turn), nil, ""},
 		"by itself, of a chat":    {memory.Internal("nightly"), new(memory.Turn), []memory.Source{chat}, ""},
 		"by itself, of a mail":    {memory.Internal("nightly"), new(memory.Turn), []memory.Source{{}}, ""},
 		"by itself, nobody noted": {memory.Internal("nightly"), nil, nil, ""},
@@ -338,5 +330,19 @@ func TestAFleetsListHasNoCode(t *testing.T) {
 	srv.Handler().ServeHTTP(w, req)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "fleet-i") || strings.Contains(w.Body.String(), code) {
 		t.Errorf("%d, code %s: %s", w.Code, code, w.Body)
+	}
+}
+
+// The agent answers from its whole conversation, which others wrote in too.
+func TestARunThatAskedTheAgentIsNotKnownToHaveReadNobodys(t *testing.T) {
+	f := newLongWorkFlow(t, "")
+	k := &loopKit{loopName: "nightly", agentID: "nexus", rt: f.rt, trigger: loopkit.Trigger{Kind: loopkit.TriggerSchedule},
+		run: &loopRunState{read: new(memory.Turn)}}
+	if got := builtin.RaisedIn(k.raising()); got != store.RaisedOwn {
+		t.Fatalf("before it: %q", got)
+	}
+	_, _ = k.AskWithTools(context.Background(), "anything new?", nil)
+	if got := builtin.RaisedIn(k.raising()); got != "" {
+		t.Errorf("after it: %q", got)
 	}
 }

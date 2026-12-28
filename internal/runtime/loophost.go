@@ -616,7 +616,7 @@ func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.
 	}
 	asked, ended := k.sends.asking(ctx)
 	out, calls, err := ag.ChatDetailed(asked, k.howtoNote(ctx, task)+prompt, lent)
-	k.run.asked(ctx)
+	k.run.saw() // it answers from its whole conversation, with what others wrote in it
 	answered(ag.MayHaveActed(calls, err))
 	k.noteOwner(req)
 	ended(err, req != nil && req.TaskID() != "")
@@ -650,7 +650,6 @@ func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.
 		return "", err
 	}
 	k.Logf("model gateway unreachable (%v); falling back to the harness", err)
-	k.run.saw() // it can read files and more, and no note is made of it here
 	out, herr := k.harness(ctx, prompt)
 	if herr != nil {
 		// Report the original failure: the gateway being down is the cause,

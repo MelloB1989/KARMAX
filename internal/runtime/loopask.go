@@ -41,7 +41,7 @@ type loopRunState struct {
 	taskID string // a task owns the request now
 	failed string // the full agent worked on it and could not finish
 	asking int    // questions put for another circle, and not answered yet
-	// read is what the run was shown, its questions' turns with it. Nil when
+	// read is what the run was shown, a question's answer with it. Nil when
 	// that is not known: a loop that is part of this program, and a recipe, can
 	// read what no note is made of.
 	read *memory.Turn
@@ -57,13 +57,6 @@ func (s *loopRunState) turn() *memory.Turn {
 // saw notes that the run was shown something, and nothing says whose.
 func (s *loopRunState) saw() {
 	memory.Saw(memory.InTurn(context.Background(), s.turn()), memory.Source{})
-}
-
-// asked notes what the turn of ctx, a question of the run, was shown.
-func (s *loopRunState) asked(ctx context.Context) {
-	if !memory.ReadNobodys(ctx) {
-		s.saw()
-	}
 }
 
 func (s *loopRunState) handedTo(taskID string) {

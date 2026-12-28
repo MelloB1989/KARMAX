@@ -270,11 +270,10 @@ func (w *wasmKit) runGuest(c context.Context, kit loopkit.Kit, guest func(ctx co
 }
 
 // showsNothing are the calls of a module that show it nothing somebody wrote.
-// ask is one of them because it notes what its turn read itself.
 var showsNothing = map[string]bool{wasmloop.FnLog: true, wasmloop.FnRemember: true, wasmloop.FnNotify: true,
 	wasmloop.FnTrigger: true, wasmloop.FnConfig: true, wasmloop.FnHostTool: true, wasmloop.FnPropose: true,
 	wasmloop.FnRemind: true, wasmloop.FnShortSet: true, wasmloop.FnChatSave: true, wasmloop.FnRunLoop: true,
-	wasmloop.FnShortForget: true, wasmloop.FnOperators: true, wasmloop.FnDecide: true, wasmloop.FnAsk: true}
+	wasmloop.FnShortForget: true, wasmloop.FnOperators: true, wasmloop.FnDecide: true}
 
 // Calls is wasmloop.Watcher.Calls: any call but those may have shown the run
 // something of somebody's.
