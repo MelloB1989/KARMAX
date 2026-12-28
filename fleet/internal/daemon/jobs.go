@@ -1111,6 +1111,7 @@ func (f *Fleet) dropRunner(id string, cancel context.CancelCauseFunc) {
 	delete(s.follow, id)
 	delete(s.orphan, id)
 	delete(s.moving, id)
+	delete(s.follow, id)
 	s.mu.Unlock()
 	cancel(nil)
 }
@@ -1218,6 +1219,10 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 				hit = false
 			}
 		}
+		// Followed from before the ledger says it runs: the reaper that reads it as running counts from its first look.
+		s.mu.Lock()
+		s.follow[j.ID] = true
+		s.mu.Unlock()
 		err = f.db.UpdateJob(j.ID, ledger.JobUpdate{State: &st, Started: &now, LogPath: &logPath, CacheHit: &hit,
 			Repo: &sh.From.Repo, Commit: &sh.From.Commit, Clean: sh.From.Clean, If: []string{ledger.JobStarting}})
 		if errors.Is(err, ledger.ErrJobMoved) { // ended meanwhile: its container must not run on
