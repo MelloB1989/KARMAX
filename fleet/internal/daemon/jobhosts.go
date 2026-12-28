@@ -550,12 +550,17 @@ func (d *dockerHosts) Start(ctx context.Context, h sched.Host, sc sched.Config, 
 var followBackoff = [2]time.Duration{time.Second, 30 * time.Second}
 
 func (d *dockerHosts) Follow(ctx context.Context, h sched.Host, sc sched.Config, jobID string, stdout, stderr io.Writer) (int, error) {
-	logs := exec.CommandContext(ctx, h.Exec[0], append(slices.Clone(h.Exec[1:]), "logs", "-f", sched.ContainerName(jobID))...)
-	logs.Stdout, logs.Stderr = stdout, stderr
+	lctx, stop := context.WithCancel(ctx)
+	defer stop()
+	logs := exec.CommandContext(lctx, h.Exec[0], append(slices.Clone(h.Exec[1:]), "logs", "-f", sched.ContainerName(jobID))...)
+	logs.Stdout, logs.Stderr, logs.WaitDelay = stdout, stderr, target.WaitDelay // a child of it may keep the output open
 	if err := logs.Start(); err != nil {
 		return 0, err
 	}
-	defer logs.Wait()
+	defer func() {
+		defer time.AfterFunc(d.f.logsTail, stop).Stop() // the exit code is known: a log that does not end must not hold it
+		_ = logs.Wait()
+	}()
 	return waitExit(ctx, followBackoff, func(ctx context.Context) ([]byte, error) { return run(ctx, sched.WaitArgs(h, jobID), nil) },
 		func(ctx context.Context) ([]byte, error) { return run(ctx, sched.InspectArgs(h, jobID), nil) },
 		func(ctx context.Context) ([]byte, error) {
@@ -688,9 +693,10 @@ func run(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 	}
 	var out, stderr bytes.Buffer
 	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	c.Stdin, c.Stdout, c.Stderr = stdin, &out, &stderr
+	c.Stdin, c.Stdout, c.Stderr, c.WaitDelay = stdin, &out, &stderr, target.WaitDelay
 	start := time.Now()
-	if err := c.Run(); err != nil {
+	// ErrWaitDelay: it succeeded, and something it left (a shared ssh connection) still holds its output.
+	if err := c.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = noAnswer{time.Since(start)}
 		}
