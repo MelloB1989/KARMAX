@@ -347,6 +347,9 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/threads` | full, relay | `fleetctl tell` | a message to another agent or plan task; an agent sends as itself |
 | `POST /v1/block` | full, relay | `fleetctl block` | the agent's task waits on another; the other agent is told |
 | `POST /v1/park` | full, relay | `fleetctl park` | the agent parks its blocked task with a handoff; its slot frees |
+| `GET /v1/hosts` | full | `fleetctl host ls` | the build hosts (`[]fleetapi.BuildHost`): fleet.yaml's and the temporary ones |
+| `POST /v1/hosts` | full | `fleetctl host add` | a temporary build host until its time, once it has answered (`fleetapi.HostRequest`) |
+| `DELETE /v1/hosts/{name}` | full | `fleetctl host rm` | no new job there, wait up to `drain` for its jobs, then forget it; 0s stops them and queues them again; 409 while some still run |
 | `GET /v1/jobs` | full, console, relay | `fleetctl jobs` | compute jobs and build host load (`fleetapi.JobBoard`) |
 | `POST /v1/jobs` | full, relay | `fleetctl job run` | a compute job on a build host |
 | `GET /v1/jobs/{id}` | full, console, relay | `fleetctl job` | one job |

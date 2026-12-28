@@ -835,7 +835,7 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 			keep = keep[:len(keep)-1]
 			continue
 		}
-		if _, ok := f.buildHostCfg(j.Host); !ok { // it left while no runner had the job, as over a restart
+		if _, ok := f.buildHostCfg(j.Host); !ok && j.Host != "" { // it left while no runner had the job, as over a restart
 			keep = keep[:len(keep)-1]
 			if f.rerunJob(j, now) {
 				j.State, j.Host, j.Started, j.Queued = ledger.JobQueued, "", time.Time{}, now
