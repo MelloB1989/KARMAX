@@ -20,20 +20,11 @@ type Kept = {
   trouble?: FileTrouble;
 };
 
-/** `when`: it was sent then. `failed`: the person was told that it did not go. */
-type Going = { id: string; text: string; files: Kept[]; when?: number; failed?: true };
+/** `when`: it was sent then. `task`: what the watched agent was at for which it was written. */
+type Going = { id: string; text: string; files: Kept[]; when?: number; task?: string };
 
-/** What `settle` found of messages that are not known to have arrived. */
-export type Unsettled = {
-  /**
-   * Say these again, each with its own `id` and `text` and what `again(id)` gives: the server
-   * may be at it still, and drops the second of the same id. One that had `failed` waits for
-   * the person's own press.
-   */
-  again: { id: string; text: string; files: FleetFile[]; failed: boolean }[];
-  /** Words for an agent that is at another task now. Their files are at the field again. */
-  back?: string;
-};
+/** A message that did not arrive. */
+export type Unsent = { id: string; text: string; files: FleetFile[] };
 type Shelf = { files: Kept[]; going: Going[] };
 
 export type TrayOptions = {
@@ -161,7 +152,7 @@ export class FileTray {
     const files = this.files.filter((one) => ids.includes(one.id));
     if (files.length !== ids.length || files.some(({ ready, server }) => !ready || !server)) return undefined;
     this.files = this.files.filter((one) => !files.includes(one));
-    this.going.push({ id, text, files, when: Date.now() });
+    this.going.push({ id, text, files, when: Date.now(), ...(this.task === undefined ? {} : { task: this.task }) });
     this.changed();
     // In the order in which they were at the field.
     for (const file of files) this.shelve(file);
@@ -177,7 +168,6 @@ export class FileTray {
     if (!going) return;
     if (how === 'failed') {
       this.left.add(id);
-      going.failed = true;
       return this.changed();
     }
     this.going = this.going.filter((one) => one !== going);
@@ -200,21 +190,27 @@ export class FileTray {
    * The files of the message `id`, for one that failed and is sent again from its bubble.
    * The server may have thrown them away meanwhile, then they are uploaded once more.
    * Undefined when that does not work now, or while it is `onItsWay`; they stay with the message.
+   * "moved": the agent is at another task than the one it was written for. It does not go
+   * there; `sent(id, 'back')` has the files at the field again.
    */
-  async again(id: string): Promise<FleetFile[] | undefined> {
+  async again(id: string): Promise<FleetFile[] | 'moved' | undefined> {
     const going = this.going.find((one) => one.id === id);
     // Only one that failed: a second press comes before the bubble says that it is sent.
     if (!going || !this.left.delete(id)) return undefined;
-    delete going.failed;
+    const moved = () => going.task !== this.task;
     try {
       for (const file of going.files) {
+        if (moved()) break;
         if (file.at !== this.at()) this.forget(file);
         await this.upload(file, this.over.signal);
         this.shelve(file);
       }
+      if (moved()) {
+        this.left.add(id);
+        return 'moved';
+      }
     } catch {
       this.left.add(id);
-      going.failed = true;
       return undefined;
     } finally {
       this.changed();
@@ -222,9 +218,19 @@ export class FileTray {
     return going.files.map(named);
   }
 
+  /** Whether the message is with this tray still: it has not arrived, as far as one knows. */
+  holds(id: string): boolean {
+    return this.going.some((one) => one.id === id);
+  }
+
+  /** What the watched agent was at when the message was written. */
+  taskOf(id: string): string | undefined {
+    return this.going.find((one) => one.id === id)?.task;
+  }
+
   /** Whether the message is being sent, for the first time or `again`. */
   onItsWay(id: string): boolean {
-    return !this.left.has(id) && this.going.some((one) => one.id === id);
+    return !this.left.has(id) && this.holds(id);
   }
 
   /** Only so that the bubble need not fetch it: a phone that is full sends all the same. */
@@ -247,43 +253,38 @@ export class FileTray {
     this.view = [];
   }
 
-  /** The messages that `settle` looks after. */
+  /** The messages that `settle` looks after: `subscribe` tells when there are others. */
   get unsettled(): string[] {
     return [...this.left];
   }
 
   /**
-   * When a chat is opened: what was on its way when the app was ended, and what failed.
+   * Of what was on its way when the app was ended, and of what failed: the messages that did
+   * not arrive. Show them as failed; they go only when the person says so, with what
+   * `again(id)` gives and the id they had, for the server may be at it still. Call it when a
+   * chat is opened, when it is connected again, and when `unsettled` changes.
    * `seen` are the ids of the files in the chat, as far as it is loaded. For what is not
    * there the server is asked, for the chat may have gone on by more than that. What has
    * arrived is over. When nobody can say it, the message is not in the answer: ask later.
-   * `only`: these messages. `signal`: the screen is gone, so nothing is said to it.
+   * `signal`: the screen is gone, so nothing is said to it.
    */
-  async settle(seen: Iterable<string>, { only, signal }: { only?: string[]; signal?: AbortSignal } = {}): Promise<Unsettled> {
+  async settle(seen: Iterable<string>, signal?: AbortSignal): Promise<Unsent[]> {
     const there = new Set(seen);
     const open: Going[] = [];
-    for (const one of this.going.filter(({ id }) => this.left.has(id) && (only?.includes(id) ?? true))) {
-      const { chat = '', task } = this;
+    for (const one of this.going.filter(({ id }) => this.left.has(id))) {
+      const { chat = '' } = this;
       const arrived =
         one.files.some(({ server }) => server && there.has(server)) ||
-        (await arrivedAt(this.options.ask, { chat, watch: task !== undefined, when: one.when, files: one.files }));
-      if (signal?.aborted || this.over.signal.aborted) return { again: [] };
+        (await arrivedAt(this.options.ask, { chat, watch: one.task !== undefined, when: one.when, files: one.files }));
+      if (signal?.aborted || this.over.signal.aborted) return [];
       // Meanwhile it may have been sent again from its bubble.
       if (!this.left.has(one.id)) continue;
       if (arrived) this.sent(one.id, 'arrived');
       else if (arrived === false) open.push(one);
     }
-    // All at once: nothing is between the files and their words.
-    const still = open.filter(({ id }) => this.left.has(id));
-    const moved = still.filter(({ files }) => this.task !== undefined && files.some(({ at }) => at !== this.at()));
-    for (const { id } of moved) this.sent(id, 'back');
-    const back = moved.flatMap(({ text }) => text || []).join('\n\n');
-    return {
-      again: still
-        .filter((one) => !moved.includes(one))
-        .map(({ id, text, files, failed }) => ({ id, text, files: files.filter(({ server }) => server).map(named), failed: failed === true })),
-      ...(back ? { back } : {}),
-    };
+    return open
+      .filter(({ id }) => this.left.has(id))
+      .map(({ id, text, files }) => ({ id, text, files: files.map((file) => ({ ...named(file), id: file.server ?? file.id })) }));
   }
 
   // ------------------------------------------------------------------------------ the uploads

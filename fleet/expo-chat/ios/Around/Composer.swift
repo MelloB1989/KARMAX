@@ -275,8 +275,10 @@ final class Composer: UIView, UIGestureRecognizerDelegate {
     onHeight?()
   }
 
-  /// The words of a message that did not go, and what it took along.
+  /// The words of a message that did not go, and what it took along. What waited for its files
+  /// here does not go with them: nobody pressed for that.
   func restore(_ text: String) {
+    waits = false
     if !gone.isEmpty, let style {
       gone = []
       files = given

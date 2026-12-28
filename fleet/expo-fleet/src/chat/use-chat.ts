@@ -40,10 +40,30 @@ export function useChat(options: ChatOptions) {
   const [shown, setShown] = useState(session);
   const line = useRef<ChatLine>(undefined);
   const said = useRef<Entry[]>([]);
+  // While the first message begins the chat, the next ones wait: each would begin another one.
+  const begun = useRef<{ done: Promise<void>; end: () => void }>(undefined);
+  const waiting = useRef(new Set<string>());
+  /** The chat that began here, before its line is there; and whether the screen is gone. */
+  const reached = useRef<string>(undefined);
+  const left = useRef(false);
   const latest = useRef(options);
   useEffect(() => {
     latest.current = options;
   });
+
+  const goOn = useCallback(() => {
+    const { end } = begun.current ?? {};
+    begun.current = undefined;
+    end?.();
+  }, []);
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+      // No line will come any more. While the chat still begins, they wait for that.
+      if (reached.current !== undefined) goOn();
+    };
+  }, [goOn]);
 
   useEffect(() => {
     if (!session) return;
@@ -51,7 +71,8 @@ export function useChat(options: ChatOptions) {
       session,
       watch,
       ids,
-      said: said.current,
+      // Those that wait are said to it in a moment.
+      said: said.current.filter(({ id }) => !waiting.current.has(id)),
       cache,
       settled: latest.current.settled,
       ask: (path, more) => latest.current.ask(path, more),
@@ -64,40 +85,55 @@ export function useChat(options: ChatOptions) {
     setState(now.state);
     setShown(session);
     now.start();
+    goOn();
     return () => {
       line.current = undefined;
       now.stop();
     };
-  }, [session, ids, watch, cache]);
+  }, [session, ids, watch, cache, goOn]);
 
   /** `seen` is what a watched agent was at when one pressed; without it, what it is at now. */
   const send = useCallback(async (id: string, text: string, seen?: string, files?: FleetFile[]): Promise<Outcome> => {
-    if (line.current) return line.current.send(id, text, seen, files);
-    // Its line comes in a moment; without it a second chat would begin.
-    if (latest.current.session) return { ok: false, why: 'server' };
     const show = (sent: Entry['sent']) => {
       const entry: Entry = { id, role: 'user', text, at: Date.now(), done: true, sent, ...(files?.length ? { files } : {}) };
-      said.current = [...said.current.filter((old) => old.id !== id), entry];
+      const there = said.current.some((old) => old.id === id);
+      said.current = there ? said.current.map((old) => (old.id === id ? entry : old)) : [...said.current, entry];
       setState((now) => ({ ...now, entries: said.current }));
     };
+    // The one before it may have failed, and another one begins the chat: then it waits for that.
+    while (!line.current && begun.current) {
+      waiting.current.add(id);
+      show('sending');
+      await begun.current.done;
+      waiting.current.delete(id);
+    }
+    if (line.current) return line.current.send(id, text, seen, files);
+    const { session: there = reached.current, watch, ids, ask, open } = latest.current;
+    if (there !== undefined) {
+      // The chat is there and nobody looks at it now: what was sent still goes, and to no second chat.
+      const away = new ChatLine({ session: there, watch, ids, ask, open, onChange: () => {}, onText: () => {} });
+      return away.send(id, text, seen, files);
+    }
+    let end!: () => void;
+    const done = new Promise<void>((go) => (end = go));
+    begun.current = { done, end };
     show('sending');
     const outcome = await latest.current.start(id, text, files);
     if (!outcome.ok) {
       show('failed');
+      goOn();
       return outcome;
     }
-    if (outcome.session.warning) {
-      // The session is there and the message is not: it stands in it as one that failed.
-      show('failed');
-      said.current = said.current.filter((old) => old.id === id);
-      setStarted(outcome.session.id);
-      return { ok: false, why: 'server', text: outcome.session.warning };
-    }
-    // It is in; the line finds it again in what the server has.
-    said.current = said.current.filter((old) => old.id === id);
-    setStarted(outcome.session.id);
-    return { ok: true };
-  }, []);
+    const { id: chat, warning } = outcome.session;
+    // The session is there and the message is not: it stands in it as one that failed. Else it
+    // is in, and the line finds it again in what the server has.
+    if (warning) show('failed');
+    reached.current = chat;
+    setStarted(chat);
+    // Those that wait go on with the line of the chat, if there will be one.
+    if (left.current) goOn();
+    return warning ? { ok: false, why: 'server', text: warning } : { ok: true };
+  }, [goOn]);
 
   const answer = useCallback(
     async (question: string, answers: FleetAnswer[]): Promise<Outcome> =>
