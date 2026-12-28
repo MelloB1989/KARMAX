@@ -672,9 +672,15 @@ In karmax.yaml:
 - **Notes of which it is not known where they are from.** Older notes have no recorded source, and a scheduled run may have written down
   what it read in a direct chat. They are left out and counted. `propose --with-unknown` makes a list of those alone, each with a
   warning: any may come from a direct chat, and that the model sorted it to the organisation is no reason to open it. Only a person at a
-  terminal who has read every one opens that list, with `open --unknown-read`; no agent, loop or script may. The daemon takes the
-  operator's full token and believes who it is told has read the list, so keep that token from them too. What is private or outdated
+  terminal who has read every one opens that list, with `open --unknown-read`; no agent, loop or script may. What is private or outdated
   stays out with the flag as well. `close --unknown` takes back all that were opened so.
+- **The full token can go round both checks.** That a person has read the list is asked by the command alone. The daemon cannot see it:
+  `/api/memory/open` believes whoever sends the operator's full token, whatever name is in the call, and a program can answer the
+  command's question too. The same is so of a correction on the review page, which counts as typed by the operator and may be on the
+  usual list: the daemon cannot tell it from one that a program posted with that token. So "no agent may" is a rule here and not a
+  barrier. Give the full token to no agent, loop or script.
+- **What a turn was shown of memory counts.** A note that a turn saves is no better known than what it recalled: after a direct chat's
+  note it stays private, and after one with no recorded source it is not known where it is from, whatever it says itself.
 - **A list from an older version** is made anew for the same notes: `propose --from-list old.json --out new.json`, with `--with-unknown`
   where they have no recorded source. The model judges them again.
 - **Closing.** `close --boundary acme --all` takes back everything. A list or an id by which nothing is open is an error that names what is

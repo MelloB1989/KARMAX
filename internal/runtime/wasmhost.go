@@ -59,7 +59,7 @@ func (rt *KarmaxRuntime) startWasmLoops(ctx context.Context) map[bus.EventKind][
 	// this went on starting it from the lockfile's own Enabled alone.
 	disabled := loopinstall.LoadDisabledLoops()
 	for _, e := range entries {
-		if !e.Enabled || disabled[e.Name] {
+		if !e.Enabled || disabled[e.Name] || rt.reservedLoop(e.Name) {
 			continue
 		}
 		// Verified again on load, against the lockfile rather than only against

@@ -1374,11 +1374,13 @@ func (a *Agent) handleTurn(in turnInput) error {
 	// Every call below is made on this context, the second ones too: it carries
 	// whom the turn answers.
 	// The run is read at each call, since a Start may replace it meanwhile.
+	shown := new(memory.Turn) // of memory, by any of the calls
 	run := func() context.Context {
 		ctx := a.runCtx()
 		if in.batch != nil && in.set.ctx != nil {
 			ctx = in.set.ctx // a lane's batch keeps to the run it was taken up in
 		}
+		ctx = memory.InTurn(ctx, shown)
 		if on {
 			return circle.With(ctx, who)
 		}

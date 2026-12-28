@@ -80,6 +80,9 @@ type Source struct {
 	// Unsure says that where some of the fact is from is not known, whatever
 	// the other fields say of the rest.
 	Unsure bool `json:"unsure,omitempty"`
+	// Typed says the operator typed the fact on the review page. Only Correction
+	// sets it: no event, no loop and no argument of a tool can.
+	Typed bool `json:"typed,omitempty"`
 	// At is when the triggering message was sent, which is when what the agent
 	// learns from it happened.
 	At time.Time `json:"at,omitzero"`
@@ -183,6 +186,7 @@ func SenderUnverified(payload map[string]any) bool {
 // and Refs are otherwise for whoever placed the event.
 func SourceOf(evt bus.Event) Source {
 	if s, ok := carried(evt); ok {
+		s.Typed = false // a payload may say anything
 		return s
 	}
 	str := func(k string) string { v, _ := evt.Payload[k].(string); return strings.TrimSpace(v) }
@@ -267,6 +271,7 @@ func Narrowest(of ...Source) Source {
 		out.Refs = slices.DeleteFunc(slices.Clone(out.Refs), func(r string) bool { return !slices.Contains(s.Refs, r) })
 		out.Operator = out.Operator && s.Operator
 		out.WriterOperator = out.WriterOperator && s.WriterOperator
+		out.Typed = out.Typed && s.Typed
 		out.Group = out.Group && s.Group
 		out.Direct = out.Direct && s.Direct
 		out.At = laterOf(out.At, s.At)

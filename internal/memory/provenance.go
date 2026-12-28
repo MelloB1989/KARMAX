@@ -325,12 +325,26 @@ func sourceRows(namespace, handle, text string, s Source, now time.Time) []store
 	s.Audience = s.audience()
 	raw, _ := json.Marshal(s)
 	doc := docKey(namespace, handle)
+	// A record is named by its audience, and an older one of the same name stays.
+	// So one of a direct chat has a name of its own: else the same words from
+	// somewhere else, for the same audience, would hide that they were said there.
+	apart := ""
+	if s.origin() == originDirect {
+		apart = "direct"
+	}
 	var out []store.MemorySourceRow
 	for fact := range hashesOf(textsOf(prefixRe.ReplaceAllString(text, ""))) {
-		out = append(out, store.MemorySourceRow{ID: shortHash(doc, fact, s.Audience, s.Boundary), Namespace: namespace, Doc: doc, Fact: fact,
+		out = append(out, store.MemorySourceRow{ID: sourceID(doc, fact, s.Audience, s.Boundary, apart), Namespace: namespace, Doc: doc, Fact: fact,
 			Audience: s.Audience, Boundary: s.Boundary, Source: string(raw), At: now.UnixMilli()})
 	}
 	return out
+}
+
+func sourceID(doc, fact, audience, boundary, apart string) string {
+	if apart == "" {
+		return shortHash(doc, fact, audience, boundary)
+	}
+	return shortHash(doc, fact, audience, boundary, apart)
 }
 
 // recordSource keeps where a stored fact came from. A failure costs only that
@@ -513,23 +527,38 @@ func (m *Manager) SourceOfFacts(handles []string) Source {
 	if err != nil || len(handles) == 0 {
 		return unknown
 	}
+	// All of them are looked at, also after one of which nothing is recorded: a
+	// direct chat among the others makes the whole apart.
+	missing := false
 	for i, h := range handles {
-		if known[docKey(m.namespace, places[i])] == nil {
-			return unknown
+		recorded := known[docKey(m.namespace, places[i])]
+		if recorded == nil {
+			missing = true
+			continue
 		}
 		e, err := m.load(context.Background(), h)
-		if err != nil || e == nil {
-			return unknown
+		if err != nil || e == nil { // any of the document's may be of it
+			missing = true
+			for _, all := range recorded {
+				of = append(of, all...)
+			}
+			continue
 		}
 		for _, f := range splitFacts(e.Content) {
-			got := known[docKey(m.namespace, places[i])][factHash(f.text())]
+			got := recorded[factHash(f.text())]
 			if len(got) == 0 {
-				return unknown
+				missing = true
+				continue
 			}
 			// Said in several places, it was given to each of them; what is made
 			// from it may only go where all of its parts were.
 			of = append(of, Narrowest(got...))
 		}
+	}
+	if missing {
+		unknown.Unsure = true
+		unknown.Apart = slices.ContainsFunc(of, func(s Source) bool { return s.origin() == originDirect })
+		return unknown
 	}
 	return Narrowest(of...)
 }

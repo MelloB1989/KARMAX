@@ -82,7 +82,7 @@ func TestReviewWhatWasSaidAloneIsNotShared(t *testing.T) {
 // Whoever reads the list sees 160 characters of a note. What is after them is opened unread, and nothing says so.
 func TestReviewTheListShowsWhatIsOpened(t *testing.T) {
 	p, ctx := somePeople(t), context.Background()
-	p.write(p.Global(), "Merlin deploys on Friday. "+strings.Repeat("The build runs first, then the checks. ", 6)+"BOB is to be let go in March.", Internal(CorrectionChannel))
+	p.write(p.Global(), "Merlin deploys on Friday. "+strings.Repeat("The build runs first, then the checks. ", 6)+"BOB is to be let go in March.", Correction())
 	got, err := p.Propose(ctx, "acme", &wordJudge{}, 0, false)
 	if err != nil || len(got.Lines) != 1 {
 		t.Fatalf("%+v %v", got, err)

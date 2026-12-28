@@ -135,7 +135,7 @@ func (s *Scopes) Put(ctx context.Context, e MemoryEntry, to For, t Trail) ([]Sav
 			}
 		}
 		saved, err := m.putCopy(e, p.audience, "put-"+id, func(handle string, state string) error {
-			return s.store.SaveMemoryCopy(store.MemoryCopy{ID: id, Trail: t.ID, Namespace: p.ns, Handle: handle, Origin: t.Origin, From: s.global, Facts: strings.Join(factsIn(e.Content), " "),
+			return s.store.SaveMemoryCopy(store.MemoryCopy{ID: id, Trail: t.ID, Namespace: p.ns, Handle: handle, Origin: t.Origin, From: s.global, Facts: strings.Join(factsUnder(e.Content), " "),
 				Said: factHash(e.Content), List: t.List, By: t.By, Basis: t.Basis, State: state, At: time.Now().UnixMilli()})
 		})
 		if err != nil {

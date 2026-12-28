@@ -28,10 +28,10 @@ func (j *wordJudge) Kinds(_ context.Context, notes []string) (out []NoteKind, er
 func TestNotesAreOpenedByAListSomebodyRead(t *testing.T) {
 	p, ctx, j := somePeople(t), context.Background(), &wordJudge{}
 	g := p.Global()
-	p.write(g, "Merlin deploys on Friday, SHARED.", Internal(CorrectionChannel))
+	p.write(g, "Merlin deploys on Friday, SHARED.", Correction())
 	p.write(g, "Merlin deploys, BOB said in a direct chat.", ChatSource("slack", "work", "D1", "U1", "m", time.Now()))
-	p.write(g, "Merlin pay of BOB.", Internal(CorrectionChannel))
-	p.write(g, "Merlin of nobody knows what, PRIVATE.", Internal(CorrectionChannel))
+	p.write(g, "Merlin pay of BOB.", Correction())
+	p.write(g, "Merlin of nobody knows what, PRIVATE.", Correction())
 	if got, err := p.Propose(ctx, "acme", nil, 0, true); err != nil || got.Calls != 1 || len(got.Lines) != 0 {
 		t.Fatalf("a dry run: %+v %v", got, err)
 	}

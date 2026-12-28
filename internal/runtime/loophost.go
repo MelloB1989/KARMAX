@@ -65,6 +65,9 @@ func (rt *KarmaxRuntime) startLoopkitLoops(ctx context.Context) {
 	// names against a compiled-in loop that happens to share one.
 	loopEvents := rt.startWasmLoops(ctx) // event kind -> loop names
 	for _, l := range loops {
+		if rt.reservedLoop(l.Name) {
+			continue
+		}
 		if yamlNames[l.Name] {
 			rt.log.Warn("loopkit loop name clashes with a yaml loop; skipping", zap.String("loop", l.Name))
 			continue
@@ -333,6 +336,9 @@ func (rt *KarmaxRuntime) applyRecipes(ctx context.Context, loaded []recipes.Load
 
 	next := map[string]*recipes.Recipe{}
 	for _, r := range recipes.Valid(loaded) {
+		if rt.reservedLoop(r.Name) {
+			continue
+		}
 		if disabled[r.Name] {
 			rt.log.Info("recipe disabled by operator; not scheduling",
 				zap.String("recipe", r.Name), zap.String("file", r.Path))
@@ -783,6 +789,16 @@ func (k *loopKit) Remember(fact string) error {
 	}
 	// The loop's log, not a fact: see memory.CategoryLog.
 	return k.mem.Write(memory.LoopLog(k.loopName, fact))
+}
+
+// reservedLoop reports, and logs, a loop that is not loaded for its name: a loop's
+// name is the channel of what it writes down, and that one is the operator's.
+func (rt *KarmaxRuntime) reservedLoop(name string) bool {
+	if !memory.ReservedChannel(name) {
+		return false
+	}
+	rt.log.Error("a loop may not have this name; not loading it", zap.String("loop", name))
+	return true
 }
 
 // source is where a run's work comes from. Only a run nobody outside caused is

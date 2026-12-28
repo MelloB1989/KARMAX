@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +34,50 @@ func factsIn(text string) []string {
 	return out
 }
 
+// A copy's Facts are those of factsIn, each with the header it stood under after
+// a colon (headerKey): a header is told too, and is in no fact. An older row has
+// the facts alone.
+func factsUnder(text string) []string {
+	var out []string
+	for _, f := range splitFacts(prefixRe.ReplaceAllString(withoutLive(text), "")) {
+		key, _ := headerKey(f)
+		if k := factHash(f.text()) + ":" + key; !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// copied are the facts of a copy without their headers.
+func copied(c store.MemoryCopy) []string {
+	out := strings.Fields(c.Facts)
+	for i, f := range out {
+		out[i], _, _ = strings.Cut(f, ":")
+	}
+	return out
+}
+
+var headerDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} — `)
+
+// headerKey tells the header of a section from another, "" for none. One that
+// KARMAX made of the first words of the section (sectionHeader) says no more than
+// its date, and made is true.
+func headerKey(f docFact) (key string, made bool) {
+	plain := func(s string) string { return strings.Trim(oneLine(prefixRe.ReplaceAllString(s, "")), "#>.… ") }
+	date := headerDate.FindString(f.header)
+	title := plain(strings.TrimPrefix(f.header, date))
+	if f.header == "" || f.body == "" { // without a body the header is the fact
+		return "", true
+	}
+	if body := plain(f.body); strings.HasPrefix(body, title) {
+		title, made = "", true
+	}
+	if title == "" && date == "" {
+		return "", true
+	}
+	return shortHash(date, title), made
+}
+
 // outdated reports that another note says that something in one of these facts
 // at a place is so no more.
 func (m *Manager) outdated(ctx context.Context, handle string, facts []string) (bool, error) {
@@ -57,7 +102,7 @@ func (m *Manager) outdated(ctx context.Context, handle string, facts []string) (
 // again, for the note may have been moved to a person's page, or be known by now
 // to be from a direct chat. nil is for a copy that has to go.
 func (m *Manager) stillStands(ctx context.Context, c store.MemoryCopy) (*MemoryEntry, error) {
-	facts := strings.Fields(c.Facts)
+	facts := copied(c)
 	e, err := m.load(ctx, c.Origin)
 	switch {
 	case isAbsent(err), errors.Is(err, ErrNotStored), err == nil && (e == nil || e.over()), len(facts) == 0:
@@ -65,8 +110,8 @@ func (m *Manager) stillStands(ctx context.Context, c store.MemoryCopy) (*MemoryE
 	case err != nil:
 		return nil, err
 	}
-	now := factsIn(e.Content)
-	if slices.ContainsFunc(facts, func(f string) bool { return !slices.Contains(now, f) }) {
+	now := append(factsIn(e.Content), factsUnder(e.Content)...)
+	if slices.ContainsFunc(strings.Fields(c.Facts), func(f string) bool { return !slices.Contains(now, f) }) {
 		return nil, nil
 	}
 	as := *e
@@ -77,9 +122,20 @@ func (m *Manager) stillStands(ctx context.Context, c store.MemoryCopy) (*MemoryE
 	return e, nil
 }
 
-// saysOnly reports that a text says nothing but these facts of an original. A
-// store may have cut the text.
-func saysOnly(text, original string, facts []string) bool {
+// saysOnly reports that a text says nothing but these facts of an original, under
+// the headers they were copied with, or none, or one that KARMAX made for the
+// copy. A store may have cut the text.
+func saysOnly(text, original string, c store.MemoryCopy) bool {
+	facts, under, older := copied(c), map[string]bool{}, false // older: a row without headers
+	for _, f := range strings.Fields(c.Facts) {
+		_, key, has := strings.Cut(f, ":")
+		under[key], older = true, older || !has
+	}
+	for _, f := range splitFacts(prefixRe.ReplaceAllString(withoutLive(text), "")) {
+		if key, made := headerKey(f); key != "" && !under[key] && !older && !(made && under[""]) {
+			return false
+		}
+	}
 	plain := func(s string) string { return prefixRe.ReplaceAllString(withoutLive(s), "") }
 	words := func(t string) string {
 		_, t = sectionOf(t)
@@ -222,7 +278,7 @@ func (m *Manager) standing(ctx context.Context, found MemoryEntry) (bool, error)
 			return false, err
 		}
 		if e != nil {
-			if saysOnly(m.asWritten(found.Content), from.asWritten(e.Content), strings.Fields(c.Facts)) {
+			if saysOnly(m.asWritten(found.Content), from.asWritten(e.Content), c) {
 				return true, nil
 			}
 			continue

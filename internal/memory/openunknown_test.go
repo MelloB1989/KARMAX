@@ -43,7 +43,7 @@ func TestANoteWithNoRecordedSourceIsOpenedOnlyByWhoReadIt(t *testing.T) {
 	g := p.Global()
 	p.write(g, "Merlin deploys on Friday.", nobodyKnows)
 	p.write(g, "Heron deploys at night.", Internal("digest"))
-	p.write(g, "Osprey deploys on Monday.", Internal(CorrectionChannel))
+	p.write(g, "Osprey deploys on Monday.", Correction())
 
 	usual := p.propose(&wordJudge{}, 0, false)
 	if usual.Unknown != 1 || usual.Scheduled != 1 || len(usual.Lines) != 1 || usual.Lines[0].From != CorrectionChannel || usual.Lines[0].Warning != "" {
@@ -212,6 +212,7 @@ func TestACopyOpenedByReadingGoesWhenItsNoteIsKnownToBeADirectChats(t *testing.T
 func TestATextSaysOnlyWhatWasOpened(t *testing.T) {
 	const note = "Merlin deploys on Friday, from the main branch.\n\n## Then\n\nMerlin deploys twice."
 	facts := factsIn(note)
+	of := func(f []string) store.MemoryCopy { return store.MemoryCopy{Facts: strings.Join(f, " ")} }
 	for text, want := range map[string]bool{
 		note:                                         true,
 		"Merlin deploys twice.":                      true,
@@ -219,11 +220,11 @@ func TestATextSaysOnlyWhatWasOpened(t *testing.T) {
 		"Merlin deploys on Monday.":                  false,
 		"Merlin deploys twice.\n\n## x\n\nBob pays.": false,
 	} {
-		if got := saysOnly(text, note, facts); got != want {
+		if got := saysOnly(text, note, of(facts)); got != want {
 			t.Errorf("%q: %v", text, got)
 		}
 	}
-	if saysOnly("Merlin deploys twice.", note, facts[:1]) {
+	if saysOnly("Merlin deploys twice.", note, of(facts[:1])) {
 		t.Error("a fact that was not opened is told")
 	}
 }

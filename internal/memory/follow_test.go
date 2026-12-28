@@ -42,7 +42,7 @@ func (p people) state(origin string) string {
 }
 
 func TestACopyFollowsItsNote(t *testing.T) {
-	ctx := WithSource(context.Background(), Internal(CorrectionChannel))
+	ctx := WithSource(context.Background(), Correction())
 	for name, x := range map[string]struct {
 		change func(p people, id string) error
 		again  bool // the new text is listed
@@ -56,7 +56,7 @@ func TestACopyFollowsItsNote(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := somePeople(t)
-			p.write(p.Global(), "Merlin deploys on Friday.", Internal(CorrectionChannel))
+			p.write(p.Global(), "Merlin deploys on Friday.", Correction())
 			l := p.open("list")[0]
 			if _, r := p.told("Merlin", ada); len(r.Results) != 1 {
 				t.Fatalf("not open: %+v", r)
@@ -84,7 +84,7 @@ func TestACopyFollowsItsNote(t *testing.T) {
 // A change that no code of memory saw is seen when the copy is read.
 func TestACopyOfANoteThatChangedElsewhereIsNotTold(t *testing.T) {
 	p := somePeople(t)
-	p.write(p.Global(), "Merlin deploys on Friday.", Internal(CorrectionChannel))
+	p.write(p.Global(), "Merlin deploys on Friday.", Correction())
 	l := p.open("list")[0]
 	if err := p.db.UpdateMemoryEntry(l.ID, "Merlin deploys on Monday."); err != nil {
 		t.Fatal(err)
@@ -98,9 +98,9 @@ func TestACopyOfAnOutdatedNote(t *testing.T) {
 	p := somePeople(t)
 	p.factory.UseFacts(FactsConfig{Mode: FactsMark})
 	g := p.Global()
-	p.write(g, "Merlin deploys on Friday.", Internal(CorrectionChannel))
+	p.write(g, "Merlin deploys on Friday.", Correction())
 	l := p.open("list")[0]
-	p.write(g, "Merlin deploys on Monday now.", Internal(CorrectionChannel))
+	p.write(g, "Merlin deploys on Monday now.", Correction())
 	doc := func(id, text string, at int64) store.MarkSide {
 		return store.MarkSide{Doc: docKey(g.namespace, id), Path: id, Fact: factHash(text), Text: text, At: at}
 	}
@@ -154,7 +154,7 @@ func TestACopyFollowsItsNoteInGitLoom(t *testing.T) {
 	}
 	about := func(text string) {
 		t.Helper()
-		if err := g.Write(MemoryEntry{Role: "system", Content: text, Category: "context", Tags: []string{"merlin"}, Source: Internal(CorrectionChannel)}); err != nil {
+		if err := g.Write(MemoryEntry{Role: "system", Content: text, Category: "context", Tags: []string{"merlin"}, Source: Correction()}); err != nil {
 			t.Fatal(err)
 		}
 		flush()
@@ -192,7 +192,7 @@ func TestACopyFollowsItsNoteInGitLoom(t *testing.T) {
 func TestANoteOfWhichAPartHasNoSourceIsCounted(t *testing.T) {
 	p, ctx := somePeople(t), context.Background()
 	g := p.Global()
-	p.write(g, "Merlin deploys on Friday.\n\n## Then\n\nMerlin deploys twice.", Internal(CorrectionChannel))
+	p.write(g, "Merlin deploys on Friday.\n\n## Then\n\nMerlin deploys twice.", Correction())
 	p.write(g, "Merlin deploys, and nobody knows who said so.", Source{Audience: AudienceOperator})
 	l := p.propose(&wordJudge{}, 0, false).Lines
 	if len(l) != 1 {
@@ -224,7 +224,7 @@ func TestACorrectionDoesNotHideADirectChat(t *testing.T) {
 		want Proposal
 	}{
 		"direct chat": {ChatSource("slack", "work", "D1", "U1", "m", time.Now()), WithSource(context.Background(), Internal("app")), Proposal{Private: 1}},
-		"unknown":     {Internal(CorrectionChannel), context.Background(), Proposal{Unknown: 1}},
+		"unknown":     {Correction(), context.Background(), Proposal{Unknown: 1}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := somePeople(t)
@@ -259,7 +259,7 @@ func TestACorrectionDoesNotHideADirectChat(t *testing.T) {
 func TestANoteIsJudgedOnce(t *testing.T) {
 	p, j := somePeople(t), &wordJudge{}
 	for i := range 45 {
-		p.write(p.Global(), fmt.Sprintf("Merlin deploys number %d.", i), Internal(CorrectionChannel))
+		p.write(p.Global(), fmt.Sprintf("Merlin deploys number %d.", i), Correction())
 	}
 	for i, want := range []int{20, 40, 46, 46} { // with the one of somePeople
 		if i == 1 {
@@ -278,9 +278,9 @@ func TestANoteIsJudgedOnce(t *testing.T) {
 
 func TestAListIsKnownByWhatIsInIt(t *testing.T) {
 	p, ctx := somePeople(t), context.Background()
-	p.write(p.Global(), "Merlin deploys on Friday.", Internal(CorrectionChannel))
+	p.write(p.Global(), "Merlin deploys on Friday.", Correction())
 	first := p.open("list.json")
-	p.write(p.Global(), "Merlin deploys twice.", Internal(CorrectionChannel))
+	p.write(p.Global(), "Merlin deploys twice.", Correction())
 	second := p.open("list.json")
 	if _, err := p.Close(ctx, "acme", "list.json", nil); err == nil || !strings.Contains(err.Error(), ListID("list.json", first)) {
 		t.Errorf("two lists of one name: %v", err)

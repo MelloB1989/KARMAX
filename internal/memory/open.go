@@ -472,7 +472,7 @@ func (s *Scopes) open(ctx context.Context, boundary, list, by string, lines []Op
 		}
 		// It may have changed while it was copied, when there was no copy yet to
 		// take back.
-		copied := store.MemoryCopy{Origin: l.ID, Facts: strings.Join(factsIn(text), " "), Basis: basis}
+		copied := store.MemoryCopy{Origin: l.ID, Facts: strings.Join(factsUnder(text), " "), Basis: basis}
 		if e, err := g.stillStands(ctx, copied); err != nil || e == nil {
 			if _, err := s.TakeBack(ctx, trail); err != nil {
 				return out, err

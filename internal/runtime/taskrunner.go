@@ -240,7 +240,7 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 	}
 
 	rt.workStamps(ctx, task.ID) // whose work this is, before the round starts
-	turnCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	turnCtx, cancel := context.WithTimeout(memory.InTurn(ctx, new(memory.Turn)), 15*time.Minute)
 	defer cancel()
 
 	who, known := rt.howtoAsker(task)

@@ -31,7 +31,7 @@ func (p people) recorded(ns, path, text string, s Source) {
 // A record that says less than it seems to does not list a note.
 func TestWhatIsNotForAllIsNotListed(t *testing.T) {
 	chat := func(channel, id string) Source { return ChatSource(channel, "work", id, "U1", "m", time.Now()) }
-	known, note := Internal("correction"), "Merlin deploys on Friday."
+	known, note := Correction(), "Merlin deploys on Friday."
 	for name, e := range map[string]MemoryEntry{
 		"two chats made one, long ago":     {Content: note, Source: Source{Channel: "slack", Account: "work", Audience: AudienceOperator, At: time.Now()}},
 		"moved without a record":           {Content: note, Source: Internal("memory-move")},
@@ -84,7 +84,7 @@ func TestWhatIsNotForAllIsNotListed(t *testing.T) {
 func TestACopyGoesWhenItsNoteIsKnownToBeADirectChats(t *testing.T) {
 	p := somePeople(t)
 	g := p.Global()
-	p.write(g, "Merlin deploys on Friday.", Internal("correction"))
+	p.write(g, "Merlin deploys on Friday.", Correction())
 	l := p.open("list")[0]
 	p.recorded(g.namespace, l.ID, l.Text, ChatSource("slack", "work", "D1", "U1", "m", time.Now()))
 	if _, told := p.told("Merlin", ada); len(told.Results) != 0 {
@@ -111,7 +111,7 @@ func movedNote(t *testing.T, to string) (people, OpenLine) {
 	}
 	f, p := start()
 	ctx := context.Background()
-	if err := p.Global().Write(MemoryEntry{Role: "system", Content: "Merlin deploys on Friday.", Category: "context", Tags: []string{"merlin"}, Source: Internal("correction")}); err != nil {
+	if err := p.Global().Write(MemoryEntry{Role: "system", Content: "Merlin deploys on Friday.", Category: "context", Tags: []string{"merlin"}, Source: Correction()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.FlushOutbox(ctx); err != nil {
@@ -142,7 +142,7 @@ func movedNote(t *testing.T, to string) (people, OpenLine) {
 	}
 	// The first still has what it wrote at the old place in mind.
 	_, p = start()
-	p.recorded(p.Global().namespace, to, l.Text, Internal("correction"))
+	p.recorded(p.Global().namespace, to, l.Text, Correction())
 	return p, l
 }
 
@@ -171,8 +171,8 @@ func TestAMovedNoteIsClosedByTheIDItHasNow(t *testing.T) {
 
 func TestClosingWhatIsNotOpenIsAnError(t *testing.T) {
 	p, ctx := somePeople(t), context.Background()
-	p.write(p.Global(), "Merlin deploys on Friday.", Internal("correction"))
-	p.write(p.Global(), "Osprey deploys on Monday.", Internal("correction"))
+	p.write(p.Global(), "Merlin deploys on Friday.", Correction())
+	p.write(p.Global(), "Osprey deploys on Monday.", Correction())
 	l := p.open("list")
 	for name, c := range map[string]struct {
 		list string

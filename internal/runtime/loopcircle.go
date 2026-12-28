@@ -49,11 +49,19 @@ func (k *loopKit) whose(ctx context.Context) context.Context {
 	if !circle.Gated() && (k.rt == nil || k.rt.circles == nil) {
 		return ctx // a caller that named the source before still does
 	}
-	ctx = memory.WithSource(ctx, k.source())
+	ctx = memory.WithSource(ofTurn(ctx), k.source())
 	if c := k.circle(); !c.Own() {
 		return circle.With(ctx, c)
 	}
 	return circle.Own(ctx, circle.ByLoop)
+}
+
+// ofTurn is ctx for a question a run puts, which notes what memory shows it.
+func ofTurn(ctx context.Context) context.Context {
+	if memory.TurnFrom(ctx) != nil {
+		return ctx
+	}
+	return memory.InTurn(ctx, new(memory.Turn))
 }
 
 type writingKey struct{}
@@ -151,7 +159,7 @@ func (rt *KarmaxRuntime) tellLoopActed(loop, key, conversation string, unsure bo
 // tool, and one for each circle: a run about a chat uses that chat's, and a run
 // about nobody's message the loop's own, whose result is the operator's.
 func (k *loopKit) warm(ctx context.Context, key, kind, prompt string) (string, error) {
-	ctx = k.whose(memory.WithSource(ctx, k.source()))
+	ctx = k.whose(memory.WithSource(ofTurn(ctx), k.source()))
 	if k.rt.circles != nil {
 		turn, err := k.rt.circles.cut(ctx, key, kind, prompt)
 		return turn.Text, err

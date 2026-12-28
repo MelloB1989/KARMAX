@@ -245,6 +245,7 @@ type turnRegistration struct {
 	tools   map[string]tools.Tool
 	actor   func() string
 	source  memory.Source
+	shown   *memory.Turn   // what the turn was shown of memory
 	circle  *circle.Circle // whom the turn answers, when it says
 	guard   Guard
 	around  Around
@@ -287,7 +288,7 @@ func registerTurnTools(ctx context.Context, ts []tools.Tool, actor func() string
 	buf := make([]byte, 16)
 	_, _ = rand.Read(buf)
 	token := hex.EncodeToString(buf)
-	reg := &turnRegistration{tools: map[string]tools.Tool{}, actor: actor, source: memory.SourceFrom(ctx), guard: guardFrom(ctx), around: aroundFrom(ctx), expires: time.Now().Add(turnTTL)}
+	reg := &turnRegistration{tools: map[string]tools.Tool{}, actor: actor, source: memory.SourceFrom(ctx), shown: memory.TurnFrom(ctx), guard: guardFrom(ctx), around: aroundFrom(ctx), expires: time.Now().Add(turnTTL)}
 	if c, ok := circle.From(ctx); ok {
 		reg.circle = &c
 	}
@@ -343,7 +344,7 @@ func CallTurnTool(ctx context.Context, token, name string, input map[string]any)
 	if actor := reg.actor(); actor != "" {
 		ctx = connectorkit.WithActor(ctx, actor)
 	}
-	ctx = memory.WithSource(ctx, reg.source)
+	ctx = memory.InTurn(memory.WithSource(ctx, reg.source), reg.shown)
 	if reg.circle != nil {
 		ctx = circle.With(ctx, *reg.circle)
 	}
