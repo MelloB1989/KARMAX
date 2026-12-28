@@ -50,13 +50,15 @@ var (
 	// jobTitle is an assistant who is a person.
 	jobTitle      = regexp.MustCompile(`(?i)\b(assistant (manager|director|editor|professor|cook|chef|buyer|accountant)|(sales|shop|office|personal|dental|legal|teaching|research) assistant)\b`)
 	theAssistant  = regexp.MustCompile(`(?i)\b((the|our|your|this|ai) (assistant|bot|chatbot)|(assistant|bot|chatbot)'s)\b`)
-	assistantActs = actsOf(`(assistant|bot|chatbot)`)
+	assistantActs = []*regexp.Regexp{actsOf("assistant"), actsOf("bot"), actsOf("chatbot")}
 )
 
 // actsOf finds somebody of this name doing something. The verbs are only in
-// forms that do not follow "will" or "may", which are names too.
+// forms that do not follow "will" or "may", which are names too. So a name
+// before them counts in small letters as well, as chats have it; before "is"
+// and the like it can be a thing.
 func actsOf(name string) *regexp.Regexp {
-	return regexp.MustCompile(fmt.Sprintf(`(?i)\b%s('s\b| (is|was|has|had|keeps|kept|saves|saved|stores|stored|logs|logged|records|recorded|remembers|filters|filtered|deletes|deleted|erases|erased|reads|listens|listened|hears|heard|sees|saw|watches|watched)\b)`, name))
+	return regexp.MustCompile(fmt.Sprintf(`(?i)\b(%s (is|was|has|had)|%s('s| (keeps|kept|saves|saved|stores|stored|logs|logged|records|recorded|remembers|filters|filtered|deletes|deleted|erases|erased|reads|listens|listened|hears|heard|sees|saw|watches|watched)))\b`, nameIn(name), regexp.QuoteMeta(name)))
 }
 
 // aPerson is an assistant with a name of their own.

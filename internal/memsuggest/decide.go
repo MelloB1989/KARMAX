@@ -268,7 +268,7 @@ func aboutAssistant(s Setting, a Asked) bool {
 	if !machinery.MatchString(a.Fields) {
 		return false
 	}
-	acts := []*regexp.Regexp{assistantActs}
+	acts := slices.Clone(assistantActs)
 	text := withoutPeople(a.Fields, s.Assistant)
 	if theAssistant.MatchString(text) {
 		return true
@@ -277,8 +277,7 @@ func aboutAssistant(s Setting, a Asked) bool {
 		if n = strings.TrimSpace(n); n == "" {
 			continue
 		}
-		n = nameIn(n)
-		if regexp.MustCompile(`(?i)(^|[^\pL\pN])` + n + `($|[^\pL\pN])`).MatchString(text) {
+		if regexp.MustCompile(`(?i)(^|[^\pL\pN])` + nameIn(n) + `($|[^\pL\pN])`).MatchString(text) {
 			return true
 		}
 		acts = append(acts, actsOf(n))
