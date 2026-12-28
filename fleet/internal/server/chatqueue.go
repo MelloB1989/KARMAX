@@ -9,8 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -129,6 +129,19 @@ func (q *ChatQueue) Run(ctx context.Context) {
 	for _, s := range ss {
 		q.wake(s)
 	}
+	q.all.Go(func() {
+		had, gone := map[string]bool{}, map[string]time.Time{}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(queueProof / 2):
+			}
+			if err := q.lose(ctx, had, gone); err != nil && ctx.Err() == nil {
+				q.logf("%v", err)
+			}
+		}
+	})
 	for {
 		if err := errors.Join(q.DB.DropQueued(time.Now().Add(-queueTells), queueRows), q.DB.DropAnswers(time.Now().Add(-answerKept))); err != nil {
 			q.logf("%v", err)
@@ -837,17 +850,85 @@ func (q *ChatQueue) inTranscript(ctx context.Context, s fleetapi.DeskSession, x 
 	if twin, err := q.DB.QueueTwin(x, x.Went.Add(-queueKeeps)); err != nil || twin || s.Claude == "" {
 		return false, false, err
 	}
-	b, _, err := q.d.TranscriptBefore(ctx, s.User, s.Claude, -1, chatPiece)
+	fate, err := q.fate(ctx, s, x)
+	return fate == desk.FateWaits || fate == desk.FateRead, err != nil, nil
+}
+
+// fate is what s's transcript says became of x since it went.
+func (q *ChatQueue) fate(ctx context.Context, s fleetapi.DeskSession, x ledger.Queued) (desk.Fate, error) {
+	return desk.FateOf(func(to int64, limit int) ([]byte, int64, error) {
+		return q.d.TranscriptBefore(ctx, s.User, s.Claude, to, limit)
+	}, func(t string) bool { return queueSum(t) == x.Sum }, x.Went)
+}
+
+// deskQueues is a desk that sees Claude Code's own queue on its screen.
+type deskQueues interface {
+	Queues(ctx context.Context, name string) (bool, error)
+}
+
+// lose looks at the messages that Claude Code had, and that no transcript is
+// known to have: one that was taken out of Claude Code's own queue again, or
+// that is nowhere while Claude Code does nothing, is unsure from then on. had
+// are those that are known to be read, and gone since when others are nowhere.
+func (q *ChatQueue) lose(ctx context.Context, had map[string]bool, gone map[string]time.Time) error {
+	now := time.Now()
+	all, err := q.DB.QueueHad(now.Add(-queueKeeps), now.Add(-queueProof))
 	if err != nil {
-		return false, !errors.Is(err, os.ErrNotExist), nil // there is none yet, or it cannot be read: no proof
+		return err
 	}
-	for line := range bytes.Lines(b) {
-		said, at := desk.Said(line)
-		if !at.Before(x.Went.Add(-queueLate)) && slices.ContainsFunc(said, func(t string) bool { return queueSum(t) == x.Sum }) {
-			return true, false, nil
+	of := func(id string) bool {
+		return slices.ContainsFunc(all, func(x ledger.Queued) bool { return x.ID == id })
+	}
+	maps.DeleteFunc(had, func(id string, _ bool) bool { return !of(id) })
+	maps.DeleteFunc(gone, func(id string, _ time.Time) bool { return !of(id) })
+	for _, x := range all {
+		if had[x.ID] {
+			continue
+		}
+		s, there, err := q.session(ctx, x.Session)
+		if err != nil || !there || s.Unseen || s.Claude == "" || deskAt(s).Of != x.Of {
+			continue
+		}
+		fate, err := q.fate(ctx, s, x)
+		if err != nil {
+			delete(gone, x.ID)
+			continue
+		}
+		status := chatStatus(s)
+		rests := status == fleetapi.ChatEnded
+		if status == fleetapi.ChatIdle {
+			rests = true
+			if look, ok := q.d.(deskQueues); ok {
+				waits, err := look.Queues(ctx, s.Name)
+				rests = err == nil && !waits
+			}
+		}
+		switch {
+		case fate == desk.FateRead:
+			had[x.ID] = true
+			continue
+		case fate == desk.FateTaken:
+		case fate == desk.FateNone && rests, status == fleetapi.ChatEnded:
+		default:
+			delete(gone, x.ID)
+			continue
+		}
+		if gone[x.ID].IsZero() {
+			gone[x.ID] = now
+		}
+		if now.Sub(gone[x.ID]) < queueProof {
+			continue
+		}
+		is, err := q.DB.QueueMove(x.ID, ledger.QueueUnsure, "", now, ledger.QueueSent)
+		if err != nil {
+			return err
+		}
+		if is {
+			q.logf("a message of %q to session %s was sent, and its Claude Code does not have it any more", x.Login, x.Session)
+			q.moved()
 		}
 	}
-	return false, false, nil
+	return nil
 }
 
 // post puts a message in and answers it: that it is in, or that it waits.

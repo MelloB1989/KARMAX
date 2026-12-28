@@ -227,6 +227,11 @@ func (db *DB) QueueShown(session, of, login string, sent, ended time.Time) ([]Qu
 		session, of, QueueWaiting, QueueGoing, QueueSent, sent.UnixMilli(), login, ended.UnixMilli())
 }
 
+// QueueHad are the messages of all sessions that went between two times, were sent, and are in no transcript yet.
+func (db *DB) QueueHad(since, until time.Time) ([]Queued, error) {
+	return db.queued(`state=? AND msg='' AND went>=? AND went<=? ORDER BY session, ord`, QueueSent, since.UnixMilli(), until.UnixMilli())
+}
+
 // QueueUndone are login's messages to any session that did not go, and that they have not seen, or saw since ended.
 func (db *DB) QueueUndone(login string, ended time.Time) ([]Queued, error) {
 	return db.queued(queueUndone+` AND login=lower(?) AND (seen=0 OR seen>=?) ORDER BY ended, session, ord`, login, ended.UnixMilli())
