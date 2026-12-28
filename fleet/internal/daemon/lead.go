@@ -225,6 +225,9 @@ func (f *Fleet) briefLead(ctx context.Context, p ledger.Project) error {
 	if b, err := os.ReadFile(file); err == nil && string(b) == key {
 		return nil
 	}
+	if _, err := f.db.ProjectPeople(p.ID); err != nil { // it goes out once: whole, or later
+		return err
+	}
 	if err := f.tellLeadDesk(ctx, d, p.Lead, f.leadBrief(p)); err != nil {
 		return err
 	}

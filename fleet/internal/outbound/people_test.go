@@ -22,7 +22,7 @@ func TestPeopleSaysWhatIsForGood(t *testing.T) {
 	}))
 	defer srv.Close()
 	k := KarmaxPeople{URL: srv.URL + "/", Token: "t"}
-	for c, want := range map[int]string{200: "", 202: "", 400: "never", 409: "never", 422: "never", 403: "later", 500: "later", 503: "later"} {
+	for c, want := range map[int]string{200: "", 202: "later", 400: "never", 409: "never", 422: "never", 403: "later", 500: "later", 503: "later"} {
 		code = c
 		err := k.Send(context.Background(), PersonMessage{Email: "ada@example.com", Text: "x", Key: "req:1:ada", CallbackToken: "s"})
 		is := map[bool]string{true: "never", false: "later"}[errors.Is(err, ErrNoChat)]

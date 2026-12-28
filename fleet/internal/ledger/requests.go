@@ -1,7 +1,9 @@
 package ledger
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,7 +114,23 @@ type RequestPerson struct {
 	Error              string
 }
 
+// Version changes with what a request says: its text, its choices, and what it is about.
+func (r Request) Version() string {
+	b, _ := json.Marshal([]any{r.Kind, r.Title, r.Body, r.Link, r.Authority, r.Choices, r.About})
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:8])
+}
+
 const requestKeys = "req:"
+
+// keyWas is between the key that a replaced request had and its id: no key that is asked for has it.
+const keyWas = "\n"
+
+// KeyOf is the key a request was filed under, also when another has it now.
+func (r Request) KeyOf() string {
+	key, _, _ := strings.Cut(r.Key, keyWas)
+	return key
+}
 
 // RequestKey is the key of a request's notifications.
 func RequestKey(id int64) string { return fmt.Sprint(requestKeys, id) }
@@ -155,8 +173,9 @@ func (db *DB) inTx(f func(tx *sql.Tx) error) error {
 }
 
 // AddRequest files a request with the people asked and a notification for each, all or nothing. One whose key is there
-// already is not filed again: its id, and false.
-func (db *DB) AddRequest(r Request, class string, push time.Time) (id int64, added bool, err error) {
+// already is not filed again: its id, and false. With replaces, it takes the key of that one, which is withdrawn if it
+// was not over, and is in no inbox then.
+func (db *DB) AddRequest(r Request, replaces int64, class string, push time.Time) (id int64, added bool, err error) {
 	choices, err := json.Marshal(r.Choices)
 	if err != nil {
 		return 0, false, err
@@ -166,6 +185,18 @@ func (db *DB) AddRequest(r Request, class string, push time.Time) (id int64, add
 		return 0, false, err
 	}
 	err = db.inTx(func(tx *sql.Tx) error {
+		if replaces != 0 {
+			if _, err := tx.Exec(`UPDATE requests SET key=key||?||id WHERE id=? AND key=?`, keyWas, replaces, r.Key); err != nil {
+				return err
+			}
+			if closed, err := closeRequest(tx, replaces, RequestWithdrawn, RequestAnswer{}, false, r.Created); err != nil {
+				return err
+			} else if closed {
+				if _, err := tx.Exec(`DELETE FROM notifications WHERE key=?`, RequestKey(replaces)); err != nil {
+					return err
+				}
+			}
+		}
 		res, err := tx.Exec(`INSERT INTO requests(key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) WHERE key <> '' DO NOTHING`, r.Key, r.Asker, r.Project, r.Role, r.Topic, r.Kind, r.Title, r.Body, r.Link,
 			string(choices), string(about), r.Authority, r.Urgent, r.Created.Unix(), unixOr0(r.Deadline), r.Step, unixOr0(r.Next), r.State)
@@ -248,21 +279,8 @@ func (db *DB) HurryRequest(id int64, now time.Time) error {
 // chats that have it, or may have it, are to say so. tell: whoever asked is still to be told.
 func (db *DB) CloseRequest(id int64, state string, a RequestAnswer, tell bool, now time.Time) (bool, error) {
 	closed := false
-	err := db.inTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE requests SET state=?, choice=?, words=?, by=?, surface=?, closed=?, next=0, tell=? WHERE id=? AND state IN (?,?)`,
-			state, a.Choice, a.Words, a.By, a.Surface, now.Unix(), tell, id, RequestOpen, RequestTold)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
-			return err
-		}
-		closed = true
-		if _, err := tx.Exec(`UPDATE request_people SET due=?, tries=0, chat=CASE WHEN chat_key NOT LIKE 'digest:%' AND (chat='sent' OR tries>0) THEN 'closing' ELSE 'done' END
-			WHERE request=? AND chat IN ('waits','sent')`, now.Unix(), id); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`UPDATE notifications SET read=?, push=CASE push WHEN 'waits' THEN 'none' ELSE push END WHERE key=? AND read IS NULL`, now.Unix(), RequestKey(id))
+	err := db.inTx(func(tx *sql.Tx) (err error) {
+		closed, err = closeRequest(tx, id, state, a, tell, now)
 		return err
 	})
 	if err != nil {
@@ -272,6 +290,23 @@ func (db *DB) CloseRequest(id int64, state string, a RequestAnswer, tell bool, n
 		db.notes.fire()
 	}
 	return closed, nil
+}
+
+func closeRequest(tx *sql.Tx, id int64, state string, a RequestAnswer, tell bool, now time.Time) (bool, error) {
+	res, err := tx.Exec(`UPDATE requests SET state=?, choice=?, words=?, by=?, surface=?, closed=?, next=0, tell=? WHERE id=? AND state IN (?,?)`,
+		state, a.Choice, a.Words, a.By, a.Surface, now.Unix(), tell, id, RequestOpen, RequestTold)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE request_people SET due=?, tries=0, chat=CASE WHEN chat_key NOT LIKE 'digest:%' AND (chat='sent' OR tries>0) THEN 'closing' ELSE 'done' END
+		WHERE request=? AND chat IN ('waits','sent')`, now.Unix(), id); err != nil {
+		return false, err
+	}
+	_, err = tx.Exec(`UPDATE notifications SET read=?, push=CASE push WHEN 'waits' THEN 'none' ELSE push END WHERE key=? AND read IS NULL`, now.Unix(), RequestKey(id))
+	return err == nil, err
 }
 
 const requestCols = `id, key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, choice, words, by, surface, closed`
@@ -372,10 +407,25 @@ func (db *DB) RequestsByID(ids []int64) (map[int64]Request, error) {
 	return out, err
 }
 
-// Requests are those in a state, of a project unless it is "", the newest first.
-func (db *DB) Requests(state, project string, limit int) ([]Request, error) {
-	return db.requests(`id IN (SELECT id FROM requests WHERE (?='' OR state=?) AND (?='' OR project=?) ORDER BY id DESC LIMIT ?) ORDER BY id DESC`,
-		state, state, project, project, limit)
+// RequestsClosed asks Requests for those that were answered, withdrawn or expired.
+const RequestsClosed = "closed"
+
+// Requests are those in a state, of a project and to a login, each unless it is "", the newest first.
+func (db *DB) Requests(state, project, login string, limit int) ([]Request, error) {
+	return db.requests(`id IN (SELECT id FROM requests WHERE (?='' OR state=? OR ?='closed' AND state NOT IN ('open','told')) AND (?='' OR project=?)
+		AND (?='' OR EXISTS (SELECT 1 FROM request_people p WHERE p.request=requests.id AND p.login=lower(?))) ORDER BY id DESC LIMIT ?) ORDER BY id DESC`,
+		state, state, state, project, project, login, login, limit)
+}
+
+// RequestItem is a login's notification of a request: its id, and when it came and was read. None is all zero.
+func (db *DB) RequestItem(id int64, login string) (item int64, at, read time.Time, err error) {
+	var a int64
+	var r sql.NullInt64
+	err = db.sql.QueryRow(`SELECT id, at, read FROM notifications WHERE login=lower(?) AND key=?`, login, RequestKey(id)).Scan(&item, &a, &r)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, at, read, nil
+	}
+	return item, timeOr0(a), fromUnix(r), err
 }
 
 // DueRequests are the open ones whose next people are to be asked by now, or whose deadline is past.

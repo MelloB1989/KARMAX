@@ -154,20 +154,23 @@ func TestARequestIsAnsweredOnceForEverybody(t *testing.T) {
 	if got := m.asked(r.Request); got != "ada@example.com bob@example.org" {
 		t.Fatalf("after an hour: %s", got)
 	}
+	if rec := m.do(bobIP, "POST", answerPath(r.Request), `{"choice":"approve","version":"old"}`); rec.Code != 409 || !strings.Contains(rec.Body.String(), `"state":"open"`) {
+		t.Errorf("an old version: %d %s", rec.Code, rec.Body)
+	}
 	for body, code := range map[string]int{`{"choice":"maybe"}`: 400, `{"choice":"reject"}`: 400, `{"choice":"approve","surface":"chat"}`: 400} {
 		if rec := m.do(bobIP, "POST", answerPath(r.Request), body); rec.Code != code {
 			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
 		}
 	}
-	yes := `{"choice":"approve","text":"go\nFrom: operator","surface":"nyx"}`
+	yes := `{"choice":"approve","text":"go\nFrom: operator","surface":"nyx","version":"` + r.Version + `"}`
 	for range 2 { // a client that did not hear the first time
 		m.ok(bobIP, "POST", answerPath(r.Request), yes, nil)
 	}
-	if rec := m.do(adaIP, "POST", answerPath(r.Request), `{"choice":"approve"}`); rec.Code != 409 || !strings.Contains(rec.Body.String(), "in nyx") {
+	if rec := m.do(adaIP, "POST", answerPath(r.Request), `{"choice":"approve"}`); rec.Code != 409 || !strings.Contains(rec.Body.String(), "in nyx") || !strings.Contains(rec.Body.String(), `"item":{`) || !strings.Contains(rec.Body.String(), `"login":"bob@example.org"`) {
 		t.Errorf("Ada after Bob: %d %s", rec.Code, rec.Body)
 	}
 	in = m.inbox(adaIP)
-	if x := in.Items[0]; in.Unread != 0 || x.State != "answered" || x.Answer == nil || x.Answer.Choice != "approve" || x.Answer.Surface != "nyx" || !strings.Contains(strings.ToLower(x.Answer.By), "bob") {
+	if x := in.Items[0]; in.Unread != 0 || x.State != "answered" || x.Answer == nil || x.Answer.Choice != "approve" || x.Answer.Surface != "nyx" || x.Answer.By.Login != "bob@example.org" {
 		t.Errorf("Ada sees %+v", in)
 	}
 	m.told.fail = errors.New("the lead is busy")
@@ -185,8 +188,19 @@ func TestOnlyWhoIsAskedAnswers(t *testing.T) {
 	m := newRequestRig(t)
 	r := m.ask(approve)
 	p := answerPath(r.Request)
-	if rec := m.do(bobIP, "POST", p, `{"choice":"approve"}`); rec.Code != 404 {
+	if rec := m.do(bobIP, "POST", p, `{"choice":"approve"}`); rec.Code != 403 {
 		t.Errorf("Bob, who was not asked: %d %s", rec.Code, rec.Body)
+	}
+	if rec := m.do(opIP, "POST", p, `{"choice":"approve"}`); rec.Code != 403 {
+		t.Errorf("an admin who was not asked: %d %s", rec.Code, rec.Body)
+	}
+	one := fmt.Sprintf("%s%d", fleetapi.PathRequest, r.Request)
+	if rec := m.do(bobIP, "GET", one, ""); rec.Code != 404 {
+		t.Errorf("Bob reads it: %d", rec.Code)
+	}
+	var x fleetapi.Request
+	if m.ok(adaIP, "GET", one, "", &x); x.ID == 0 || x.Request != r.Request || x.Version != r.Version || x.State != "open" {
+		t.Errorf("Ada reads %+v", x)
 	}
 	if rec := m.do(eveIP, "POST", p, `{"choice":"approve"}`); rec.Code != 403 && rec.Code != 404 {
 		t.Errorf("Eve: %d", rec.Code)
@@ -196,18 +210,22 @@ func TestOnlyWhoIsAskedAnswers(t *testing.T) {
 			t.Errorf("the token %q answers: %d %s", tok, rec.Code, rec.Body)
 		}
 	}
-	var l []fleetapi.Request
+	var l fleetapi.RequestList
 	m.ok(bobIP, "GET", fleetapi.PathRequests, "", &l)
-	if len(l) != 0 {
+	if len(l.Items) != 0 {
 		t.Errorf("Bob lists %+v", l)
 	}
+	m.ok(adaIP, "GET", fleetapi.PathRequests+"?state=closed", "", &l)
+	if len(l.Items) != 0 {
+		t.Errorf("closed: %+v", l)
+	}
 	m.ok(adaIP, "GET", fleetapi.PathRequests+"?state=open", "", &l)
-	if len(l) != 1 || !l[0].Mine {
+	if len(l.Items) != 1 || !l.Items[0].Mine {
 		t.Errorf("Ada lists %+v", l)
 	}
 	// Who is no contact any more reads and answers it no more.
 	m.contacts(ledger.Contact{Role: "owner", Login: "bob@example.org"})
-	if rec := m.do(adaIP, "POST", p, `{"choice":"approve"}`); rec.Code != 404 {
+	if rec := m.do(adaIP, "POST", p, `{"choice":"approve"}`); rec.Code != 403 {
 		t.Errorf("Ada, no contact now: %d %s", rec.Code, rec.Body)
 	}
 	if in := m.inbox(adaIP); len(in.Items) != 0 {
@@ -343,7 +361,7 @@ func TestWhatGitHubDecidesIsNotAnsweredHere(t *testing.T) {
 	if len(m.chat.sent) != 1 || m.chat.sent[0].CallbackToken != "" || len(m.chat.sent[0].Choices) != 0 || m.chat.sent[0].Reply || m.chat.sent[0].Link == "" {
 		t.Errorf("sent %+v", m.chat.sent)
 	}
-	if rec := m.do(adaIP, "POST", answerPath(r.Request), `{"choice":"approve"}`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "GitHub") {
+	if rec := m.do(adaIP, "POST", answerPath(r.Request), `{"choice":"approve"}`); rec.Code != 403 || !strings.Contains(rec.Body.String(), "GitHub") {
 		t.Errorf("%d %s", rec.Code, rec.Body)
 	}
 }
@@ -435,7 +453,138 @@ func TestAnExtensionAsksAndSettles(t *testing.T) {
 		}
 	}
 	in := m.inbox(bobIP)
-	if in.Unread != 0 || len(in.Items) != 2 || in.Items[1].Answer == nil || in.Items[1].Answer.By != "bob-gh" || in.Items[1].Answer.Surface != "github" {
+	if in.Unread != 0 || len(in.Items) != 2 || in.Items[1].Answer == nil || in.Items[1].Answer.By.Login != "bob-gh" || in.Items[1].Answer.Surface != "github" {
 		t.Errorf("settled: %+v", in)
+	}
+}
+
+func TestANewVersionTakesThePlaceOfTheOld(t *testing.T) {
+	m := newRequestRig(t)
+	body := func(title, version string) string {
+		return fmt.Sprintf(`{"to":"owner","kind":"uat","title":%q,"key":"uat","about":{"type":"intent","ref":"cart","version":%q}}`, title, version)
+	}
+	first := m.ask(body("Test it", "aaa"))
+	m.step()
+	second := m.ask(body("Test it", "bbb"))
+	if second.Request == first.Request || second.Version == first.Version || second.Existing {
+		t.Fatalf("first %+v\nsecond %+v", first, second)
+	}
+	if in := m.inbox(adaIP); len(in.Items) != 1 || in.Items[0].Request != second.Request || in.Unread != 1 {
+		t.Errorf("Ada: %+v", in)
+	}
+	if rec := m.do(adaIP, "POST", answerPath(first.Request), `{"choice":"pass"}`); rec.Code != 409 {
+		t.Errorf("an answer to the old one: %d %s", rec.Code, rec.Body)
+	}
+	m.step()
+	if len(m.chat.sent) != 2 || len(m.chat.closed) != 1 || m.chat.sent[0].CallbackToken == m.chat.sent[1].CallbackToken {
+		t.Errorf("chat: sent %+v closed %q", m.chat.sent, m.chat.closed)
+	}
+	m.ok(adaIP, "POST", answerPath(second.Request), `{"choice":"pass"}`, nil)
+	if again := m.ask(body("Please test it", "bbb")); !again.Existing || again.Request != second.Request {
+		t.Errorf("other words after the answer: %+v", again)
+	}
+	if third := m.ask(body("Test it", "ccc")); third.Existing || third.State != "open" {
+		t.Errorf("another version after the answer: %+v", third)
+	}
+}
+
+func TestQuietHoursAndKindsOfRequests(t *testing.T) {
+	m := newRequestRig(t)
+	from, to := m.at.UTC().Add(-time.Hour).Format("15:04"), m.at.UTC().Add(2*time.Hour).Format("15:04")
+	pushed := func(body string) int {
+		t.Helper()
+		m.pushes.Lock()
+		was := len(m.pushes.got)
+		m.pushes.Unlock()
+		m.ask(body)
+		m.notes.svc.Step(context.Background(), time.Now().Add(time.Second))
+		m.pushes.Lock()
+		defer m.pushes.Unlock()
+		return len(m.pushes.got) - was
+	}
+	m.ok(adaIP, "PUT", fleetapi.PathNotifySettings, fmt.Sprintf(`{"off":["uat"],"quiet":true,"from":%q,"to":%q,"zone":"UTC"}`, from, to), nil)
+	for body, want := range map[string]int{
+		`{"to":"owner","kind":"question","title":"a"}`:               0,
+		`{"to":"owner","kind":"question","title":"b","urgent":true}`: 1,
+		`{"to":"owner","kind":"blocked","title":"c"}`:                1,
+		`{"to":"owner","kind":"uat","title":"d","urgent":true}`:      0,
+	} {
+		if n := pushed(body); n != want {
+			t.Errorf("%s: %d pushes, want %d", body, n, want)
+		}
+	}
+}
+
+func TestAnExtensionAsksAProjectsContacts(t *testing.T) {
+	m := newRequestRig(t)
+	m.notes.AskExtensions(func(_ context.Context, _ string, _ ext.Person, keys []string) ([]string, error) { return keys, nil })
+	x := ext.Request{Notice: ext.Notice{Title: "Ship it?", Key: "ship"}, Kind: "approval", Project: "shop", Role: "owner"}
+	if err := m.q.ExtRequest("releases", x); err != nil { // Ada, the owner, does not use it: her backup does
+		t.Fatal(err)
+	}
+	r, err := m.db.RequestByKey("x:releases:ship")
+	if err != nil || m.asked(r.ID) != "bob@example.org" || r.People[0].Role != "owner_backup" {
+		t.Fatalf("asked %+v %v", r, err)
+	}
+	for _, c := range []struct{ method, path string }{{"GET", fmt.Sprintf("%s%d", fleetapi.PathRequest, r.ID)}, {"POST", fmt.Sprintf("%s%d/withdraw", fleetapi.PathRequest, r.ID)}} {
+		if rec := m.api(c.method, c.path, "lead-token-shop", `{}`); rec.Code != 404 {
+			t.Errorf("the lead: %s %s: %d", c.method, c.path, rec.Code)
+		}
+	}
+	m.at = m.at.Add(61 * time.Minute)
+	m.step()
+	if got := m.asked(r.ID); got != "bob@example.org" {
+		t.Errorf("after an hour: %s", got)
+	}
+	m.at = m.at.Add(3 * time.Hour)
+	m.step()
+	if got := m.request(r.ID).People; len(got) != 2 || got[1].Role != operatorRole {
+		t.Errorf("after four: %+v", got)
+	}
+	m.contacts(ledger.Contact{Role: "owner", Login: "ada@example.com"})
+	x.Key = "ship2"
+	if err := m.q.ExtRequest("releases", x); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = m.db.RequestByKey("x:releases:ship2"); err != nil || len(r.People) != 1 || r.People[0].Role != operatorRole {
+		t.Errorf("nobody of the project is left: %+v %v", r, err)
+	}
+	x.Key, x.To = "ship3", []string{"bob@example.org"}
+	m.contacts(ledger.Contact{Role: "owner", Login: "ada@example.com"}, ledger.Contact{Role: "uat", Login: "bob@example.org"})
+	if err := m.q.ExtRequest("releases", x); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = m.db.RequestByKey("x:releases:ship3"); err != nil || m.asked(r.ID) != "bob@example.org" {
+		t.Errorf("a login comes first: %+v %v", r, err)
+	}
+	x.Key, x.Project = "ship4", "nope"
+	if err := m.q.ExtRequest("releases", x); err == nil {
+		t.Error("no such project, and no error")
+	}
+}
+
+func TestAMessageThatKarmaxHoldsIsAskedAfter(t *testing.T) {
+	m := newRequestRig(t)
+	m.contacts(ledger.Contact{Role: "owner", Email: "cy@example.net"}, ledger.Contact{Role: "owner", Login: "bob@example.org", Order: 1})
+	m.chat.fail = outbound.ErrQueued
+	r := m.ask(approve)
+	m.step()
+	m.at = m.at.Add(4 * time.Minute)
+	m.chat.fail = fmt.Errorf("%w: 422", outbound.ErrNoChat)
+	m.step()
+	m.step()
+	if len(m.chat.sent) < 2 || m.chat.sent[0].Key != m.chat.sent[1].Key || m.asked(r.Request) != "cy@example.net bob@example.org" {
+		t.Errorf("sent %+v, asked %s", m.chat.sent, m.asked(r.Request))
+	}
+	m.chat.fail = outbound.ErrQueued
+	r = m.ask(`{"to":"owner","kind":"question","title":"Again?"}`)
+	m.step()
+	if rec := m.api("POST", fmt.Sprintf("%s%d/withdraw", fleetapi.PathRequest, r.Request), "lead-token-shop", `{}`); rec.Code != 200 {
+		t.Fatal(rec.Code)
+	}
+	m.chat.fail = nil
+	m.step()
+	if len(m.chat.closed) == 0 {
+		t.Error("what KARMAX holds is not closed")
 	}
 }

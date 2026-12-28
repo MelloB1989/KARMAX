@@ -122,7 +122,13 @@ type Request struct {
 	Notice
 	// Kind is question, approval, uat, review or blocked, which wait for an
 	// answer; or update, deploy or live, which do not.
-	Kind    string
+	Kind string
+	// Project, when set, asks that project's contacts, one after the other:
+	// those of Role, their backup, then who is asked about Topic or the kind.
+	// Who may not use the extension is left out, and with nobody left the
+	// operators are asked. Logins in To, which may be empty then, come first.
+	Project, Role, Topic string
+
 	Choices []Choice
 	About   About
 	// Authority is where it is decided: github, karmax, or fleet for here.
