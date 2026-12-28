@@ -181,8 +181,8 @@ func TestAWatchedAgentHasNothingOfTheOperators(t *testing.T) {
 			req := newReq("POST", "/v1/karmax/call", "relay", `{"tool":"mem_search"}`)
 			asAgent(req, "agent-02")
 			h := Handler(WithPeopleMemory(WithAccess(seen, p.m.g), p.PeopleMemory), Tokens{Full: "full", Relay: "relay"}, nil)
-			if resp := serve(h, req); resp.StatusCode != 200 || seen.who.Watched == c.operator {
-				t.Errorf("the gateway: %d %+v", resp.StatusCode, seen.who)
+			if resp := serve(h, req); resp.StatusCode != 200 || seen.who.Watched == nil || seen.watched == c.operator {
+				t.Errorf("the gateway: %d %+v", resp.StatusCode, seen)
 			}
 		})
 	}
@@ -191,12 +191,15 @@ func TestAWatchedAgentHasNothingOfTheOperators(t *testing.T) {
 // gateSeen keeps who called the gateway.
 type gateSeen struct {
 	plantedOwn
-	who daemon.Requester
+	who     daemon.Requester
+	watched bool
 }
 
 func (g *gateSeen) KarmaxCall(_ context.Context, who daemon.Requester, _ string, _ map[string]any, _ string, _ time.Duration, _ time.Time) (daemon.CallReply, error) {
 	g.who = who
-	return daemon.CallReply{}, nil
+	var err error
+	g.watched, err = who.Watched()
+	return daemon.CallReply{}, err
 }
 
 // plantedOwn is a fleet that reads the operator's own namespace.
@@ -305,6 +308,8 @@ func TestALeadsDoneSaysWhatItLearned(t *testing.T) {
 		{"lead", `{"task":"T-plan","outcome":"done","keep_session":true}`, false, 400, ""},
 		{"lead", `{"task":"T-plan","outcome":"done","learned":["In cents"]}`, false, 200, "learned T-plan lead-shop In cents"},
 		{"lead", `{"task":"T-plan","learned":["In cents"]}`, true, 409, ""},
+		{"lead", `{"task":"T-plan","outcome":"merged"}`, false, 400, ""},
+		{"lead", `{"task":"T-plan","outcome":"merged","learned":["none"]}`, false, 200, "learned T-plan lead-shop none"},
 		{"lead", `{"task":"T-plan","outcome":"cancelled"}`, false, 200, ""},
 		{"lead", `{"task":"T-adhoc"}`, false, 200, ""},
 		{"full", `{"task":"T-plan"}`, false, 200, ""},

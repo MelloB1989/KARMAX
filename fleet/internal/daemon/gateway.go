@@ -41,13 +41,19 @@ var ErrRefused = errors.New("refused")
 // current task, or a full-scope caller by the name it gives.
 type Requester struct {
 	Name, Task string
-	// Watched: somebody who is no operator can watch the task, so only what fleet.yaml names is open (watched_tools).
-	Watched bool
+	// Watched says whether somebody who is no operator can watch the task now, so that only what fleet.yaml names is
+	// open (watched_tools); nil is nobody. It is asked again after a wait.
+	Watched func() (bool, error)
 }
 
 // mayCall refuses a watched task every tool that is not named for it.
 func (f *Fleet) mayCall(who Requester, tool string) error {
-	if who.Watched && !f.cfg.Karmax.OnWatched(tool) {
+	if who.Watched == nil || f.cfg.Karmax.OnWatched(tool) {
+		return nil
+	}
+	if watched, err := who.Watched(); err != nil {
+		return err
+	} else if watched {
 		return fmt.Errorf("%w: people who are not operators can watch this task; ask the operator's own session for this", ErrRefused)
 	}
 	return nil
@@ -270,6 +276,9 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 		case ledger.Approved:
 			if time.Now().After(a.Expires) { // approved, but nobody came for it in time
 				return reply, fmt.Errorf("%w: approval %d was approved after its wait ended; ask again", ErrRefused, id)
+			}
+			if err := f.mayCall(who, a.Tool); err != nil { // somebody may have begun to watch during the wait
+				return CallReply{}, err
 			}
 			f.calls.Store(id, true) // before the mark, so that nobody finds one without the other
 			won, err := f.db.MoveApproval(id, ledger.Approved, ledger.Ran, "", "", time.Now())
