@@ -362,7 +362,9 @@ func (x *chatFiles) forChat(r *http.Request, m *agentchat.Manager, profile strin
 	}
 	all := files
 	if x.m != nil && len(files) < x.m.Conf.Limits.MaxPerMessage {
-		named := x.named(r, at, wrote)
+		named := slices.DeleteFunc(x.named(r, at, wrote), func(f ledger.File) bool {
+			return slices.ContainsFunc(files, func(have ledger.File) bool { return have.ID == f.ID })
+		})
 		all = append(slices.Clone(files), named[:min(len(named), x.m.Conf.Limits.MaxPerMessage-len(files))]...)
 	}
 	for _, f := range all {

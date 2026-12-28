@@ -103,6 +103,11 @@ func (s *Scopes) UseShared(shared map[string]string) error {
 	return nil
 }
 
+// UsePeople lets a session of the fleet read and keep a person's own memory, and
+// one with ReachAll read the global namespace. Without it a session is told what
+// is shared and nothing else, whoever asks.
+func (s *Scopes) UsePeople(on bool) { s.people = on }
+
 var sharedName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // member is the member a login stands for, or why there is none.
@@ -209,6 +214,12 @@ func (s *Scopes) RecallFor(ctx context.Context, q Query, who PersonAsker) (Perso
 	}
 	if s.store == nil {
 		return PersonRecall{}, errors.New("memory: there is no directory to look the asker up in")
+	}
+	if !s.people { // what is shared is all there is for a session
+		who.WithoutOwn = true
+		if who.Reach == ReachAll {
+			who.Reach = ReachOrganisation
+		}
 	}
 	var out PersonRecall
 	member, why, err := s.member(who)
@@ -328,7 +339,7 @@ func (out PersonRecall) from(ctx context.Context, q Query, reads []personRead) (
 	for i, r := range reads {
 		got[i] = make(chan answer, 1)
 		go func() {
-			a, err := r.m.Recall(ctx, q, r.who)
+			a, err := r.m.recallKept(ctx, q, r.who)
 			got[i] <- answer{a, err}
 		}()
 	}
@@ -363,6 +374,9 @@ var ErrNotKept = errors.New("memory: it was not kept")
 func (s *Scopes) KeepFor(ctx context.Context, who PersonAsker, text, session string) error {
 	if strings.TrimSpace(who.Login) == "" || strings.TrimSpace(text) == "" {
 		return ErrBadAsker
+	}
+	if !s.people {
+		return fmt.Errorf("%w: memory of people's own is off (memory.people in karmax.yaml)", ErrNotKept)
 	}
 	member, why, err := s.member(who)
 	if err != nil {

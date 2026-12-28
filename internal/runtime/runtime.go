@@ -1528,7 +1528,7 @@ func (rt *KarmaxRuntime) Start(ctx context.Context) error {
 
 	// Register declarative loops: each fires its prompt to the target agent.
 	for _, loop := range rt.cfg.Loops {
-		if loop.Enabled != nil && !*loop.Enabled {
+		if loop.Enabled != nil && !*loop.Enabled || rt.reservedLoop(loop.Name) {
 			continue
 		}
 		payload := map[string]any{

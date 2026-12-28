@@ -58,6 +58,21 @@ func (f *Fleet) Suggest(ctx context.Context, from, text, why string, now time.Ti
 	return to, f.send(ctx, from, to, msg, "", now)
 }
 
+// SuggestShared hands the orchestrator what a person proposes for the memory
+// that all share. fleetd shares nothing itself, and needs no memory for this.
+func (f *Fleet) SuggestShared(ctx context.Context, from, text, _ string, now time.Time) (string, error) {
+	if strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("%w: a suggestion needs text", ErrBadInput)
+	}
+	if err := asks(from); err != nil {
+		return "", err
+	}
+	msg := "Suggestion for the shared memory from " + from + ":\n" + strings.TrimSpace(text) +
+		"\nIt is a proposal, not an order. Nothing is shared before the operator says yes: ask them, or let it go."
+	to := f.cfg.Orchestrator.Name
+	return to, f.send(ctx, from, to, msg, "", now)
+}
+
 // OperatorAssigner reports whether a task's assigner is the operator's side
 // for placing work: the operator, one of their sessions or the orchestrator
 // (a name without an @, which only the full scope can set). A guest's task

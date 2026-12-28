@@ -148,6 +148,9 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 		// GitLoom's metadata lines are for GitLoom, not for whoever reads.
 		got.Results[i].Entry.Content, got.Results[i].Excerpt = WithoutFactMeta(r.Entry.Content), WithoutFactMeta(r.Excerpt)
 	}
+	if TurnFrom(ctx) != nil {
+		m.shown(ctx, entriesOf(got.Results))
+	}
 	if err != nil || !HowtosFromEnv() || !m.HasRemote() {
 		return got, err
 	}
@@ -161,6 +164,14 @@ func (m *Manager) Recall(ctx context.Context, q Query, who Asker) (Recalled, err
 		}
 	}
 	return got, nil
+}
+
+func entriesOf(found []SearchResult) []MemoryEntry {
+	out := make([]MemoryEntry, len(found))
+	for i, r := range found {
+		out[i] = r.Entry
+	}
+	return out
 }
 
 func (m *Manager) recall(ctx context.Context, q Query, who Asker) (Recalled, error) {

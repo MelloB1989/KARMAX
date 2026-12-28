@@ -474,6 +474,13 @@ func notifyRoutes(route func(string, func(http.ResponseWriter, *http.Request) (a
 		}
 		return n.svc.Register(notify.Device{Login: c.Login, ID: c.StableID, Shared: c.Shared}, in)
 	})
+	own("DELETE "+fleetapi.PathNotifyDevices, func(_ http.ResponseWriter, r *http.Request, _ *Caller) (any, error) {
+		var in fleetapi.NotifyForget
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, n.svc.Forget(in.Token)
+	})
 	own("DELETE "+fleetapi.PathNotifyDevices+"/{id}", func(_ http.ResponseWriter, r *http.Request, c *Caller) (any, error) {
 		was, err := n.svc.DB.DropNotifyDevice(c.Login, r.PathValue("id"))
 		if err == nil && !was {

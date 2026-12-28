@@ -335,7 +335,7 @@ func (m *Manager) sourceOfEdit(ctx context.Context, handle string) Source {
 	if OwnToken(ctx) {
 		return of
 	}
-	return Narrowest(of, SourceFrom(ctx))
+	return Narrowest(of, SourceFrom(ctx).AfterTurn(ctx))
 }
 
 // ErrReplaced is a forget by a handle whose fact has just been replaced: what

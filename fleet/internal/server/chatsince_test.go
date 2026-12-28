@@ -94,13 +94,10 @@ func TestACompactedTranscript(t *testing.T) {
 		if on.Anew {
 			t.Fatal("compacted is anew")
 		}
-		drop := func(in []string) []string { // a desk session shows its owner the summary
-			return slices.DeleteFunc(in, func(s string) bool { return id == "claude-out" && s == "the-summary" })
-		}
-		sameTexts(t, "after it", drop(textsOf(on.Messages)), countTo(6, 8))
+		sameTexts(t, "after it", textsOf(on.Messages), countTo(6, 8))
 		sameTexts(t, "before it", textsOf(read("last=2&before="+*before.Older).Messages), countTo(1, 3))
 		all, _ := backward(t, read, 2)
-		sameTexts(t, "over it", drop(all), countTo(0, 8))
+		sameTexts(t, "over it", all, countTo(0, 8))
 	})
 }
 

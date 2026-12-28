@@ -25,7 +25,8 @@ var errNotYourSource = errors.New("source_channel, source_chat and source_dir ma
 // and not ignored, as the fact would be filed as something it is not.
 func (t *MemoryIngestTool) given(ctx context.Context, input map[string]any) (src memory.Source, about memory.Date, err error) {
 	str := func(k string) string { s, _ := input[k].(string); return strings.TrimSpace(s) }
-	src = memory.SourceFrom(ctx)
+	// What the turn was shown of memory it may be saving again.
+	src = memory.SourceFrom(ctx).AfterTurn(ctx)
 	about.At = src.At
 	day, occurred := str("date"), str("occurred_at")
 	switch {
@@ -55,6 +56,8 @@ func (t *MemoryIngestTool) given(ctx context.Context, input map[string]any) (src
 	switch {
 	case channel == "":
 		return src, about, errors.New("source_channel is needed to say where the fact came from")
+	case memory.ReservedChannel(channel):
+		return src, about, fmt.Errorf("source_channel %q is only for what is typed on the review page", channel)
 	case dir != "" && channel != claudeSessions:
 		return src, about, fmt.Errorf("source_dir is the directory of a Claude session: source_channel must be %q", claudeSessions)
 	case dir != "" && !strings.HasPrefix(dir, "/"):

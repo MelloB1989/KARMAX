@@ -88,9 +88,10 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 // narrowed is src for a fact that also says what the memory at handle says: it
 // may be told only to those who may be told both.
 func (s *Syncer) narrowed(handle string, src memory.Source) memory.Source {
-	both := memory.Narrowest(s.mem.SourceOfFacts([]string{handle}), src)
+	old := s.mem.SourceOfFacts([]string{handle})
+	both := memory.Narrowest(old, src)
 	src.Audience, src.Boundary = both.Audience, both.Boundary
-	return src
+	return src.AfterFact(old)
 }
 
 // saysMostOf reports that a memory holds most of the words of a new fact, so

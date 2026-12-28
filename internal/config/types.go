@@ -575,6 +575,9 @@ type MemoryConfig struct {
 	// Shared is the namespace of what each boundary shares with all its
 	// people, by the boundary's name. Nothing gets there unasked.
 	Shared map[string]string `yaml:"shared"`
+	// People lets the fleet's sessions read and keep a person's own memory, and
+	// read the operator's. Off, they are told what is shared and nothing else.
+	People bool `yaml:"people"`
 	// Sources are places whose facts are a boundary's to share.
 	Sources []MemorySource `yaml:"sources"`
 }

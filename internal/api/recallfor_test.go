@@ -55,6 +55,10 @@ func TestRecallForAPerson(t *testing.T) {
 			t.Errorf("%s: %d %v", bad, code, out)
 		}
 	}
+	if code, out := ask("full", body("all")); code != 200 || len(out["memories"].([]any)) != 0 {
+		t.Errorf("the operator's memory with memory.people off: %d %v", code, out)
+	}
+	cfg.Memory.People = true
 	for reach, n := range map[string]int{"shared": 0, "own": 0, "organisation": 0, "all": 1} {
 		code, out := ask("full", body(reach))
 		if got, _ := out["memories"].([]any); code != 200 || out["asker_applied"] != true || len(got) != n {

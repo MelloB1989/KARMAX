@@ -94,6 +94,7 @@ func (r Reader) Ask(ctx context.Context, question string, topK int) (Answered, e
 	} else if old { // the caller searches itself, which tells what is outdated
 		return Answered{}, fmt.Errorf("%w that knows what is outdated", ErrNoAgent)
 	}
+	r.m.shown(ctx, entriesOf(got.Sources))
 	got.Sources = r.m.withLive(ctx, r.who, got.Sources)
 	return got, nil
 }
@@ -116,6 +117,7 @@ func (r Reader) Older(ctx context.Context, cutoff time.Time, limit int) ([]Memor
 // it can Load, or a live note of its audience, whatever the scopes, as a note
 // says who it is for. err is a memory that could not be read.
 func (r Reader) Sees(ctx context.Context, handle string) (bool, error) {
+	ctx = InTurn(ctx, nil) // nobody is shown it
 	if isNote(handle) {
 		if r.m.noteStore() == nil {
 			return false, nil
@@ -154,6 +156,12 @@ func (r Reader) Load(ctx context.Context, handle string) (*MemoryEntry, error) {
 
 // listed applies the rule to a list.
 func (r Reader) listed(ctx context.Context, what string, list func() ([]MemoryEntry, error)) ([]MemoryEntry, error) {
+	got, err := r.listedFor(ctx, what, list)
+	r.m.shown(ctx, got)
+	return got, err
+}
+
+func (r Reader) listedFor(ctx context.Context, what string, list func() ([]MemoryEntry, error)) ([]MemoryEntry, error) {
 	r.m.mu.Lock()
 	scopes, f := r.m.scopes, r.m.facts
 	r.m.mu.Unlock()

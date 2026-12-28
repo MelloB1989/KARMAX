@@ -590,6 +590,25 @@ Desk and lead sessions, and chats with agents, are told what KARMAX's memory has
 wrote that message, by the right `memory.recall` ([FLEET-ACCESS.md](FLEET-ACCESS.md)), and asked of KARMAX
 (`karmax.api_url`), not of gitloom. The fleet's workers are not part of it.
 
+**Reach `shared`** is what a company shares, and nothing else: KARMAX reads that section alone, whatever fleetd asks. It is the only reach unless
+fleet.yaml says `wide: true`.
+
+    memory:                # in fleet.yaml; both work without the url, key_env and namespace of the operator's memory
+      boundary: acme       # a must: whose fleet this is, a name of memory.shared in karmax.yaml
+      wide: false          # true allows reach own, organisation and all
+
+- **The right `memory.recall` is the permission to read that company's section.** No login is looked up, so give it to nobody of another company,
+  by a login, a domain or a device. An admin of the fleet has it too. A login that is not plain ASCII has no memory.
+- **A memory right that does not fit fleet.yaml** (there is no `boundary`, or the reach is not switched on) is refused by `fleetd -check` and
+  `fleetctl access check`. With one, or any other fault in customize.yaml, nobody has memory until it is put right, an admin neither; fleetd says so
+  to the operator. A memory right that does not fit takes nothing else of the file away.
+- **Everybody who may read the session needs the right**, its owner too. Else it gets nothing, and says so once, by the group's name. Who shares the
+  OS user, who wrote there before, and the admins of the fleet are not asked about: do not put into the section what one of them may not know.
+- **`memory keep` is refused.** `memory suggest` hands the text to the orchestrator with the writer's name; nothing is shared before a yes.
+- **A session's rules** say how to search, once a group has the right. The persona (`persona:` in fleet.yaml) needs none of this, and this needs no persona.
+
+What follows on people's own notes, and the tables, is for `wide: true`.
+
 - **Who asks** is what fleetd knows: the caller whose message it typed in, or whose Enter came through it. A `From:` line in a text
   proves nothing. When it is not sure, no memory is read and the session is told so. That is so for two people's words in one message, for
   words typed on fleetd's host itself, while somebody else's message waits, one of an agent's or of fleetd's too, and after somebody else typed
@@ -640,14 +659,40 @@ In karmax.yaml:
 
     memory:
       shared: {acme: acme-shared}            # what each boundary shares: a namespace of its own
+      people: false                          # true: sessions also read and keep a person's own memory, and read the operator's
       sources: [{boundary: acme, repo: acme/web}, {boundary: acme, channel: slack, chat: C0123}]   # their facts may be shared; never a direct chat
 
     karmax memory open propose --boundary acme --dry-run          # how many calls of the model it would take
     karmax memory open propose --boundary acme --out list.json    # sorts the notes, opens nothing
     karmax memory open --boundary acme --list list.json           # after you have read and cut the list: it has each note whole
-    karmax memory close --boundary acme --list list.json          # all of it back; or close <id>...
+    karmax memory close --boundary acme --list list.json          # all of it back; or close <id>..., or --unknown, or --all
     karmax memory suggestions                                     # new notes that could be shared (KARMAX_MEMORY_ROUTING=suggest)
     karmax memory suggestions yes 3                               # shares number 3 as open does; no 3 is remembered
+
+- **What no list holds:** a person's page, a rule, a secret, what was said in a direct chat, a note of which any part has no recorded
+  source, and one that another note outdates. `propose` says how many of the last two there are, the dry run too.
+- **Notes of which it is not known where they are from.** Older notes have no recorded source, and a scheduled run may have written down
+  what it read in a direct chat. They are left out and counted. `propose --with-unknown` makes a list of those alone, each with a
+  warning: any may come from a direct chat, and that the model sorted it to the organisation is no reason to open it. Only a person at a
+  terminal who has read every one opens that list, with `open --unknown-read`; no agent, loop or script may. What is private or outdated
+  stays out with the flag as well. `close --unknown` takes back all that were opened so.
+- **The full token can go round both checks.** That a person has read the list is asked by the command alone. The daemon cannot see it:
+  `/api/memory/open` believes whoever sends the operator's full token, whatever name is in the call, and a program can answer the
+  command's question too. The same is so of a correction on the review page, which counts as typed by the operator and may be on the
+  usual list: the daemon cannot tell it from one that a program posted with that token. So "no agent may" is a rule here and not a
+  barrier. Give the full token to no agent, loop or script.
+- **What a turn was shown of memory counts.** A note that a turn saves is no better known than what it recalled: after a direct chat's
+  note it stays private, and after one with no recorded source it is not known where it is from, whatever it says itself.
+- **A list from an older version** is made anew for the same notes: `propose --from-list old.json --out new.json`, with `--with-unknown`
+  where they have no recorded source. The model judges them again.
+- **Closing.** `close --boundary acme --all` takes back everything. A list or an id by which nothing is open is an error that names what is
+  shared still.
+- **Whole notes only.** Take whole entries out of the list. One whose text was changed in the list is not opened.
+- **`--max-calls`.** What the model said of a note is remembered by its text, so the next run goes on with the rest.
+- **A copy follows its note.** When the note is forgotten, corrected or outdated, the copy is taken back at once, and what the note says now
+  is listed again by the next `propose`. What is only added to a note leaves the copy open.
+- **A list is known by what is in it.** `open` prints its name, `<file>@<sum>`. `close` takes the file, that name, or the file name alone if
+  only one list was opened by it.
 
 ## From anyone's machine — the tailnet
 

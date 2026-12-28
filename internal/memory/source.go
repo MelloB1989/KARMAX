@@ -77,6 +77,16 @@ type Source struct {
 	// "pr:owner/repo#12". Both are set by whoever placed the event.
 	Item string   `json:"item,omitempty"`
 	Refs []string `json:"refs,omitempty"`
+	// Mixed says the fact was made from several sources that are all known, which
+	// is why Channel may be empty, and Apart that one of them was a direct chat.
+	Mixed bool `json:"mixed,omitempty"`
+	Apart bool `json:"apart,omitempty"`
+	// Unsure says that where some of the fact is from is not known, whatever
+	// the other fields say of the rest.
+	Unsure bool `json:"unsure,omitempty"`
+	// Typed says the operator typed the fact on the review page. Only Correction
+	// sets it: no event, no loop and no argument of a tool can.
+	Typed bool `json:"typed,omitempty"`
 	// At is when the triggering message was sent, which is when what the agent
 	// learns from it happened.
 	At time.Time `json:"at,omitzero"`
@@ -180,6 +190,7 @@ func SenderUnverified(payload map[string]any) bool {
 // and Refs are otherwise for whoever placed the event.
 func SourceOf(evt bus.Event) Source {
 	if s, ok := carried(evt); ok {
+		s.Typed = false // a payload may say anything
 		return s
 	}
 	str := func(k string) string { v, _ := evt.Payload[k].(string); return strings.TrimSpace(v) }
@@ -238,6 +249,10 @@ func Narrowest(of ...Source) Source {
 	out := of[0]
 	out.Audience = out.audience()
 	for _, s := range of[1:] {
+		x, y := out.origin(), s.origin() // before what they differ in is dropped
+		out.Apart = x == originDirect || y == originDirect
+		out.Unsure = out.Unsure || s.Unsure || x == originUnknown || y == originUnknown
+		out.Mixed = x == originKnown && y == originKnown
 		a := s.audience()
 		switch {
 		case sameAudience(out, s) && s.Boundary == out.Boundary:
@@ -260,6 +275,7 @@ func Narrowest(of ...Source) Source {
 		out.Refs = slices.DeleteFunc(slices.Clone(out.Refs), func(r string) bool { return !slices.Contains(s.Refs, r) })
 		out.Operator = out.Operator && s.Operator
 		out.WriterOperator = out.WriterOperator && s.WriterOperator
+		out.Typed = out.Typed && s.Typed
 		out.Group = out.Group && s.Group
 		out.Several = out.Several && s.Several
 		out.Direct = out.Direct && s.Direct

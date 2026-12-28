@@ -395,6 +395,7 @@ func existingMemories(ctx context.Context, mgr *memory.Manager, query string) []
 	if mgr == nil {
 		return nil
 	}
+	ctx = memory.InTurn(ctx, nil) // compared here, not shown to the turn
 	found, err := mgr.Recall(ctx, memory.Query{Text: query, TopK: 20, Exact: true}, memory.AskerFrom(ctx))
 	if err != nil {
 		return nil

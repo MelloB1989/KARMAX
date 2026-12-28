@@ -25,14 +25,15 @@ func somePeople(t *testing.T) people {
 	if err := s.UseShared(map[string]string{"acme": "acme-shared", "other": "other-shared"}); err != nil {
 		t.Fatal(err)
 	}
+	s.UsePeople(true)
 	p := people{s, t, db}
 	p.person("ada", "ada@example.com", "acme")
 	p.person("bob", "bob@example.com", "acme")
 	p.person("zoe", "zoe@example.net", "other")
-	p.write(s.Global(), "Kestrel PRIVATE of the operator.", Internal("test"))
+	p.write(s.Global(), "Kestrel PRIVATE of the operator.", Correction())
 	p.put("Kestrel SHARED at acme.", For{Shared: "acme"}, "t-acme")
 	p.put("Kestrel ELSEWHERE at other.", For{Shared: "other"}, "t-other")
-	p.write(s.factory.For("x", "acme-shared"), "Kestrel PRIVATE that got into the section by another way.", Internal("test"))
+	p.write(s.factory.For("x", "acme-shared"), "Kestrel PRIVATE that got into the section by another way.", Correction())
 	for _, m := range []string{"ada", "bob", "zoe"} {
 		p.write(s.ForMember(m), "Kestrel word of "+strings.ToUpper(m)+".", fleetSaid(m))
 	}
