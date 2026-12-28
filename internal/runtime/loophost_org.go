@@ -106,7 +106,12 @@ func (k *loopKit) CaseSay(ctx context.Context, caseID, channel, text string) err
 	// Each run speaks for itself: two runs may say the same words in the
 	// case's thread, while a retried attempt of one run is a repeat.
 	ctx = caseSendCtx(ctx, c.ID, k.executionID)
+	if _, _, err := k.rt.routeChannel(channel); err != nil {
+		return err
+	}
+	came := k.sends.sending("a message to", []string{channel}, text)
 	ts, err := k.rt.postToCase(ctx, channel, c.ThreadTS, text)
+	came(err)
 	if err != nil {
 		return err
 	}
@@ -186,7 +191,13 @@ func (k *loopKit) Await(ctx context.Context, id string, spec loopkit.AwaitSpec) 
 // --- Speaking ---------------------------------------------------------------
 
 func (k *loopKit) SendTo(ctx context.Context, channel, thread, content string) error {
-	if err := k.rt.sendToChannel(ctx, channel, thread, content); err != nil {
+	if _, _, err := k.rt.routeChannel(channel); err != nil {
+		return err // nothing to note: it can go nowhere
+	}
+	came := k.sends.sending("a message to", []string{channel}, content)
+	err := k.rt.sendToChannel(ctx, channel, thread, content)
+	came(err)
+	if err != nil {
 		return err
 	}
 	return k.Audit("send", channel, "sent", truncate(content, 200))

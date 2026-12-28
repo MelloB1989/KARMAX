@@ -557,6 +557,8 @@ type loopKit struct {
 	// task owns it, or the full agent gave up on it, nothing else in the run
 	// answers it again (loopask.go). Nil for a kit outside a run.
 	run *loopRunState
+	// sends notes what this run puts in front of people (loopsent.go).
+	sends *runSends
 }
 
 // var _ loopkit.Kit = (*loopKit)(nil) catches a missing/mismatched method at
@@ -712,15 +714,23 @@ func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec, tas
 		Timeout: harnessBudget(ctx),
 		Task:    task, Question: task == ""}
 	ctx = k.whose(memory.WithSource(ctx, k.source()))
+	came := func(error) {}
+	if task != "" {
+		if k.sends.began() {
+			spec.Prompt += begunBefore
+		}
+		came = k.sends.calling()
+	}
 	res, err := tool.Execute(ctx, map[string]any{
 		"prompt": spec.Prompt, "session_id": spec.SessionID,
 		"working_dir": spec.WorkingDir, "ephemeral": spec.Ephemeral,
 	})
+	if err == nil && res.IsError {
+		err = fmt.Errorf("harness: %s", res.Error)
+	}
+	came(err)
 	if err != nil {
 		return loopkit.HarnessResult{}, err
-	}
-	if res.IsError {
-		return loopkit.HarnessResult{}, fmt.Errorf("harness: %s", res.Error)
 	}
 	return loopkit.HarnessResult{
 		Output:    loopToolField(res, "output"),
@@ -888,10 +898,13 @@ func (k *loopKit) SendWhatsApp(ctx context.Context, target, content string) erro
 		return fmt.Errorf("no whatsapp channel registered")
 	}
 	k.rt.markTriggerActed(k.loopName, k.trigger)
+	came := k.sends.sending("a message to", []string{target}, content)
 	// A message written to a person, so paced (to the operator it is not).
 	// The run's context says what it answers (loopAnswering); its values
 	// travel to the door, its cancelling does not.
-	return k.rt.comms.SendConversationContext(context.WithoutCancel(ctx), comms.ProducerLoop, channelID, target, content)
+	err := k.rt.comms.SendConversationContext(context.WithoutCancel(ctx), comms.ProducerLoop, channelID, target, content)
+	came(err)
+	return err
 }
 
 func (k *loopKit) ReadWhatsApp(ctx context.Context, chat string, limit int) (string, error) {
@@ -1183,6 +1196,7 @@ func (k *loopKit) Step(name string, fn func() (string, error)) (string, error) {
 		return result, nil
 	}
 
+	defer k.sends.inStep(name)()
 	result, err := fn()
 	if err != nil {
 		return "", err

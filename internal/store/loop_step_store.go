@@ -71,8 +71,8 @@ ON CONFLICT(loop) DO UPDATE SET execution_id = excluded.execution_id`,
 }
 
 // EndLoopExecution ends an execution in one step: its trigger closes, its
-// steps go, and the loop no longer names it. A stop between the first two
-// would replay the trigger without them, and do them again.
+// steps go with what its runs sent, and the loop no longer names it. A stop
+// between the first two would replay the trigger without them, and do them again.
 func (s *Store) EndLoopExecution(loop, executionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -86,6 +86,11 @@ func (s *Store) EndLoopExecution(loop, executionID string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM loop_steps WHERE execution_id = ?`, executionID); err != nil {
+		return err
+	}
+	// The words of a message are not kept past the work they belong to.
+	if _, err := tx.Exec(`UPDATE loop_runs SET sent = NULL WHERE loop = ? AND sent LIKE ? AND status <> 'running'`,
+		loop, `%"execution":"`+executionID+`"%`); err != nil {
 		return err
 	}
 	if err := releaseExecutionTx(tx, loop, executionID); err != nil {

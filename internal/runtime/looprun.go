@@ -239,7 +239,8 @@ func (rt *KarmaxRuntime) finishRun(parent context.Context, l loopkit.Loop, r que
 
 	// One write to the loop's log for the whole run, made however it ends.
 	runLog := rt.beginRunLog(l.Name)
-	runErr := rt.executeLoop(runCtx, l, trigger, executionID)
+	sends := rt.newRunSends(l.Name, runID, executionID)
+	runErr := rt.executeLoop(runCtx, l, trigger, executionID, sends)
 	if runErr != nil && !loopkit.Suspended(runErr) && runCtx.Err() != nil {
 		// Not the loop's own failure, and the record must not read as one.
 		why := "another process took the loop"
@@ -289,7 +290,11 @@ func (rt *KarmaxRuntime) finishRun(parent context.Context, l loopkit.Loop, r que
 	status, msg := "failed", runErr.Error()
 	var next *time.Time
 	var partial *partialWorkFailure
-	if errors.As(runErr, &partial) {
+	sent := sends.entries()
+	if errors.As(runErr, &partial) && len(sent) == 0 {
+		sent = []runEntry{{Kind: fmt.Sprintf("%d message(s)", partial.sends), State: sendWent}}
+	}
+	if rt.wouldRepeat(executionID, sent) {
 		// The run failed AFTER it had already messaged, called or posted. A
 		// retry re-runs the whole decision and re-sends with fresh wording —
 		// which is how one "call Quinn until he responds" became three calls
@@ -298,16 +303,12 @@ func (rt *KarmaxRuntime) finishRun(parent context.Context, l loopkit.Loop, r que
 		// redo what was genuinely lost, which is recoverable, where a triple
 		// send to a third party is not.
 		rt.finishTrigger(l.Name, trigger)
-		rt.log.Error("loop failed after acting; NOT retried to avoid repeating its sends",
-			zap.String("loop", l.Name), zap.Int("sends", partial.sends), zap.Error(runErr))
-		builtin.PushAppNotification(rt.store, rt.loopDefaultAgent, "alert",
-			fmt.Sprintf("Loop %q failed mid-way", l.Name),
-			fmt.Sprintf("It had already sent %d message(s) before failing, so it was not retried. Error: %s",
-				partial.sends, truncErr(msg, 220)))
-		if err := rt.store.FinishLoopRun(runID, l.Name, "failed", msg, attempt, nil); err != nil {
-			rt.log.Warn("could not record loop failure", zap.String("loop", l.Name), zap.Error(err))
+		how := "failed"
+		if runCtx.Err() != nil {
+			how = "was cut off"
 		}
-		rt.finishExecution(l.Name, executionID)
+		rt.closeSentRun(store.LoopRun{ID: runID, Loop: l.Name, Attempt: attempt},
+			runNotes{Execution: executionID, Entries: sent}, how, "failed", msg)
 		return
 	}
 	if row, ok := rt.actedTrigger(l.Name, trigger); ok {
@@ -435,7 +436,7 @@ func (rt *KarmaxRuntime) finishExecution(loop, executionID string) {
 // Loop code is third-party — it comes from the marketplace registry — so a nil
 // map or a bad index in someone's loop must not take down the daemon that runs
 // everything else.
-func (rt *KarmaxRuntime) executeLoop(parent context.Context, l loopkit.Loop, trigger loopkit.Trigger, executionID string) (err error) {
+func (rt *KarmaxRuntime) executeLoop(parent context.Context, l loopkit.Loop, trigger loopkit.Trigger, executionID string, sends *runSends) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("loop panicked: %v\n%s", r, debug.Stack())
@@ -462,6 +463,7 @@ func (rt *KarmaxRuntime) executeLoop(parent context.Context, l loopkit.Loop, tri
 		trigger:     trigger,
 		executionID: executionID,
 		run:         &loopRunState{},
+		sends:       sends,
 	}
 	rt.log.Info("running loopkit loop",
 		zap.String("loop", l.Name), zap.String("trigger", trigger.Kind))
@@ -494,9 +496,19 @@ func (rt *KarmaxRuntime) resumeInterruptedRuns() {
 		if err := rt.store.ReleaseLoopLease(r.Loop, r.ID); err != nil {
 			rt.log.Warn("could not release an interrupted run's lease", zap.String("loop", r.Loop), zap.Error(err))
 		}
+		// One that had sent something is not begun again, whatever began it.
+		if n, ok := readNotes(r.Sent); ok && rt.wouldRepeat(n.Execution, n.Entries) {
+			rt.closeSentRun(r, n, "was cut off", "interrupted", "the daemon stopped mid-run")
+			continue
+		}
 		if r.Attempt >= maxAttempts {
 			rt.log.Error("a loop run was interrupted after its last attempt; work was NOT done",
 				zap.String("loop", r.Loop))
+			if r.Sent != "" { // still open: see ReapStaleLoopRuns
+				if err := rt.store.FinishLoopRun(r.ID, r.Loop, "interrupted", "the daemon stopped mid-run", r.Attempt, nil); err != nil {
+					rt.log.Warn("could not close an interrupted run", zap.String("loop", r.Loop), zap.Error(err))
+				}
+			}
 			continue
 		}
 		// A run about a message is resumed by replaying that message, from
