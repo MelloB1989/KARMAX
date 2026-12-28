@@ -9,7 +9,7 @@ import (
 func TestTheJudgeOutsideKarmaxNeedsTheAPI(t *testing.T) {
 	keyed := envOf(map[string]string{memoryAnthropicKeyEnv: "k"})
 	on := func(provider string) *config.KarmaxConfig {
-		return &config.KarmaxConfig{Agents: []config.AgentConfig{{ExtractModel: config.AgentModelConfig{Provider: provider, Model: "claude-test"}}}}
+		return &config.KarmaxConfig{Agents: []config.AgentDefConfig{{ExtractModel: config.AgentModelConfig{Provider: provider, Model: "claude-test"}}}}
 	}
 	if j, err := MemoryRoutingJudge(on("anthropic"), keyed); err != nil || j == nil {
 		t.Errorf("configured: %v", err)
