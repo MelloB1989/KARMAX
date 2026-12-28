@@ -25,7 +25,8 @@ import (
 // for an agent on the work that a person or a project's lead gave it. Only what
 // is shared is ever told here: nobody's own notes, and not the operator's
 // memory, which the same routes read for the operator's own work
-// (operatorWork).
+// (operatorWork). A fleet without that one has the shared memory for this work
+// too (InPlace).
 
 // PeopleMemory is that memory.
 type PeopleMemory struct {
@@ -37,6 +38,11 @@ type PeopleMemory struct {
 	Admin func(login string) bool
 	// Lead is the project of a task that its project's lead gave, else "".
 	Lead func(ledger.Task) string
+	// InPlace: fleetd reads no memory of the operator's own, so tasks of the
+	// operator's side have what is shared in its place.
+	InPlace bool
+	// Sessions are the desk's, nil without a desk.
+	Sessions func(context.Context) ([]fleetapi.DeskSession, error)
 	// Sandbox says an agent is a guest's.
 	Sandbox func(agent string) bool
 	Log     func(format string, args ...any)
@@ -85,16 +91,23 @@ func (m *PeopleMemory) person(c *Caller) (outbound.MemoryAsker, error) {
 // may read the agent's session, or give it work or write to it in its
 // container, or, when a lead gave it, may read or write in the lead's session.
 // Whoever may write or answer in any lead's session gives work too: a lead of
-// another project can put it into a slot of the same container.
+// another project can put it into a slot of the same container. A task of the
+// operator's side is asked for as an admin's, and only InPlace (operators).
 func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
 	none, base := outbound.MemoryAsker{}, identity.Base(t.Agent)
-	if m.Sandbox(base) || t.AdminWork {
+	if m.Sandbox(base) || t.AdminWork && !m.InPlace {
 		return none, errUnknownWork
 	}
 	by, project := who.Person{Login: ledger.OwnerOf(t.Assigner)}, m.Lead(t)
 	var theirs []Grant
 	leads := func(Grant) bool { return false }
-	if project != "" {
+	if t.AdminWork {
+		by.Login = ledger.Operator // whatever the session that gave it calls itself
+		var err error
+		if leads, err = m.operators(base); err != nil {
+			return none, err
+		}
+	} else if project != "" {
 		leads = readsSession(fleetapi.DeskSession{Name: t.Assigner, Label: "lead " + project}) // one of the desk's own
 		names := func(r allow.Rule) bool { return r.Projects != nil && allow.Has(r.Projects, project) }
 		for name, gr := range m.Groups.now() {
@@ -110,7 +123,7 @@ func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
 		by.Email = by.Login
 		theirs = m.Groups.Of(tailnet.Who{Login: by.Login, StableID: device, Shared: shared})
 	}
-	return m.Groups.SharedAsker(by, theirs, false, m.Admin, anywhere, func(gr Grant) bool {
+	return m.Groups.SharedAsker(by, theirs, t.AdminWork, m.Admin, anywhere, func(gr Grant) bool {
 		return leads(gr) || slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
 			switch r.API {
 			case allow.AgentsSteer: // on any project: its other slots are in the same container
@@ -125,6 +138,28 @@ func (m *PeopleMemory) worker(t ledger.Task) (outbound.MemoryAsker, error) {
 			return false
 		})
 	})
+}
+
+// operators says of a group whether its people reach the work of the operator's
+// side on an agent: they run commands as the operator, or may write in a
+// session of the operator's, from which any agent can be told what to do; or
+// they may watch the agent, on any project, for a task can be filed under one
+// after it was given.
+func (m *PeopleMemory) operators(agent string) (func(Grant) bool, error) {
+	var all []fleetapi.DeskSession
+	if m.Sessions != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), briefWait)
+		defer cancel()
+		var err error
+		if all, err = m.Sessions(ctx); err != nil {
+			return nil, errors.New("the sessions of the desk cannot be read now, so it is not known who may write in them: try again")
+		}
+	}
+	return func(gr Grant) bool {
+		return gr.AsOperator || slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
+			return r.API == allow.AgentsWatch && r.Agents != nil && allow.Has(r.Agents, agent)
+		}) || slices.ContainsFunc(all, func(o fleetapi.DeskSession) bool { return o.User == "" && writesIn(gr, o) })
+	}, nil
 }
 
 // someLead says that a desk.* entry can name the lead of some project, one
@@ -176,7 +211,7 @@ func (m *PeopleMemory) recall(ctx context.Context, by outbound.MemoryAsker, quer
 		}
 		return nil, unavailable{errors.New("the shared memory cannot be read now: try again")}
 	}
-	out := &memory.Result{Query: query, Namespace: sharedPath, Memories: []memory.Memory{}}
+	out := &memory.Result{Query: query, Namespace: sharedPath, Asked: memory.AskedShared, Memories: []memory.Memory{}}
 	for _, n := range got.Notes {
 		out.Memories = append(out.Memories, memory.At(sharedPath, n.Content, n.Score, n.At))
 	}
@@ -240,19 +275,38 @@ func (m *PeopleMemory) forAgent(r *http.Request, ops Ops, not error) (outbound.M
 	return asker, nil
 }
 
-// memoryKind is which memory the caller of a request has: "operator", "shared" or "".
+// sharedFor is for whom the shared memory is asked by a request with the full
+// scope or an agent's, nil when the operator's own is to be asked.
+func sharedFor(r *http.Request, ops Ops) (*outbound.MemoryAsker, error) {
+	m, not := peopleMemoryOf(ops), operatorWork(r, ops)
+	if not == nil {
+		if scopeOf(r) != relay || m == nil || !m.InPlace {
+			return nil, nil
+		}
+		not = daemon.ErrMemoryOff
+	}
+	who, err := m.forAgent(r, ops, not)
+	if err != nil {
+		return nil, err
+	}
+	return &who, nil
+}
+
+// memoryKind is which memory the caller of a request has: memory.AskedOperator,
+// memory.AskedShared or "".
 func memoryKind(r *http.Request, ops Ops) string {
-	m := peopleMemoryOf(ops)
 	switch s := scopeOf(r); {
-	case s == full && adminScope(r), s == relay && operatorWork(r, ops) == nil:
-		return "operator"
+	case s == full && adminScope(r):
+		return memory.AskedOperator
 	case s == relay:
-		if _, err := m.forAgent(r, ops, errUnknownWork); err == nil {
-			return "shared"
+		if who, err := sharedFor(r, ops); err == nil && who == nil {
+			return memory.AskedOperator
+		} else if err == nil {
+			return memory.AskedShared
 		}
 	case s == member || s == guest:
-		if _, err := m.person(callerOf(r)); err == nil {
-			return "shared"
+		if _, err := peopleMemoryOf(ops).person(callerOf(r)); err == nil {
+			return memory.AskedShared
 		}
 	}
 	return ""

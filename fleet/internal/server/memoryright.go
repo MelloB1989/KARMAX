@@ -281,16 +281,7 @@ func (g *Groups) actsAs(is memoryReach, s fleetapi.DeskSession, login string, ad
 func (g *Groups) writeAs(is memoryReach, s fleetapi.DeskSession, all []fleetapi.DeskSession, login string, admin func(string) bool) (_ memoryReach, some bool) {
 	for name, gr := range g.named() {
 		if !slices.ContainsFunc(all, func(o fleetapi.DeskSession) bool {
-			if o.User != s.User || o.Name == s.Name {
-				return false
-			}
-			if slices.Contains(gr.Access, custom.ChatSend) && slices.Contains(o.Groups, name) && gr.Sessions == "all" && (gr.AsOperator || gr.User == o.User) {
-				return true
-			}
-			about := aboutSession(o)
-			return slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
-				return (r.API == allow.DeskSend || r.API == allow.DeskAnswer) && about(r)
-			})
+			return o.User == s.User && o.Name != s.Name && writesIn(Grant{name, gr}, o)
 		}) {
 			continue
 		}
@@ -299,6 +290,17 @@ func (g *Groups) writeAs(is memoryReach, s fleetapi.DeskSession, all []fleetapi.
 		}
 	}
 	return is, some
+}
+
+// writesIn says of a group whether its people may write or answer in o.
+func writesIn(gr Grant, o fleetapi.DeskSession) bool {
+	if slices.Contains(gr.Access, custom.ChatSend) && slices.Contains(o.Groups, gr.Name) && gr.Sessions == "all" && (gr.AsOperator || gr.User == o.User) {
+		return true
+	}
+	about := aboutSession(o)
+	return slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
+		return (r.API == allow.DeskSend || r.API == allow.DeskAnswer) && about(r)
+	})
 }
 
 // DeskReach is the reach of somebody in these groups in a session of the desk,

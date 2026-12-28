@@ -40,6 +40,19 @@ func TestMemoryRecallAsksFleetdAndPrintsWhatItFound(t *testing.T) {
 	}
 }
 
+func TestMemoryRecallSaysWhichMemoryItAsked(t *testing.T) {
+	for asked, want := range map[string]string{"shared": "the shared memory", "operator": "the operator's memory", "": "memory"} {
+		f := &fakeFleetd{reply: map[string]string{"/v1/memory/recall": strings.Replace(recallReply, "{", `{"asked":"`+asked+`",`, 1)}}
+		if out, err := fleetctl(t, f, "memory", "recall", "ram"); err != nil || !strings.HasPrefix(out, "Background from "+want+". ") {
+			t.Errorf("%q: %v, %q", asked, err, out)
+		}
+		f.reply["/v1/memory/recall"] = `{"asked":"` + asked + `","query":"zed","memories":[]}`
+		if out, err := fleetctl(t, f, "memory", "recall", "zed"); err != nil || out != "nothing in "+want+" for \"zed\"\n" {
+			t.Errorf("%q, nothing found: %v, %q", asked, err, out)
+		}
+	}
+}
+
 // A weak match is shown as a lead, so a reader does not take a neighbouring
 // memory for the answer; a server that does not judge prints as before.
 func TestAWeakMatchIsShownAsALead(t *testing.T) {
