@@ -95,9 +95,9 @@ func ParseTemporaryHost(name string, spec []byte) (BuildHost, error) {
 func checkDockerExec(argv []string) error {
 	if len(argv) == 3 && argv[0] == "docker" {
 		target, ssh := strings.CutPrefix(argv[2], "ssh://")
-		if argv[1] == "--context" && dockerContext.MatchString(argv[2]) || argv[1] == "-H" && ssh && tempSSH.MatchString(target) {
+		if argv[1] == "--context" && dockerContext.MatchString(argv[2]) && argv[2] != "default" || argv[1] == "-H" && ssh && tempSSH.MatchString(target) {
 			return nil
 		}
 	}
-	return errors.New("exec: want [docker, --context, NAME] or [docker, -H, ssh://user@host]")
+	return errors.New("exec: want [docker, --context, NAME], not the context default, or [docker, -H, ssh://user@host]")
 }

@@ -82,7 +82,9 @@ Roster and records (fleetd):
   host add <name> --spec FILE|- --until TIME
                                       a build host while fleetd runs, until TIME (RFC 3339); the spec is JSON with
                                       the keys of a build_hosts entry. Without "private": true it gets only the jobs
-                                      of repos in compute.public_repos that carry no secret. Kept over a restart
+                                      of repos in compute.public_repos that carry no secret and no change not
+                                      committed. Kept over a restart. A machine of its own: one that fleetd or
+                                      another host uses already is refused
   host rm <name> [--drain 60m]        no new job there from now, wait for those that run, then forget it (exit 0;
                                       4: some still run). --drain 0s stops them and queues them again, once each
   cleanup [--dry-run] [--json]        delete what finished work left unused for cleanup.stale (7d): agents'

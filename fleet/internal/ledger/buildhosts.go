@@ -10,7 +10,18 @@ import (
 const buildHostsSchema = `
 CREATE TABLE IF NOT EXISTS build_hosts (
   name TEXT PRIMARY KEY, spec TEXT NOT NULL, until INTEGER NOT NULL, added INTEGER NOT NULL, draining INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS fleet_id (one INTEGER PRIMARY KEY CHECK(one=1), id TEXT NOT NULL);
 `
+
+// FleetID is this ledger's fleetd, made up the first time it is asked for: what marks the containers it starts.
+func (db *DB) FleetID() (string, error) {
+	if _, err := db.sql.Exec(`INSERT INTO fleet_id(one, id) VALUES(1, lower(hex(randomblob(16)))) ON CONFLICT(one) DO NOTHING`); err != nil {
+		return "", err
+	}
+	var id string
+	err := db.sql.QueryRow(`SELECT id FROM fleet_id WHERE one=1`).Scan(&id)
+	return id, err
+}
 
 // ErrHostTaken is an AddBuildHost of a name already there.
 var ErrHostTaken = errors.New("a build host has this name already")

@@ -404,8 +404,15 @@ func TestReapingAndTheStartSweepCleanUpEverything(t *testing.T) {
 	f, hosts, _ := jobFleet(t, nil)
 	hosts.hold = make(chan struct{})
 	live := submit(t, f, fleetapi.JobRequest{Cmd: "sleep 100"}, t0)
-	hosts.containers["build-1"] = []sched.Container{{ID: "c-ghost", Job: "j-ghost", State: "exited"}}
-	hosts.jobFiles = []string{"j-old", live.ID}
+	hosts.containers["build-1"] = []sched.Container{{ID: "c-ghost", Job: "j-ghost", State: "exited", Owner: f.schedConfig().OwnerOn("build-1")}}
+	if err := f.db.AddJob(ledger.Job{ID: "j-old", Agent: "agent-03", Kind: "build", Cmd: "make", Queued: t0}); err != nil {
+		t.Fatal(err)
+	}
+	st, host := ledger.JobDone, "build-1"
+	if err := f.db.UpdateJob("j-old", ledger.JobUpdate{State: &st, Host: &host, Ended: &t0}); err != nil {
+		t.Fatal(err)
+	}
+	hosts.jobFiles = []string{"j-old", "j-of-another-fleet", live.ID}
 	f.tickJobs(context.Background(), t0.Add(time.Second))
 	for _, step := range []string{"kill c-ghost", "cleanup j-ghost", "cleanup j-old"} {
 		if hosts.did(step) != 1 {
@@ -414,6 +421,9 @@ func TestReapingAndTheStartSweepCleanUpEverything(t *testing.T) {
 	}
 	if hosts.did("cleanup "+live.ID) != 0 {
 		t.Errorf("the sweep removed an open job's files: %v", hosts.calls)
+	}
+	if hosts.did("cleanup j-of-another-fleet") != 0 {
+		t.Errorf("the sweep removed what this fleetd did not start: %v", hosts.calls)
 	}
 	f.tickJobs(context.Background(), t0.Add(time.Minute))
 	if hosts.did("cleanup j-old") != 1 {
