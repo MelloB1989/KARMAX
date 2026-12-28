@@ -1288,6 +1288,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
 		if shared != nil {
+			if c := callerOf(r); c != nil {
+				in.From = c.Login // a person speaks for themselves
+			}
 			return peopleMemoryOf(ops).suggest(ctx, in.From, in.Text, in.Why)
 		}
 		to, err := ops.Suggest(ctx, in.From, in.Text, in.Why, time.Now())

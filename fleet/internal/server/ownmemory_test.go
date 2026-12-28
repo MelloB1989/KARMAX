@@ -129,10 +129,6 @@ func TestAnAgentIsToldWhichMemoryItHas(t *testing.T) {
 		if code, got := ask("GET", "/v1/memory/recall?q=invoices", "", "agent-05"); code != 403 { // it has no task
 			t.Errorf("in place %v: without a task: %d %s", inPlace, code, got)
 		}
-		rec := do(t, h, "GET", "/v1/memory/recall?q=x", "full", "") // the operator's side itself has its own, or none
-		if rec.Code != 200 || strings.Contains(rec.Body.String(), `"asked"`) {
-			t.Errorf("in place %v: the full scope: %d %s", inPlace, rec.Code, rec.Body)
-		}
 	}
 }
 
@@ -182,5 +178,64 @@ func TestEveryRightCountsOnTheOperatorsTasksOrDoesNot(t *testing.T) {
 	}
 	if !reaches(Grant{"w", custom.Group{AsOperator: true}}) {
 		t.Error("who runs commands as the operator does not count")
+	}
+}
+
+// The operator's side asking for itself: the token is nobody's in particular,
+// an admin at their own device is a person with what their groups give.
+func TestTheOperatorsSideAsksTheSharedMemoryInPlace(t *testing.T) {
+	const recall, right = "/v1/memory/recall?q=invoices", "  w:\n    logins: [operator@example.com]\n    allow: [{api: memory.recall, sessions: ['*'], reach: shared}]\n"
+	login := tailnetWho[opIP].Login
+	withRight := peopleGroups + strings.Replace(right, "operator@example.com", login, 1)
+	reads := peopleGroups + "  w:\n    logins: [carol@example.org]\n    allow: [{api: desk.view, sessions: [desk-1]}]\n"
+	for name, c := range map[string]struct {
+		yaml   string
+		off    bool // fleet.yaml has the operator's own
+		device bool
+		code   int
+		as     string // who the shared memory is asked for, "" for nobody
+	}{
+		"the token":                                    {yaml: peopleGroups, code: 200, as: "operator"},
+		"the token, and one reads along":               {yaml: reads, code: 403},
+		"the token, with the operator's own":           {yaml: reads, off: true, code: 200},
+		"an admin with the right":                      {yaml: withRight, device: true, code: 200, as: login},
+		"an admin without it":                          {yaml: peopleGroups, device: true, code: 403},
+		"an admin without it, with the operator's own": {yaml: peopleGroups, off: true, device: true, code: 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPeopleRig(t, c.yaml)
+			p.InPlace, p.Sessions = !c.off, func(context.Context) ([]fleetapi.DeskSession, error) {
+				return []fleetapi.DeskSession{{Name: "desk-1", Running: true}}, nil
+			}
+			ask := func(method, path, body string) (int, string) {
+				if c.device {
+					rec := p.m.do(opIP, method, path, body)
+					return rec.Code, rec.Body.String()
+				}
+				rec := do(t, p.m.api, method, path, "full", body)
+				return rec.Code, rec.Body.String()
+			}
+			code, got := ask("GET", recall, "")
+			if code != c.code || strings.Contains(got, `"asked":"shared"`) != (c.as != "") {
+				t.Fatalf("%d %s", code, got)
+			}
+			if c.code == 403 && !strings.Contains(got, "memory") {
+				t.Errorf("it does not say why: %s", got)
+			}
+			if c.as == "" && len(p.asked) != 0 || c.as != "" && (len(p.asked) != 1 || p.asked[0].Login != c.as || p.asked[0].Reach != allow.ReachShared || !p.asked[0].WithoutOwn || p.asked[0].Boundary != "acme") {
+				t.Errorf("asked for %+v", p.asked)
+			}
+			kind := map[bool]string{true: `"memory":"shared"`, false: `"memory":"operator"`}[c.as != ""]
+			if _, got := ask("GET", "/v1/whoami", ""); strings.Contains(got, `"memory"`) != (c.code == 200) || c.code == 200 && !strings.Contains(got, kind) {
+				t.Errorf("whoami: %s", got)
+			}
+			code, got = ask("POST", "/v1/memory/suggest", `{"from":"somebody","text":"A fact"}`)
+			if code != c.code {
+				t.Errorf("suggest: %d %s", code, got)
+			}
+			if from := strings.Join(p.suggested, "|"); c.as == "" && from != "" || c.device && c.as != "" && !strings.HasPrefix(from, login+": ") {
+				t.Errorf("suggested %q", from)
+			}
+		})
 	}
 }

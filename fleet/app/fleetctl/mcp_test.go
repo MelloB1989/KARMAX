@@ -336,6 +336,16 @@ func TestMCPOffersNoKarmaxToolWhenTheyAreOff(t *testing.T) {
 	}
 }
 
+// The operator's side keeps KARMAX's tools where it has the shared memory in place of its own.
+func TestTheFullScopeWithTheSharedMemoryKeepsItsTools(t *testing.T) {
+	f := &fakeFleetd{reply: map[string]string{"/v1/whoami": `{"scope":"full","name":"operator","memory":"shared"}`}}
+	r := byID(mcpSession(t, f, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
+	said, _ := json.Marshal(r["2"])
+	if s := string(said); !strings.Contains(s, "memory_recall") || !strings.Contains(s, "karmax_call") {
+		t.Errorf("offered %s", s)
+	}
+}
+
 // A person whose groups give them the shared memory has its two tools, told as
 // what they are, and its skill; nothing of the operator's.
 func TestAPersonWithTheSharedMemoryIsOfferedItAlone(t *testing.T) {

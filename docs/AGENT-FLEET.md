@@ -544,7 +544,7 @@ sees a task it can delegate knows how.
 ## The operator's memory, read-only
 
 The orchestrator keeps the operator's long-term memory in a gitloom namespace. fleetd lets the fleet read it
-(`memory:` in fleet.yaml; without `url`, `key_env` and `namespace` there is none, and the tasks of the operator's side can have
+(`memory:` in fleet.yaml; without `url`, `key_env` and `namespace` there is none, and the operator's side and its tasks can have
 [the shared memory](#memory-in-peoples-sessions) in its place):
 
     memory:
@@ -680,7 +680,10 @@ is started again.
   who may watch the agent on any project, whoever runs commands as the operator (`as_operator`), whoever may read, write or answer in a
   session of the desk that runs as the operator or in any lead's (`desk.view` too: a task can be filed under a project later), and whoever
   sees the agent's calls for the operator's accounts (`approvals.view`, unless its `agents` or `kinds` leave them out).
-  The orchestrator and the operator's sessions themselves get nothing by this: only tasks do.
+- **The operator's side itself** has the shared memory there too. An admin at their own device is a person like any other: by their login, and
+  only when a group of theirs has `memory.recall`; else the answer says why not. The full token and the operator's name nobody: they are
+  answered as a task of the operator's is that no agent has, so not while somebody without the right may read one of the operator's sessions.
+  A session of the desk keeps the rule of its own above.
 - On a fleet without the operator's own memory, `fleetctl memory recall` says in its first line that it asked the shared one; with `--json`
   it is `asked: shared`. Elsewhere both are as ever, and `fleetctl whoami` says which memory it is.
 - **While customize.yaml is bad or is being changed, nobody has it**, from the first moment.

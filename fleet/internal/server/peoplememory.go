@@ -38,8 +38,8 @@ type PeopleMemory struct {
 	Admin func(login string) bool
 	// Lead is the project of a task that its project's lead gave, else "".
 	Lead func(ledger.Task) string
-	// InPlace: fleetd reads no memory of the operator's own, so tasks of the
-	// operator's side have what is shared in its place.
+	// InPlace: fleetd reads no memory of the operator's own, so the
+	// operator's side and its tasks have what is shared in its place.
 	InPlace bool
 	// Sessions are the desk's, nil without a desk.
 	Sessions func(context.Context) ([]fleetapi.DeskSession, error)
@@ -162,7 +162,7 @@ func (m *PeopleMemory) reaches(t ledger.Task, project string) (func(Grant) bool,
 			case allow.AgentsWatch:
 				return r.Agents != nil && allow.Has(r.Agents, base) && (own || allow.Has(r.Projects, project))
 			case allow.TasksRun:
-				return allow.Has(r.Agents, base) && r.Trusted
+				return base != "" && allow.Has(r.Agents, base) && r.Trusted
 			case allow.DeskSend, allow.DeskAnswer:
 				return someLead(r)
 			case allow.DeskView:
@@ -292,13 +292,50 @@ func (m *PeopleMemory) forAgent(r *http.Request, ops Ops, not error) (outbound.M
 	return asker, nil
 }
 
+// operatorSide is for whom the shared memory is asked by a request with the
+// full scope. An admin at a device of theirs is a person as any other. The full
+// or the operator's token names nobody: it is asked as for a task of the
+// operator's that no agent has, for what is told goes on into the
+// orchestrator's work. A session of the desk does not come here: fleetctl asks
+// for it with the session's own key (DeskMemory.serve).
+func (m *PeopleMemory) operatorSide(r *http.Request) (outbound.MemoryAsker, error) {
+	if callerOf(r) != nil {
+		return m.now(r)
+	}
+	who, err := m.worker(ledger.Task{Assigner: ledger.Operator, AdminWork: true})
+	if err != nil {
+		return who, forbidden{fmt.Errorf("the operator's side has no shared memory: %w", err)}
+	}
+	return who, nil
+}
+
+// now is the person who asks, with the rights they have at this moment.
+func (m *PeopleMemory) now(r *http.Request) (outbound.MemoryAsker, error) {
+	c, err := memberNow(r, allow.MemoryRecall)
+	if err != nil {
+		return outbound.MemoryAsker{}, err
+	}
+	who, err := m.person(c)
+	if err != nil {
+		return who, c.refuses(allow.MemoryRecall, err.Error())
+	}
+	return who, nil
+}
+
 // sharedFor is for whom the shared memory is asked by a request with the full
 // scope or an agent's, nil when the operator's own is to be asked.
 func sharedFor(r *http.Request, ops Ops) (*outbound.MemoryAsker, error) {
 	m, not := peopleMemoryOf(ops), operatorWork(r, ops)
 	if not == nil {
-		if scopeOf(r) != relay || m == nil || !m.InPlace {
+		if m == nil || !m.InPlace || scopeOf(r) != relay && !adminScope(r) {
 			return nil, nil
+		}
+		if adminScope(r) {
+			who, err := m.operatorSide(r)
+			if err != nil {
+				return nil, err
+			}
+			return &who, nil
 		}
 		not = daemon.ErrMemoryOff
 	}
@@ -313,9 +350,7 @@ func sharedFor(r *http.Request, ops Ops) (*outbound.MemoryAsker, error) {
 // memory.AskedShared or "".
 func memoryKind(r *http.Request, ops Ops) string {
 	switch s := scopeOf(r); {
-	case s == full && adminScope(r):
-		return memory.AskedOperator
-	case s == relay:
+	case s == relay || adminScope(r):
 		if who, err := sharedFor(r, ops); err == nil && who == nil {
 			return memory.AskedOperator
 		} else if err == nil {
@@ -335,13 +370,9 @@ func (m members) memoryAsk(r *http.Request) (*PeopleMemory, outbound.MemoryAsker
 	if p == nil {
 		return nil, none, told{fmt.Errorf("%w (for people: fleet.yaml has no karmax.api_url)", daemon.ErrMemoryOff)}
 	}
-	c, err := memberNow(r, allow.MemoryRecall)
+	asker, err := p.now(r)
 	if err != nil {
 		return nil, none, err
-	}
-	asker, err := p.person(c)
-	if err != nil {
-		return nil, none, c.refuses(allow.MemoryRecall, err.Error())
 	}
 	return p, asker, nil
 }
