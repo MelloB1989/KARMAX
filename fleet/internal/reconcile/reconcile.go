@@ -302,9 +302,17 @@ func (q Quota) Aged(now time.Time) Quota {
 	return q
 }
 
+// CPUCounter is a container's CPU counter as one look found it.
+type CPUCounter struct {
+	Usage  time.Duration // CPU time used since the container started
+	Uptime time.Duration // the host's uptime at the reading
+	Cores  float64       // what it may use at once; 0 is no limit
+}
+
 // Obs is one tick's observation of an agent.
 type Obs struct {
 	Now         time.Time
+	CPU         *CPUCounter // nil when it could not be read
 	ContainerUp bool
 	// ContainerFailed is Docker's error when the container is stopped because
 	// Docker could not start it, which its restart policy never retries.

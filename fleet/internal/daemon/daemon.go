@@ -370,6 +370,8 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 			f.resend(ctx, o, f.box(o), now)            // agents' reports cut short on their way
 		}()
 	}
+	var statsMu sync.Mutex
+	var stats []ledger.HostSample
 	if f.HostStats != nil {
 		for _, h := range f.cfg.HostNames() {
 			wg.Add(1)
@@ -380,10 +382,9 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 					f.tickErr(fmt.Sprintf("docker stats on %s: %v", h, err))
 					return
 				}
-				for _, s := range samples {
-					_ = f.db.AddHostSample(s)
-				}
-				f.containerSamples(samples)
+				statsMu.Lock()
+				stats = append(stats, samples...)
+				statsMu.Unlock()
 			}(h)
 		}
 	}
@@ -395,6 +396,11 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 		}(h)
 	}
 	wg.Wait()
+	for i, s := range stats { // once every agent's counter has been read
+		stats[i] = f.hosts.withCPU(s, now, 2*f.cfg.Thresholds.Tick)
+		_ = f.db.AddHostSample(stats[i])
+	}
+	f.containerSamples(stats)
 	f.recordQuota(now)
 	f.forgetTools(now)
 	f.escalate(ctx, now)
@@ -421,6 +427,7 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	b := f.box(name)
 	w := f.worker(name)
 	o, err := b.Observe(ctx, now)
+	f.hosts.readCPU(f.cfg.Agents[w.Agent].Container, o.CPU, now)
 	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
 		return // fleetd is stopping: the look was cut short, nothing failed
 	}

@@ -137,7 +137,18 @@ fi
 // share its container.
 //
 // $1 is the slot's pane, $2 its directory (slotDirs).
+//
+// cpu: what the container's cgroup has used (usage_usec), the host's uptime
+// then, and its cpu.max; read with builtins alone.
 const snapshotScript = slotDirs + `P="$HOME/.claude/projects"
+echo ==cpu==
+{
+  u= t= m=
+  while read -r k v; do [ "$k" = usage_usec ] && u=$v && break; done < /sys/fs/cgroup/cpu.stat
+  read -r t _ < /proc/uptime
+  read -r m < /sys/fs/cgroup/cpu.max
+  echo "$u $t $m"
+} 2>/dev/null
 echo ==pane==
 tmux list-panes -t "=$1:" -F '#{pane_pid}' 2>/dev/null | head -n1
 echo ==boot==
@@ -156,17 +167,31 @@ cat "$W/voice" 2>/dev/null; echo
 echo ==agents==
 ` + sessionsScript + `echo
 echo ==owners==
-for f in "$HOME"/.claude/sessions/*.json; do
-  [ -e "$f" ] || continue
-  p=${f##*/}; p=${p%.json}
-  # A dead session's file stays behind, hundreds over weeks: a builtin test
-  # skips it, where reading it costs five processes, every worker, every tick.
-  [ -r "/proc/$p/environ" ] || continue
-  e=$(tr '\0' '\n' 2>/dev/null < /proc/$p/environ) # stderr first: the shell opens the file
-  a=$(printf '%s\n' "$e" | sed -n 's/^FLEET_AGENT=//p')
-  r=$(printf '%s\n' "$e" | sed -n 's/^FLEET_ROLE=//p')
-  echo "$p $a $r"
-done
+(
+  set --
+  for f in "$HOME"/.claude/sessions/*.json; do
+    p=${f##*/}; p=${p%.json}
+    # A dead session's file stays behind, hundreds over weeks: a builtin test
+    # skips it.
+    [ -r "/proc/$p/environ" ] && set -- "$@" "/proc/$p/environ"
+  done
+  [ $# -gt 0 ] || exit 0
+  # One grep reads them all: processes for each session, in every slot of every
+  # container, every tick, were most of what a look costs.
+  LC_ALL=C grep -azsHE '^FLEET_(AGENT|ROLE)=' "$@" | tr '\0' '\n' | {
+    q= a= r=
+    while IFS= read -r l; do
+      case "$l" in /proc/*/environ:FLEET_*) ;; *) continue ;; esac
+      p=${l#/proc/}; p=${p%%/*}
+      [ "$p" = "$q" ] || { [ -z "$q" ] || echo "$q $a $r"; q=$p a= r=; }
+      case "$l" in
+        */environ:FLEET_AGENT=*) a=${l#*=} ;;
+        */environ:FLEET_ROLE=*) r=${l#*=} ;;
+      esac
+    done
+    [ -z "$q" ] || echo "$q $a $r"
+  }
+)
 echo ==status==
 cat "$H/status.json" 2>/dev/null; echo
 echo ==outbox==
@@ -243,6 +268,30 @@ func sections(b []byte) map[string]string {
 	return out
 }
 
+// cpuCounter reads the snapshot's cpu section: nil when it is not whole. The
+// host's own cgroup has no cpu.max, so it is never taken for a container's.
+func cpuCounter(s string) *reconcile.CPUCounter {
+	f := strings.Fields(s)
+	if len(f) != 4 {
+		return nil
+	}
+	usage, err := strconv.ParseInt(f[0], 10, 64)
+	up, err2 := strconv.ParseFloat(f[1], 64)
+	period, err3 := strconv.ParseFloat(f[3], 64)
+	if err != nil || err2 != nil || err3 != nil || period <= 0 {
+		return nil
+	}
+	c := &reconcile.CPUCounter{Usage: time.Duration(usage) * time.Microsecond, Uptime: time.Duration(up * float64(time.Second))}
+	if f[2] != "max" {
+		quota, err := strconv.ParseFloat(f[2], 64)
+		if err != nil {
+			return nil
+		}
+		c.Cores = quota / period
+	}
+	return c
+}
+
 func parseSnapshot(name string, b []byte, now time.Time) (reconcile.Obs, error) {
 	o := reconcile.Obs{Now: now}
 	sec := sections(b)
@@ -252,6 +301,7 @@ func parseSnapshot(name string, b []byte, now time.Time) (reconcile.Obs, error) 
 			o.Proc = boot + "/" + strconv.Itoa(pid)
 		}
 	}
+	o.CPU = cpuCounter(sec["cpu"])
 	owners := map[int][2]string{}
 	for _, l := range strings.Split(sec["owners"], "\n") {
 		f := strings.Fields(l)

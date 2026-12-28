@@ -17,14 +17,18 @@ import (
 
 // Host samples for the watch snapshot. Once a minute per host, one exec
 // into any running agent container there reads the host's load, memory and
-// disk; never one per worker. Containers' cpu and memory come from the
-// docker stats the tick already takes. The last hostKeep of each are kept
-// in memory.
+// disk; never one per worker. Containers' memory comes from the docker stats
+// the tick takes, their cpu from the cgroup counter each agent's look reads:
+// docker stats sees a second or two, and in a tick that is the looks
+// themselves. The last hostKeep of each are kept in memory.
 
 const (
 	hostEvery   = time.Minute
 	hostKeep    = 60
 	hostTimeout = 20 * time.Second
+	// cpuWindow is the least time a CPU average is over: a container's slots
+	// are looked at moments apart.
+	cpuWindow = 10 * time.Second
 )
 
 // hostScript prints the host's load, memory, CPUs and the disk of $1 (the
@@ -46,11 +50,51 @@ type hostSeries struct {
 	probed     map[string]time.Time // when each host was last asked
 	hosts      map[string][]hostSample
 	containers map[string][]ledger.HostSample
+	cpu        map[string]cpuAverage
+}
+
+// cpuAverage is a container's last counted reading, and what it used on
+// average since the one before.
+type cpuAverage struct {
+	from  reconcile.CPUCounter
+	at    time.Time
+	known bool
+	pct   float64 // of one core
+}
+
+// readCPU takes a reading of a container's counter.
+func (h *hostSeries) readCPU(container string, c *reconcile.CPUCounter, now time.Time) {
+	if c == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	last, ok := h.cpu[container]
+	took, used := c.Uptime-last.from.Uptime, c.Usage-last.from.Usage
+	switch {
+	case !ok || took < 0 || used < 0: // the first, or the host or container started anew
+		h.cpu[container] = cpuAverage{from: *c, at: now}
+	case took >= cpuWindow:
+		h.cpu[container] = cpuAverage{from: *c, at: now, known: true, pct: 100 * float64(used) / float64(took)}
+	}
+}
+
+// withCPU is a docker stats sample with the container's average in place of
+// docker's figure, or none when there is none from within fresh of now.
+func (h *hostSeries) withCPU(s ledger.HostSample, now time.Time, fresh time.Duration) ledger.HostSample {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	a, ok := h.cpu[s.Container]
+	s.CPU, s.NoCPU, s.Cores = 0, true, a.from.Cores
+	if ok && a.known && now.Sub(a.at) <= fresh {
+		s.CPU, s.NoCPU = a.pct, false
+	}
+	return s
 }
 
 func newHostSeries() *hostSeries {
 	return &hostSeries{probed: map[string]time.Time{}, hosts: map[string][]hostSample{},
-		containers: map[string][]ledger.HostSample{}}
+		containers: map[string][]ledger.HostSample{}, cpu: map[string]cpuAverage{}}
 }
 
 // keep appends to a series and keeps its last hostKeep.
@@ -203,9 +247,12 @@ func (f *Fleet) hostsView(now time.Time) []fleetapi.Host {
 			cs := h.containers[c.Name]
 			if k := len(cs); k > 0 {
 				c.CPU, c.Mem, c.MemLimit, c.At = cs[k-1].CPU, cs[k-1].MemBytes, cs[k-1].MemLimit, cs[k-1].At
+				c.CPUUnknown, c.Cores = cs[k-1].NoCPU, cs[k-1].Cores
 			}
 			for _, s := range cs {
-				c.CPUHist = append(c.CPUHist, fleetapi.Point{T: s.At, V: s.CPU})
+				if !s.NoCPU {
+					c.CPUHist = append(c.CPUHist, fleetapi.Point{T: s.At, V: s.CPU})
+				}
 				c.MemHist = append(c.MemHist, fleetapi.Point{T: s.At, V: float64(s.MemBytes)})
 			}
 			v.Containers = append(v.Containers, c)
