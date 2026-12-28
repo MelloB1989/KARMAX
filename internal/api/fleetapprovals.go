@@ -376,8 +376,12 @@ func (s *Server) handleFleetDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	by, reason := fleetPerson(in.By), strings.TrimSpace(in.Reason)
+	decides := reason != "" || strings.TrimSpace(in.Code) != ""
+	if in.Approve != nil {
+		decides = decides || !*in.Approve
+	}
 	switch {
-	case in.CodeOnly && (in.Approve != nil && !*in.Approve || reason != "" || strings.TrimSpace(in.Code) != ""):
+	case in.CodeOnly && decides:
 		refuse(http.StatusBadRequest, "", "code_only asks for the code and decides nothing: it takes no no, no reason and no code", nil)
 		return
 	case in.Approve == nil && !in.CodeOnly || in.Seen == "":
