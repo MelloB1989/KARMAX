@@ -194,7 +194,7 @@ func backgroundTurnEvent(key, kind string, t harness.Turn) bus.Event {
 	if t.Err != nil {
 		payload["error"] = t.Err.Error()
 	}
-	return bus.NewEvent(bus.EventHarnessBackgroundTurn, strings.TrimPrefix(key, "agent:"), payload).By(bus.CauseRecord)
+	return bus.NewEvent(bus.EventHarnessBackgroundTurn, sessionOwnerID(key), payload).By(bus.CauseRecord)
 }
 
 // harnessPolicies turns the configured kinds into the supervisor's policies.
@@ -814,6 +814,10 @@ type harnessSenderFor struct {
 	circles *circleHost
 	// matter is the session of a matter's turn (workone.go); nil: key.
 	matter func(ctx context.Context, key string) string
+	// rights is the session of whoever the turn is for, and past what one that
+	// has had no turn is told of its chat (sessionrights.go); nil: key, nothing.
+	rights func(ctx context.Context, key string) string
+	past   func(ctx context.Context, key, kind, text string) string
 }
 
 func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (agent.HarnessTurn, error) {
@@ -935,6 +939,12 @@ func (rt *KarmaxRuntime) circlesBeforeLanes() {
 	}
 }
 
+// harnessSender is the way an agent's turns reach this runtime's sessions.
+func (rt *KarmaxRuntime) harnessSender() harnessSenderFor {
+	return harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, circles: rt.circles,
+		matter: rt.matterSession, rights: rt.sessionFor, past: rt.pastFor}
+}
+
 // wireHarnessBrains points each agent's thinking at a harness session.
 //
 // One session per agent, not per turn: the orchestrator's conversation is
@@ -945,7 +955,7 @@ func (rt *KarmaxRuntime) wireHarnessBrains() {
 	if rt.harness == nil {
 		return
 	}
-	sender := harnessSenderFor{sup: rt.harness, browser: rt.browserMCPCache, prompts: map[string]string{}, circles: rt.circles, matter: rt.matterSession}
+	sender := rt.harnessSender()
 	for _, a := range rt.agents.List() {
 		a.SetCircles(rt.circles != nil)
 		// No fallback means a declined turn has nowhere to go, and the agent
