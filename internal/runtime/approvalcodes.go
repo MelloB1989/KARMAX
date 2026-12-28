@@ -96,7 +96,7 @@ func (k *codeKeeper) codeFor(p store.StoredProposal, now time.Time) string {
 		for i := range code {
 			code[i] = codeLetters[int(sum[i])%len(codeLetters)]
 		}
-		if !taken[string(code)] && hasDigitAndLetter(string(code)) {
+		if !taken[string(code)] && hasDigitAndLetter(string(code)) && !numberWord(string(code)) {
 			k.by[p.ID] = &givenCode{code: string(code), text: text, at: now, asks: map[string]bool{}}
 			return string(code)
 		}
@@ -122,21 +122,32 @@ func (k *codeKeeper) asks(id, text string) {
 	}
 }
 
-// whose is the approval whose code own names, "" when it names none or more
-// than one.
+// whose is the approval that own answers with its code, "" when it answers none
+// so. A code in other words is passed over (answersWith). Of two codes only the
+// first can answer, and two are refused there (anotherIn).
 func (k *codeKeeper) whose(own string) string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	found := ""
 	for id, g := range k.by {
-		if _, _, ok := codeSpan(own, map[string]bool{strings.ToLower(g.code): true}); ok {
-			if found != "" {
-				return ""
-			}
-			found = id
+		if answersWith(own, g.code) {
+			return id
 		}
 	}
-	return found
+	return ""
+}
+
+// anotherIn reports the code of an approval other than id in own. It is asked
+// only of a yes with the code of id and more, where a wrong code beside it
+// closes id: so nobody learns from it for free that a code is right.
+func (k *codeKeeper) anotherIn(own, id string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for other, g := range k.by {
+		if _, _, ok := codeSpan(own, map[string]bool{strings.ToLower(g.code): true}); ok && other != id {
+			return true
+		}
+	}
+	return false
 }
 
 // sentAs records the id of a message that asks for an approval.
@@ -254,17 +265,53 @@ const (
 	codeVoid                       // one wrong code too many: it is void
 )
 
-// take reads the code in own as an answer to p. The right one is used up.
+// attempt counts the wrong codes that a message of the operator's chat tries,
+// against every code that counts says it may use up: a wrong code is a try at
+// each. One that has had wrongCodesMost of them is void from then on, also for
+// the right code (take).
+func (k *codeKeeper) attempt(own string, counts func(id string) bool) {
+	k.mu.Lock()
+	ids, codes := []string{}, map[string]bool{}
+	for id, g := range k.by {
+		ids = append(ids, id)
+		codes[strings.ToLower(g.code)] = true
+	}
+	k.mu.Unlock()
+	n := wrongCodes(own, codes)
+	if n == 0 {
+		return
+	}
+	ids = slices.DeleteFunc(ids, func(id string) bool { return !counts(id) })
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, id := range ids {
+		if g := k.by[id]; g != nil {
+			g.wrong += n
+		}
+	}
+}
+
+// spent reports a code that is void for the wrong ones tried.
+func (k *codeKeeper) spent(id string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	g := k.by[id]
+	return g != nil && g.wrong >= wrongCodesMost
+}
+
+// take reads the code in own as an answer to p. The right one is used up. The
+// wrong ones are counted before (attempt). A right code that is no answer where
+// it stands ("yes WRONG RIGHT") is not seen: one message tries one code.
 func (k *codeKeeper) take(p store.StoredProposal, own string) codeVerdict {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	codes := map[string]bool{}
-	for _, g := range k.by {
-		codes[strings.ToLower(g.code)] = true
-	}
 	g := k.by[p.ID]
+	if g != nil && g.wrong >= wrongCodesMost && len(codeRuns(own)) > 0 {
+		delete(k.by, p.ID)
+		return codeVoid
+	}
 	if g != nil {
-		if _, _, ok := codeSpan(own, map[string]bool{strings.ToLower(g.code): true}); ok {
+		if answersWith(own, g.code) {
 			switch {
 			case !g.named.IsZero():
 				delete(k.by, p.ID)
@@ -277,18 +324,16 @@ func (k *codeKeeper) take(p store.StoredProposal, own string) codeVerdict {
 			return codeRight
 		}
 	}
-	if _, _, ok := codeSpan(own, codes); ok {
-		return codeOther
+	for _, o := range k.by {
+		if answersWith(own, o.code) {
+			return codeOther
+		}
 	}
 	if !looksLikeCode(own) {
 		return codeNone
 	}
 	if g == nil {
 		return codeNotHere
-	}
-	if g.wrong++; g.wrong >= wrongCodesMost {
-		delete(k.by, p.ID)
-		return codeVoid
 	}
 	return codeWrong
 }
@@ -300,23 +345,102 @@ func hasDigitAndLetter(w string) bool {
 }
 
 // looksLikeCode reports a word in own that is written as a code is: five of
-// its letters, with a digit and a letter. Only such a word counts as a wrong
-// code; an ordinary word after a yes does not.
+// its letters, with a digit and a letter. An ordinary word after a yes is none.
 func looksLikeCode(own string) bool {
-	for _, w := range strings.FieldsFunc(own, notInWord) {
-		if len([]rune(w)) != codeLength || !hasDigitAndLetter(w) {
-			continue
+	return slices.ContainsFunc(codeRuns(own), func(r codeRun) bool { return len(r.words) == 1 })
+}
+
+// codeRun is a run of whole words that reads as a code could: a wrong code, or
+// a right one, in any way of writing that codeSpan takes for one.
+type codeRun struct {
+	read     string // in lower case
+	words    []string
+	from, to int
+}
+
+// codeRuns are all such runs in own. They may overlap.
+func codeRuns(own string) []codeRun {
+	var words []codeRun
+	for _, l := range lettersOf(own) {
+		if l.starts {
+			words = append(words, codeRun{from: l.from})
 		}
-		code := true
-		for _, r := range w {
-			l := unicode.ToUpper(looksLike(r))
-			code = code && l != 0 && strings.ContainsRune(codeLetters, l)
+		w := &words[len(words)-1]
+		w.read, w.to = w.read+string(l.r), l.to
+	}
+	var out []codeRun
+	for i := range words {
+		run := codeRun{from: words[i].from}
+		for _, w := range words[i:] {
+			run.read, run.words, run.to = run.read+w.read, append(run.words, w.read), w.to
+			if len(run.read) >= codeLength {
+				break
+			}
 		}
-		if code {
-			return true
+		if len(run.read) == codeLength && hasDigitAndLetter(run.read) && strings.Trim(strings.ToUpper(run.read), codeLetters) == "" {
+			out = append(out, run)
 		}
 	}
-	return false
+	return out
+}
+
+// answersWith reports own to be an answer with code: a yes or a no with it and
+// nothing more, or a yes with it and a condition. This is the one rule for where
+// a code is read at all. A wrong code counts where the right one would be taken,
+// and only there; anywhere else both are words like any other, so talk uses up
+// no code, and no reply tells the right one from a wrong one that did not count.
+func answersWith(own, code string) bool {
+	return names("yes", code, own) || names("no", code, own) || conditional(own, code)
+}
+
+// codesTried are the runs in own that would answer an approval if they were its
+// code. No word of an answer has a digit and a condition comes after the code,
+// so only a run with the first digit in own can be one.
+func codesTried(own string) []codeRun {
+	letters := lettersOf(own)
+	first := slices.IndexFunc(letters, func(l codeLetter) bool { return unicode.IsDigit(l.r) })
+	if first < 0 {
+		return nil
+	}
+	at := letters[first].from
+	return slices.DeleteFunc(codeRuns(own), func(r codeRun) bool {
+		return r.from > at || r.to <= at || numberWord(r.read) || !answersWith(own, r.read)
+	})
+}
+
+// wrongCodes is how many wrong codes own tries; codes are the right ones.
+func wrongCodes(own string, codes map[string]bool) int {
+	runs := codesTried(own)
+	var right []codeRun
+	for _, r := range runs {
+		if codes[r.read] {
+			right = append(right, r)
+		}
+	}
+	n := 0
+	for _, r := range runs {
+		if !slices.ContainsFunc(right, func(o codeRun) bool { return r.from < o.to && o.from < r.to }) {
+			n++
+		}
+	}
+	return n
+}
+
+// everydayWords stand beside a number in short answers: "ok 5 baje", "yes, 3
+// days", "ok 2:45 pm", "ok by 445". Only words of a code's letters matter.
+var everydayWords = wordList(
+	"am", "pm", "baje", "bje", "sec", "secs", "hr", "hrs", "day", "days", "week", "year", "yr", "yrs",
+	"jan", "feb", "mar", "apr", "may", "jun", "june", "jul", "july", "aug", "sep", "sept", "dec", "st", "nd", "rd", "th",
+	"rs", "usd", "eur", "aed", "lakh", "kg", "kgs", "km", "kms", "cm", "mm", "ft", "ml", "gb", "mb", "pcs", "ppl", "each", "max",
+	"at", "by", "tak", "gate", "seat", "flat", "lane", "page", "part", "step", "bus", "cab",
+)
+
+// numberWord reports what reads as numbers beside such words or words of an
+// answer: "3days", "245pm", "at5pm". It is never given as a code, so it is no
+// try at one either.
+func numberWord(read string) bool {
+	words := strings.FieldsFunc(strings.ToLower(read), unicode.IsDigit)
+	return len(words) > 0 && !slices.ContainsFunc(words, func(w string) bool { return !everydayWords[w] && !isAnswerWord(w) })
 }
 
 // mask masks the codes given here in text, but for those that keep says may

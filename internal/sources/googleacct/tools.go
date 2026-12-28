@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sources/gcal"
 	"github.com/MelloB1989/karmax/internal/tools"
 )
@@ -208,7 +209,7 @@ type sendTool struct{ base }
 
 func (t *sendTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gchat.send", StartsNothing: true,
+		Name: "gchat.send", StartsNothing: true, NotesReads: true,
 		Description: "Send a Google Chat message as the operator, from a named Google account. To reply to a message, " +
 			"pass its space and thread (both are in the gchat event's data). To write to a person directly, pass their " +
 			"address as `to` instead of a space. Write in the operator's own voice.",
@@ -262,7 +263,7 @@ type messagesTool struct{ base }
 
 func (t *messagesTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "gchat.messages", StartsNothing: true,
+		Name: "gchat.messages", StartsNothing: true, NotesReads: true,
 		Description: "Read the latest messages in a Google Chat space, newest first, as a named Google account. " +
 			"Read-only. Each has its resource name, sender (users/… id), sender_name when Google gives one, text, createTime and thread.",
 		Parameters: json.RawMessage(`{
@@ -290,6 +291,7 @@ func (t *messagesTool) Execute(ctx context.Context, in map[string]any) (tools.To
 	if n, ok := in["max"].(float64); ok && n >= 1 {
 		max = min(int(n), 50)
 	}
+	memory.SawChat(ctx, "gchat", account, space)
 	msgs, err := t.c.ChatRecent(ctx, account, space, max)
 	if err != nil {
 		return tools.ErrorResult(err), nil

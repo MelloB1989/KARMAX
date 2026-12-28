@@ -533,7 +533,9 @@ func (o *oneChat) Recall(context.Context, memory.Query, memory.Asker) (memory.Re
 	o.recalls++
 	return memory.Recalled{}, nil
 }
-func (o *oneChat) SourceOfFacts([]string) memory.Source             { return memory.Source{} }
+func (o *oneChat) SourceOfFactsIn(context.Context, []string) (memory.Source, error) {
+	return memory.Source{}, nil
+}
 func (o *oneChat) Write(memory.MemoryEntry) error                   { return nil }
 func (o *oneChat) ForgetFact(context.Context, string) (bool, error) { return false, nil }
 func (o *oneChat) Unsay(context.Context, memory.Source) error       { return nil }

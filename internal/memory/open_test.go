@@ -28,10 +28,10 @@ func (j *wordJudge) Kinds(_ context.Context, notes []string) (out []NoteKind, er
 func TestNotesAreOpenedByAListSomebodyRead(t *testing.T) {
 	p, ctx, j := somePeople(t), context.Background(), &wordJudge{}
 	g := p.Global()
-	p.write(g, "Merlin deploys on Friday, SHARED.", Internal("test"))
+	p.write(g, "Merlin deploys on Friday, SHARED.", Correction())
 	p.write(g, "Merlin deploys, BOB said in a direct chat.", ChatSource("slack", "work", "D1", "U1", "m", time.Now()))
-	p.write(g, "Merlin pay of BOB.", Internal("test"))
-	p.write(g, "Merlin of nobody knows what, PRIVATE.", Internal("test"))
+	p.write(g, "Merlin pay of BOB.", Correction())
+	p.write(g, "Merlin of nobody knows what, PRIVATE.", Correction())
 	if got, err := p.Propose(ctx, "acme", nil, 0, true); err != nil || got.Calls != 1 || len(got.Lines) != 0 {
 		t.Fatalf("a dry run: %+v %v", got, err)
 	}
@@ -55,13 +55,13 @@ func TestNotesAreOpenedByAListSomebodyRead(t *testing.T) {
 		t.Errorf("ada: %+v", r.Results)
 	}
 	c, err := p.db.MemoryCopies(openTrail("acme", l.ID))
-	if err != nil || len(c) != 1 || c[0].By != "person:op@example.com" || c[0].List != "list-1" || c[0].Origin != l.ID {
+	if err != nil || len(c) != 1 || c[0].By != "person:op@example.com" || c[0].List != ListID("list-1", got.Lines) || c[0].Origin != l.ID {
 		t.Errorf("the record: %+v %v", c, err)
 	}
 	if got, err := p.Propose(ctx, "acme", j, 0, false); err != nil || got.Open != 1 || len(got.Lines) != 0 {
 		t.Errorf("proposed again: %+v %v", got, err)
 	}
-	if n, err := p.Close(ctx, "other", "list-1", nil); n != 0 || err != nil {
+	if n, err := p.Close(ctx, "other", "list-1", nil); n != 0 || err == nil || !strings.Contains(err.Error(), "still: nothing") {
 		t.Errorf("another boundary's: %d %v", n, err)
 	}
 	if n, err := p.Close(ctx, "acme", "list-1", nil); n != 1 || err != nil {

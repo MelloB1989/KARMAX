@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/policy"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 )
@@ -199,5 +200,38 @@ func TestASendBesideAnUnreadableStartIsLeftToNobody(t *testing.T) {
 		if own, _ := r.a.ownSends(b, began, rows); len(own) != 1 {
 			t.Errorf("the %s turn leaves it to the other, which may not tell of it", b.id)
 		}
+	}
+}
+
+// What had gone to the chat could not be read as the turn began: a send of that
+// second is in doubt, as when the list of recent sends could not be read.
+func TestAnUnreadChatAtTheStartIsMarked(t *testing.T) {
+	r := laneAgent(t, "", nil)
+	r.spoil(operatorChat, "inbound")
+	if got := r.a.sentTo(operatorChat); !got[olderUnread] {
+		t.Errorf("it says %v, and not that it could not be read", got)
+	}
+	r.unspoil()
+	if got := r.a.sentTo(operatorChat); got[olderUnread] {
+		t.Error("it was read, and says that it was not")
+	}
+}
+
+// The report of a turn over several events says that its sends could not be
+// read, and says nothing of it when there is only nothing to report.
+func TestAReportOverSeveralEventsSaysItCouldNotReadTheSends(t *testing.T) {
+	a := policyAgent(t, policy.Default())
+	r := &laneRig{t: t, st: a.store}
+	var got []string
+	a.SetOperatorReport(func(text string) error { got = append(got, text); return nil })
+	in := turnInput{events: []bus.Event{accountEvent(false), accountEvent(false)}}
+	a.deliverReport(in, in.events[0], time.Now(), "Done.")
+	if len(got) != 0 {
+		t.Fatalf("nothing was sent, and it reports %q", got)
+	}
+	r.spoil("another-chat", "outbound")
+	a.deliverReport(in, in.events[0], time.Now(), "Done.")
+	if len(got) != 1 || got[0] != sentUnreadLine {
+		t.Errorf("it reports %q, want that the sends could not be read", got)
 	}
 }

@@ -65,6 +65,9 @@ func (rt *KarmaxRuntime) startLoopkitLoops(ctx context.Context) {
 	// names against a compiled-in loop that happens to share one.
 	loopEvents := rt.startWasmLoops(ctx) // event kind -> loop names
 	for _, l := range loops {
+		if rt.reservedLoop(l.Name) {
+			continue
+		}
 		if yamlNames[l.Name] {
 			rt.log.Warn("loopkit loop name clashes with a yaml loop; skipping", zap.String("loop", l.Name))
 			continue
@@ -333,6 +336,9 @@ func (rt *KarmaxRuntime) applyRecipes(ctx context.Context, loaded []recipes.Load
 
 	next := map[string]*recipes.Recipe{}
 	for _, r := range recipes.Valid(loaded) {
+		if rt.reservedLoop(r.Name) {
+			continue
+		}
 		if disabled[r.Name] {
 			rt.log.Info("recipe disabled by operator; not scheduling",
 				zap.String("recipe", r.Name), zap.String("file", r.Path))
@@ -557,6 +563,10 @@ type loopKit struct {
 	// task owns it, or the full agent gave up on it, nothing else in the run
 	// answers it again (loopask.go). Nil for a kit outside a run.
 	run *loopRunState
+	// sends notes what this run puts in front of people (loopsent.go).
+	sends *runSends
+	// shown notes what the run was shown (ofTurn). Nil for a kit outside a run.
+	shown *memory.Turn
 }
 
 // var _ loopkit.Kit = (*loopKit)(nil) catches a missing/mismatched method at
@@ -606,9 +616,11 @@ func (k *loopKit) AskWithTools(ctx context.Context, prompt string, lent []tools.
 	if _, other := circleOf(ctx); other {
 		ctx, answered = k.asking(ctx)
 	}
-	out, calls, err := ag.ChatDetailed(ctx, k.howtoNote(ctx, task)+prompt, lent)
+	asked, ended := k.sends.asking(ctx)
+	out, calls, err := ag.ChatDetailed(asked, k.howtoNote(ctx, task)+prompt, lent)
 	answered(ag.MayHaveActed(calls, err))
 	k.noteOwner(req)
+	ended(err, req != nil && req.TaskID() != "")
 	if err != nil && req != nil && errors.Is(err, agent.ErrUnfinished) {
 		// The agent worked on it and could not finish, and no task could take
 		// it over. A lighter, shorter model will not do what it could not, so
@@ -712,15 +724,23 @@ func (k *loopKit) harnessWith(ctx context.Context, spec loopkit.HarnessSpec, tas
 		Timeout: harnessBudget(ctx),
 		Task:    task, Question: task == ""}
 	ctx = k.whose(memory.WithSource(ctx, k.source()))
+	came := func(error) {}
+	if task != "" {
+		if k.sends.began() {
+			spec.Prompt += begunBefore
+		}
+		came = k.sends.calling()
+	}
 	res, err := tool.Execute(ctx, map[string]any{
 		"prompt": spec.Prompt, "session_id": spec.SessionID,
 		"working_dir": spec.WorkingDir, "ephemeral": spec.Ephemeral,
 	})
+	if err == nil && res.IsError {
+		err = fmt.Errorf("harness: %s", res.Error)
+	}
+	came(err)
 	if err != nil {
 		return loopkit.HarnessResult{}, err
-	}
-	if res.IsError {
-		return loopkit.HarnessResult{}, fmt.Errorf("harness: %s", res.Error)
 	}
 	return loopkit.HarnessResult{
 		Output:    loopToolField(res, "output"),
@@ -785,6 +805,16 @@ func (k *loopKit) Remember(fact string) error {
 	return k.mem.Write(memory.LoopLog(k.loopName, fact))
 }
 
+// reservedLoop reports, and logs, a loop that is not loaded for its name: a loop's
+// name is the channel of what it writes down, and that one is the operator's.
+func (rt *KarmaxRuntime) reservedLoop(name string) bool {
+	if !memory.ReservedChannel(name) {
+		return false
+	}
+	rt.log.Error("a loop may not have this name; not loading it", zap.String("loop", name))
+	return true
+}
+
 // source is where a run's work comes from. Only a run nobody outside caused is
 // the loop's own, which is the operator's; one that an event, a webhook, a
 // timer or a retry started is as that event says, and nobody's if it says
@@ -823,7 +853,8 @@ func (k *loopKit) Recall(query string, limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 8
 	}
-	res, err := k.mem.As(k.source().Asker()).Search(context.Background(), memory.Query{Text: query, TopK: limit})
+	ctx := memory.WithSource(k.ofTurn(context.Background()), k.source())
+	res, err := k.mem.As(k.source().Asker()).Search(ctx, memory.Query{Text: query, TopK: limit})
 	if err != nil {
 		return nil, err
 	}
@@ -888,10 +919,13 @@ func (k *loopKit) SendWhatsApp(ctx context.Context, target, content string) erro
 		return fmt.Errorf("no whatsapp channel registered")
 	}
 	k.rt.markTriggerActed(k.loopName, k.trigger)
+	came := k.sends.sending("a message to", []string{target}, content)
 	// A message written to a person, so paced (to the operator it is not).
 	// The run's context says what it answers (loopAnswering); its values
 	// travel to the door, its cancelling does not.
-	return k.rt.comms.SendConversationContext(context.WithoutCancel(ctx), comms.ProducerLoop, channelID, target, content)
+	err := k.rt.comms.SendConversationContext(context.WithoutCancel(ctx), comms.ProducerLoop, channelID, target, content)
+	came(err)
+	return err
 }
 
 func (k *loopKit) ReadWhatsApp(ctx context.Context, chat string, limit int) (string, error) {
@@ -903,7 +937,7 @@ func (k *loopKit) ReadWhatsApp(ctx context.Context, chat string, limit int) (str
 	if limit > 0 {
 		in["limit"] = limit
 	}
-	res, err := tool.Execute(ctx, in)
+	res, err := tool.Execute(memory.WithSource(k.ofTurn(ctx), k.source()), in)
 	if err != nil {
 		return "", err
 	}
@@ -1150,6 +1184,7 @@ func (k *loopKit) ChatSummary(jid string) (*loopkit.ChatSummaryRecord, error) {
 	if err != nil || cs == nil {
 		return nil, err
 	}
+	memory.SawChat(memory.WithSource(k.ofTurn(context.Background()), k.source()), "whatsapp", "", jid)
 	return &loopkit.ChatSummaryRecord{
 		ChatJID: cs.ChatJID, ChatName: cs.ChatName, IsGroup: cs.IsGroup,
 		Summary: cs.Summary, MessageCount: cs.MessageCount, OwnMessageCount: cs.OwnMessageCount,
@@ -1183,6 +1218,7 @@ func (k *loopKit) Step(name string, fn func() (string, error)) (string, error) {
 		return result, nil
 	}
 
+	defer k.sends.inStep(name)()
 	result, err := fn()
 	if err != nil {
 		return "", err
@@ -1234,7 +1270,7 @@ func (k *loopKit) After(id string, d time.Duration, payload map[string]any) erro
 		Kind:    string(bus.EventTimerFired),
 		AgentID: k.agentID,
 		Loop:    k.loopName,
-		Payload: circle.Carry(k.whose(context.Background()), memory.CarrySource(memory.WithSource(context.Background(), k.source()), payload)),
+		Payload: circle.Carry(k.whose(context.Background()), memory.CarrySource(memory.WithSource(k.ofTurn(context.Background()), k.source()), payload)),
 	}, d)
 }
 
@@ -1453,6 +1489,7 @@ func (s *loopSession) Send(ctx context.Context, text string) (string, bool, erro
 		}
 		return turn.Text, true, nil
 	}
+	defer agent.SessionAtWork(ctx, s.rt.store)()
 	turn, err := s.rt.harness.SendWith(ctx, key, s.kind, text, harness.Options{
 		Workdir: s.workdir, Instructions: s.instructions,
 	})

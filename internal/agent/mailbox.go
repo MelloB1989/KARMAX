@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -51,6 +52,7 @@ type letter struct {
 type mailbox struct {
 	mu      sync.Mutex
 	queue   []letter
+	taken   []bus.Event   // out of the queue and not dealt with yet
 	resumed int           // letters in the queue with open set: they do not count against mailboxDepth
 	wake    chan struct{} // something is in the queue
 	turn    chan struct{} // full while a turn of this conversation is at work
@@ -104,10 +106,20 @@ func (b *mailbox) next() (letter, bool) {
 	}
 	w := b.queue[0]
 	b.queue = b.queue[1:]
+	b.taken = append(b.taken, w.evt)
 	if w.open != nil {
 		b.resumed--
 	}
 	return w, true
+}
+
+// dealtWith is called when a letter that next gave is closed or put back.
+func (b *mailbox) dealtWith(w letter) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if i := slices.IndexFunc(b.taken, func(e bus.Event) bool { return e.ID == w.evt.ID }); i >= 0 {
+		b.taken = slices.Delete(b.taken, i, i+1)
+	}
 }
 
 func (b *mailbox) empty() bool {
@@ -236,11 +248,14 @@ func (m *mailboxes) work(key string, box *mailbox) {
 			}
 		}
 		if m.ctx.Err() == nil {
-			if w, ok := box.next(); ok && (w.open == nil || w.open()) {
-				w.open = nil
-				if back := m.handler(w); back != nil {
-					box.putBack(*back)
+			if w, ok := box.next(); ok {
+				if w.open == nil || w.open() {
+					w.open = nil
+					if back := m.handler(w); back != nil {
+						box.putBack(*back)
+					}
 				}
+				box.dealtWith(w)
 			}
 		}
 		if mine {
@@ -282,6 +297,26 @@ func (m *mailboxes) takeOver(last *mailboxes) {
 		m.boxes[key] = box
 		go m.work(key, box)
 	}
+}
+
+// unfinished are the events in the mailboxes: those that wait, and those a
+// worker has taken out and not dealt with yet.
+func (m *mailboxes) unfinished() []bus.Event {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []bus.Event
+	for _, box := range m.boxes {
+		box.mu.Lock()
+		out = append(out, box.taken...)
+		for _, w := range box.queue {
+			out = append(out, w.evt)
+		}
+		box.mu.Unlock()
+	}
+	return out
 }
 
 // active reports how many conversations are in flight, for the status view.

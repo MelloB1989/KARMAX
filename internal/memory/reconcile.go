@@ -356,6 +356,7 @@ func (m *Manager) retireAfter(ctx context.Context, h held, by MemoryEntry, why, 
 		// As urgent as by, which was queued first.
 		_, err := out.queue(m.namespace, m.agentID, rowFact, h.path, MemoryEntry{ID: h.path, OccurredAt: by.OccurredAt, After: after, Urgency: by.Urgency}, []string{was}, past)
 		if err == nil {
+			m.follow(ctx, h.path)
 			return nil
 		}
 		m.log.Warn("memory: could not queue a write; sending it now", zap.Error(err))

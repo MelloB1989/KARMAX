@@ -66,6 +66,8 @@ type Manager struct {
 	// people, when on, files a note about a person in their folder. See
 	// peopledirs.go.
 	people *peopleDirs
+	// factory made this manager, nil for one that stands alone. See follow.go.
+	factory *ManagerFactory
 	// howtos, when set, tells whether two how-tos are one procedure.
 	howtos HowtoJudge
 
@@ -324,6 +326,7 @@ func (m *Manager) addWith(entry MemoryEntry, with *store.NoteChange) (saved Save
 		defer func() {
 			if err == nil {
 				m.noted++
+				m.followMarks(with)
 			}
 		}()
 	}
@@ -746,6 +749,9 @@ func (m *Manager) Maintain() int {
 	if due {
 		if err := m.sweepSources(context.Background(), remote); err != nil {
 			m.log.Warn("memory: could not drop the sources of documents that are gone", zap.Error(err))
+		}
+		if err := m.followAll(context.Background()); err != nil {
+			m.log.Warn("memory: could not see whether what is shared is still so; what is not is not told", zap.Error(err))
 		}
 	}
 	if remote != nil {

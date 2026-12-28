@@ -72,7 +72,11 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	if group, _ := evt.Payload["is_group"].(bool); target == "" || (group && !a.InOperatorChat(evt)) {
 		return false
 	}
-	if a.answeredSince(in.batch, target, started.Truncate(time.Second), in.older) {
+	if in.work.cut() {
+		if a.spokeInChat(in.work) {
+			return false
+		}
+	} else if a.answeredSince(in.batch, target, started.Truncate(time.Second), in.older) {
 		return false
 	}
 	// Named also when an earlier word told of it: only a turn that is known to
@@ -82,10 +86,11 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	in.unsure = in.unsure || !known || (in.did != nil && in.did.Unread)
 	// What was done as the operator is told whatever the message was; only a
 	// turn that did nothing asks whether the failure is worth a word.
-	if len(done) == 0 && !in.unsure && !in.work.cut() && !a.shouldTellOperatorTurnFailed(evt, cause) {
+	maybe := a.maybeDone(in, started)
+	if len(done) == 0 && len(maybe) == 0 && !in.unsure && !in.work.cut() && !a.shouldTellOperatorTurnFailed(evt, cause) {
 		return false
 	}
-	text := turnFailedNotice(rootCause(cause), done, in.unsure, len(in.events))
+	text := turnFailedNotice(rootCause(cause), done, in.unsure || len(done) == 0 && len(maybe) > 0, len(in.events)) + maybeNotice(maybe)
 	if err := a.sendStatus(channelID, target, text); err != nil {
 		if in.work.cut() {
 			a.log.Warn("could not tell the operator a turn failed", zap.Error(err))
@@ -133,18 +138,13 @@ const notAllKnown = "There may be more: I couldn't read everything that was reco
 // maxDoneLines bounds the actions a failure notice lists by name.
 const maxDoneLines = 5
 
-// doneDuring is what a failed turn had already done: what reached other
-// people as the operator since it began (the outbound ledger, which every
-// sending tool writes, whichever brain or tool sent it), then the actions it
-// took — commands run by name, anything else counted. Calls that themselves
-// failed did nothing and are left out.
-func (a *Agent) doneDuring(started time.Time, cause error, older map[string]bool) (done []string, known bool) {
-	return a.doneBy(turnInput{older: older}, started, cause)
-}
-
-// doneBy is doneDuring for a turn, which may be one of several at work.
+// doneBy is what a failed turn had already done: what reached other people as
+// the operator since it began (the outbound ledger, which every sending tool
+// writes, whichever brain or tool sent it), then the actions it took — commands
+// run by name, anything else counted. Calls that themselves failed did nothing
+// and are left out. The turn may be one of several at work (sentBy).
 func (a *Agent) doneBy(in turnInput, started time.Time, cause error) (done []string, known bool) {
-	sent, _, err := a.listSentBy(in, started)
+	sent, err := a.sentBy(in, started)
 	done = append([]string(nil), in.done...)
 	for _, s := range sent {
 		if !slices.Contains(done, s) {

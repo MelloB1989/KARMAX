@@ -469,12 +469,17 @@ func (rt *KarmaxRuntime) recoverRequest(t store.AgentTurn) bool {
 		return false
 	}
 	var done []string
-	if sent, _ := rt.store.ListOutboundSince(req.Started.Truncate(time.Second), 20); len(sent) > 0 {
-		for _, m := range sent {
-			if comms.IsAnswerProducer(m.SenderID) {
-				done = append(done, fmt.Sprintf("sent to %s: %q", m.ChannelID, clip(m.Content, 120)))
-			}
+	sent, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) {
+		return rt.store.ListOutboundSince(req.Started.Truncate(time.Second), 20)
+	})
+	for _, m := range sent {
+		if comms.IsAnswerProducer(m.SenderID) {
+			done = append(done, fmt.Sprintf("sent to %s: %q", m.ChannelID, clip(m.Content, 120)))
 		}
+	}
+	if err != nil {
+		rt.log.Warn("could not list what an interrupted request had sent", zap.String("request", req.ID), zap.Error(err))
+		done = append(done, agent.SentUnread)
 	}
 	res, err := rt.handOff(agent.Handoff{Request: req, Circle: req.Circle, Done: done,
 		Why: "KARMAX restarted while the turn was working on it"})

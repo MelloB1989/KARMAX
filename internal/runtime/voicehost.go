@@ -21,6 +21,7 @@ import (
 	"github.com/MelloB1989/karma/models"
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/circle"
+	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/hostpaths"
 	"github.com/MelloB1989/karmax/internal/memory"
@@ -944,7 +945,7 @@ type voiceHangupTool struct{ brain *voiceBrain }
 
 func (t *voiceHangupTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
-		Name: "call.hangup", StartsNothing: true,
+		Name: "call.hangup", StartsNothing: true, NotesReads: true,
 		Description: "End this call once your current reply has been spoken. Call it in the same " +
 			"turn as your goodbye, when the caller has said bye, that's all, hang up, or is clearly done.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{}}`),
@@ -1592,7 +1593,11 @@ func (w *wacliVoice) post(ctx context.Context, path string, body map[string]any)
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		// The bridge says which half failed, and that is the part worth acting on.
-		return fmt.Errorf("wacli refused (%s): %.300s", resp.Status, raw)
+		err := fmt.Errorf("wacli refused (%s): %.300s", resp.Status, raw)
+		if comms.RefusedStatus(resp.StatusCode) {
+			return comms.NotSent(err)
+		}
+		return err
 	}
 	return nil
 }

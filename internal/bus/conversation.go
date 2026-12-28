@@ -26,6 +26,11 @@ type Conversation struct {
 	// Person is who wrote this message, when known (an address, a handle).
 	// Informational: it does not take part in the key.
 	Person string `json:"person,omitempty"`
+	// Wider is the ID of the chat this conversation is a part of, where a
+	// channel has such: the space or the channel of a thread. Whoever reads the
+	// one reads the other. Empty for a conversation that is a whole chat. It
+	// does not take part in the key.
+	Wider string `json:"wider,omitempty"`
 }
 
 // PayloadConversation is the payload field a conversation travels in.
@@ -103,6 +108,9 @@ func WithConversation(evt Event, c Conversation) Event {
 	if p := strings.TrimSpace(c.Person); p != "" {
 		m["person"] = p
 	}
+	if w := strings.TrimSpace(c.Wider); w != "" {
+		m["wider"] = w
+	}
 	evt.Payload[PayloadConversation] = m
 	return evt
 }
@@ -126,8 +134,9 @@ func ConversationOf(evt Event) (Conversation, bool) {
 		c.Channel, _ = v["channel"].(string)
 		c.ID, _ = v["id"].(string)
 		c.Person, _ = v["person"].(string)
+		c.Wider, _ = v["wider"].(string)
 	case map[string]string:
-		c = Conversation{Channel: v["channel"], ID: v["id"], Person: v["person"]}
+		c = Conversation{Channel: v["channel"], ID: v["id"], Person: v["person"], Wider: v["wider"]}
 	default:
 		return Conversation{}, false
 	}

@@ -11,6 +11,7 @@ import (
 // the tool's parameters and AskedAgain reads it.
 var SendingTools = map[string]bool{
 	"comms.send":             true,
+	"call.start":             true,
 	"email.send":             true,
 	"whatsapp_send_message":  true,
 	"gchat.send":             true,
@@ -47,8 +48,12 @@ func RepeatParam(tool string, params json.RawMessage) json.RawMessage {
 	if props == nil {
 		props = map[string]any{}
 	}
+	when, what := "the person asked for this same message again", "message"
+	if tool == "call.start" {
+		when, what = "the person asked for this same call again, or nobody picked up", "call"
+	}
 	props["repeat"] = map[string]any{"type": "boolean",
-		"description": "Set only when the person asked for this same message again: an identical message is otherwise refused as a double. It does not repeat a send whose outcome is unknown; the refusal of that one says what the operator has to reply."}
+		"description": "Set only when " + when + ": an identical " + what + " is otherwise refused as a double. It does not repeat a send whose outcome is unknown; the refusal of that one says what the operator has to reply."}
 	props["repeat_reason"] = map[string]any{"type": "string", "description": "With repeat: who asked for it again, and why."}
 	schema["properties"] = props
 	raw, err := json.Marshal(schema)

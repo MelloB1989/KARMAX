@@ -199,6 +199,9 @@ func (r *taskRounds) done(id string) {
 	r.mu.Unlock()
 }
 
+// roundAtWork lists a round beside the turns at work; a variable for the tests.
+var roundAtWork = agent.TaskRoundAtWork
+
 // runTaskRound gives one task one turn of attention.
 func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 	ctx, own := rt.taskCircle(ctx, task)
@@ -240,23 +243,32 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 	}
 
 	rt.workStamps(ctx, task.ID) // whose work this is, before the round starts
-	turnCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	turnCtx, cancel := context.WithTimeout(memory.InTurn(ctx, new(memory.Turn)), 15*time.Minute)
 	defer cancel()
 
 	who, known := rt.howtoAsker(task)
 	if !known {
 		who = memory.Asker{} // who may be told nothing
 	}
+	began, ended := roundAtWork(rt.store)
 	turn, err := rt.harness.SendWith(memory.WithSource(turnCtx, who.Source()), task.SessionKey, "task",
 		rt.taskWithPack(turnCtx, task, taskPrompt(task)+rt.taskHowto(turnCtx, task)), harness.Options{
 			Workdir:      task.Workdir,
 			Instructions: withMachines(taskBrief(task, rt.policy), rt.taskMachinesNote()),
 			// A round whose time ran out may still finish. What it did then is
 			// where the next round starts, not lost.
+			OnWrite: began,
 			OnLate: func(t harness.Turn) {
+				ended()
 				rt.appendLate(task.ID, "The last round finished after its time ran out", agentTurn(t))
 			},
 		})
+	if turnCtx.Err() != nil || errors.Is(err, harness.ErrTurnTimedOut) {
+		// Given up on, and its session may still be at it: OnLate says when not.
+		time.AfterFunc(taskStuckAfter, ended)
+	} else {
+		ended()
+	}
 	if err != nil {
 		// Quota, a dead process, a timeout. None of them mean the task is over
 		// — they mean not now. Backed off and picked up again.

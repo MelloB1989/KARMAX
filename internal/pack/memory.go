@@ -247,10 +247,6 @@ func (b *Builder) ask(ctx context.Context, who memory.Asker, tags []string) (mem
 	return out, nil
 }
 
-// relatedMark starts what a store adds about other memories. Those are not
-// what was asked for, and may be another company's.
-const relatedMark = "\n  ↳ "
-
 // settle is keep, newest first.
 func (b *Builder) settle(s Session, in []memory.SearchResult) []memory.SearchResult {
 	out := b.keep(s, in)
@@ -307,7 +303,7 @@ func (s Session) company(r memory.SearchResult) string {
 // pinnedLine is a pinned memory with all it says: which of a document's facts
 // was pinned is not known, and its last one may be about something else.
 func (b *Builder) pinnedLine(s Session, r memory.SearchResult) string {
-	own, _, _ := strings.Cut(r.Entry.Content, relatedMark)
+	own := memory.OwnText(r.Entry.Content)
 	t := "- " + s.company(r) + line(reSection.ReplaceAllString("\n"+own, "\n"), 500)
 	if s.Asker.Operator {
 		t += " (id: " + r.Entry.ID + ")"
@@ -323,7 +319,7 @@ func (b *Builder) memoryLine(s Session, r memory.SearchResult) string {
 		t += at.In(b.o.Location).Format(time.DateOnly) + " "
 	}
 	t += s.company(r)
-	own, _, _ := strings.Cut(r.Entry.Content, relatedMark)
+	own := memory.OwnText(r.Entry.Content)
 	text, earlier := newestFact(own)
 	t += line(text, 240)
 	if earlier > 0 {

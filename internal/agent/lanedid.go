@@ -62,7 +62,7 @@ func (l *lanes) whatItDid(b *turnBatch, started time.Time, older map[string]bool
 	did = l.aboutTurn(b, started, cause)
 	calls := b.refusals.without(f.calls)
 	did.Ran = describeCalls(calls, maxDoneLines)
-	recorded, err := l.st.TurnSends(b.id)
+	recorded, err := store.ReadTwice(func() ([]store.TurnSend, error) { return l.st.TurnSends(b.id) })
 	if err != nil {
 		did.Unread = true
 		return did, true
@@ -138,7 +138,7 @@ func (l *lanes) sentDuring(batchID string, started time.Time) ([]store.StoredCha
 }
 
 func (l *lanes) sentDuringBy(started time.Time, mine ownCalls) ([]store.StoredChannelMessage, error) {
-	rows, err := l.a.store.ListOutboundSince(started, 50)
+	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return l.a.store.ListOutboundSince(started, 50) })
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ func (l *lanes) sentDuringBy(started time.Time, mine ownCalls) ([]store.StoredCh
 	// this one said. What other turns are on record as sending is theirs. A
 	// turn records a send just before it makes it, hence the second of grace.
 	since := started.Truncate(time.Second).Add(-time.Second)
-	others, err := l.st.OtherSends(mine.batch, since)
+	others, err := store.ReadTwice(func() ([]store.TurnSend, error) { return l.st.OtherSends(mine.batch, since) })
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +155,7 @@ func (l *lanes) sentDuringBy(started time.Time, mine ownCalls) ([]store.StoredCh
 	for _, s := range others {
 		theirs[s.Chat+"\x00"+s.Content]++
 	}
-	own, err := l.st.TurnSends(mine.batch)
+	own, err := store.ReadTwice(func() ([]store.TurnSend, error) { return l.st.TurnSends(mine.batch) })
 	if err != nil {
 		return nil, err
 	}

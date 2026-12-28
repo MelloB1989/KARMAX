@@ -153,7 +153,7 @@ func TestAnUnreadableRecordIsNotNothingSent(t *testing.T) {
 	if !acted || !did.Unread {
 		t.Fatalf("unreadable: acted %v, %+v", acted, did)
 	}
-	if _, known := r.a.doneDuring(b.started, cause, nil); known {
+	if _, known := r.a.doneBy(turnInput{}, b.started, cause); known {
 		t.Error("what was done is said to be known")
 	}
 	b.before = []*turnDid{did}

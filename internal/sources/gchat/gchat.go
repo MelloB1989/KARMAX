@@ -551,11 +551,11 @@ func (w *Watcher) event(account string, me Me, sp Space, m Message, p Person) so
 // message or group chat is one conversation; in a space, each thread is
 // its own (a space holds many unrelated threads).
 func Conversation(account string, sp Space, m Message, person string) bus.Conversation {
-	id := strings.ToLower(account) + "/" + sp.Name
+	c := bus.Conversation{Channel: SourceName, ID: strings.ToLower(account) + "/" + sp.Name, Person: person}
 	if sp.Type == "SPACE" && m.Thread != "" {
-		id = strings.ToLower(account) + "/" + m.Thread
+		c.ID, c.Wider = strings.ToLower(account)+"/"+m.Thread, c.ID
 	}
-	return bus.Conversation{Channel: SourceName, ID: id, Person: person}
+	return c
 }
 
 // PayloadConversation is the conversation of a Chat event's payload recorded

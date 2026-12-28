@@ -757,6 +757,7 @@ func (m *Manager) putHowto(ctx context.Context, remote *gitloomBackend, path, te
 	if out := remote.queueing(); out != nil {
 		id, err := out.queue(m.namespace, m.agentID, rowFact, path, e, was, past)
 		if err == nil {
+			m.follow(ctx, path)
 			return Saved{State: SaveQueued, ID: id}, nil
 		}
 		m.log.Warn("memory: could not queue a write; sending it now", zap.Error(err))
