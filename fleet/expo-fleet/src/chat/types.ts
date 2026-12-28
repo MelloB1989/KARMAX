@@ -138,6 +138,8 @@ export type Entry = {
   at: number;
   /** false while more of its text comes, or while the tool runs. */
   done: boolean;
+  /** Of a message of one's own, whose `at` is the phone's: so far was the server's clock ahead of it then. */
+  ahead?: number;
   /** Of a message of one's own. */
   sent?: 'sending' | 'waiting' | 'sent' | 'failed';
   by?: Writer;

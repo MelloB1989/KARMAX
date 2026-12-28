@@ -7,7 +7,7 @@ HTTP cache for `fetch` (below). Everything else it needs is a peer dependency. I
 | --- | --- |
 | `askFleet(url, path, options)` | One request. Resolves for every status; throws `NoAnswer` (`no-network`, `tailscale-off`, `unreachable`) when nothing comes back. |
 | `readAddress(typed)` | What a person typed, as the address of a fleet, or `why` it is none. |
-| `sessionsSchema`, `foldersSchema`, `boardSchema`, `quotaSchema` | zod schemas of `/v1/chat/sessions`, `/v1/chat/folders`, `/v1/board`, `/v1/quota`. A row that cannot be read is left out, never the whole list. |
+| `sessionsSchema`, `foldersSchema`, `boardSchema`, `quotaSchema` | zod schemas of `/v1/chat/sessions`, `/v1/chat/folders`, `/v1/board`, `/v1/quota`. A row that cannot be read is left out, never the whole list. A use that the quota does not give is undefined, never 0. |
 | `deskOf`, `leadsOf`, `leadCalled`, `modelOf`, `highestUse` | The order and the words of a list. |
 | `sessionItems(options)`, `filtersOf(sessions)` | The sessions as one flat list for a virtualized view: under their workspaces, folded, filtered or searched; and the filters worth showing, with their numbers. |
 | `wordsOf`, `hasWords`, `markWords`, `around` | Search without accents and capitals, and the text with what was found marked. |

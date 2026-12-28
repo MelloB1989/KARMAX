@@ -50,7 +50,10 @@ const LINGER_MS = 3_000;
 const CLOCKS_MS = 10_000;
 
 /** `at` is when it was first sent. */
-export const unsentEntry = (id: string, text: string, files: FleetFile[], at = Date.now()): Entry => ({ id, role: 'user', text, at, done: true, sent: 'failed', files });
+export const unsentEntry = (id: string, text: string, files: FleetFile[], at = Date.now(), ahead?: number): Entry => ({
+  ...{ id, role: 'user', text, at, done: true, sent: 'failed', files },
+  ...(ahead === undefined ? {} : { ahead }),
+});
 
 /** An older fleet says this of a message with an id to a session on the host, before it does anything. */
 const isNoId = (outcome: Outcome) =>
@@ -230,7 +233,7 @@ export class ChatLine {
     const files = given ?? old?.files;
     if (old?.sent === 'sending') return { ok: true };
     if (old) this.edit(id, { sent: 'sending' });
-    else this.add({ id, role: 'user', text, at: Date.now(), done: true, sent: 'sending', ...(files?.length ? { files } : {}) });
+    else this.add({ id, role: 'user', text, at: Date.now(), done: true, sent: 'sending', ...this.byClock(), ...(files?.length ? { files } : {}) });
 
     // Whoever presses again wants it to go after all.
     this.askedBack.delete(id);
@@ -272,10 +275,11 @@ export class ChatLine {
    * A message of an earlier run that did not go: it stands there as one that failed, unless it
    * is in the list after all. `at` is when it was first sent. Without it the caller has looked:
    * of what is in the list nothing is it, however new, and only what arrives from now on can be.
+   * `ahead` is what `ChatState.ahead` was at `at`: the phone's clock may have been set since.
    */
-  unsent(id: string, text: string, files: FleetFile[], at?: number) {
+  unsent(id: string, text: string, files: FleetFile[], at?: number, ahead = this.clock.ahead) {
     if (this.state.queue?.some(({ client }) => client === id)) return;
-    const mine = unsentEntry(id, text, files, at);
+    const mine = unsentEntry(id, text, files, at, ahead);
     // One that was sent in this run has an id of its own, and is another.
     const own = new Set([...this.names].flatMap(([server, name]) => (server === name ? [] : [name])));
     const { entries } = this.state;
@@ -1218,7 +1222,7 @@ export class ChatLine {
 
   /** Whether one that failed is this one of the server's all the same: not one from before it was sent. `at` is by the server's clock. */
   private arrived(mine: Entry, theirs: Pick<FleetMessage, 'text' | 'files'>, at: number) {
-    return this.isOne(mine, theirs) && this.alike(mine, theirs) && (Boolean(mine.files?.length) || at >= mine.at + (this.clock.ahead ?? 0) - CLOCKS_MS);
+    return this.isOne(mine, theirs) && this.alike(mine, theirs) && (Boolean(mine.files?.length) || at >= mine.at + (mine.ahead ?? this.clock.ahead ?? 0) - CLOCKS_MS);
   }
 
   /** One that failed with files is not the same words alone, nor the other way round: it would be lost. */
@@ -1243,6 +1247,12 @@ export class ChatLine {
     const response = await this.options.ask(path, more);
     this.timed(response.headers, asked);
     return response;
+  }
+
+  /** How far the server's clock is ahead now, for an entry with the phone's time of now. */
+  private byClock() {
+    const { ahead } = this.clock;
+    return ahead === undefined ? {} : { ahead };
   }
 
   private timed(headers: Parameters<ServerClock['hear']>[0], asked: number) {
