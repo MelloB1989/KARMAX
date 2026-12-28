@@ -692,7 +692,7 @@ func browserMCPConfig(ctx context.Context, br browserConfigger, kind string) str
 // --mcp-config is fixed the moment a session spawns (Session.open only reads
 // opt.MCPConfig when it actually starts a process — see extraArgs), so a
 // value recomputed on a later, warm turn is thrown away; the loopback GET to
-// /json/version behind it, and up to alive's 1.5s timeout when the port file
+// /json/version behind it, and up to 1.5s when the port file
 // is stale, was paid for nothing.
 //
 // Populated lazily on the first miss, so a cold start — nothing cached yet —
@@ -718,7 +718,7 @@ type browserMCPCache struct {
 	cfg   string
 	err   error
 	// gen counts invalidations. refresh captures it before starting its own
-	// probe (up to browser.Shared's ~1.5s alive timeout, run unlocked) and
+	// probe (up to browser.Shared's 4s statusWait, run unlocked) and
 	// compares it after: if invalidate bumped gen while that probe was in
 	// flight, the probe's answer describes a browser state that has already
 	// been superseded, and writing it to valid/cfg/err would silently undo
@@ -757,7 +757,7 @@ func (c *browserMCPCache) MCPConfigJSON(ctx context.Context) (string, error) {
 // is: the browser being closed caches exactly as validly as it running —
 // that is the normal state, not a miss to keep retrying.
 //
-// The probe runs unlocked (it is the up-to-1.5s loopback call, not a memory
+// The probe runs unlocked (it is the up-to-4s loopback call, not a memory
 // operation), so a concurrent invalidate can fire — and complete — while it
 // is still in flight. Without the generation check below, that race is
 // reproducible deterministically, not just theoretically: start a refresh,
