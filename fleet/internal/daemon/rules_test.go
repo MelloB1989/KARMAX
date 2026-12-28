@@ -6,14 +6,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/check"
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 	"github.com/MelloB1989/karmax/fleet/internal/rules"
+	"github.com/MelloB1989/karmax/fleet/internal/sched"
 )
 
 const testRules = `rules:
@@ -119,10 +124,7 @@ func (r *mergeRig) proofCmd(t *testing.T, id, agent, task, commit, cmd string, e
 	if exit != 0 {
 		st = ledger.JobFailed
 	}
-	if err := r.f.db.UpdateJob(id, ledger.JobUpdate{State: &st, ExitCode: &exit}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.f.db.SetJobCommit(id, commit); err != nil {
+	if err := r.f.db.UpdateJob(id, ledger.JobUpdate{State: &st, ExitCode: &exit, Commit: &commit, Clean: ptr(commit != "")}); err != nil {
 		t.Fatal(err)
 	}
 	if results != "" {
@@ -176,7 +178,7 @@ func TestAReportThatDoesNotHoldIsSentBackAndAGoodOneDelivered(t *testing.T) {
 	r.proofJob(t, job2, agent, task, head, 1, "")
 	back(reportOf(branch, head, job2), "did not end 0")
 	r.proofJob(t, job3, agent, task, "", 0, "")
-	back(reportOf(branch, head, job3), "uncommitted")
+	back(reportOf(branch, head, job3), "could not compare")
 	if n := filed(); n != 0 {
 		t.Fatalf("%d reports were filed", n)
 	}
@@ -427,7 +429,7 @@ func TestAMergeThatHoldsTheRulesGoesOnToItsChecks(t *testing.T) {
 	}
 }
 
-func TestAPlanThatRequiresChecksAndNamesNoneDoesNotPass(t *testing.T) {
+func TestAPlanThatRequiresChecksAndNamesNoneWaitsForItsLead(t *testing.T) {
 	t.Parallel()
 	none := strings.Replace(mergePlan, "checks:\n  - {name: test, run: \"go test ./...\"}\n", "", 1)
 	if none == mergePlan {
@@ -440,49 +442,344 @@ func TestAPlanThatRequiresChecksAndNamesNoneDoesNotPass(t *testing.T) {
 	}
 	r = newMergeRig(t, "require_checks: true\n"+none)
 	r.reported(t, "cart.go", "package cart\n")
-	if m := r.queue(t); m.CI != ledger.GateFailed || !strings.Contains(m.Error, "require_checks") {
-		t.Fatalf("with it: %+v", m)
+	r.queue(t)
+	r.waits(t, "require_checks")
+}
+
+// waits says the merge is pending for why after three ticks, the lead was told once, and the finished work stays so.
+func (r *mergeRig) waits(t *testing.T, why string) {
+	t.Helper()
+	tasks, _ := r.f.db.Tasks(false, "", 0)
+	for range 3 {
+		r.f.tickMerges(context.Background(), r.tick())
+	}
+	if m := r.merge(t); m.CI != ledger.GatePending || m.CIJob != "" || m.State != ledger.MergeWaiting || !strings.Contains(m.Error, why) {
+		t.Fatalf("%+v, want it pending: %s", m, why)
+	}
+	if pt := planTask(t, r.f, "cart"); pt.State != ledger.PlanQueued {
+		t.Fatalf("the finished plan task: %+v", pt)
+	}
+	if after, _ := r.f.db.Tasks(false, "", 0); len(after) != len(tasks) {
+		t.Fatalf("a run was started: %d tasks, was %d", len(after), len(tasks))
+	}
+	if n := r.toldTimes("could not be checked"); n != 1 {
+		t.Fatalf("the lead was told %d times: %v", n, r.desk.toldLead())
 	}
 }
 
-func TestAJobRecordsItsCommitOnlyFromACleanWorktree(t *testing.T) {
+func (r *mergeRig) toldTimes(part string) (n int) {
+	for _, s := range r.desk.toldLead() {
+		if strings.Contains(s, part) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestWhatCannotBeCheckedWaitsAndIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	onlyTests := strings.Replace(testRules, "checks: [tests, report, job]", "checks: [tests]", 1)
+	t.Run("rules never read", func(t *testing.T) {
+		t.Parallel()
+		r, _, _, _ := ruled(t, mergePlan, "rules: 1")
+		r.reported(t, "cart_test.go", "package cart\n")
+		r.queue(t)
+		r.waits(t, "rules")
+		writeFile(t, filepath.Join(r.f.cfg.Skills.Library[0], rules.FileName), onlyTests)
+		r.f.tickMerges(context.Background(), r.tick())
+		if m := r.merge(t); m.CI != ledger.GatePending || m.CIJob == "" || m.Error != "" {
+			t.Fatalf("once they read: %+v", m)
+		}
+	})
+	t.Run("git fails", func(t *testing.T) {
+		t.Parallel()
+		r, _, _, _ := ruled(t, mergePlan, onlyTests)
+		r.reported(t, "cart_test.go", "package cart\n")
+		var broken atomic.Bool
+		broken.Store(true)
+		git := r.f.git
+		r.f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
+			if broken.Load() && slices.Contains(args, "--name-status") {
+				return "", errors.New("no route to host")
+			}
+			return git(ctx, dir, args...)
+		}
+		r.queue(t)
+		r.waits(t, "no route to host")
+		broken.Store(false)
+		r.f.tickMerges(context.Background(), r.tick())
+		if m := r.merge(t); m.CI != ledger.GatePending || m.CIJob == "" || m.Error != "" {
+			t.Fatalf("once it works: %+v", m)
+		}
+	})
+}
+
+func TestBrokenRulesLeaveTheLastGoodOnesInForceAndAreToldOnce(t *testing.T) {
+	t.Parallel()
+	r, _, _, _ := ruled(t, mergePlan, testRules)
+	r.f.tickMerges(context.Background(), r.tick())
+	file := filepath.Join(r.f.cfg.Skills.Library[0], rules.FileName)
+	alerts := func(part string) (n int) {
+		for _, a := range r.alerts() {
+			if strings.Contains(a, part) {
+				n++
+			}
+		}
+		return n
+	}
+	for i, broken := range []string{"rules:\n", "rules: []\n---\n" + testRules, "rules: 1"} {
+		writeFile(t, file, broken)
+		for range 3 {
+			r.f.tickMerges(context.Background(), r.tick())
+		}
+		if n := alerts("last good ones stay in force"); n != i+1 {
+			t.Fatalf("%q: %d alerts: %v", broken, n, r.alerts())
+		}
+	}
+	r.reported(t, "cart.go", "package cart\n")
+	if m := r.queue(t); m.CI != ledger.GateFailed || !strings.Contains(m.Error, "no test did") {
+		t.Fatalf("the last good rules: %+v", m)
+	}
+	writeFile(t, file, strings.Replace(testRules, "checks: [browser]", "checks: [browser]\n    command_patterns: ['npx playwright test.*']", 1))
+	r.f.tickMerges(context.Background(), r.tick())
+	r.f.tickMerges(context.Background(), r.tick())
+	if n := alerts("tests less"); n != 1 {
+		t.Fatalf("a loose pattern: %d alerts: %v", n, r.alerts())
+	}
+}
+
+func TestAMergeNoRuleLooksAtSaysSo(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ rules, kind, want string }{
+		"a typo in the repo": {strings.ReplaceAll(testRules, "[shop]", "[Shop]"), "backend", "no rule is about the repo"},
+		"no kind":            {testRules, "", "the task has no kind"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, _, task, _ := ruled(t, mergePlan, c.rules)
+			if err := r.f.db.SetTaskKind(task, c.kind); err != nil {
+				t.Fatal(err)
+			}
+			r.reported(t, "cart.go", "package cart\n")
+			m := r.queue(t)
+			if m.CI != ledger.GatePending || m.CIJob == "" || !strings.Contains(m.Note, "nothing was checked") || !strings.Contains(m.Note, c.want) || apiMerge(*m).Note != m.Note {
+				t.Fatalf("%+v", m)
+			}
+			r.f.tickMerges(context.Background(), r.tick())
+			if n := r.toldTimes("nothing was checked"); n != 1 {
+				t.Fatalf("the lead was told %d times: %v", n, r.desk.toldLead())
+			}
+		})
+	}
+}
+
+func TestAPlanTaskThatCannotStartIsToldOnceAndNoted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r, agent, _, branch := ruled(t, mergePlan, testRules)
-	head := r.work(t, branch, "cart.go", "package cart\n")
-	wt := filepath.Join(r.f.cfg.Code, ".worktrees", agent, "cart") // where an agent's worktrees are
-	gitIn(t, r.canon, "worktree", "add", "--quiet", "--detach", wt, head)
-	inner := r.f.box
-	r.f.box = func(name string) Box {
-		if b, ok := inner(name).(*box); ok {
-			return &homeBox{box: b, home: r.root}
-		}
-		return inner(name)
+	for name, c := range map[string]struct{ plan, rules, want string }{
+		"a missing skill": {"kind: backend", strings.Replace(testRules, "skills: [write-tests]", "skills: [not-there]", 1), "no skill named not-there"},
+		"broken rules":    {"kind: backend", "rules: 1", "the fleet's rules"},
+		"an unknown kind": {"kind: backnd", testRules, "no rule knows the kind"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, _, d, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart, `+c.plan+`}]}]`)
+			withSkills(t, f)
+			lib := withRules(t, f, c.rules)
+			_, _ = f.AddProject(ctx, fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0)
+			for i := range 5 {
+				f.advance(ctx, "shop", t0.Add(time.Duration(i+1)*time.Minute))
+			}
+			pt := planTask(t, f, "cart")
+			if pt.State != ledger.PlanReady || !strings.Contains(pt.Note, "cannot start") || !strings.Contains(pt.Note, c.want) {
+				t.Fatalf("%+v", pt)
+			}
+			told := 0
+			for _, s := range d.toldLead() {
+				if strings.Contains(s, "plan task cart cannot start") {
+					told++
+				}
+			}
+			if told != 1 {
+				t.Fatalf("the lead was told %d times: %v", told, d.toldLead())
+			}
+			writeSkill(t, lib, "not-there")
+			writeFile(t, filepath.Join(lib, rules.FileName), strings.Replace(c.rules, "rules: 1", testRules, 1)+"  - {name: typo, kinds: [backnd], skills: [write-tests]}\n")
+			f.advance(ctx, "shop", t0.Add(time.Hour))
+			if pt := planTask(t, f, "cart"); pt.State != ledger.PlanWorking || pt.Note != "" {
+				t.Fatalf("once it was put right: %+v", pt)
+			}
+		})
 	}
-	commit := func(dir string) string {
-		j, err := r.f.SubmitJob(ctx, fleetapi.JobRequest{From: agent, Cmd: "go test ./...", Dir: dir}, r.tick())
-		if err != nil {
+}
+
+func TestAProjectsSkillDoesNotReplaceTheOneARuleNames(t *testing.T) {
+	t.Parallel()
+	f, _, _, _ := projectFleet(t, `milestones: [{id: m1, tasks: [{id: cart, kind: backend, skills: [write-tests, go-service]}]}]`)
+	homes := withSkills(t, f)
+	withRules(t, f, testRules)
+	writeSkill(t, f.libDir("shop"), "write-tests", " Tests are for others.")
+	if _, err := f.AddProject(context.Background(), fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	ft, err := f.db.Task(planTask(t, f, "cart").Task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := skillBody(t, homes[ft.Agent], "write-tests"); strings.Contains(b, "for others") {
+		t.Errorf("the project's own: %s", b)
+	}
+	if got := strings.Join(installed(t, homes[ft.Agent]), " "); !strings.Contains(got, "go-service") {
+		t.Errorf("the task's other skill: %s", got)
+	}
+}
+
+func TestACorrectedReportOnTheSameCommitRunsTheGateAgain(t *testing.T) {
+	t.Parallel()
+	r, agent, task, branch := ruled(t, mergePlan, strings.Replace(testRules, "checks: [tests, report, job]", "checks: [job]", 1))
+	head := r.reported(t, "cart_test.go", "package cart\n")
+	r.proofJob(t, job1, agent, task, head, 0, "")
+	report := func(job string) {
+		t.Helper()
+		if err := r.f.db.AddRelay(ledger.Relay{From: agent, To: "lead-shop", Task: task, Text: reportOf(branch, head, job), Kind: ledger.KindReport, At: r.tick(), Delivered: true}); err != nil {
 			t.Fatal(err)
 		}
-		r.runChecks()
-		got, err := r.f.db.GetJob(j.ID)
-		if err != nil || got.State != ledger.JobDone {
-			t.Fatalf("%+v %v", got, err)
+	}
+	report(job3)
+	r.f.cfg.Projects.AutoDispatch = ptr(false)
+	if m := r.queue(t); m.CI != ledger.GateFailed || !strings.Contains(m.Error, "is not a job of this task") {
+		t.Fatalf("%+v", m)
+	}
+	was := r.merge(t).Updated
+	r.f.tickMerges(context.Background(), r.tick())
+	if m := r.merge(t); m.CI != ledger.GateFailed || !m.Updated.Equal(was) {
+		t.Fatalf("no new report, and it ran again: %+v", m)
+	}
+	report(job1)
+	r.f.tickMerges(context.Background(), r.tick())
+	if m := r.merge(t); m.CI != ledger.GatePending || m.CIJob == "" {
+		t.Fatalf("after the corrected report: %+v", m)
+	}
+}
+
+// realShip ships what a worktree really holds, and compares it, as the docker hosts do.
+type realShip struct {
+	*fakeHosts
+	r *mergeRig
+	t *testing.T
+}
+
+func (h *realShip) Ship(ctx context.Context, agent, dir string, _ sched.Host, _ sched.Config, id, _ string) (shipped, error) {
+	stage := h.t.TempDir()
+	if _, err := unpack(stage, untarLimits{MaxBytes: 1 << 20, MaxFiles: 100, Deny: config.DefaultShipDeny}, packLocal(ctx, packArgs(dir, nil))); err != nil {
+		return shipped{}, err
+	}
+	return shipped{From: h.r.f.shippedFrom(ctx, agent, dir, "", stage, config.DefaultShipDeny)}, nil
+}
+
+// The ways a job ran the right command on less than the commit it was reported for, each through the job, the report and
+// the merge gate.
+func TestAJobOnOtherFilesThanTheCommitProvesNothing(t *testing.T) {
+	t.Parallel()
+	const gutted = "package cart // gutted\n"
+	for name, c := range map[string]struct {
+		spoil func(t *testing.T, wt string) (dir string)
+		want  string // of the refusal; "" is accepted
+		note  string // of the merge, when it is accepted
+	}{
+		"as committed": {func(_ *testing.T, wt string) string { return wt }, "", ""},
+		"a plain edit": {func(t *testing.T, wt string) string {
+			writeFile(t, filepath.Join(wt, "cart_test.go"), gutted)
+			return wt
+		}, "not those of", ""},
+		"skip-worktree": {func(t *testing.T, wt string) string {
+			gitIn(t, wt, "update-index", "--skip-worktree", "cart_test.go")
+			writeFile(t, filepath.Join(wt, "cart_test.go"), gutted)
+			return wt
+		}, "not those of", ""},
+		"assume-unchanged": {func(t *testing.T, wt string) string {
+			gitIn(t, wt, "update-index", "--assume-unchanged", "cart_test.go")
+			writeFile(t, filepath.Join(wt, "cart_test.go"), gutted)
+			return wt
+		}, "not those of", ""},
+		"an untracked file hidden": {func(t *testing.T, wt string) string {
+			gitIn(t, wt, "config", "status.showUntrackedFiles", "no")
+			writeFile(t, filepath.Join(wt, "zz_test.go"), gutted)
+			return wt
+		}, "not those of", ""},
+		"from below the top": {func(_ *testing.T, wt string) string { return filepath.Join(wt, "sub") }, "ran on files", ""},
+		"a file held back": {func(t *testing.T, wt string) string {
+			writeFile(t, filepath.Join(wt, "deploy.pem"), "x\n")
+			gitIn(t, wt, "add", "-Af")
+			gitIn(t, wt, "commit", "--quiet", "-m", "a key")
+			return wt
+		}, "", "deploy.pem"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			r, agent, task, branch := ruled(t, mergePlan, strings.Replace(testRules, "checks: [tests, report, job]", "checks: [job]\n    commands: [\"go test ./...\"]", 1))
+			hosts, _ := r.f.sched.hosts.(*fakeHosts)
+			r.f.sched.hosts = &realShip{hosts, r, t}
+			inner := r.f.box
+			r.f.box = func(name string) Box {
+				if b, ok := inner(name).(*box); ok {
+					return &homeBox{box: b, home: r.root}
+				}
+				return inner(name)
+			}
+			wt := filepath.Join(r.f.cfg.Code, ".worktrees", agent, "cart") // where an agent's worktrees are
+			gitIn(t, r.canon, "worktree", "add", "--quiet", "-b", branch, wt, "origin/main")
+			writeFile(t, filepath.Join(wt, "cart_test.go"), "package cart\n")
+			writeFile(t, filepath.Join(wt, "sub", "sub_test.go"), "package sub\n")
+			gitIn(t, wt, "add", "-A")
+			gitIn(t, wt, "commit", "--quiet", "-m", "the cart")
+			dir := c.spoil(t, wt)
+			head := gitIn(t, wt, "rev-parse", "HEAD")
+			j, err := r.f.SubmitJob(ctx, fleetapi.JobRequest{From: agent, Cmd: "go test ./...", Dir: dir}, r.tick())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.runChecks()
+			if got, err := r.f.db.GetJob(j.ID); err != nil || got.State != ledger.JobDone {
+				t.Fatalf("%+v %v", got, err)
+			}
+			err = r.f.Tell(ctx, agent, "lead-shop", reportOf(branch, head, j.ID), r.tick())
+			if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("the report: %v, want %q", err, c.want)
+			}
+			if err != nil { // it goes to the gate all the same
+				if err := r.f.db.AddRelay(ledger.Relay{From: agent, To: "lead-shop", Task: task, Text: reportOf(branch, head, j.ID), Kind: ledger.KindReport, At: r.now, Delivered: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.f.Done(agent, task, "done", branch, "", r.tick()); err != nil {
+				t.Fatal(err)
+			}
+			m := r.queue(t)
+			if (m.CI == ledger.GateFailed) != (c.want != "") || !strings.Contains(m.Error, c.want) || !strings.Contains(m.Note, c.note) {
+				t.Fatalf("the merge: %+v, want %q", m, c.want)
+			}
+		})
+	}
+}
+
+func TestATestTheHostHeldBackMakesTheJobNoProof(t *testing.T) {
+	t.Parallel()
+	head, zero := strings.Repeat("a", 40), 0
+	job := ledger.Job{State: ledger.JobDone, ExitCode: &zero, Commit: head, Clean: ptr(true)}
+	for want, held := range map[string][]string{"": {".env", "deploy.pem"}, "without the test": {".env", "web/credentials.test.ts"}} {
+		job.Held, job.HeldCount = held, len(held)
+		if got := noProof(job, head); (got == "") != (want == "") || !strings.Contains(got, want) {
+			t.Errorf("%v: %q, want %q", held, got, want)
 		}
-		return got.CleanCommit
 	}
-	if got := commit(wt); got != head {
-		t.Fatalf("clean: %q, want %q", got, head)
+	job.Held, job.HeldCount = []string{".env"}, 21
+	if got := noProof(job, head); !strings.Contains(got, "too many to name") {
+		t.Errorf("a list cut short: %q", got)
 	}
-	sub := filepath.Join(wt, "sub")
-	writeFile(t, filepath.Join(sub, "a.go"), "package sub\n")
-	gitIn(t, wt, "add", "-A")
-	gitIn(t, wt, "commit", "--quiet", "-m", "sub")
-	if got := commit(sub); got != "" {
-		t.Fatalf("from below the top: %q", got)
-	}
-	writeFile(t, filepath.Join(wt, "new.go"), "package cart\n")
-	if got := commit(wt); got != "" {
-		t.Fatalf("with an uncommitted file: %q", got)
+	job.Held, job.HeldCount, job.Clean = nil, 0, nil
+	if got := noProof(job, head); got == "" {
+		t.Error("not known to be clean, and it proves")
 	}
 }

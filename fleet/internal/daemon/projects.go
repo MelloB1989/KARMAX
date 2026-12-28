@@ -490,6 +490,7 @@ func (f *Fleet) advanceWith(ctx context.Context, project string, now time.Time, 
 				if err := f.resume(ctx, *p, t, now); err != nil {
 					var nf *NoFreeAgent
 					if !errors.As(err, &nf) {
+						f.unstartable(ctx, *p, t, err, now)
 						errs = append(errs, fmt.Errorf("resume %s: %w", t.ID, err))
 					}
 				}
@@ -515,6 +516,7 @@ func (f *Fleet) advanceWith(ctx context.Context, project string, now time.Time, 
 				break // the rest wait for a free slot too
 			}
 			if err != nil {
+				f.unstartable(ctx, *p, t, err, now) // rules.go
 				errs = append(errs, fmt.Errorf("dispatch %s: %w", t.ID, err))
 			}
 		}
@@ -725,6 +727,7 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 		f.inheritBranch(was.Task, rep.Task)
 	}
 	f.planTaskStarted(p, t, rep.Agent, rep.Task)
+	f.startedByRule(ctx, p, t, now)
 	return nil
 }
 
@@ -1019,6 +1022,9 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	}
 	if err != nil {
 		f.Log("project %s: resume %s: skills: %v", p.ID, t.ID, err)
+		if f.unstartable(ctx, p, t, err, now) {
+			return true
+		}
 		if !f.casPlan(t, ledger.PlanTaskUpdate{Tries: ptr(t.Tries + 1), Note: ptr("resume: skills: " + err.Error())}, now) {
 			f.Log("project %s: resume %s: the plan task moved before its try was counted", p.ID, t.ID)
 		}
@@ -1086,6 +1092,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 		return false
 	}
 	f.planTaskStarted(p, t, agent, id)
+	f.startedByRule(ctx, p, t, now)
 	text := fmt.Sprintf("Task %s from %s. You are resumed on plan task %s of project %s: what you parked for has landed. Carry on where you left off; report on this task id.",
 		id, from, t.ID, p.ID)
 	if note != "" {

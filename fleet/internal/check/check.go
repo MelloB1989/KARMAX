@@ -90,18 +90,17 @@ func IsSource(p string) bool { return isCode(p) && !IsTest(p) && !notSource.Matc
 // ReasonTrailer is the commit trailer that says why a source change has no test.
 const ReasonTrailer = "No-Tests"
 
-// skipped is a test switched off, or one that switches the others off.
-var skipped = regexp.MustCompile(`\b(it|test|describe|context|suite|specify)(\.[A-Za-z]+)*\.(skip|only)\b|\b(xit|xtest|xdescribe|fit|fdescribe)\s*\(`)
-
 // Tests is what is wrong with the tests of from...to, nil when nothing is: source changed and no test did, with no
-// No-Tests trailer giving a reason; or a test file gained a .skip or .only, for which no reason counts.
+// No-Tests trailer giving a reason; a test may now skip itself, with none either; or a test was switched off or
+// singled out (.skip, .only), for which no reason counts.
 func Tests(ctx context.Context, git Git, from, to string, files []File) ([]string, error) {
-	var bad, source, tests, specs []string
+	var bad, source, specs []string
+	tests := map[string]File{}
 	for _, f := range files {
 		switch {
 		case f.Status == 'D' || f.Same:
 		case IsTest(f.Path):
-			tests = append(tests, f.Path)
+			tests[f.Path] = f
 			for _, p := range Paths([]File{f}) {
 				specs = append(specs, ":(top,literal)"+p)
 			}
@@ -109,26 +108,71 @@ func Tests(ctx context.Context, git Git, from, to string, files []File) ([]strin
 			source = append(source, f.Path)
 		}
 	}
-	if len(source) > 0 && len(tests) == 0 {
-		why, err := reason(ctx, git, from, to)
-		if err != nil {
-			return nil, err
-		}
-		if why == "" {
-			bad = append(bad, fmt.Sprintf("source changed (%s) and no test did: add a test that fails without the change, or say why there is none in a commit trailer \"%s: <reason>\"",
-				some(source), ReasonTrailer))
-		}
+	why, err := reason(ctx, git, from, to)
+	if err != nil {
+		return nil, err
 	}
-	if len(tests) > 0 {
-		out, err := git(ctx, append([]string{"diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--end-of-options", from + "..." + to, "--"}, specs...)...)
-		if err != nil {
-			return nil, err
-		}
-		for _, l := range newSkips(out) {
-			bad = append(bad, "a test was switched off or singled out (.skip/.only): "+l)
+	if len(source) > 0 && len(tests) == 0 && why == "" {
+		bad = append(bad, fmt.Sprintf("source changed (%s) and no test did: add a test that fails without the change, or say why there is none in a commit trailer \"%s: <reason>\"",
+			some(source), ReasonTrailer))
+	}
+	if len(tests) == 0 {
+		return bad, nil
+	}
+	off, may, err := newSkips(ctx, git, from, to, tests, specs)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range off {
+		bad = append(bad, "a test was switched off or singled out (.skip/.only): "+l)
+	}
+	if why == "" {
+		for _, l := range may {
+			bad = append(bad, fmt.Sprintf("a test can now skip itself: %s: say when and why in a commit trailer \"%s: <reason>\"", l, ReasonTrailer))
 		}
 	}
 	return bad, nil
+}
+
+// newSkips are the lines by which the tests of from...to are newly skipped, as skips tells them; one only moved is old.
+func newSkips(ctx context.Context, git Git, from, to string, tests map[string]File, specs []string) (off, may []string, _ error) {
+	// Only files with such a word in a changed line are read. --text: a .gitattributes of the change's own could call
+	// its tests binary, and -G would pass them over.
+	out, err := git(ctx, append([]string{"diff", "--name-only", "-z", "--text", "-M", "--no-ext-diff", "--no-textconv", "-G", skipWords, "--end-of-options", from + "..." + to, "--"}, specs...)...)
+	if err != nil || out == "" {
+		return nil, nil, err
+	}
+	base, err := git(ctx, "merge-base", "--end-of-options", from, to)
+	if err != nil {
+		return nil, nil, err
+	}
+	base = strings.TrimSpace(base)
+	var offWas, mayWas []string
+	for _, p := range strings.Split(strings.TrimSuffix(out, "\x00"), "\x00") {
+		f, ok := tests[p]
+		if !ok {
+			continue // a rename's old path
+		}
+		text, err := git(ctx, "cat-file", "blob", to+":"+p)
+		if err != nil {
+			return nil, nil, err
+		}
+		o, m := skips(p, text)
+		off, may = append(off, o...), append(may, m...)
+		if f.Status == 'A' {
+			continue
+		}
+		old := p
+		if f.Old != "" {
+			old = f.Old
+		}
+		if text, err = git(ctx, "cat-file", "blob", base+":"+old); err != nil {
+			return nil, nil, err
+		}
+		o, m = skips(old, text)
+		offWas, mayWas = append(offWas, o...), append(mayWas, m...)
+	}
+	return added(off, offWas), added(may, mayWas), nil
 }
 
 // reason is the No-Tests trailer of a commit of from..to: at least two words.
@@ -143,34 +187,6 @@ func reason(ctx context.Context, git Git, from, to string) (string, error) {
 		}
 	}
 	return "", nil
-}
-
-// newSkips is the added lines of a -U0 patch that switch tests off, but not those only moved.
-func newSkips(patch string) []string {
-	var added []string
-	removed := map[string]int{}
-	hunk := false
-	for l := range strings.Lines(patch) {
-		l = strings.TrimRight(l, "\r\n")
-		switch {
-		case strings.HasPrefix(l, "diff --git "):
-			hunk = false
-		case strings.HasPrefix(l, "@@ "):
-			hunk = true
-		case !hunk || l == "":
-		case l[0] == '-' && skipped.MatchString(l):
-			removed[strings.TrimSpace(l[1:])]++
-		case l[0] == '+' && skipped.MatchString(l):
-			added = append(added, strings.TrimSpace(l[1:]))
-		}
-	}
-	return slices.DeleteFunc(added, func(l string) bool {
-		if removed[l] > 0 {
-			removed[l]--
-			return true
-		}
-		return strings.HasPrefix(l, "//") || strings.HasPrefix(l, "*")
-	})
 }
 
 func some(ps []string) string {

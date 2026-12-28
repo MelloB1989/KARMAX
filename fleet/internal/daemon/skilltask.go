@@ -96,15 +96,24 @@ func (f *Fleet) mayUseLibrary(project, from string) error {
 	return nil
 }
 
+// fromLibrary before a skill's name takes it from the fleet's library first: a rule named it.
+const fromLibrary = "library:"
+
 // taskSkills finds each named skill in the project's library, then, with
 // operator, in the operator's published skills, then in the fleet's library. admin is a run of the
 // operator's side with the full scope: no one else gives skills. A name found
 // in neither is the caller's error.
 func (f *Fleet) taskSkills(project, from string, names []string, admin, operator bool) ([]taskSkill, error) {
 	var want []string
+	ruled := map[string]bool{}
 	for _, w := range names {
 		for _, n := range strings.Split(w, ",") {
-			if n = strings.TrimSpace(n); n != "" && !slices.Contains(want, n) {
+			n = strings.TrimSpace(n)
+			if r, ok := strings.CutPrefix(n, fromLibrary); ok {
+				n = r
+				ruled[n] = true
+			}
+			if n != "" && !slices.Contains(want, n) {
 				want = append(want, n)
 			}
 		}
@@ -142,7 +151,11 @@ func (f *Fleet) taskSkills(project, from string, names []string, admin, operator
 			return nil, fmt.Errorf("%w: %s is one of the fleet's own skills, which every agent keeps: a task is not given it", ErrBadInput, n)
 		}
 		found := false
-		for _, l := range libs {
+		in := libs
+		if i := len(libs) - 1; ruled[n] && i > 0 && libs[i].source == "library" {
+			in = append([]lib{libs[i]}, libs[:i]...) // what a rule names, no project replaces
+		}
+		for _, l := range in {
 			if s, err := l.reg.Get(n); err == nil {
 				out = append(out, taskSkill{name: n, source: l.source, sum: s.Sum, reg: l.reg})
 				found = true

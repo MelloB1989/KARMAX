@@ -11,15 +11,20 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/check"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
+// git runs git here through safegit: the change checked may come from anyone, and so may the repository's config. A
+// repository whose own config names a program is refused, not run.
 func git(ctx context.Context, args ...string) (string, error) {
+	c, err := safegit.Command(ctx, ".", nil, args...)
+	if err != nil {
+		return "", err
+	}
 	var out, errs bytes.Buffer
-	c := exec.CommandContext(ctx, "git", args...)
 	c.Stdout, c.Stderr = &out, &errs
 	if err := c.Run(); err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(errs.String()))
