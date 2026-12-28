@@ -211,14 +211,14 @@ func fateIn(b []byte, same func(text string) bool, since time.Time, whole bool) 
 	next := false // a line out of the queue comes: the next user line
 	for line := range bytes.Lines(b) {
 		texts, at, op, kind := said(line)
+		is, old := slices.ContainsFunc(texts, same), at.Before(since)
 		queued := kind == "attachment" || kind == fleetapi.TurnUser && next
 		switch {
 		case op == opNext:
-			next = true
+			next = !old
 		case kind == fleetapi.TurnUser:
 			next = false
 		}
-		is, old := slices.ContainsFunc(texts, same), at.Before(since)
 		switch {
 		case op == opTaken && fate == FateWaits:
 			fate = FateTaken
