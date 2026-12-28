@@ -78,13 +78,12 @@ func withoutPeople(text string, names []string) string {
 	})
 }
 
-// named finds a name. One with a capital letter is found only with it: it may
-// be a word as well.
-func named(name string) *regexp.Regexp {
+// nameIn is a name in a pattern that takes no notice of capitals. A name that
+// has one is found only with it, for it may be a word as well.
+func nameIn(name string) string {
 	first, n := utf8.DecodeRuneInString(name)
-	start := regexp.QuoteMeta(name[:n])
 	if !unicode.IsUpper(first) {
-		start = "(?i:" + start + ")"
+		return regexp.QuoteMeta(name)
 	}
-	return regexp.MustCompile(`(^|[^\pL\pN])` + start + `(?i:` + regexp.QuoteMeta(name[n:]) + `)($|[^\pL\pN])`)
+	return "(?-i:" + regexp.QuoteMeta(name[:n]) + ")" + regexp.QuoteMeta(name[n:])
 }

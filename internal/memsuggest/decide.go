@@ -277,10 +277,11 @@ func aboutAssistant(s Setting, a Asked) bool {
 		if n = strings.TrimSpace(n); n == "" {
 			continue
 		}
-		if named(n).MatchString(text) {
+		n = nameIn(n)
+		if regexp.MustCompile(`(?i)(^|[^\pL\pN])` + n + `($|[^\pL\pN])`).MatchString(text) {
 			return true
 		}
-		acts = append(acts, actsOf(regexp.QuoteMeta(n)))
+		acts = append(acts, actsOf(n))
 	}
 	texts := []string{text}
 	for _, t := range a.Said {
