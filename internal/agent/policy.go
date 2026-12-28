@@ -242,7 +242,7 @@ func (a *Agent) reportOf(in turnInput, evt bus.Event, since time.Time, response,
 			}
 		}
 	}
-	if unread {
+	if unread && !in.idle {
 		b.WriteString("\n" + sentUnreadLine)
 	}
 	return strings.TrimSpace(b.String())
@@ -450,8 +450,12 @@ func (a *Agent) reportable(r store.StoredChannelMessage) bool {
 	// A send seen only by its echo cannot be told apart from a workflow's own
 	// send in the same minutes, so it is not reported as this turn's: it is
 	// recorded so nothing says it twice, not so a turn takes credit for it.
-	return comms.IsAnswerProducer(r.SenderID) && strings.TrimSpace(r.Content) != ackMessage && r.SenderID != comms.ProducerWacli &&
-		!a.IsOperatorChat("", r.ChannelType, r.ChannelID)
+	return agentsSend(r) && !a.IsOperatorChat("", r.ChannelType, r.ChannelID)
+}
+
+// agentsSend reports whether a send may be a turn's own, whoever it went to.
+func agentsSend(r store.StoredChannelMessage) bool {
+	return comms.IsAnswerProducer(r.SenderID) && strings.TrimSpace(r.Content) != ackMessage && r.SenderID != comms.ProducerWacli
 }
 
 // reportRows words the rows nobody was told of yet, and marks them as told: the
@@ -472,22 +476,27 @@ func (a *Agent) reportRows(rows []store.StoredChannelMessage) (out, dests []stri
 			continue
 		}
 		a.ops.reported[r.ID] = time.Now()
-		label := channelLabel(r.ChannelType)
-		// A send recorded with the login it was made as (every acting tool
-		// records theirs, tools.SentAs) says which of the operator's accounts
-		// spoke.
-		if as := strings.TrimSpace(r.SenderName); as != "" {
-			label += " as " + as
-		}
 		to := a.recipientName(r.ChannelID)
-		out = append(out, fmt.Sprintf("%s → %s: “%s”", label, to,
-			truncateStr(strings.Join(strings.Fields(r.Content), " "), 90)))
+		out = append(out, a.sendLine(r))
 		// The bare name too: a name a paired phone supplied carries a marker
 		// for the model to read (store.DeviceNameMarker); the model writes
 		// the name without it, and the dedupe must still see one send.
 		dests = append(dests, r.ChannelID, to, strings.TrimSuffix(to, store.DeviceNameMarker))
 	}
 	return out, dests
+}
+
+// sendLine words one send.
+func (a *Agent) sendLine(r store.StoredChannelMessage) string {
+	label := channelLabel(r.ChannelType)
+	// A send recorded with the login it was made as (every acting tool
+	// records theirs, tools.SentAs) says which of the operator's accounts
+	// spoke.
+	if as := strings.TrimSpace(r.SenderName); as != "" {
+		label += " as " + as
+	}
+	return fmt.Sprintf("%s → %s: “%s”", label, a.recipientName(r.ChannelID),
+		truncateStr(strings.Join(strings.Fields(r.Content), " "), 90))
 }
 
 // olderUnread stands among the ids of sentInSecond, where no message has it, when

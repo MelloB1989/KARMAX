@@ -2409,12 +2409,10 @@ func (rt *KarmaxRuntime) turnAlreadySpoke(t store.AgentTurn) bool {
 			since = end
 		}
 	}
-	msgs, err := rt.store.ListChannelMessages(chatID, 20)
-	if err != nil {
-		// Unreadable history is not evidence of silence, but it is not evidence
-		// of speech either. Resuming is the behaviour that loses nothing.
-		return false
-	}
+	// Unreadable history is not evidence of silence, but it is not evidence
+	// of speech either. Resuming is the behaviour that loses nothing. A list
+	// that broke off may still hold the answer.
+	msgs, _ := rt.store.ListChannelMessages(chatID, 20)
 	for _, m := range msgs {
 		// Only an answer counts. The slow-turn "on it" goes out six seconds
 		// into every long turn, and counting it as the reply left a request

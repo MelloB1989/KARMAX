@@ -143,7 +143,7 @@ func (s *Store) ListChannelMessages(channelID string, limit int) ([]StoredChanne
 	for rows.Next() {
 		var m StoredChannelMessage
 		if err := rows.Scan(&m.ID, &m.ChannelID, &m.ChannelType, &m.SenderID, &m.SenderName, &m.Direction, &m.Content, &m.ReplyToID, &m.Metadata, &m.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scan channel message: %w", err)
+			return messages, fmt.Errorf("scan channel message: %w", err)
 		}
 		messages = append(messages, m)
 	}

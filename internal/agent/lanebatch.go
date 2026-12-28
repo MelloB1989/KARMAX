@@ -53,6 +53,8 @@ type turnInput struct {
 	outlived bool
 	// work is what is known of a turn without lanes while it is at work.
 	work *turnWork
+	// idle: it ended well and is known to have run no tool, so it sent nothing.
+	idle bool
 }
 
 // lead is the event a turn answers and is named after. One event is its own.
@@ -522,7 +524,7 @@ func (a *Agent) deliverReport(in turnInput, lead bus.Event, since time.Time, res
 			b.WriteString("• " + s + "\n")
 		}
 	}
-	if unread {
+	if unread && !in.idle {
 		b.WriteString("\n" + sentUnreadLine)
 	}
 	text := strings.TrimSpace(b.String())

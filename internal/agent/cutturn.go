@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -47,10 +48,14 @@ type turnWork struct {
 	mu    sync.Mutex
 	older map[string]bool // turnInput.older, as the turn itself refined it
 	goOn  func() bool     // hands the turn over to a task; nil when none can have it
+
+	sends  workSpan
+	beside []*workSpan // of the turns at work at some time while this one was
 }
 
 func (w *turnWork) modelAsked() {
 	if w != nil {
+		w.sends.begin()
 		w.asked.Store(true)
 	}
 }
@@ -84,12 +89,25 @@ func (w *turnWork) settle() bool { return w == nil || w.settled.CompareAndSwap(f
 
 func (w *turnWork) cut() bool { return w != nil && w.run.Err() != nil }
 
+// sentBefore adds what was on record when the turn looked again: what was there
+// when it began is no more its own for that.
 func (w *turnWork) sentBefore(older map[string]bool) {
 	if w != nil {
 		w.mu.Lock()
-		w.older = older
+		all := maps.Clone(older)
+		maps.Copy(all, w.older)
+		w.older = all
 		w.mu.Unlock()
 	}
+}
+
+// since is from when a send may be the turn's: its model was asked then. A turn
+// whose model was not asked yet counts from its start.
+func (w *turnWork) since() time.Time {
+	if from, _ := w.sends.times(); !from.IsZero() {
+		return from
+	}
+	return w.started
 }
 
 func (w *turnWork) olderSends() map[string]bool {
@@ -124,20 +142,27 @@ func (a *Agent) cutAfterActing(w *turnWork, calls []karmahelper.ToolCallRecord, 
 	return w.acted.Load() || errors.Is(cause, ErrMayHaveActed) || !a.onlyRead(calls) || a.mayHaveSpoken(w) || a.mayHaveSent(w)
 }
 
-// mayHaveSent reports whether something went to other people since the turn
-// began, which its own calls may not show, or nobody can say because the record
-// cannot be read. A turn whose model was never asked has sent nothing.
+// mayHaveSent reports whether something went out since the turn's model was
+// asked, to anyone, which its own calls may not show, or nobody can say because
+// the record cannot be read. What is another turn's does not count (cutsends.go).
+// A turn whose model was never asked has sent nothing.
 func (a *Agent) mayHaveSent(w *turnWork) bool {
 	if a.store == nil || !w.asked.Load() {
 		return false
 	}
-	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return a.store.ListOutboundSince(w.started, 50) })
+	rows, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return a.store.ListOutboundSince(w.since(), 50) })
 	if err != nil {
 		a.log.Warn("could not list what a cut turn had sent", zap.Error(err))
 		return true
 	}
 	older := w.olderSends()
-	return slices.ContainsFunc(rows, func(r store.StoredChannelMessage) bool { return !older[r.ID] && a.reportable(r) })
+	rows = slices.DeleteFunc(rows, func(r store.StoredChannelMessage) bool { return older[r.ID] || !agentsSend(r) })
+	for _, whose := range a.whoseSends(w, rows) {
+		if whose == itsOwn || whose == nobodySays {
+			return true
+		}
+	}
+	return false
 }
 
 // mayHaveSpoken is spokeInChat for a turn whose model was asked, and also true when
@@ -146,7 +171,7 @@ func (a *Agent) mayHaveSpoken(w *turnWork) bool {
 	if w.evt.Kind != bus.EventCommsMessage {
 		return false
 	}
-	said, known := a.repliesOf(nil, chatOf(w.evt), w.started.Truncate(time.Second), w.olderSends())
+	said, known := a.repliesOf(nil, chatOf(w.evt), w.since().Truncate(time.Second), w.olderSends())
 	return len(said) > 0 || !known && w.asked.Load()
 }
 
@@ -154,7 +179,7 @@ func (a *Agent) mayHaveSpoken(w *turnWork) bool {
 // its turn began, by whatever route. Only for a turn whose model had finished
 // is that its answer.
 func (a *Agent) spokeInChat(w *turnWork) bool {
-	return w.evt.Kind == bus.EventCommsMessage && a.repliedSince(chatOf(w.evt), w.started.Truncate(time.Second), w.olderSends())
+	return w.evt.Kind == bus.EventCommsMessage && a.repliedSince(chatOf(w.evt), w.since().Truncate(time.Second), w.olderSends())
 }
 
 // goOnAsTask hands a cut turn's request to a task. The task is also told what
@@ -226,15 +251,16 @@ func (a *Agent) takeUpAgain(run context.Context, evt bus.Event) bool {
 // their chat while the process goes on, in the app when it is stopping, for
 // the channels stop with it.
 func (a *Agent) tellCut(w *turnWork, calls []karmahelper.ToolCallRecord, acted bool) {
-	older := w.olderSends()
+	since := w.since()
 	cause := &turnFailure{calls: calls, err: errTurnCut}
-	done, known := a.doneDuring(w.started, cause, older)
-	in := turnInput{events: []bus.Event{w.evt}, older: older, unsure: !known || (acted && len(done) == 0), work: w, done: done}
+	in := turnInput{events: []bus.Event{w.evt}, older: w.olderSends(), work: w}
+	done, known := a.doneBy(in, since, cause)
+	in.done, in.unsure = done, !known || (acted && len(done) == 0)
 	a.log.Warn("a turn was cut off by a stop and is not run again",
 		zap.String("event", w.evt.ID), zap.String("kind", string(w.evt.Kind)), zap.Strings("done", done))
 	if !a.processStopping() {
-		told := a.tellOperatorTurnFailed(in, w.evt, w.started, cause)
-		a.deliverReport(in, w.evt, w.started.Truncate(time.Second), "")
+		told := a.tellOperatorTurnFailed(in, w.evt, since, cause)
+		a.deliverReport(in, w.evt, since.Truncate(time.Second), "")
 		if told {
 			return
 		}
@@ -242,7 +268,7 @@ func (a *Agent) tellCut(w *turnWork, calls []karmahelper.ToolCallRecord, acted b
 	// Not an "alert": the same alert again within hours is dropped, and each
 	// cut turn is a message of its own.
 	builtin.PushAppNotification(a.store, a.def.ID, "abandoned", "Cut off by a restart",
-		a.FromWhere(w.evt)+": "+EventHeadline(w.evt)+"\n"+turnFailedNotice(rootCause(cause), done, in.unsure, 1))
+		a.FromWhere(w.evt)+": "+EventHeadline(w.evt)+"\n"+turnFailedNotice(rootCause(cause), done, in.unsure, 1)+maybeNotice(a.maybeDone(in, since)))
 }
 
 // processStopping reports whether it is not only this agent that stops.
@@ -259,8 +285,13 @@ func (a *Agent) atWork(w *turnWork) func() {
 	if a.turnsAtWork == nil {
 		a.turnsAtWork = map[*turnWork]bool{}
 	}
+	for other := range a.turnsAtWork {
+		other.besideOf(&w.sends)
+		w.besideOf(&other.sends)
+	}
 	a.turnsAtWork[w] = true
 	return func() {
+		w.sends.end()
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		delete(a.turnsAtWork, w)

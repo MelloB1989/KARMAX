@@ -82,10 +82,11 @@ func (a *Agent) tellOperatorTurnFailed(in turnInput, evt bus.Event, started time
 	in.unsure = in.unsure || !known || (in.did != nil && in.did.Unread)
 	// What was done as the operator is told whatever the message was; only a
 	// turn that did nothing asks whether the failure is worth a word.
-	if len(done) == 0 && !in.unsure && !in.work.cut() && !a.shouldTellOperatorTurnFailed(evt, cause) {
+	maybe := a.maybeDone(in, started)
+	if len(done) == 0 && len(maybe) == 0 && !in.unsure && !in.work.cut() && !a.shouldTellOperatorTurnFailed(evt, cause) {
 		return false
 	}
-	text := turnFailedNotice(rootCause(cause), done, in.unsure, len(in.events))
+	text := turnFailedNotice(rootCause(cause), done, in.unsure || len(done) == 0 && len(maybe) > 0, len(in.events)) + maybeNotice(maybe)
 	if err := a.sendStatus(channelID, target, text); err != nil {
 		if in.work.cut() {
 			a.log.Warn("could not tell the operator a turn failed", zap.Error(err))
@@ -144,7 +145,7 @@ func (a *Agent) doneDuring(started time.Time, cause error, older map[string]bool
 
 // doneBy is doneDuring for a turn, which may be one of several at work.
 func (a *Agent) doneBy(in turnInput, started time.Time, cause error) (done []string, known bool) {
-	sent, _, err := a.listSentBy(in, started)
+	sent, err := a.sentBy(in, started)
 	done = append([]string(nil), in.done...)
 	for _, s := range sent {
 		if !slices.Contains(done, s) {

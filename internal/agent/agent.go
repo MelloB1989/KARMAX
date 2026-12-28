@@ -1524,7 +1524,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// knows the message landed and isn't dropped (high-effort turns take a
 		// while). Cancelled the moment the turn finishes.
 		if req != nil {
-			req.Text, req.Started, req.older = userPrompt, turnStart, before
+			req.Text, req.Started, req.older, req.work = userPrompt, turnStart, before, in.work
 			defer a.working(req)()
 			req.setTurnContext(dynamicCtx)
 			dynamicCtx += told(who, on, "requestContext", func() string { return a.requestContext(req) })
@@ -1637,6 +1637,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			return &turnFailure{calls: toolCalls, err: fmt.Errorf("main model: %w", err)}
 		}
 		response = cleanOutboundResponse(response)
+		ranNone := len(toolCalls) == 0
 
 		// The model asked for a tool it was only told about. Hand it over and let
 		// it finish — the turn is not done, it is waiting on a capability.
@@ -1756,6 +1757,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 		if has {
 			// Tell the operator what the policy says they hear about: an urgent
 			// event and what was done, and what was sent as them — one message.
+			in.idle = ranNone && len(toolCalls) == 0
 			a.deliverReport(in, evt, turnStart, response)
 		}
 
