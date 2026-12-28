@@ -54,6 +54,11 @@ type fakeMemory struct {
 }
 
 func (f *fakeMemory) Recall(context.Context, memory.Query, memory.Asker) (memory.Recalled, error) {
+	for i := range f.hits {
+		if f.hits[i].Entry.Source.Channel == "" { // the real one says it to who is held to the rule
+			f.hits[i].Entry.Source = memory.Correction()
+		}
+	}
 	return memory.Recalled{Results: f.hits}, nil
 }
 

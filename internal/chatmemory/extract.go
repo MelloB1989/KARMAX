@@ -147,8 +147,8 @@ func (s *Syncer) writer(chat Chat, ms []Message) (peer string, operator bool) {
 
 // recall is what memory holds that a batch may bear on: its chat's name and
 // what was said, one handle per memory. It asks as the chat, which is who may
-// be told what comes of it. A group's is shown nothing that a direct
-// chat said, or that may be from one, and others in its place.
+// be told what comes of it. A group's is shown only what it said
+// itself, or what is for all of its company.
 func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memory.Source) []memory.SearchResult {
 	q := strings.TrimSpace(chat.Name + " " + strings.Join(lines, " "))
 	if len(q) > 1500 {
@@ -157,14 +157,19 @@ func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memo
 	seen := map[string]bool{}
 	var out []memory.SearchResult
 	left := false
+	// A group's is held to the rule although scopes are not on: said again in
+	// other words, what another chat said would pass for the group's own.
+	who := src.Asker()
+	who.Strict = who.Strict || chat.IsGroup
 	for k, last := recallK, -1; ; k = min(4*k, recallMost) {
 		// By the words themselves once some were left out: the local store looks
 		// for an exact text as one phrase.
-		got, err := s.mem.Recall(ctx, memory.Query{Text: q, TopK: k, Exact: !left}, src.Asker())
+		got, err := s.mem.Recall(ctx, memory.Query{Text: q, TopK: k, Exact: !left}, who)
 		if err != nil {
 			s.log.Warn(s.cfg.Name+": recall failed; extracting without it", zapChat(chat), zapErr(err))
 			return out
 		}
+		left = left || chat.IsGroup && len(got.Withheld) > 0
 		for _, h := range got.Results {
 			if memory.IsHowto(h.Entry) {
 				continue // what is said in a chat never changes or forgets one
@@ -173,16 +178,10 @@ func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memo
 				continue
 			}
 			seen[h.Entry.ID] = true
-			if chat.IsGroup {
-				from, err := s.mem.SourceOfFactsIn(ctx, []string{h.Entry.ID})
-				if err != nil {
-					s.log.Warn(s.cfg.Name+": the store hands out no notes; extracting with those so far", zapChat(chat), zapErr(err))
-					return out
-				}
-				if as := src.AfterFact(from); as.Apart || as.Unsure {
-					left = true
-					continue // in other words it would pass for the group's own
-				}
+			// What such a fact is known by may still be a chat it was said in too.
+			if as := src.AfterFact(h.Entry.Source); chat.IsGroup && (as.Apart || as.Unsure) {
+				left = true
+				continue
 			}
 			if out = append(out, h); len(out) == recallK {
 				return out
