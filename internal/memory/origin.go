@@ -71,7 +71,7 @@ func (s Source) AfterFact(old Source) Source {
 	if s.SaysNoMore(old) {
 		return s
 	}
-	switch old.origin() {
+	switch s.own(old).origin() {
 	case originDirect:
 		s.Apart = true
 	case originUnknown, originScheduled:
@@ -95,8 +95,8 @@ func Saw(ctx context.Context, from Source) {
 	t := TurnFrom(ctx)
 	switch {
 	case t == nil:
-	case from.Conversation == "":
-		t.saw(from)
+	case from.Conversation == "" || from.Apart || from.Unsure: // the chat alone does not say all of it
+		t.saw(SourceFrom(ctx).own(from))
 	default:
 		t.mu.Lock()
 		defer t.mu.Unlock()
@@ -206,7 +206,11 @@ func (m *Manager) shown(ctx context.Context, all []MemoryEntry) {
 		}
 	}
 	of = append(of, m.sourcesOfTexts(ctx, ids, texts)...)
-	t.saw(slices.Concat(of...)...)
+	seen := slices.Concat(of...)
+	for i, s := range seen {
+		seen[i] = SourceFrom(ctx).own(s)
+	}
+	t.saw(seen...)
 }
 
 // sourcesOfTexts are where these texts are from, each found at its handle. What

@@ -332,7 +332,7 @@ func (m *Manager) allowed(ctx context.Context, found []SearchResult, who Asker) 
 			changed = changed || marked != f
 			for _, s := range got {
 				if who.may(s) {
-					told, from = append(told, marked), append(from, s)
+					told, from = append(told, marked), append(from, who.at.own(s))
 					break
 				}
 			}

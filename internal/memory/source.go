@@ -100,6 +100,18 @@ func (s Source) several() bool {
 	return s.Group || strings.HasSuffix(strings.ToLower(s.Chat), "@g.us")
 }
 
+// own is a recorded source as the chat s knows it. That a chat is of several
+// people is not stored, and only WhatsApp's ids tell it, so the record of what a
+// group said reads as a direct chat's. When s is a group and the record is of
+// the same conversation, it is that group's. Nothing else is changed: what the
+// record says of another chat (Apart, Unsure) or of a person alone stays.
+func (s Source) own(recorded Source) Source {
+	if s.several() && s.Conversation != "" && recorded.Conversation == s.Conversation && !recorded.Direct {
+		recorded.Group = true
+	}
+	return recorded
+}
+
 func (s Source) audience() string {
 	if s.Audience == "" {
 		return AudienceOperator
