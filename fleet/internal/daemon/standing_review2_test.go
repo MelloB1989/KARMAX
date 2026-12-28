@@ -146,6 +146,11 @@ func TestReview2AnUndoneReopeningLeavesNoOldSessionForTheNextTask(t *testing.T) 
 	b := boxes["agent-03"]
 	b.mu.Lock()
 	b.obs.Sessions[0].SessionID = "s-agent-03"
+	b.onStop = func(b *box) { // a rotation starts another session
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.obs.Sessions[0].SessionID, b.transcript["s-fresh-2"] = "s-fresh-2", "{}\n"
+	}
 	b.mu.Unlock()
 	tick(g, 181*time.Minute)
 	tick(g, 182*time.Minute)

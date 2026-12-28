@@ -43,9 +43,13 @@ func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.
 		return err
 	}
 	defer next()
+	f.sentBy(task, from)
+	defer f.sentBy(task, "")
 	if err := f.reopenReported(ctx, task, now); err != nil { // reopen_task.go
 		return err
 	}
+	// From here the follow-up is on the ledger, or its sender gets an error.
+	defer func() { f.logErr("reopening of "+task, f.db.EndReopening(task, false)) }()
 	t, err := f.openTask(task)
 	if err != nil {
 		return err
