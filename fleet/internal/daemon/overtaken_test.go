@@ -249,7 +249,7 @@ func TestAnAttachedBriefIsJudgedByItsTasksGiver(t *testing.T) {
 	t.Parallel()
 	f, boxes := newPool(t)
 	assignAs(t, f, "agent-01", "T1", "friend@example.com/review")
-	if err := f.Brief(context.Background(), "T1", "friend@example.com", "", "do it", t0); err != nil {
+	if _, err := f.Brief(context.Background(), "T1", "friend@example.com", "", "do it", t0); err != nil {
 		t.Fatal(err)
 	}
 	if got := sentTo(boxes["agent-01"]); len(got) != 1 || !strings.Contains(got[0], "do it") {

@@ -32,6 +32,8 @@ type quotaProbe struct {
 	at    time.Time
 	got   map[string]reconcile.Quota
 	fails map[string]string // account -> the last failure told
+	// denied counts an account's probes in a row that refused its login.
+	denied map[string]int
 }
 
 // ProbeLive is how long a live reading speaks for its account by itself, with
@@ -41,7 +43,7 @@ const ProbeLive = 15 * time.Minute
 // ProbeQuota turns on the live reading: each account's windows are read by
 // its own token every `every`, and win over any status line of a turn before.
 func (f *Fleet) ProbeQuota(r QuotaReader, tokens map[string]func() string, every time.Duration) {
-	f.qprobe = &quotaProbe{read: r, tokens: tokens, every: every, got: map[string]reconcile.Quota{}, fails: map[string]string{}}
+	f.qprobe = &quotaProbe{read: r, tokens: tokens, every: every, got: map[string]reconcile.Quota{}, fails: map[string]string{}, denied: map[string]int{}}
 }
 
 // Probed is the account's live windows when read within max, else none.
@@ -106,12 +108,21 @@ func (f *Fleet) probeAll(ctx context.Context, now time.Time) {
 				r, err = p.read.Read(cctx, tok)
 			}
 			p.mu.Lock()
+			if errors.Is(err, quotaprobe.ErrDenied) {
+				p.denied[acct]++
+			} else {
+				p.denied[acct] = 0
+			}
+			dead := p.denied[acct] >= deniedProbes
 			if err != nil {
 				if p.fails[acct] != err.Error() {
 					p.fails[acct] = err.Error()
 					f.Log("quota probe %s: %v", acct, err)
 				}
 				p.mu.Unlock()
+				if dead {
+					f.signOut(ctx, acct, "", now)
+				}
 				return
 			}
 			delete(p.fails, acct)
@@ -125,6 +136,7 @@ func (f *Fleet) probeAll(ctx context.Context, now time.Time) {
 			}
 			p.got[acct] = q
 			p.mu.Unlock()
+			f.probeWorked(ctx, acct)
 			f.learnQuota(acct, q, now) // the tick writes it to the ledger (recordQuota)
 		}()
 	}

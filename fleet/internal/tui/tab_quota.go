@@ -212,8 +212,18 @@ func (q *quota) View(c *Ctx, w, h int) string {
 			}
 			return t.Muted.Render(strings.Join(a.Agents, ","))
 		}},
-		{head: "5H", w: 15, cell: func(a fleetapi.Account) string { return Bar(t, a.FiveHour, 10) + " " + pctCell(t, a.FiveHour) }},
-		{head: "RESETS", w: 6, drop: 3, cell: func(a fleetapi.Account) string { return untilAge(now, a.FiveResets) }},
+		{head: "5H", w: 15, cell: func(a fleetapi.Account) string {
+			if !a.SignedOut.IsZero() { // its windows are from before
+				return paint(t.Alert, "signed out")
+			}
+			return Bar(t, a.FiveHour, 10) + " " + pctCell(t, a.FiveHour)
+		}},
+		{head: "RESETS", w: 6, drop: 3, cell: func(a fleetapi.Account) string {
+			if !a.SignedOut.IsZero() {
+				return t.Muted.Render("—")
+			}
+			return untilAge(now, a.FiveResets)
+		}},
 		{head: "LAST 5H", w: 12, drop: 6, grow: true, most: 30, cell: func(a fleetapi.Account) string {
 			return Spark(t, a.History, min(len(a.History), 30), 100, t.Cyan)
 		}},
@@ -224,8 +234,18 @@ func (q *quota) View(c *Ctx, w, h int) string {
 			return fmt.Sprintf("%.1f%%/h", a.BurnPerHour)
 		}},
 		{head: "RUN-OUT", w: 14, drop: 1, cell: func(a fleetapi.Account) string { return runOutCell(t, a, now) }},
-		{head: "7D", w: 12, cell: func(a fleetapi.Account) string { return Bar(t, a.SevenDay, 7) + " " + pctCell(t, a.SevenDay) }},
-		{head: "WEEK ROOM", w: 15, drop: 2, cell: func(a fleetapi.Account) string { return weekRoomCell(t, a, now) }},
+		{head: "7D", w: 12, cell: func(a fleetapi.Account) string {
+			if !a.SignedOut.IsZero() {
+				return paint(t.Alert, "since "+a.SignedOut.Local().Format("15:04"))
+			}
+			return Bar(t, a.SevenDay, 7) + " " + pctCell(t, a.SevenDay)
+		}},
+		{head: "WEEK ROOM", w: 15, drop: 2, cell: func(a fleetapi.Account) string {
+			if !a.SignedOut.IsZero() {
+				return paint(t.Alert, "needs a login")
+			}
+			return weekRoomCell(t, a, now)
+		}},
 	}
 	as := quotaOrder(c.Snap)
 	head, rows := tableLayout(t, cols, as, w)

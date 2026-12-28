@@ -30,6 +30,9 @@ type Prober struct {
 	Client *http.Client // default one with a 20s timeout
 }
 
+// ErrDenied is an answer that refuses the token itself (HTTP 401 or 403).
+var ErrDenied = errors.New("the login is refused")
+
 const body = `{"model":%q,"max_tokens":1,"system":"You are Claude Code, Anthropic's official CLI for Claude.","messages":[{"role":"user","content":"."}]}`
 
 // Read is the account's windows, by its OAuth token. Neither the token nor
@@ -83,6 +86,9 @@ func parse(h http.Header, status int) (Reading, error) {
 	r.FiveHour, r.NoFive = pct("5h")
 	r.SevenDay, r.NoSeven = pct("7d")
 	r.FiveResets, r.SevenResets = at("5h"), at("7d")
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return Reading{}, fmt.Errorf("%w (HTTP %d)", ErrDenied, status)
+	}
 	if got == 0 {
 		return Reading{}, fmt.Errorf("no rate limits in the answer (HTTP %d)", status)
 	}

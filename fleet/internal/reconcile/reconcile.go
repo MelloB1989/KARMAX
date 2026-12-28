@@ -68,6 +68,9 @@ type State struct {
 	// registered for it: starting, or wedged.
 	PaneOrphanSince time.Time `json:"pane_orphan_since,omitzero"`
 	DisabledReason  string    `json:"disabled_reason,omitempty"`
+	// SignedOut is since when its account's login does not work; fleetd sets it (daemon/signedout.go).
+	SignedOut time.Time `json:"signed_out,omitzero"`
+	DeadLogin DeadLogin `json:"dead_login,omitzero"`
 	// APIError is the temporary API error that ended the session's last turn, and APIErrorAt when: its StopFailure
 	// hook wakes it. Alerted shows it ("api_error") until a turn gets somewhere.
 	APIError   string    `json:"api_error,omitempty"`
@@ -564,6 +567,40 @@ func resumeText(task string) string {
 // carry on: fleetd adds what it knows (resumeNote) to its Text.
 const PromptResume = "resume"
 
+// DeadLogin is what fleetd knows of an account whose login was refused. The
+// quota probe and the containers may log in with different tokens, so what is
+// known of each is kept apart.
+type DeadLogin struct {
+	// Probe and Session are since when the account is held because the quota
+	// probe's login was refused, and because one of its containers' was.
+	Probe   time.Time `json:"probe,omitzero"`
+	Session time.Time `json:"session,omitzero"`
+	// ProbeTold and SessionTold outlive the hold: you were told, and that login has not worked since.
+	ProbeTold   bool `json:"probe_told,omitempty"`
+	SessionTold bool `json:"session_told,omitempty"`
+	// On is the worker whose container's login was refused, Refused when, and
+	// Print tells that login from the next one (a hash).
+	On      string    `json:"on,omitempty"`
+	Refused time.Time `json:"refused,omitzero"`
+	Print   string    `json:"print,omitempty"`
+}
+
+// Since is since when the account is held, or zero.
+func (d DeadLogin) Since() time.Time {
+	if d.Probe.IsZero() || !d.Session.IsZero() && d.Session.Before(d.Probe) {
+		return d.Session
+	}
+	return d.Probe
+}
+
+// Told says you know of a login that has not worked since.
+func (d DeadLogin) Told() bool { return d.ProbeTold || d.SessionTold }
+
+// ReasonAuth is the DisabledReason of a session whose login was refused. It is
+// its account's trouble: fleetd tells you once for all its workers, and lets
+// them go on when the login works again.
+const ReasonAuth = "authentication_failed"
+
 // Reasons a session ends.
 const (
 	ReasonTaskDone = "task_done"
@@ -665,7 +702,7 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			continue
 		}
 		switch kind := e.ErrorType(); kind {
-		case "authentication_failed", "billing_error", "account_on_hold":
+		case ReasonAuth, "billing_error", "account_on_hold":
 			// Only the agent's own session speaks for its subscription: a
 			// claude it runs in a tool call has no login there, and fails.
 			if st.SessionID != "" && e.Session != "" && e.Session != st.SessionID {
@@ -673,7 +710,11 @@ func Decide(th config.Thresholds, st State, o Obs) (State, []Action) {
 			}
 			st.Phase, st.DisabledReason = Disabled, kind
 			push("disabled", st.Name+" disabled: "+kind)
-			alertOnce("disabled", fmt.Sprintf("%s disabled: %s — its subscription needs you", st.Name, kind))
+			if kind == ReasonAuth {
+				st.Alerted["disabled"] = true
+			} else {
+				alertOnce("disabled", fmt.Sprintf("%s disabled: %s — its subscription needs you", st.Name, kind))
+			}
 			return st, acts
 		case "rate_limit":
 			until := st.Quota.FiveHourResets
