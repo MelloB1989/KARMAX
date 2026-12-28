@@ -122,7 +122,7 @@ func TestAnOldNoteOfASpaceIsListedByWhoKnowsTheSpace(t *testing.T) {
 
 // rowsOf records that a fact of a note was said there too.
 func rowsOf(m *Manager, id, fact string, s Source) []store.MemorySourceRow {
-	raw, _ := json.Marshal(s.recorded())
+	raw, _ := json.Marshal(s.Recorded())
 	return []store.MemorySourceRow{{ID: "row-" + id + fact + s.Conversation, Namespace: m.namespace, Doc: docKey(m.namespace, id), Fact: factHash(fact),
 		Audience: s.audience(), Source: string(raw), At: 1}}
 }
@@ -218,7 +218,7 @@ func TestAMixedNoteIsJudgedFactByFact(t *testing.T) {
 	}
 }
 
-// Only the service of a chat says that it is a group, and a job does not hand it on yet.
+// Only the service of a chat says that it is a group. A job hands it on.
 func TestWhoSaysThatAChatIsAGroup(t *testing.T) {
 	chat := func(kind bus.EventKind, more map[string]any) bus.Event {
 		pay := map[string]any{"source": "gchat", "account": "op@example.com", "audience": "group",
@@ -238,10 +238,40 @@ func TestWhoSaysThatAChatIsAGroup(t *testing.T) {
 		"not known":            {chat(bus.EventWebhookFired, map[string]any{"audience": "unknown"}), false},
 		"a posted body":        {chat(bus.EventWebhookFired, map[string]any{"_webhook": "x"}), false},
 		"a connector's":        {chat(bus.EventWebhookFired, map[string]any{"connector": "x"}), false},
-		"a job that a group's": {chat(bus.EventScheduledJob, map[string]any{PayloadSource: `{"channel":"gchat","conversation":"` + aSpace + `","group":true}`}), false},
+		"a job that a group's": {chat(bus.EventScheduledJob, map[string]any{PayloadSource: `{"channel":"gchat","conversation":"` + aSpace + `","group":true}`}), true},
 	} {
 		if got := SourceOf(c.evt); got.InGroup != c.want {
 			t.Errorf("%s: %+v", name, got)
 		}
+	}
+}
+
+// A space's reminder answers in the space, so the space's own notes are its own
+// there; after a direct chat was read they are not.
+func TestAGroupsReminderIsTheGroups(t *testing.T) {
+	space := inSpace("AAA", "m1")
+	space.Group = true
+	for name, c := range map[string]struct {
+		read func(context.Context)
+		own  bool
+	}{
+		"nothing read":  {func(context.Context) {}, true},
+		"a direct chat": {func(ctx context.Context) { SawChat(ctx, "gchat", "op@example.com", "spaces/DDD") }, false},
+	} {
+		ctx := InTurn(WithSource(context.Background(), space), new(Turn))
+		c.read(ctx)
+		later := SourceOf(bus.NewEvent(bus.EventScheduledJob, "a", CarrySource(ctx, map[string]any{"prompt": "x"})))
+		if !later.several() || (later.origin() == originKnown) != c.own {
+			t.Errorf("%s: %+v", name, later)
+		}
+		old := inSpace("AAA", "m0") // a record that does not say it
+		if got := later.AfterFact(later.own(old)); (got.origin() == originKnown) != c.own {
+			t.Errorf("%s: with its own note %+v", name, got)
+		}
+	}
+	alone := inSpace("DDD", "m1")
+	alone.Direct = true
+	if later := SourceOf(bus.NewEvent(bus.EventScheduledJob, "a", CarrySource(WithSource(context.Background(), alone), nil))); later.several() {
+		t.Errorf("a direct chat's: %+v", later)
 	}
 }
