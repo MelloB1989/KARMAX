@@ -324,6 +324,9 @@ type Options struct {
 	// workdir is the confinement's, and Workdir, Instructions, MCPConfig and
 	// SessionEnv are not used. A key is confined or not for its whole life.
 	Confine *Confine
+	// Past is asked, with the turn's text, what to put before it when the
+	// session starts without a transcript. Nil, or an empty answer, is nothing.
+	Past func(text string) string
 }
 
 // Send is the whole caller-facing surface: give it a key and a message.
@@ -344,12 +347,28 @@ func (s *Supervisor) SendWith(ctx context.Context, key, kind, text string, opt O
 	return t, err
 }
 
+// policyOf is the policy of one session. That of another chat (circle.SessionKeyFor)
+// is never resident and has no name: only the operator's is what others write to.
+func (s *Supervisor) policyOf(key, kind string) Policy {
+	p := s.policy(kind)
+	if _, others := circle.SessionKeyOf(key); others && (p.Resident || p.Name != "") {
+		p.Resident, p.Name = false, ""
+		if p.Idle <= 0 {
+			p.Idle = othersIdle
+		}
+	}
+	return p
+}
+
+// othersIdle closes another chat's session of a kind that itself never idles out.
+const othersIdle = 10 * time.Minute
+
 func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt Options) (Turn, error) {
 	decision := s.breaker.Decide()
 	if !decision.Allow {
 		return Turn{}, ErrBreakerOpen{Reason: decision.Reason}
 	}
-	pol := s.policy(kind)
+	pol := s.policyOf(key, kind)
 
 	// Past our share, everything runs on the cheap tier rather than not
 	// running. An explicit per-call model still wins: a caller that asked for
@@ -367,7 +386,8 @@ func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt O
 		sess.endedJobs = 0
 		text = fmt.Sprintf("[KARMAX started this session's process over before this turn. %d background command(s) that an earlier turn started ended with it, unless they were done.]\n\n%s", n, text)
 	}
-	turn, err := sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate, opt.OnWrite)
+	first := sess.fresh.CompareAndSwap(true, false)
+	turn, err := sess.send(ctx, withPast(first, text, opt), pol.TurnTimeout, opt.OnEvent, opt.OnLate, opt.OnWrite)
 	if conversationGone(sess, err) {
 		// The CLI cleans old transcripts up; resuming one it no longer has failed on every turn after.
 		s.log.Warn("harness: the conversation it resumed is gone; starting it over", "key", key,
@@ -377,7 +397,12 @@ func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt O
 		if sess, err = s.open(ctx, key, kind, pol, opt); err != nil {
 			return Turn{}, err
 		}
-		turn, err = sess.send(ctx, text, pol.TurnTimeout, opt.OnEvent, opt.OnLate, opt.OnWrite)
+		first = sess.fresh.CompareAndSwap(true, false)
+		turn, err = sess.send(ctx, withPast(first, text, opt), pol.TurnTimeout, opt.OnEvent, opt.OnLate, opt.OnWrite)
+	}
+
+	if first && (errors.Is(err, ErrNothingWritten) || errors.Is(err, ErrTurnNotSent)) {
+		sess.fresh.Store(true) // it was not told
 	}
 
 	// Quota is reported per turn, so the breaker learns from every call
@@ -439,6 +464,18 @@ func (s *Supervisor) sendWith(ctx context.Context, key, kind, text string, opt O
 		}
 	}
 	return turn, nil
+}
+
+// withPast is a turn's text, after Options.Past for the first turn of a session
+// that has no transcript.
+func withPast(first bool, text string, opt Options) string {
+	if !first || opt.Past == nil {
+		return text
+	}
+	if past := strings.TrimSpace(opt.Past(text)); past != "" {
+		return past + "\n\n" + text
+	}
+	return text
 }
 
 // background accounts a turn no caller was waiting for, exactly as SendWith
@@ -666,6 +703,10 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	if s.cfg.SessionEnv != nil && opt.Confine == nil {
 		env = append(env, s.cfg.SessionEnv(key, kind, run)...)
 	}
+	if _, others := circle.SessionKeyOf(key); others {
+		// The CLI's own memory is by directory, which a workflow may share.
+		env = append(env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+	}
 	err = spawn(ctx, s.cfg.Binary, sess, workdir, resume, env, s.cfg.FallbackModel)
 	if err == nil && sess.Limit != nil && sess.diedWithin(scopeSettle) {
 		// The scope could not be made: run this session unlimited. Only when
@@ -703,6 +744,7 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 	s.mu.Lock()
 	sess.claim() // same reasoning as the reuse path above
 	sess.endedJobs = endedJobs
+	sess.fresh.Store(!resume)
 	maps.DeleteFunc(s.runs, func(_ string, old *Session) bool { return old.hasExited() })
 	s.runs[run] = sess
 	s.live[key] = sess
@@ -731,7 +773,7 @@ func (s *Supervisor) evictIfFull() {
 	s.mu.Lock()
 	n := 0
 	for _, sess := range s.live {
-		if !s.policy(sess.Kind).Resident {
+		if !s.policyOf(sess.Key, sess.Kind).Resident {
 			n++
 		}
 	}
@@ -745,7 +787,7 @@ func (s *Supervisor) evictIfFull() {
 	}
 	sort.Slice(recs, func(i, j int) bool { return recs[i].LastActivityAt.Before(recs[j].LastActivityAt) })
 	for _, r := range recs {
-		if s.policy(r.Kind).Resident {
+		if s.policyOf(r.Key, r.Kind).Resident {
 			continue
 		}
 		if s.CloseIfIdle(r.Key) {
@@ -827,7 +869,7 @@ func (s *Supervisor) teardown(key string, sess *Session, retire bool) {
 		sess.Close()
 	}
 	rec, _ := s.store.GetHarnessSession(key)
-	if rec != nil && s.policy(rec.Kind).Ephemeral {
+	if rec != nil && s.policyOf(rec.Key, rec.Kind).Ephemeral {
 		_ = s.store.DeleteHarnessSession(key)
 		// Only the session's own directory: a shared or caller-given one is not its to delete.
 		if rec.Workdir != "" && rec.Workdir == filepath.Join(s.cfg.WorkdirRoot, sanitize(key)) {
@@ -835,7 +877,7 @@ func (s *Supervisor) teardown(key string, sess *Session, retire bool) {
 		}
 		return
 	}
-	if rec != nil && !retire && s.policy(rec.Kind).Resident {
+	if rec != nil && !retire && s.policyOf(rec.Key, rec.Kind).Resident {
 		// Dead, not closed, so ReviveResident binds its inbox again.
 		_ = s.store.SetHarnessState(key, HarnessDead, "closed; a resident session comes back", time.Now())
 		return
@@ -879,7 +921,7 @@ func (s *Supervisor) Reap(now time.Time) {
 		return
 	}
 	for _, r := range recs {
-		pol := s.policy(r.Kind)
+		pol := s.policyOf(r.Key, r.Kind)
 		if pol.Resident || pol.Idle <= 0 || now.Sub(r.LastActivityAt) <= pol.Idle {
 			continue
 		}
@@ -906,7 +948,7 @@ func (s *Supervisor) ReviveResident(ctx context.Context) {
 		return
 	}
 	for _, r := range recs {
-		pol := s.policy(r.Kind)
+		pol := s.policyOf(r.Key, r.Kind)
 		if !pol.Resident || IsConfinedKey(r.Key) {
 			continue // a confined session comes back only with its confinement, on its next turn
 		}
@@ -1039,7 +1081,7 @@ func (s *Supervisor) Shutdown() {
 		s.mu.Lock()
 		sess := s.live[k]
 		s.mu.Unlock()
-		if sess != nil && s.policy(sess.Kind).Resident {
+		if sess != nil && s.policyOf(sess.Key, sess.Kind).Resident {
 			s.kill(k, HarnessDead, "daemon stopped")
 			continue
 		}

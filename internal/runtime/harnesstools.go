@@ -85,7 +85,13 @@ func (t *harnessSendTool) Execute(ctx context.Context, in map[string]any) (tools
 	instructions, _ := in["instructions"].(string)
 
 	defer agent.SessionAtWork(ctx, rt.store)()
+	key, err := rt.namedSession(ctx, key)
+	if err != nil {
+		return tools.ErrorResult(err), nil
+	}
+	ctx = rt.answering(ctx)
 	turn, err := sup.SendWith(ctx, key, kind, text, harness.Options{
+		Past:         rt.pastFor(ctx),
 		Model:        strings.TrimSpace(model),
 		Workdir:      strings.TrimSpace(workdir),
 		Instructions: instructions,
@@ -210,7 +216,8 @@ func (t *harnessCloseTool) Execute(ctx context.Context, in map[string]any) (tool
 	// what was asked for.
 	// Retire, not Close: for a resident session (the fleet's orchestrator)
 	// this is the one close that should stick.
-	rt.harness.Retire(key)
+	// Another chat's turn closes its own session under the key.
+	rt.harness.Retire(rt.sessionFor(ctx, key))
 	return tools.SuccessResult(map[string]any{"closed": key}), nil
 }
 

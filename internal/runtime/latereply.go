@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/harness"
 )
 
@@ -31,8 +32,12 @@ func lateReplyTo(fn func(agent.HarnessTurn)) func(harness.Turn) {
 // for when the turn does not say how long it ran.
 const backgroundSendWindow = 5 * time.Minute
 
-// agentOfSession is the agent whose session key is; false for any other's.
-func agentOfSession(key string) (string, bool) { return strings.CutPrefix(key, "agent:") }
+// agentOfSession is the agent whose session key is, whichever chat it answers;
+// false for any other's.
+func agentOfSession(key string) (string, bool) {
+	base, _ := circle.SessionKeyOf(key)
+	return strings.CutPrefix(base, "agent:")
+}
 
 // sessionOwnerID is agentOfSession for the record: another session's key as it is.
 func sessionOwnerID(key string) string { id, _ := agentOfSession(key); return id }

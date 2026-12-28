@@ -1490,8 +1490,8 @@ func (s *loopSession) Send(ctx context.Context, text string) (string, bool, erro
 		return turn.Text, true, nil
 	}
 	defer agent.SessionAtWork(ctx, s.rt.store)()
-	turn, err := s.rt.harness.SendWith(ctx, key, s.kind, text, harness.Options{
-		Workdir: s.workdir, Instructions: s.instructions,
+	turn, err := s.rt.harness.SendWith(ctx, s.rt.sessionFor(ctx, key), s.kind, text, harness.Options{
+		Workdir: s.workdir, Instructions: s.instructions, Past: s.rt.pastFor(ctx),
 	})
 	if err != nil {
 		var open harness.ErrBreakerOpen
@@ -1507,7 +1507,7 @@ func (s *loopSession) Close() error {
 	if s.rt.harness == nil {
 		return nil
 	}
-	s.rt.harness.Close(s.loop + "/" + s.key)
+	s.rt.harness.Close(s.rt.sessionFor(memory.WithSource(context.Background(), s.from), s.loop+"/"+s.key))
 	return nil
 }
 

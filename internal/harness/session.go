@@ -125,11 +125,13 @@ type Session struct {
 	// this process. See leftovers.
 	keepsApart func() bool
 	left       []memory.Asker
-	endedJobs  int     // background commands of the run before that ended with it, until the next turn is told
-	leftJobs   int     // of what they left, the shell commands started in the background
-	bg         *bgTurn // an unsolicited (or abandoned) turn in progress
-	after      aftermath
-	prelude    []event // housekeeping lines seen between turns
+	endedJobs  int // background commands of the run before that ended with it, until the next turn is told
+	// fresh: it has no transcript, and no turn was told Options.Past yet.
+	fresh    atomic.Bool
+	leftJobs int     // of what they left, the shell commands started in the background
+	bg       *bgTurn // an unsolicited (or abandoned) turn in progress
+	after    aftermath
+	prelude  []event // housekeeping lines seen between turns
 	// onBackground hears a finished background turn, with the OnLate of the
 	// caller that gave up on it when it is the rest of one (nil otherwise).
 	// Set before spawn; nil drops background turns.

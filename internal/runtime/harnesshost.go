@@ -817,7 +817,7 @@ type harnessSenderFor struct {
 	// rights is the session of whoever the turn is for, and past what one that
 	// has had no turn is told of its chat (sessionrights.go); nil: key, nothing.
 	rights func(ctx context.Context, key string) string
-	past   func(ctx context.Context, key, kind, text string) string
+	past   func(ctx context.Context) func(text string) string
 }
 
 func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (agent.HarnessTurn, error) {
@@ -873,14 +873,19 @@ func (h harnessSenderFor) Send(ctx context.Context, key, kind, text string) (age
 	prompt := h.prompts[key]
 	if h.matter != nil {
 		key = h.matter(ctx, key) // a matter's own session has the agent's brief
-		if oneOff(key) {
-			defer h.sup.CloseIfIdle(key)
-		}
+	}
+	var past func(string) string
+	if h.rights != nil {
+		key, past = h.rights(ctx, key), h.past(ctx)
+	}
+	if oneOff(key) {
+		defer h.sup.CloseIfIdle(key)
 	}
 	lanes, _ := agent.LaneConfigFromEnv()
 	turn, err := h.sup.SendWith(ctx, key, kind, text, harness.Options{
 		MCPConfig:    browserMCPConfig(ctx, h.browser, kind),
 		SystemPrompt: prompt,
+		Past:         past,
 		OnLate:       lateReplyTo(agent.LateReplyFrom(ctx)),
 		// Without lanes nothing changes. And a request's late answer waits for
 		// this call's outcome (LateForRequest), unless the brain keeps it until

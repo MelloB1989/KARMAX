@@ -83,7 +83,7 @@ func (rt *KarmaxRuntime) workRecord() *work.Engine {
 				return desk.Speak(ctx, event, who, text)
 			})
 			if rt.harness != nil {
-				h.matters = &matterSessions{max: sessions, close: rt.harness.CloseIfIdle}
+				h.matters = &matterSessions{max: sessions, close: rt.closeIfIdle}
 			}
 			workOneLog(log, take, answer, sessions, unread)
 		}
