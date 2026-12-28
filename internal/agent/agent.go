@@ -2140,6 +2140,9 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	if text == "" {
 		return "", nil, fmt.Errorf("empty message")
 	}
+	if memory.TurnFrom(ctx) == nil {
+		ctx = memory.InTurn(ctx, new(memory.Turn))
+	}
 
 	if colleague(ctx) {
 		return a.chatForAnother(ctx, text)

@@ -139,6 +139,7 @@ func (rt *KarmaxRuntime) startHarness() *harness.Supervisor {
 			_ = rt.bus.Publish(backgroundTurnEvent(key, kind, t))
 			rt.reportBackgroundTurn(key, t) // to the operator, per policy (latereply.go)
 		},
+		OnSend: rt.inConversation,
 		// Every turn, so a failing brain is noticed by what it fails at.
 		OnTurn: rt.brainWatch.onTurn,
 		// The CLI deletes old transcripts; a session whose transcript is gone starts over.
@@ -1020,4 +1021,51 @@ func (rt *KarmaxRuntime) harnessAnswer(ctx context.Context, key, prompt string) 
 		return "", false
 	}
 	return turn.Text, true
+}
+
+// inConversation makes a turn part of its session's conversation: what an
+// earlier turn was shown of memory is still before the session.
+func (rt *KarmaxRuntime) inConversation(ctx context.Context, key string) context.Context {
+	if memory.TurnFrom(ctx) == nil {
+		ctx = memory.InTurn(ctx, new(memory.Turn))
+	}
+	memory.TurnFrom(ctx).In(rt.conversation(key))
+	return ctx
+}
+
+// conversation is what the session under key has before it. One whose row
+// cannot be read may have been shown anything.
+func (rt *KarmaxRuntime) conversation(key string) *memory.Conversation {
+	rec, err := rt.store.GetHarnessSession(key)
+	if err != nil || rec == nil {
+		return rt.conversations().Of(key, "", true)
+	}
+	return rt.conversations().Of(key, rec.HarnessSessionID, rec.Turns > 0)
+}
+
+func (rt *KarmaxRuntime) conversations() *memory.Conversations {
+	rt.conversationsOnce.Do(func() { rt.conversationsOf = memory.NewConversations(rt.store) })
+	return rt.conversationsOf
+}
+
+// sessionShown is the turn that notes what a session reads by the API or the
+// karmax command: the one it is on, or between turns its conversation alone.
+func (rt *KarmaxRuntime) sessionShown(b sessiontoken.Bearer) *memory.Turn {
+	if rt.harness == nil {
+		return nil
+	}
+	key, ctx := b.Confined, context.Context(nil)
+	if key != "" {
+		ctx = rt.harness.TurnContextOf(key)
+	} else if k, _, ok := rt.harness.Run(b.Session); ok {
+		key, ctx = k, rt.harness.TurnContext(b.Session)
+	} else {
+		return nil
+	}
+	if ctx != nil && memory.TurnFrom(ctx) != nil {
+		return memory.TurnFrom(ctx)
+	}
+	t := new(memory.Turn)
+	t.In(rt.conversation(key))
+	return t
 }

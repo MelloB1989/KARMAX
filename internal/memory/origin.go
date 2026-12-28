@@ -81,6 +81,25 @@ func (s Source) AfterFact(old Source) Source {
 type Turn struct {
 	mu   sync.Mutex
 	seen Source // Apart and Unsure alone
+	of   []*Conversation
+}
+
+// Saw notes something the turn of ctx was shown that no Reader gave it.
+func Saw(ctx context.Context, from Source) {
+	if t := TurnFrom(ctx); t != nil {
+		t.saw(from)
+	}
+}
+
+func (t *Turn) saw(from ...Source) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, s := range from {
+		t.seen = t.seen.AfterFact(s)
+	}
+	for _, c := range t.of {
+		c.also(t.seen)
+	}
 }
 
 type turnKey struct{}
@@ -110,6 +129,10 @@ func (s Source) AfterTurn(ctx context.Context) Source {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s.Apart, s.Unsure = s.Apart || t.seen.Apart, s.Unsure || t.seen.Unsure
+	for _, c := range t.of {
+		was := c.was()
+		s.Apart, s.Unsure = s.Apart || was.Apart, s.Unsure || was.Unsure
+	}
 	return s
 }
 
@@ -132,11 +155,7 @@ func (m *Manager) shown(ctx context.Context, all []MemoryEntry) {
 		}
 	}
 	of = append(of, m.sourcesOfTexts(ctx, ids, texts)...)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for _, s := range slices.Concat(of...) {
-		t.seen = t.seen.AfterFact(s)
-	}
+	t.saw(slices.Concat(of...)...)
 }
 
 // sourcesOfTexts are where these texts are from, each found at its handle. What

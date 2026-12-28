@@ -23,6 +23,7 @@ type MainModelSession struct {
 	cfg              MainModelConfig
 	session          *karmahelper.Session
 	history          models.AIChatHistory
+	shown            *memory.Conversations
 	totalTokens      int64
 	store            *store.Store
 	agentID          string
@@ -101,6 +102,7 @@ func NewMainModelSession(cfg MainModelConfig, agentTools []tools.Tool, s *store.
 		log:              log,
 		compactThreshold: compactThreshold,
 		keepRecent:       keepRecent,
+		shown:            memory.NewConversations(s),
 	}, nil
 }
 
@@ -196,6 +198,7 @@ func (m *MainModelSession) ProcessMessageWithheld(ctx context.Context, userMessa
 		m.session.SetContext(dyn)
 	}
 
+	memory.TurnFrom(ctx).In(m.shown.Of("main/"+m.agentID, "", len(m.session.GetHistory().Messages) > 0))
 	userMessage = karmahelper.CleanContent(userMessage)
 	m.log.Info("calling main model",
 		zap.Int("message_len", len(userMessage)),

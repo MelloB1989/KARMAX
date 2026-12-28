@@ -153,6 +153,7 @@ type voiceSession interface {
 // "hello" — measured. A call gets the fast model, this five-line prompt, no
 // tools, and history that lasts exactly as long as the call.
 type voiceBrain struct {
+	shown   *memory.Turn // of memory, by any turn of the call
 	session voiceSession
 	// source is who is on the phone, for what the call reads and teaches.
 	source memory.Source
@@ -285,7 +286,7 @@ func plainGreeting(name string, operator bool) string {
 
 // whose is ctx with who is on the phone.
 func (b *voiceBrain) whose(ctx context.Context) context.Context {
-	ctx = memory.WithSource(ctx, b.source)
+	ctx = memory.InTurn(memory.WithSource(ctx, b.source), b.shown)
 	if !circle.Gated() {
 		return ctx
 	}
@@ -1227,6 +1228,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		// else reads.
 		brain := &voiceBrain{
 			source:    src,
+			shown:     new(memory.Turn),
 			who:       callCircle(call, src),
 			notices:   make(chan voice.Reply, 4),
 			tags:      call.Tags,
@@ -1248,7 +1250,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 			},
 		}
 		mem := rt.memory.For(a.Snapshot().Def.ID, m.namespace)
-		lookup := &voiceMemoryLookup{mem: mem, who: src.Asker()}
+		lookup := &voiceMemoryLookup{mem: mem, who: src.Asker(), shown: brain.shown}
 		chID, target := rt.operatorDM()
 		ref := &harnessRef{rt: rt}
 		// Every caller gets every tool, by the operator's choice.
@@ -1305,7 +1307,7 @@ func newVoiceFactory(rt *KarmaxRuntime, a *agent.Agent, m voiceModel) voice.Fact
 		// Synchronous on purpose: a few milliseconds of SQLite before the
 		// greeting buys most questions a zero-lookup answer, and a context set
 		// concurrently with the first turn would race the session.
-		brief := memoryBrief(mem, src.Asker())
+		brief := memoryBrief(memory.InTurn(context.Background(), brain.shown), mem, src.Asker())
 		if !operator {
 			brief = "Caller: " + call.Peer + " (" + notOperatorNote(call) + ")\n" + brief
 		}
@@ -1391,17 +1393,17 @@ func (rt *KarmaxRuntime) operatorDM() (channelID, target string) {
 
 // memoryBrief is what the brain knows before the caller says anything: the
 // pinned and important facts, one line each.
-func memoryBrief(mem *memory.Manager, who memory.Asker) string {
+func memoryBrief(ctx context.Context, mem *memory.Manager, who memory.Asker) string {
 	// Whichever store is real. Reading the table directly meant the brief was
 	// built from a snapshot frozen on 10 August while the rest of KARMAX had
 	// moved to GitLoom — the call opened already a week out of date.
 	if mem == nil {
 		return ""
 	}
-	if entries, err := mem.As(who).Recent(context.Background(), 80); err == nil && len(entries) > 0 {
+	if entries, err := mem.As(who).Recent(ctx, 80); err == nil && len(entries) > 0 {
 		return renderBrief(entries)
 	}
-	stored, err := mem.As(who).Rows(80)
+	stored, err := mem.As(who).Rows(ctx, 80)
 	if err != nil || len(stored) == 0 {
 		return ""
 	}
@@ -1442,6 +1444,8 @@ func renderBrief(entries []memory.MemoryEntry) string {
 type voiceMemoryLookup struct {
 	// who is on the phone.
 	who memory.Asker
+	// shown is what the call was shown of memory, all of it one turn.
+	shown *memory.Turn
 	// mem is the memory manager, which knows where memory actually lives.
 	//
 	// This read the store table directly, for speed. That table stopped being
@@ -1944,7 +1948,8 @@ func (t *voiceMemoryLookup) search(query string, limit int) []string {
 	if t.mem == nil {
 		return nil
 	}
-	results, err := t.mem.As(t.who).Search(context.Background(), memory.Query{Text: query, TopK: limit, Exact: true})
+	ctx := memory.InTurn(context.Background(), t.shown)
+	results, err := t.mem.As(t.who).Search(ctx, memory.Query{Text: query, TopK: limit, Exact: true})
 	if err == nil {
 		for _, r := range results {
 			if line := memory.CutBesideLive(hitText(r), memoryLine); line != "" {
@@ -1953,7 +1958,7 @@ func (t *voiceMemoryLookup) search(query string, limit int) []string {
 		}
 		return lines
 	}
-	entries, err := t.mem.As(t.who).FindRows(query, limit)
+	entries, err := t.mem.As(t.who).FindRows(ctx, query, limit)
 	if err != nil {
 		return nil
 	}

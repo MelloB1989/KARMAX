@@ -149,7 +149,11 @@ type KarmaxRuntime struct {
 	// packs builds what KARMAX's own sessions are told (packhost.go).
 	packs packHost
 
-	harness        *harness.Supervisor
+	harness *harness.Supervisor
+
+	conversationsOnce sync.Once
+	conversationsOf   *memory.Conversations // see conversations
+
 	harnessBreaker *harness.Breaker
 	// brainWatch hears every harness turn and tells the operator when the brain is out.
 	brainWatch *brainWatch
@@ -1370,6 +1374,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		apiSrv.SetSessionSource(rt.turnSource, strict)
 		apiSrv.SetSessionActor(rt.runActor)
 		apiSrv.SetSessionTurn(rt.sessionTurn)
+		apiSrv.SetSessionShown(rt.sessionShown)
 		apiSrv.SetSessionCircle(rt.sessionCircle)
 		apiSrv.SetOnPaired(rt.tellPaired)
 	}

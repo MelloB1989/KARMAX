@@ -210,7 +210,7 @@ func (s *Server) handleMemoryGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entries, err := s.mem.For("", ns).As(memory.TheOperator).Rows(graphNodeLimit)
+	entries, err := s.mem.For("", ns).As(memory.TheOperator).Rows(r.Context(), graphNodeLimit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -266,7 +266,7 @@ func (s *Server) handleRebuildGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entries, err := s.mem.For("", ns).As(memory.TheOperator).Rows(graphNodeLimit)
+	entries, err := s.mem.For("", ns).As(memory.TheOperator).Rows(r.Context(), graphNodeLimit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -305,7 +305,7 @@ func (s *Server) startGraphMaintainer(ctx context.Context) {
 	lastCount := -1
 	rebuild := func(reason string) {
 		ns := s.defaultNamespace()
-		entries, err := s.mem.For("", ns).As(memory.TheOperator).Rows(graphNodeLimit)
+		entries, err := s.mem.For("", ns).As(memory.TheOperator).Rows(r.Context(), graphNodeLimit)
 		if err != nil || len(entries) < 2 {
 			return
 		}
