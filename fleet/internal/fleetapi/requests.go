@@ -1,6 +1,10 @@
 package fleetapi
 
-import "time"
+import (
+	"slices"
+	"strings"
+	"time"
+)
 
 // Requests (docs/FLEET-ACCESS.md#requests): what the fleet asks people, on the inbox of notifications.go.
 const (
@@ -54,6 +58,17 @@ type RequestChoice struct {
 	Label       string `json:"label"`
 	NeedsReason bool   `json:"needs_reason,omitempty"`
 	Danger      bool   `json:"danger,omitempty"` // it cannot be undone: refused in a question
+}
+
+// Deciding are the ids of choices that decide something. A question may not offer them: clients take a question's answer
+// without asking who holds the phone, and a chat takes a plain word.
+var Deciding = []string{"approve", "reject", "deny", "pass", "fail", "override", "sign_off", "deploy", "merge", "delete", "pay", "send"}
+
+// Decides says a choice's id is one of Deciding, in any case, and with a dash, a space or nothing for the underscore.
+func Decides(id string) bool {
+	plain := strings.NewReplacer("-", "", "_", "", " ", "")
+	id = plain.Replace(strings.ToLower(id))
+	return slices.ContainsFunc(Deciding, func(d string) bool { return plain.Replace(d) == id })
 }
 
 // RequestAbout is what a request is about; Version is e.g. a head commit.
@@ -115,8 +130,8 @@ type RequestNext struct {
 	At  time.Time `json:"at"`
 }
 
-// RequestInfo is what an inbox item has beside a notification's fields when it is a request; State is "" for one that
-// only tells. The notification of an approval has About alone: its number.
+// RequestInfo is what an inbox item has beside a notification's fields when it is a request. The notification of
+// an approval has About alone, its number: it has no State, and no Answerable, as it is decided among the approvals.
 type RequestInfo struct {
 	Request   int64           `json:"request,omitempty"`
 	Version   string          `json:"version,omitempty"` // changes with the text, the choices and About
@@ -124,9 +139,11 @@ type RequestInfo struct {
 	Choices   []RequestChoice `json:"choices,omitempty"`
 	About     *RequestAbout   `json:"about,omitempty"`
 	Authority string          `json:"authority,omitempty"`
-	State     string          `json:"state,omitempty"` // open, answered, withdrawn, expired
-	Answer    *RequestAnswer  `json:"answer,omitempty"`
-	Next      *RequestNext    `json:"next,omitempty"`
+	State     string          `json:"state,omitempty"` // open, answered, withdrawn, expired, or told: it waits for no answer
+	// Answerable says that who reads it may answer it now, with {id}/answer. Every request has it, also when false.
+	Answerable *bool          `json:"answerable,omitempty"`
+	Answer     *RequestAnswer `json:"answer,omitempty"`
+	Next       *RequestNext   `json:"next,omitempty"`
 }
 
 // RequestAsked is somebody a request went to.
