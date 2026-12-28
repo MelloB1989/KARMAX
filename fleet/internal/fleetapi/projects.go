@@ -57,7 +57,7 @@ type ProjectSummary struct {
 	JobsQueued  int                `json:"jobs_queued"`
 	Agents      []string           `json:"agents"` // workers on its tasks now
 	Updated     time.Time          `json:"updated"`
-	Note        string             `json:"note,omitempty"`     // what went wrong adding it: no lead, no plan yet
+	Note        string             `json:"note,omitempty"`     // what went wrong adding it (no lead, no plan yet), or closing it: nothing of its lead to keep
 	CloseAt     time.Time          `json:"close_at,omitzero"`  // when fleetd closes this done project
 	ClosedAt    time.Time          `json:"closed_at,omitzero"` // when it was closed
 	Outcome     string             `json:"outcome,omitempty"`  // how it was closed: shipped, dropped, "" when not said

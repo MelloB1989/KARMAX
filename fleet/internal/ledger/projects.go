@@ -38,6 +38,9 @@ const (
 	ProjectPaused   = "paused"
 	ProjectArchived = "archived"
 	ProjectClosed   = "closed" // done and closed; listed, read-only, its lead's conversation kept
+	// fleetd writes neither of these: a tool that ended projects in the database did. A close with an outcome takes them.
+	ProjectDone      = "done"
+	ProjectCancelled = "cancelled"
 )
 
 // Milestone states.

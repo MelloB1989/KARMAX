@@ -189,7 +189,9 @@ func projectCmd(cmd string, args []string) error {
 		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/close", in, &s); err != nil {
 			return err
 		}
-		if s.State == fleetapi.ProjectClosed {
+		if s.State == fleetapi.ProjectClosed && s.Note != "" {
+			fmt.Printf("closed %s: %s\n", s.ID, s.Note)
+		} else if s.State == fleetapi.ProjectClosed {
 			fmt.Printf("closed %s: its lead's conversation is kept; fleetctl project reopen %s brings it back\n", s.ID, s.ID)
 		} else {
 			fmt.Printf("%s closes at %s unless more work is added; --now closes it at once\n", s.ID, clock(s.CloseAt))

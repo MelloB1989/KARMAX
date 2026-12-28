@@ -468,7 +468,26 @@ func (f *Fleet) CloseProject(ctx context.Context, id string, in fleetapi.Project
 	if err := f.closeByHand(ctx, id, in, now); err != nil {
 		return nil, err
 	}
-	return f.projectSummary(ctx, id)
+	s, err := f.projectSummary(ctx, id)
+	if err == nil && s.State == ledger.ProjectClosed {
+		s.Note = f.closeNote(id)
+	}
+	return s, err
+}
+
+// closeNote says what a close could not do for the lead, "" when its conversation is kept and it is ended.
+func (f *Fleet) closeNote(id string) string {
+	a, err := f.db.LeadArchiveOf(id)
+	switch {
+	case err != nil || a == nil:
+		return "its lead is not ended yet: fleetd tries again"
+	case a.Ended.IsZero():
+		return "its lead is not ended yet: " + firstNonEmpty(a.Error, "fleetd tries again")
+	}
+	if fi, err := os.Stat(filepath.Join(a.Kept, "transcript.jsonl")); err != nil || fi.Size() == 0 {
+		return "there was no conversation of its lead to keep: " + a.Error
+	}
+	return ""
 }
 
 func (f *Fleet) closeByHand(ctx context.Context, id string, in fleetapi.ProjectClose, now time.Time) error {
@@ -483,6 +502,10 @@ func (f *Fleet) closeByHand(ctx context.Context, id string, in fleetapi.ProjectC
 	case ledger.ProjectClosed:
 		return fmt.Errorf("%w: project %s is already closed", ErrConflict, id)
 	case ledger.ProjectActive:
+	case ledger.ProjectDone, ledger.ProjectCancelled: // ended by another tool: only an outcome closes it
+		if in.Outcome == "" {
+			return fmt.Errorf("%w: project %s is %s: close it with an outcome", ErrConflict, id, p.State)
+		}
 	default:
 		return fmt.Errorf("%w: project %s is %s", ErrConflict, id, p.State)
 	}

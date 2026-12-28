@@ -523,3 +523,76 @@ func TestALeadStartedAnewGetsTheStoredBrief(t *testing.T) {
 		t.Fatalf("the brief was sent %d times: %q", n, fd.told)
 	}
 }
+
+// A project another tool left done or cancelled is closed by an outcome, and only by one: its lead is kept first when
+// there is one, its token goes, and with nothing to keep the result says so.
+func TestAnOutcomeClosesWhatAnotherToolEnded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	in := fleetapi.ProjectClose{Outcome: "shipped", Merged: []string{"cart"}, Reason: "live"}
+	for _, state := range []string{ledger.ProjectDone, ledger.ProjectCancelled} {
+		for _, lead := range []string{"running", "gone", "none"} {
+			f, d, _ := doneShop(t)
+			d.set(func() { d.session, d.transcript = sid, doneTranscript })
+			for _, id := range []string{"cart", "checkout"} {
+				if err := f.db.UpdatePlanTask("shop", id, ledger.PlanTaskUpdate{State: ptr(ledger.PlanReview)}, t0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			token := filepath.Join(f.leadsDir(), "shop.token")
+			if _, err := os.Stat(token); err != nil {
+				t.Fatal(err)
+			}
+			p := projectNow(t, f)
+			p.State = state
+			switch lead {
+			case "gone":
+				d.lose()
+			case "none":
+				d.lose()
+				p.Lead = ""
+			}
+			if err := f.db.PutProject(*p); err != nil {
+				t.Fatal(err)
+			}
+			for _, no := range []fleetapi.ProjectClose{{}, {Now: true}, {Reason: "live"}} {
+				if _, err := f.CloseProject(ctx, "shop", no, t1); !errors.Is(err, ErrConflict) || projectNow(t, f).State != state {
+					t.Fatalf("%s %+v: %v", state, no, err)
+				}
+			}
+			if err := f.db.OpenTask("T-open", "agent-03", leadName("shop"), t0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.CloseProject(ctx, "shop", in, t1); !errors.Is(err, ErrConflict) || projectNow(t, f).State != state {
+				t.Fatalf("closed over an open task: %v", err)
+			}
+			if err := f.db.CloseTask("T-open", t0, "done", "", ""); err != nil {
+				t.Fatal(err)
+			}
+			s, err := f.CloseProject(ctx, "shop", in, t1)
+			if err != nil || s.State != ledger.ProjectClosed || s.Outcome != "shipped" || s.CloseReason != "live" {
+				t.Fatalf("%s, lead %s: %+v %v", state, lead, s, err)
+			}
+			a := archiveNow(t, f)
+			if kept := a.LastLine == "Done here." && s.Note == ""; kept != (lead == "running") || a.Ended.IsZero() {
+				t.Fatalf("%s, lead %s: note %q, %+v", state, lead, s.Note, a)
+			}
+			if lead != "running" && !strings.HasPrefix(s.Note, "there was no conversation of its lead to keep: ") {
+				t.Fatalf("%q", s.Note)
+			}
+			if planTask(t, f, "cart").State != ledger.PlanMerged || planTask(t, f, "checkout").State != ledger.PlanCancelled {
+				t.Fatal("the plan is not settled as named")
+			}
+			if _, err := os.Stat(token); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the lead's token is still there: %v", err)
+			}
+			ended := len(d.endedNames())
+			if _, err := f.CloseProject(ctx, "shop", fleetapi.ProjectClose{Outcome: "dropped"}, t1.Add(time.Hour)); !errors.Is(err, ErrConflict) {
+				t.Fatal(err)
+			}
+			if p, b := projectNow(t, f), archiveNow(t, f); p.Outcome != "shipped" || !p.ClosedAt.Equal(t1) || *b != *a || len(d.endedNames()) != ended {
+				t.Fatal("a second close changed something")
+			}
+		}
+	}
+}

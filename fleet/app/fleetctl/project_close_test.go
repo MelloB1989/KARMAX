@@ -86,11 +86,11 @@ func TestTheTUIClientReadsTheArchive(t *testing.T) {
 
 func TestCloseWithAnOutcomeAndRestartALead(t *testing.T) {
 	f := &fakeFleetd{reply: map[string]string{
-		"/v1/projects/shop/close": mustJSON(t, fleetapi.ProjectSummary{ID: "shop", State: "closed", Outcome: "shipped"}),
+		"/v1/projects/shop/close": mustJSON(t, fleetapi.ProjectSummary{ID: "shop", State: "closed", Outcome: "shipped", Note: "there was no conversation of its lead to keep: x"}),
 		"/v1/projects/shop/lead":  mustJSON(t, fleetapi.ProjectSummary{ID: "shop", State: "active", Lead: "lead-shop", Note: "conversation resumed"}),
 	}}
-	if _, err := fleetctl(t, f, "project", "close", "shop", "--outcome", "shipped", "--merged", "cart, checkout", "--reason", "live"); err != nil {
-		t.Fatal(err)
+	if out, err := fleetctl(t, f, "project", "close", "shop", "--outcome", "shipped", "--merged", "cart, checkout", "--reason", "live"); err != nil || out != "closed shop: there was no conversation of its lead to keep: x\n" {
+		t.Fatalf("%q %v", out, err)
 	}
 	if out, err := fleetctl(t, f, "project", "lead", "shop", "--restart"); err != nil || !strings.Contains(out, "lead-shop, conversation resumed") {
 		t.Fatalf("%q %v", out, err)

@@ -37,13 +37,14 @@ const (
 
 // CloseProject moves an active project to closed; true on the first call.
 func (db *DB) CloseProject(project string, at time.Time) (bool, error) {
-	return db.closeProject(project, at, "", "", nil)
+	return db.closeProject(project, at, "", "", []any{ProjectActive}, nil)
 }
 
 // CloseProjectAs is CloseProject with an outcome, which settles the plan in the same step: the plan tasks in merged are
 // merged, every other unfinished one is cancelled, and a milestone is done when one of its tasks is merged, else cancelled.
+// It also takes a project another tool left done or cancelled.
 func (db *DB) CloseProjectAs(project, outcome, reason string, merged []string, at time.Time) (bool, error) {
-	return db.closeProject(project, at, outcome, reason, func(tx *sql.Tx) error {
+	return db.closeProject(project, at, outcome, reason, []any{ProjectActive, ProjectDone, ProjectCancelled}, func(tx *sql.Tx) error {
 		for _, id := range merged {
 			if _, err := tx.Exec(`UPDATE plan_tasks SET state=?, updated=? WHERE project=? AND id=? AND state<>?`,
 				PlanMerged, at.Unix(), project, id, PlanMerged); err != nil {
@@ -62,14 +63,14 @@ func (db *DB) CloseProjectAs(project, outcome, reason string, merged []string, a
 	})
 }
 
-func (db *DB) closeProject(project string, at time.Time, outcome, reason string, settle func(*sql.Tx) error) (bool, error) {
+func (db *DB) closeProject(project string, at time.Time, outcome, reason string, from []any, settle func(*sql.Tx) error) (bool, error) {
 	tx, err := db.sql.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE projects SET state=?, closed_at=?, close_at=NULL, updated=?, outcome=?, close_reason=? WHERE id=? AND state=?`,
-		ProjectClosed, at.Unix(), at.Unix(), nullStr(outcome), nullStr(reason), project, ProjectActive)
+	res, err := tx.Exec(`UPDATE projects SET state=?, closed_at=?, close_at=NULL, updated=?, outcome=?, close_reason=? WHERE id=? AND state IN (`+placeholders(len(from))+`)`,
+		append([]any{ProjectClosed, at.Unix(), at.Unix(), nullStr(outcome), nullStr(reason), project}, from...)...)
 	if err != nil {
 		return false, err
 	}
