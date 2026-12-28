@@ -33,7 +33,7 @@ fun motionAllowed(): Boolean = Build.VERSION.SDK_INT < 26 || ValueAnimator.areAn
 class MoonPainter(
   private val colors: MoonColors,
   private val density: Float,
-  /** Where the app's picture of the surface is: drawn as soon as it has been read. */
+  /** Where the app's picture of the surface is: nothing is drawn while it is being read. */
   private val picture: String? = null
 ) {
   private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -131,6 +131,7 @@ class MoonPainter(
     broken: Boolean = false,
     alive: Boolean = false
   ) {
+    if (MoonSurface.coming(picture)) return
     val small = !alive && radius * 2 < 28 * density
     val large = radius * 2 >= 56 * density
     val tint = toned(if (!alive) 0 else tone, progress)
@@ -168,7 +169,7 @@ class MoonPainter(
     if (surface != null) {
       val seen = share * alpha
       if (seen < 1f) canvas.saveLayerAlpha(-1.1f, -1.1f, 1.1f, 1.1f, (255 * seen).roundToInt()) else canvas.save()
-      pictured(canvas, surface, tint, at)
+      pictured(canvas, surface, tint, at, radius * 2 / density)
       if (alive && tone != 0) {
         ring.color = tone or (0xFF shl 24)
         ring.strokeWidth = 1.5f * density / radius
@@ -194,7 +195,7 @@ class MoonPainter(
    * The app's picture, lit: its light on the ground of the night, and the shadow over it in
    * that same colour. The night takes 86 % of the light, the rest is the earth's.
    */
-  private fun pictured(canvas: Canvas, surface: MoonSurface, tint: Toned, at: Float) {
+  private fun pictured(canvas: Canvas, surface: MoonSurface, tint: Toned, at: Float, diameter: Float) {
     fill.shader = null
     fill.color = tint.ground or (0xFF shl 24)
     canvas.drawCircle(0f, 0f, 1f, fill)
@@ -205,7 +206,9 @@ class MoonPainter(
     if ((1 + equator) / 2 < 0.004f) return
     // While it waxes the shadow lies on the left.
     if (at <= PI) canvas.scale(-1f, 1f)
-    val slope = SLOPE * (10 * (1 - abs(equator))).coerceAtMost(1f)
+    // On a small moon the edge would be so few points that it looks like a cut: up to 28 dp
+    // it is twice as wide, from 56 dp on as without a picture.
+    val slope = (SLOPE * (1 + ((56 - diameter) / 28).coerceIn(0f, 1f))).coerceAtMost(1 - abs(equator))
     for (i in 1..STEPS) {
       lit((slope * (2f * (i - 1) / (STEPS - 1) - 1f) - equator).coerceIn(-1f, 1f))
       fill.alpha = (255 * (1 - (1 - shade(i)) / (1 - shade(i - 1)))).roundToInt()

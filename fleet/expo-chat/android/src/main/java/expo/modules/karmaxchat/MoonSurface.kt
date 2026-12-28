@@ -14,7 +14,8 @@ import kotlin.concurrent.thread
 /**
  * The picture an app gives the moon for its surface: `theme.moon.picture`. Only how opaque
  * it is counts, and only that is kept. It is read once, away from the main thread, and all
- * moons share it. Until it is there, and when it cannot be read, they are the computed ones.
+ * moons share it. Until it is there they are not drawn. When it cannot be read, or takes
+ * longer than [PATIENCE], they are the computed ones.
  */
 class MoonSurface private constructor(private val uri: String, val light: Bitmap) {
   companion object {
@@ -22,17 +23,30 @@ class MoonSurface private constructor(private val uri: String, val light: Bitmap
     @Volatile
     private var latest: MoonSurface? = null
     private var reading: String? = null
+
+    /** It could not be read, or takes long: nobody waits for it. */
+    private var late: String? = null
+    private const val PATIENCE = 500L
     private val main = Handler(Looper.getMainLooper())
 
-    /** Told on the main thread when a picture is there that was not before. */
+    /** Told on the main thread when a picture is there that was not before, and when one is not waited for any more. */
     val listeners = CopyOnWriteArraySet<() -> Unit>()
 
     fun at(uri: String?): MoonSurface? = latest?.takeIf { it.uri == uri }
+
+    /** On the main thread. It will be there in a moment: until then no moon is drawn. */
+    fun coming(uri: String?) = uri != null && reading == uri && late != uri
+
+    private fun giveUp(uri: String) {
+      late = uri
+      listeners.forEach { it() }
+    }
 
     /** On the main thread. `side`: how large it is drawn at most, in pixels. */
     fun read(context: Context, uri: String, side: Int) {
       if (at(uri) != null || reading == uri) return
       reading = uri
+      main.postDelayed({ if (coming(uri)) giveUp(uri) }, PATIENCE)
       val app = context.applicationContext
       thread(name = "karmax-chat-moon") {
         val light = runCatching { light(app, uri, side) }.getOrNull()
@@ -40,7 +54,8 @@ class MoonSurface private constructor(private val uri: String, val light: Bitmap
           // Another one may have been asked for in the meantime.
           if (reading != uri) return@post
           reading = null
-          if (light == null) return@post
+          if (light == null) return@post giveUp(uri)
+          late = null
           latest = MoonSurface(uri, light)
           listeners.forEach { it() }
         }

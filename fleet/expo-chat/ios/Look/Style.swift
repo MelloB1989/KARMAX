@@ -102,6 +102,8 @@ final class Style {
 
   /// The surface of the moon, once it has been read.
   var surface: MoonSurface? { MoonSurface.at(moonPicture) }
+  /// It is being read, and no moon is drawn before.
+  var awaitsSurface: Bool { MoonSurface.isComing(moonPicture) }
 
   /// One colour, or two for a gradient.
   private static func gradient(_ raw: Any?) -> [UIColor]? {

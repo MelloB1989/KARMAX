@@ -16,7 +16,7 @@ struct MoonFrame {
   var state: SIMD4<Float>
   /// figure (0 moon, 1 orb), half the side in radii, one pixel in radii, time
   var shape: SIMD4<Float>
-  /// The ring: its radius, its opacity.
+  /// The ring: its radius, its opacity. Then half the width of the terminator under a picture, as a phase.
   var ring: SIMD4<Float>
   /// The picture: how much of it is seen (0 the computed moon, 1 the picture), how much
   /// of `relief` lies over the light, one point in radii, how many texels one pixel takes
@@ -180,7 +180,10 @@ enum MoonShader {
         float given = picture.sample(smooth_, (q + 1) / 2, level(max(log2(f.surface.w), 0.0))).r;
         float3 ground = mix(f.night.rgb, f.shine.rgb, 0.2);
         float3 sun = mix(mix(f.light.rgb, f.limb.rgb, 0.45), f.relief.rgb, f.surface.y);
-        float3 seen = mix(ground, sun, given * (1 - 0.86 * (1 - lit)));
+        float wide = max(min(f.ring.z, min(phase, 1 - phase)), pixel * 0.25 / half_);
+        float day_ = 1 - smoothstep(phase - wide, phase + wide, reached);
+        day_ = phase < 0.004 ? 0.0 : phase > 0.996 ? 1.0 : day_;
+        float3 seen = mix(ground, sun, given * (1 - 0.86 * (1 - day_)));
         // A tone is a line of 1.5 pt inside the edge.
         float point = f.surface.z;
         float edge = clamp((0.75 * point - abs(r - 1 + 0.75 * point)) / pixel + 0.5, 0.0, 1.0);

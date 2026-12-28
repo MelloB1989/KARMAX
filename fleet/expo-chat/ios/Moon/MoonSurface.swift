@@ -6,11 +6,12 @@ import UIKit
 /// opaque it is counts, and only that is kept: a texture for the living moon, and a small
 /// copy for the still ones.
 ///
-/// It is read once, away from the main thread, and all moons share it. Until it is there,
-/// and when it cannot be read, they are the computed ones.
+/// It is read once, away from the main thread, and all moons share it. Until it is there
+/// they are not drawn, or stay as they were. When it cannot be read, or takes longer than
+/// `patience`, they are the computed ones.
 @MainActor
 final class MoonSurface {
-  /// Sent when a picture is there that was not before.
+  /// Sent when a picture is there that was not before, and when one is not waited for any more.
   static let came = Notification.Name("KarmaxChat.MoonSurface.came")
 
   let texture: MTLTexture?
@@ -24,16 +25,27 @@ final class MoonSurface {
   /// One app has one moon: only the last picture is kept.
   private static var latest: (uri: String, surface: MoonSurface)?
   private static var reading: String?
+  /// It could not be read, or takes long: nobody waits for it.
+  private static var late: String?
+  private static let patience = 0.5
 
   static func at(_ uri: String?) -> MoonSurface? {
     guard let uri, let latest, latest.uri == uri else { return nil }
     return latest.surface
   }
 
+  /// It will be there in a moment: until then no moon is drawn.
+  static func isComing(_ uri: String?) -> Bool {
+    guard let uri else { return false }
+    return reading == uri && late != uri
+  }
+
   /// `side`: how large it is drawn at most, in pixels.
   static func read(_ uri: String, side: Int) {
     guard at(uri) == nil, reading != uri else { return }
     reading = uri
+    let enough = DispatchWorkItem { if isComing(uri) { giveUp(uri) } }
+    DispatchQueue.main.asyncAfter(deadline: .now() + patience, execute: enough)
     let device = MoonShader.device, queue = MoonShader.queue
     DispatchQueue.global(qos: .userInitiated).async {
       let levels = MoonSurface.levels(uri, side: side)
@@ -42,11 +54,17 @@ final class MoonSurface {
         // Another one may have been asked for in the meantime.
         guard reading == uri else { return }
         reading = nil
-        guard let levels else { return }
+        guard let levels else { return giveUp(uri) }
+        late = nil
         latest = (uri, MoonSurface(texture: texture, map: levels.small))
         NotificationCenter.default.post(name: came, object: nil)
       }
     }
+  }
+
+  private static func giveUp(_ uri: String) {
+    late = uri
+    NotificationCenter.default.post(name: came, object: nil)
   }
 
   private nonisolated static func levels(_ uri: String, side: Int) -> (large: MoonMap, small: MoonMap)? {

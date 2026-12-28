@@ -71,6 +71,9 @@ struct MoonMap {
 enum MoonMath {
   /// Half the width of the soft edge between light and dark, as a phase.
   static let falloff = 0.05
+  /// The same under a picture. On a small moon it would be so few points that it looks like a
+  /// cut: up to 28 pt it is twice as wide, from 56 pt on as above.
+  static func terminator(diameter: Double) -> Double { falloff * (1 + min(max((56 - diameter) / 28, 0), 1)) }
   /// What the night takes of the light of a picture. The rest is the earth's.
   static let dark = 0.86
 
@@ -84,7 +87,7 @@ enum MoonMath {
 
   /// Colour (premultiplied) at (x, y), in units of the radius, y downwards.
   /// `soft`: with falloff and depth; below 28 pt two clean shapes.
-  static func colour(x: Double, y: Double, phase: Double, pixel: Double, soft: Bool, look: MoonLook, map: MoonMap? = nil)
+  static func colour(x: Double, y: Double, phase: Double, pixel: Double, soft: Bool, look: MoonLook, map: MoonMap? = nil, falloff wide: Double = falloff)
     -> (Double, Double, Double, Double)
   {
     let r = (x * x + y * y).squareRoot()
@@ -93,7 +96,7 @@ enum MoonMath {
     // Which phase just reaches this point: 0 at the right edge, 1 at the left.
     let half = max(1 - y * y, 0.0001).squareRoot()
     let reached = (1 - min(max(x / half, -1), 1)) / 2
-    let shift = soft || map != nil ? falloff * min(1, min(phase, 1 - phase) * 20) : 0
+    let shift = soft || map != nil ? min(map == nil ? falloff : wide, min(phase, 1 - phase)) : 0
     let least = pixel * 0.5 / half / 2
     let lit = phase < 0.004 ? 0 : phase > 0.996 ? 1 : 1 - smooth(phase - max(shift, least), phase + max(shift, least), reached)
     func mix(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * min(max(t, 0), 1) }
@@ -113,14 +116,14 @@ enum MoonMath {
   }
 
   /// A square picture, RGBA with premultiplied alpha.
-  static func pixels(size: Int, phase: Double, soft: Bool, look: MoonLook, map: MoonMap? = nil) -> [UInt8] {
+  static func pixels(size: Int, phase: Double, soft: Bool, look: MoonLook, map: MoonMap? = nil, falloff wide: Double = falloff) -> [UInt8] {
     var out = [UInt8](repeating: 0, count: size * size * 4)
     let half = Double(size) / 2
     for row in 0..<size {
       for column in 0..<size {
         let c = colour(
           x: (Double(column) + 0.5) / half - 1, y: (Double(row) + 0.5) / half - 1, phase: phase, pixel: 1 / half,
-          soft: soft, look: look, map: map)
+          soft: soft, look: look, map: map, falloff: wide)
         let i = (row * size + column) * 4
         out[i] = UInt8(min(max(c.0, 0), 1) * 255 + 0.5)
         out[i + 1] = UInt8(min(max(c.1, 0), 1) * 255 + 0.5)

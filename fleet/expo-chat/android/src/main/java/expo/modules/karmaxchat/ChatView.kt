@@ -85,8 +85,8 @@ class ChatView(
 
   private val main = Handler(Looper.getMainLooper())
 
-  /** The app's picture of the moon is there: all moons are drawn again, and nothing changes its place. */
-  private val surfaced = { if (MoonSurface.at(setup?.theme?.moon) != null) again(this) }
+  /** The app's picture of the moon is there, or is not waited for any more: all moons are drawn again, and nothing changes its place. */
+  private val surfaced = { if (setup?.theme?.moon != null) again(this) }
 
   private fun again(view: View) {
     view.invalidate()

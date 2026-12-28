@@ -76,6 +76,8 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
   private var greetingShown: (String?, [[String: String]])?
   private var isEmpty = true
   private var lastWidth: CGFloat = 0
+  /// It has stood in the window as it is: from now on a change of size is a movement.
+  private var settled = false
 
   // The figure
   static let small: CGFloat = 26
@@ -254,9 +256,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   @objc private func looksChanged() { takeStyle(force: true) }
 
-  /// The app's picture of the moon is there. Nothing changes its place for it.
+  /// The app's picture of the moon is there, or is not waited for any more. Nothing changes its place for it.
   @objc private func surfaceCame() {
-    guard style.surface != nil else { return }
+    guard style.moonPicture != nil else { return }
     moon.surfaceCame()
     var views: [UIView] = [list]
     while let view = views.popLast() {
@@ -463,6 +465,13 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     below.bounds.size = size
     below.center = CGPoint(x: bounds.midX, y: top - 14 - size.height / 2)
     if isEmpty { showOpening() }
+    // Only after this turn: the pane may still find its height in it.
+    if !settled, window != nil, bounds.width > 0 {
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.window != nil else { return }
+        self.settled = true
+      }
+    }
   }
 
   private func sizePane() {
@@ -471,7 +480,9 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     guard abs(height - paneHeight.constant) > 0.5 else { return }
     paneHeight.constant = height
     pane.setNeedsLayout()
-    if window == nil { setNeedsLayout() } else { Motion.move(style, 0.3) { self.layoutIfNeeded() } }
+    // The first time, and after a change that nobody saw, it stands in its place at once.
+    guard window != nil, settled, UIApplication.shared.applicationState != .background else { return setNeedsLayout() }
+    Motion.move(style, 0.3) { self.layoutIfNeeded() }
   }
 
   /// The page ends above the composer, wherever the keyboard carries it.
@@ -503,12 +514,21 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
     }
     let room = bounds.height - list.contentInset.top - list.contentInset.bottom
     let figure = min(KarmaxChatView.large, max(room * 0.24, 56))
-    let (middle, height) = opening.arrange(height: room, figure: figure, style: style, width: bounds.width)
+    var (middle, height) = (CGPoint.zero, CGFloat(0))
+    let place = {
+      (middle, height) = self.opening.arrange(height: room, figure: figure, style: self.style, width: self.bounds.width)
+    }
+    // What is new has no place to come from.
+    if same, settled { place() } else { UIView.performWithoutAnimation(place) }
     list.contentSize = CGSize(width: bounds.width, height: height)
     moonGoal = middle
     moonSize = figure
     aurora.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(room, 1))
-    setMoon(at: middle, size: figure)
+    if settled {
+      setMoon(at: middle, size: figure)
+    } else {
+      UIView.performWithoutAnimation { setMoon(at: middle, size: figure) }
+    }
     moonPlaced = true
     label.alpha = 0
     comeIn()
@@ -803,6 +823,7 @@ final class KarmaxChatView: ExpoView, RowHost, UIScrollViewDelegate {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    settled = false
     guard window != nil else { return }
     wake()
     setNeedsLayout()
