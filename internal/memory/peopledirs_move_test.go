@@ -172,7 +172,7 @@ func r10Moved(t *testing.T) (*peopleRig, string) {
 // the person's page with it.
 func TestR10ForgetByTheOldPathTakesOnlyItsNote(t *testing.T) {
 	r, old := r10Moved(t)
-	err := r.m.Forget(old)
+	err := r.m.Forget(WithEveryMemory(context.Background()), old)
 	if e := r.f.FlushOutbox(context.Background()); e != nil {
 		t.Fatal(e)
 	}
@@ -183,7 +183,7 @@ func TestR10ForgetByTheOldPathTakesOnlyItsNote(t *testing.T) {
 
 func TestR10CorrectByTheOldPathReachesTheNote(t *testing.T) {
 	r, old := r10Moved(t)
-	_, err := r.m.Correct(context.Background(), old, "Omar Haddad heads support at Fabrikam.")
+	_, err := r.m.Correct(WithEveryMemory(context.Background()), old, "Omar Haddad heads support at Fabrikam.")
 	if err != nil {
 		e, lerr := r.m.load(context.Background(), old)
 		t.Fatalf("correct by the old path: %v (though a load of it finds one: %v %v)", err, e != nil, lerr)
@@ -263,7 +263,7 @@ func TestR10AMoveKeepsTheMetadataLine(t *testing.T) {
 func TestACorrectionByTheOldPathChangesOnlyItsNote(t *testing.T) {
 	r, old := r10Moved(t)
 	ctx := context.Background()
-	if _, err := r.m.Correct(ctx, old, "Omar Haddad heads support at Fabrikam."); err != nil {
+	if _, err := r.m.Correct(WithEveryMemory(ctx), old, "Omar Haddad heads support at Fabrikam."); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.f.FlushOutbox(ctx); err != nil {

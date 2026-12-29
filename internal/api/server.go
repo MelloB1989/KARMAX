@@ -528,7 +528,15 @@ func (s *Server) SetSessionNotes(fn func(run string) *memory.Turn) { s.sessionNo
 //
 // Source, context and notes are asked for one after the other. When the turn
 // changes meanwhile they are of two turns, and the request is then nobody's.
+//
+// Whatever route or tool the request is for, the memories it changes are those
+// the turn may change (memory.MayTakeAway).
 func (s *Server) asSession(ctx context.Context, b sessiontoken.Bearer) context.Context {
+	ctx = s.asSessionInTurn(ctx, b)
+	return memory.WithTurnOf(ctx, memory.SourceFrom(writingFor(ctx)))
+}
+
+func (s *Server) asSessionInTurn(ctx context.Context, b sessiontoken.Bearer) context.Context {
 	before := s.turnOf(b)
 	as := s.asSessionNow(ctx, b)
 	is := sessionOf(as)
@@ -670,7 +678,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		if s.token == "" {
 			// Auth disabled entirely (development only) — unrestricted, as
 			// before this change.
-			next(w, r.WithContext(circle.Own(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull), circle.ByApp)))
+			next(w, r.WithContext(memory.WithEveryMemory(circle.Own(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull), circle.ByApp))))
 			return
 		}
 
@@ -682,7 +690,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 
 		switch {
 		case hasBearer && supplied == s.token:
-			next(w, r.WithContext(circle.Own(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull), circle.ByApp)))
+			next(w, r.WithContext(memory.WithEveryMemory(circle.Own(context.WithValue(r.Context(), scopeCtxKey{}, scopeFull), circle.ByApp))))
 		case hasBearer && s.browserToken != "" && shared == s.browserToken:
 			// r.Pattern is what the mux matched, never what the caller wrote;
 			// it is empty, and so refused, for a request no mux routed.
@@ -789,6 +797,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if member := strings.TrimSpace(req.As); member != "" {
 		ctx = connectorkit.WithActor(ctx, member)
+		ctx = memory.WithTurnOf(ctx, memory.Source{})
 		if circle.Gated() { // a member's turn, whoever carries it here
 			ctx = circle.With(ctx, circle.Circle{Kind: circle.Person, Conversation: "app:member/" + member})
 		}
@@ -1589,7 +1598,7 @@ func (s *Server) handleAnswerReview(w http.ResponseWriter, r *http.Request) {
 	if about && req.Resolution == "updated" && strings.TrimSpace(req.NewContent) != "" {
 		// Correct, not Update — see ForgetFact for why a handle that names a
 		// subject must not be replaced wholesale.
-		if _, err := mgr.Correct(memory.WithSource(r.Context(), memory.Correction()), rv.TargetID, strings.TrimSpace(req.NewContent)); err != nil {
+		if _, err := mgr.Correct(memory.WithEveryMemory(memory.WithSource(r.Context(), memory.Correction())), rv.TargetID, strings.TrimSpace(req.NewContent)); err != nil {
 			kept = "the memory could not be updated: " + err.Error()
 		}
 	}
@@ -1688,7 +1697,7 @@ func (s *Server) handleDeleteMemoryEntry(w http.ResponseWriter, r *http.Request)
 	}
 	// The manager removes it from whichever store holds it. Deleting the row
 	// was the same thing only while the row WAS the memory.
-	if err := mgr.Forget(id); errors.Is(err, memory.ErrReplaced) {
+	if err := mgr.Forget(r.Context(), id); errors.Is(err, memory.ErrReplaced) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	} else if err != nil {
@@ -2099,12 +2108,8 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 			ctx = memory.WithOperatorsEdit(ctx)
 		}
 	}
-	// memory.ingest forgets too, what its new fact replaces.
-	if scopeFromContext(r.Context()) != scopeFull && (tools.CanonicalName(name) == tools.CanonicalName("memory.forget") || tools.CanonicalName(name) == tools.CanonicalName("memory.ingest")) {
+	if scopeFromContext(r.Context()) != scopeFull && tools.CanonicalName(name) == tools.CanonicalName("memory.forget") {
 		ctx = writingFor(ctx)
-		if !sessionOf(ctx).from.Operator {
-			ctx = memory.WithOwnChatOnly(ctx)
-		}
 	}
 	// A caller that sends in bulk (a clean-up, a backfill) says so, and what
 	// it changes in memory goes after what anyone asks for now.

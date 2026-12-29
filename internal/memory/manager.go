@@ -543,11 +543,15 @@ func (m *Manager) search(query string, topK int, opts SearchOpts) ([]SearchResul
 // The handle is a GitLoom path when GitLoom is the store, and a local row id
 // otherwise, because retrieval returns whichever the store deals in. ErrReplaced
 // when a newer fact has just taken the place of the one that was there.
-func (m *Manager) Forget(handle string) error {
-	if err := m.mayForget(context.Background(), handle); err != nil {
+func (m *Manager) Forget(ctx context.Context, handle string) error {
+	if err := m.takesAway(ctx, handle); err != nil {
 		return err
 	}
-	return m.forget(context.Background(), handle)
+	ctx = context.WithoutCancel(ctx) // once begun it is done, whoever goes away
+	if err := m.mayForget(ctx, handle); err != nil {
+		return err
+	}
+	return m.forget(ctx, handle)
 }
 
 func (m *Manager) forget(ctx context.Context, handle string) error {

@@ -35,7 +35,7 @@ func TestADoneRowKeepsNoWords(t *testing.T) {
 	if s := r.m.SourceOfFacts([]string{got.ID}); s.Audience != Internal("test").Audience || s.Channel != Internal("test").Channel {
 		t.Errorf("where it came from is lost: %+v", s)
 	}
-	if err := r.m.Update(ctx, got.ID, "The staging host of Kite is birch."); err != nil {
+	if err := r.m.Update(WithEveryMemory(ctx), got.ID, "The staging host of Kite is birch."); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -55,7 +55,7 @@ func TestAMootRowKeepsNoWords(t *testing.T) {
 	r := newOutRig(t)
 	r.down(true)
 	got := r.save("kite", "The staging host of Kite is alder.")
-	if err := r.m.Forget(got.ID); err != nil {
+	if err := r.m.Forget(WithEveryMemory(context.Background()), got.ID); err != nil {
 		t.Fatal(err)
 	}
 	var left int

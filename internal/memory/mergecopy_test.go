@@ -79,7 +79,7 @@ func (p people) mergeHeron(run string, handles []string) []MergeNote {
 	}
 	e := mergedEntry(openNew)
 	e.Source, e.File = Narrowest(notes[0].Source, notes[1].Source), notes[0].File
-	if _, err := g.MergeNow(ctx, run, notes, e); err != nil {
+	if _, err := g.MergeNow(WithEveryMemory(ctx), run, notes, e); err != nil {
 		p.t.Fatal(err)
 	}
 	return notes
@@ -87,7 +87,7 @@ func (p people) mergeHeron(run string, handles []string) []MergeNote {
 
 func (p people) undoHeron(run string) {
 	p.t.Helper()
-	got, err := p.Global().UndoMerges(context.Background(), run)
+	got, err := p.Global().UndoMerges(WithEveryMemory(context.Background()), run)
 	if err != nil || len(got) != 1 || got[0].Why != "" {
 		p.t.Fatalf("%+v %v", got, err)
 	}

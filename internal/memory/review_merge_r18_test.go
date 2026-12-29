@@ -24,7 +24,7 @@ func r18Merged(t *testing.T) (*outRig, string, string) {
 	}
 	e := mergedEntry(mergeNew)
 	e.File, e.Tags = a, append(e.Tags, "omar")
-	if _, err := r.m.MergeNow(ctx, "run-1", notes, e); err != nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(ctx), "run-1", notes, e); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -41,7 +41,7 @@ func TestR18AnUndoLeavesTheLinkAndTagOfALaterNote(t *testing.T) {
 	}
 	r.settle()
 	r.st.set(func() { t.Logf("before the undo: links %q tags %q", r.st.related[a], r.st.last[a].Tags) })
-	if _, err := r.m.UndoMerges(context.Background(), "run-1"); err != nil {
+	if _, err := r.m.UndoMerges(WithEveryMemory(context.Background()), "run-1"); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -60,7 +60,7 @@ func TestR18AnUndoLeavesTheLinkAndTagOfALaterNote(t *testing.T) {
 func TestR18AnOriginalForgottenAfterACut(t *testing.T) {
 	r := mergeRig(t)
 	ctx, notes := context.Background(), mergeNotes(t, r)
-	if _, err := r.m.MergeNow(ctx, "run-1", notes, mergedEntry(mergeNew)); err != nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(ctx), "run-1", notes, mergedEntry(mergeNew)); err != nil {
 		t.Fatal(err)
 	}
 	rows, _ := r.db.MergeUndos("test-ns", "run-1")
@@ -68,7 +68,7 @@ func TestR18AnOriginalForgottenAfterACut(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.settle()
-	if n, err := r.m.FinishMerges(ctx); err != nil || n != 1 {
+	if n, err := r.m.FinishMerges(WithEveryMemory(ctx)); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
 	r.settle()
@@ -81,14 +81,14 @@ func TestR18AnOriginalForgottenAfterACut(t *testing.T) {
 func TestR18UndoCutAndGoneOnWith(t *testing.T) {
 	r, a, b := r18Merged(t)
 	rows, _ := r.db.MergeUndos("test-ns", "run-1")
-	if _, err := r.m.UndoMerges(context.Background(), "run-1"); err != nil {
+	if _, err := r.m.UndoMerges(WithEveryMemory(context.Background()), "run-1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.db.SetMergeUndo(rows[0].ID, store.MergeUndoing); err != nil {
 		t.Fatal(err)
 	}
 	r.restart(true)
-	if _, err := r.m.FinishMerges(context.Background()); err != nil {
+	if _, err := r.m.FinishMerges(WithEveryMemory(context.Background())); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()

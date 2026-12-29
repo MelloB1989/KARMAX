@@ -500,7 +500,7 @@ func TestForgettingAQueuedFactKeepsItGone(t *testing.T) {
 	t.Run("before it is sent", func(t *testing.T) {
 		r := newOutRig(t)
 		id := r.save("kestrel", kestrel).ID
-		if ok, err := r.m.ForgetFact(ctx, id); err != nil || !ok {
+		if ok, err := r.m.ForgetFact(WithEveryMemory(ctx), id); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		if r.recalls("kestrel release", kestrel) {
@@ -517,7 +517,7 @@ func TestForgettingAQueuedFactKeepsItGone(t *testing.T) {
 		r.st.held = true
 		id := r.save("kestrel", kestrel).ID
 		r.pass()
-		if _, err := r.m.ForgetFact(ctx, id); err != nil {
+		if _, err := r.m.ForgetFact(WithEveryMemory(ctx), id); err != nil {
 			t.Fatal(err)
 		}
 		r.pass()
@@ -534,7 +534,7 @@ func TestForgettingAQueuedFactKeepsItGone(t *testing.T) {
 	t.Run("with another, and only one is said again", func(t *testing.T) {
 		r := newOutRig(t)
 		r.st.files[kpath] = "Kestrel is the billing service.\n\n## Kestrel moved\n\n" + kestrel
-		if err := r.m.Forget(kpath); err != nil {
+		if err := r.m.Forget(WithEveryMemory(context.Background()), kpath); err != nil {
 			t.Fatal(err)
 		}
 		r.save("kestrel", kestrel)
@@ -546,7 +546,7 @@ func TestForgettingAQueuedFactKeepsItGone(t *testing.T) {
 	t.Run("and said again it returns", func(t *testing.T) {
 		r := newOutRig(t)
 		id := r.save("kestrel", kestrel).ID
-		if err := r.m.Forget(id); err != nil {
+		if err := r.m.Forget(WithEveryMemory(context.Background()), id); err != nil {
 			t.Fatal(err)
 		}
 		r.save("kestrel", kestrel)
@@ -563,7 +563,7 @@ func TestForgettingAQueuedFactKeepsItGone(t *testing.T) {
 func TestForgettingAStoredFactKeepsTheRest(t *testing.T) {
 	r := newOutRig(t)
 	r.st.files[kpath] = "Kestrel is the billing service.\n\n## Kestrel moved\n\n" + kestrel
-	if err := r.m.Forget(kpath + "#kestrel-moved"); err != nil {
+	if err := r.m.Forget(WithEveryMemory(context.Background()), kpath+"#kestrel-moved"); err != nil {
 		t.Fatal(err)
 	}
 	if r.recalls("kestrel release", kestrel) || !r.recalls("kestrel billing", "billing service") {
@@ -573,7 +573,7 @@ func TestForgettingAStoredFactKeepsTheRest(t *testing.T) {
 	if got := r.st.doc(kpath); got != "Kestrel is the billing service." {
 		t.Errorf("doc = %q", got)
 	}
-	if err := r.m.Forget(kpath + "#kestrel-moved"); !errors.Is(err, ErrNotStored) {
+	if err := r.m.Forget(WithEveryMemory(context.Background()), kpath+"#kestrel-moved"); !errors.Is(err, ErrNotStored) {
 		t.Errorf("forgetting it twice: %v, want ErrNotStored", err)
 	}
 }
@@ -581,7 +581,7 @@ func TestForgettingAStoredFactKeepsTheRest(t *testing.T) {
 func TestACorrectionIsOneWriteAndOneCopy(t *testing.T) {
 	r := newOutRig(t)
 	r.st.files[kpath] = "Kestrel is the billing service.\n\n## Kestrel moved\n\n" + kestrel
-	replaced, err := r.m.Correct(context.Background(), kpath+"#kestrel-moved", "The Kestrel release moved to Monday.")
+	replaced, err := r.m.Correct(WithEveryMemory(context.Background()), kpath+"#kestrel-moved", "The Kestrel release moved to Monday.")
 	if err != nil || !replaced {
 		t.Fatal(replaced, err)
 	}
@@ -603,7 +603,7 @@ func TestACorrectionIsOneWriteAndOneCopy(t *testing.T) {
 func TestCorrectingAQueuedFactSendsOnlyTheCorrection(t *testing.T) {
 	r := newOutRig(t)
 	id := r.save("kestrel", kestrel).ID
-	if replaced, err := r.m.Correct(context.Background(), id, "The Kestrel release moved to Monday."); err != nil || !replaced {
+	if replaced, err := r.m.Correct(WithEveryMemory(context.Background()), id, "The Kestrel release moved to Monday."); err != nil || !replaced {
 		t.Fatal(replaced, err)
 	}
 	r.settle()
@@ -616,7 +616,7 @@ func TestRewritingADocumentKeepsWhatItKeeps(t *testing.T) {
 	r := newOutRig(t)
 	r.st.files[kpath] = "Kestrel is the billing service.\n\n## Kestrel moved\n\n" + kestrel
 	now := "Kestrel is the billing service.\n\n## Kestrel moved\n\n" + monday
-	if err := r.m.Update(context.Background(), kpath, now); err != nil {
+	if err := r.m.Update(WithEveryMemory(context.Background()), kpath, now); err != nil {
 		t.Fatal(err)
 	}
 	look := func(when string) {
@@ -633,10 +633,10 @@ func TestRewritingADocumentKeepsWhatItKeeps(t *testing.T) {
 		t.Errorf("doc = %q after %d posts and %v", r.st.doc(kpath), r.st.sent(), r.clock.now().Sub(start))
 	}
 	// And when a fact of it goes before it was sent.
-	if err := r.m.Update(context.Background(), kpath, now+"\n\n## Kestrel on call\n\nKestrel is on call."); err != nil {
+	if err := r.m.Update(WithEveryMemory(context.Background()), kpath, now+"\n\n## Kestrel on call\n\nKestrel is on call."); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.m.Forget(kpath); err != nil {
+	if err := r.m.Forget(WithEveryMemory(context.Background()), kpath); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -652,7 +652,7 @@ func TestForgettingAQueuedWriteOfSeveralSections(t *testing.T) {
 	r.pass()
 	r.clock.advance(time.Minute)
 	r.pass()
-	if err := r.m.Forget(id); err != nil {
+	if err := r.m.Forget(WithEveryMemory(context.Background()), id); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()

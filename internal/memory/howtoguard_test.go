@@ -22,12 +22,12 @@ func TestAHowtoChangesOnlyByBeingToldAgainAsOne(t *testing.T) {
 				t.Errorf("saved %v: %s: %v", saved, what, err)
 			}
 		}
-		_, err := r.m.Correct(ctx, handle, "Kestrel is deployed by hand now.")
+		_, err := r.m.Correct(WithEveryMemory(ctx), handle, "Kestrel is deployed by hand now.")
 		refused("Correct", err)
 		if saved {
-			_, err = r.m.Correct(ctx, handle+"#steps", "Kestrel is deployed by hand now.")
+			_, err = r.m.Correct(WithEveryMemory(ctx), handle+"#steps", "Kestrel is deployed by hand now.")
 			refused("Correct a section", err)
-			_, err = r.m.ReplaceFact(ctx, handle, r.st.doc(deployPath), fact("kestrel", "Kestrel is deployed by hand now."))
+			_, err = r.m.ReplaceFact(WithEveryMemory(ctx), handle, r.st.doc(deployPath), fact("kestrel", "Kestrel is deployed by hand now."))
 			refused("ReplaceFact", err)
 		}
 		// A decider that would replace whatever it is shown.
@@ -62,7 +62,7 @@ func TestAHowtoIsForgottenByItsHandle(t *testing.T) {
 	if r.m.HoldsHowto("facts/context/kestrel.md") {
 		t.Error("a fact counts as a how-to")
 	}
-	if ok, err := r.m.ForgetFact(ctx, deployPath); err != nil || !ok {
+	if ok, err := r.m.ForgetFact(WithEveryMemory(ctx), deployPath); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	r.settle()

@@ -79,7 +79,7 @@ func TestANoteGoesOnlyInItsOwnChatsTurn(t *testing.T) {
 			ctx context.Context
 			may bool
 		}{{fromChat("D2", "U2"), false}, {context.Background(), false}, {fromChat("D1", "U1"), true}} {
-			if may, err := r.m.MayTakeAway(memory.WithOwnChatOnly(turn.ctx), live[0].Entry.ID); err != nil || may != turn.may {
+			if may, err := r.m.MayTakeAway(memory.WithSource(turn.ctx, memory.SourceFrom(turn.ctx)), live[0].Entry.ID); err != nil || may != turn.may {
 				t.Errorf("scopes %s: %+v may have it forgotten: %v (%v), want %v", scopes, memory.SourceFrom(turn.ctx).Conversation, may, err, turn.may)
 			}
 		}

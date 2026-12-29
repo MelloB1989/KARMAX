@@ -76,12 +76,37 @@ func OwnToken(ctx context.Context) bool {
 	return own
 }
 
-type ownChatOnlyKey struct{}
+// onBehalf is for whom a change to memory is made: for everybody, or for a turn
+// that is from own.
+type onBehalf struct {
+	everybody bool
+	own       Source
+}
 
-// WithOwnChatOnly marks a call from a turn that is not the operator's: it has
-// forgotten only what was said in its own chat (Manager.MayTakeAway).
-func WithOwnChatOnly(ctx context.Context) context.Context {
-	return context.WithValue(ctx, ownChatOnlyKey{}, true)
+type onBehalfKey struct{}
+
+// WithEveryMemory marks what may change or remove any memory: a request with the
+// operator's own token, and KARMAX's own upkeep. Whatever says neither this nor
+// whose turn it is may change none (Manager.MayTakeAway). A WithSource after it
+// undoes it, so a turn started from here has its own rights and not these.
+func WithEveryMemory(ctx context.Context) context.Context {
+	return context.WithValue(ctx, onBehalfKey{}, onBehalf{everybody: true})
+}
+
+// WithTurnOf says whose turn a request is made in, where the work's own source
+// (WithSource) does not: the token of a session names it.
+func WithTurnOf(ctx context.Context, own Source) context.Context {
+	return context.WithValue(ctx, onBehalfKey{}, onBehalf{own: own})
+}
+
+// behalfOf is for whom ctx changes memory: what was said last.
+func behalfOf(ctx context.Context) onBehalf {
+	by, ok := ctx.Value(onBehalfKey{}).(onBehalf)
+	if !ok {
+		by.own = SourceFrom(ctx)
+	}
+	by.everybody = by.everybody || by.own.Operator
+	return by
 }
 
 type operatorsEditKey struct{}

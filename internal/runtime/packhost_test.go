@@ -326,7 +326,7 @@ func TestATaskIsToldOnceAndThenWhatChanged(t *testing.T) {
 	}
 	rec := work.New(st, work.Options{Mode: work.On})
 	next := "Call the roofer."
-	if _, err := rec.Update(context.Background(), item, work.Actor{Kind: work.Operator}, work.Change{NextStep: &next}); err != nil {
+	if _, err := rec.Update(memory.WithEveryMemory(context.Background()), item, work.Actor{Kind: work.Operator}, work.Change{NextStep: &next}); err != nil {
 		t.Fatal(err)
 	}
 	if got := round(); !strings.Contains(got, "Next step: Call the roofer.") || strings.Contains(got, packHeading) || strings.Contains(got, "said in chat-op") {

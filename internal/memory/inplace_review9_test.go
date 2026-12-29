@@ -16,7 +16,7 @@ func TestInPlaceTheNewFactForgottenAfterItWasSent(t *testing.T) {
 	r.runFor(3 * time.Minute)
 	t.Log(saved.State, kept, rowOf(t, r, saved.ID).Status)
 	r.st.set(func() { r.st.queue = nil }) // the store lost it
-	ok, err := r.m.ForgetFact(own(), saved.ID)
+	ok, err := r.m.ForgetFact(WithEveryMemory(own()), saved.ID)
 	t.Log("forget", ok, err)
 	r.st.set(func() { r.st.held = false })
 	r.runFor(12 * time.Hour)
@@ -39,7 +39,7 @@ func TestInPlaceTheNewFactRewordedAfterItWasSent(t *testing.T) {
 		r.st.queue = nil
 		r.st.refuse = func(c string) int { return max(refusing("half past ten")(c), refusing("ten from March")(c)) }
 	})
-	ok, err := r.m.Correct(own(), saved.ID, "The harbour desk opens at half past ten.")
+	ok, err := r.m.Correct(WithEveryMemory(own()), saved.ID, "The harbour desk opens at half past ten.")
 	t.Log("correct", ok, err)
 	r.st.set(func() { r.st.held = false })
 	r.runFor(12 * time.Hour)
@@ -60,7 +60,7 @@ func TestInPlaceSavedBeforeTheOriginalsTurn(t *testing.T) {
 	t.Log(rowOf(t, r, saved.ID).Status)
 	r.runFor(10 * time.Minute)
 	t.Log(rowOf(t, r, saved.ID).Status)
-	kept := r.m.inPlaceOf(context.Background(), newPath, saved)
+	kept := r.m.inPlaceOf(WithEveryMemory(context.Background()), newPath, saved)
 	t.Log("kept:", kept)
 	r.runFor(6 * time.Hour)
 	if !r.holds(newFact) {
@@ -74,7 +74,7 @@ func TestInPlaceTheOldFactForgottenWhileItWaits(t *testing.T) {
 	r := inPlaceRig(t)
 	r.st.set(func() { r.st.refuse = refusing("ten from March") })
 	r.inPlaceOfOld(newFact)
-	ok, err := r.m.ForgetFact(own(), oldPath)
+	ok, err := r.m.ForgetFact(WithEveryMemory(own()), oldPath)
 	t.Log("forget", ok, err)
 	r.runFor(12 * time.Hour)
 	if r.holds(oldFact) {

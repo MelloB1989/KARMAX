@@ -64,7 +64,7 @@ func TestAMergeInGitLoomIsUndoneToTheLetter(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := mergeRig(t)
 			before := r.mergeDocs()
-			if _, err := r.m.MergeNow(context.Background(), "run-1", mergeNotes(t, r), mergedEntry(tc.text)); err != nil {
+			if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", mergeNotes(t, r), mergedEntry(tc.text)); err != nil {
 				t.Fatal(err)
 			}
 			if tc.sent {
@@ -73,7 +73,7 @@ func TestAMergeInGitLoomIsUndoneToTheLetter(t *testing.T) {
 					t.Fatalf("after the merge: %q", r.mergeDocs())
 				}
 			}
-			got, err := r.m.UndoMerges(context.Background(), "run-1")
+			got, err := r.m.UndoMerges(WithEveryMemory(context.Background()), "run-1")
 			if err != nil || len(got) != 1 || got[0].Why != "" {
 				t.Fatalf("%+v %v", got, err)
 			}
@@ -96,14 +96,14 @@ func TestAMergedTextWithinAnOriginalIsNotLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.m.MergeNow(context.Background(), "run-1", notes, mergedEntry(mergeTwo)); err != nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", notes, mergedEntry(mergeTwo)); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
 	if docs := r.mergeDocs(); r.says(mergeTwo) != 1 || r.says(mergeOne) != 0 || len(docs) != 1 {
 		t.Fatalf("%q", docs)
 	}
-	if _, err := r.m.UndoMerges(context.Background(), "run-1"); err != nil {
+	if _, err := r.m.UndoMerges(WithEveryMemory(context.Background()), "run-1"); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -130,7 +130,7 @@ func TestAMergeCutOffIsTakenBack(t *testing.T) {
 					t.Fatal(err)
 				}
 				if step != "merged note queued" {
-					if err := r.m.inPlaceOf(ctx, notes[0].Handle, saved); err != nil {
+					if err := r.m.inPlaceOf(WithEveryMemory(ctx), notes[0].Handle, saved); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -139,11 +139,11 @@ func TestAMergeCutOffIsTakenBack(t *testing.T) {
 				r.settle()
 			}
 			r.restart(true)
-			if n, err := r.m.FinishMerges(ctx); err != nil || n != 1 {
+			if n, err := r.m.FinishMerges(WithEveryMemory(ctx)); err != nil || n != 1 {
 				t.Fatalf("%d %v", n, err)
 			}
 			r.restart(true)
-			if n, err := r.m.FinishMerges(ctx); err != nil || n != 0 {
+			if n, err := r.m.FinishMerges(WithEveryMemory(ctx)); err != nil || n != 0 {
 				t.Fatalf("again: %d %v", n, err)
 			}
 			r.settle()
@@ -164,7 +164,7 @@ func TestARefusedMergeLosesNothing(t *testing.T) {
 		}
 		return 0
 	}
-	if _, err := r.m.MergeNow(context.Background(), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
 		t.Fatal(err)
 	}
 	for range 50 {
@@ -178,7 +178,7 @@ func TestARefusedMergeLosesNothing(t *testing.T) {
 
 func TestANoteWithAWriteOnItsWayIsHeld(t *testing.T) {
 	r := mergeRig(t)
-	if err := r.m.inPlaceOf(context.Background(), mergeDoc+"#2026-10-05", Saved{State: SaveStored}); err != nil {
+	if err := r.m.inPlaceOf(WithEveryMemory(context.Background()), mergeDoc+"#2026-10-05", Saved{State: SaveStored}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := r.m.MergeNotes(context.Background(), []string{mergeDoc + "#2026-10-01"})
@@ -211,7 +211,7 @@ func TestWithoutTheOutboxNothingInGitLoomIsMerged(t *testing.T) {
 	r := mergeRig(t)
 	notes := mergeNotes(t, r)
 	r.restart(false)
-	if _, err := r.m.MergeNow(context.Background(), "run-1", notes, mergedEntry(mergeNew)); err == nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", notes, mergedEntry(mergeNew)); err == nil {
 		t.Fatal("merged without the outbox")
 	}
 }
@@ -227,7 +227,7 @@ func TestADeletedMessageLeavesTheUndo(t *testing.T) {
 		if err := r.db.AddMemorySources([]store.MemorySourceRow{{ID: "s", Namespace: "test-ns", Doc: docKey("test-ns", mergeDoc), Fact: factHash(mergeOne), Source: string(src)}}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.m.MergeNow(context.Background(), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
+		if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
 			t.Fatal(err)
 		}
 		if err := r.db.ScrubWords(store.Scrub{Chat: "C1", EventIDs: []string{tc.id}}); err != nil {
@@ -262,7 +262,7 @@ func TestAnUndoTakesOutWhatTheMergeBroughtToAFile(t *testing.T) {
 			}
 			e := mergedEntry(mergeNew)
 			e.File = a
-			if _, err := r.m.MergeNow(ctx, "run-1", notes, e); err != nil {
+			if _, err := r.m.MergeNow(WithEveryMemory(ctx), "run-1", notes, e); err != nil {
 				t.Fatal(err)
 			}
 			r.settle()
@@ -274,7 +274,7 @@ func TestAnUndoTakesOutWhatTheMergeBroughtToAFile(t *testing.T) {
 			if r.says(mergeNew) != 1 || r.says(mergeOne)+r.says(mergeTwo) != 0 {
 				t.Fatalf("merged: %q", r.mergeDocs())
 			}
-			if _, err := r.m.UndoMerges(ctx, "run-1"); err != nil {
+			if _, err := r.m.UndoMerges(WithEveryMemory(ctx), "run-1"); err != nil {
 				t.Fatal(err)
 			}
 			r.settle()
@@ -302,7 +302,7 @@ func TestAMergeIntoOneNotesWordsKeepsTheLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.m.MergeNow(context.Background(), "run-1", notes, mergedEntry(mergeTwo)); err != nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", notes, mergedEntry(mergeTwo)); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -314,7 +314,7 @@ func TestAMergeIntoOneNotesWordsKeepsTheLinks(t *testing.T) {
 	if r.says(mergeTwo) != 1 || r.says(mergeOne) != 0 {
 		t.Fatalf("%q", r.mergeDocs())
 	}
-	if _, err := r.m.UndoMerges(context.Background(), "run-1"); err != nil {
+	if _, err := r.m.UndoMerges(WithEveryMemory(context.Background()), "run-1"); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -338,7 +338,7 @@ func TestAnUndoLeavesTheLinksOfWhatWasToldAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.settle()
-	if _, err := r.m.UndoMerges(context.Background(), "run-1"); err != nil {
+	if _, err := r.m.UndoMerges(WithEveryMemory(context.Background()), "run-1"); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()

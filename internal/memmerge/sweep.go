@@ -199,7 +199,7 @@ func (mg *Merger) sweep(ctx context.Context) (int, error) {
 	on := mg.cfg.Sweep == SweepOn
 	safe := mg.mem != nil && mg.mem.MergesSafely()
 	if on && safe {
-		if n, err := mg.mem.FinishMerges(ctx); err != nil {
+		if n, err := mg.mem.FinishMerges(memory.WithEveryMemory(ctx)); err != nil {
 			return 0, fmt.Errorf("a merge that was cut off could not be taken back: %w", err)
 		} else if n > 0 {
 			mg.log.Warn("memory-merge: took back merges that were cut off", zap.Int("merges", n))
@@ -483,7 +483,7 @@ func (s *sweeping) apply(ctx context.Context, notes []memory.MergeNote, fact, im
 		}
 		now[i].Key = notes[i].Key
 	}
-	gone, err := s.mg.mem.MergeNow(ctx, s.run, now, s.entry(now, fact, importance))
+	gone, err := s.mg.mem.MergeNow(memory.WithEveryMemory(ctx), s.run, now, s.entry(now, fact, importance))
 	if err != nil {
 		return s.led.failed(notes, err.Error())
 	}
@@ -575,7 +575,7 @@ func (mg *Merger) Undo(ctx context.Context, run string) (merges, notes int, left
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	done, err := mg.mem.UndoMerges(ctx, run)
+	done, err := mg.mem.UndoMerges(memory.WithEveryMemory(ctx), run)
 	for _, u := range done {
 		if u.Why != "" {
 			left = append(left, strings.Join(paths(u.Notes), " + ")+": "+u.Why)

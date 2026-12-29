@@ -174,7 +174,7 @@ func correct(t *testing.T, r *outRig, handle, content, date string) (replaced bo
 			t.Fatal(err)
 		}
 	}
-	replaced, err := r.m.CorrectOn(WithOwnToken(context.Background()), handle, content, about)
+	replaced, err := r.m.CorrectOn(WithEveryMemory(WithOwnToken(context.Background())), handle, content, about)
 	if err != nil {
 		t.Fatalf("correct %s: %v", handle, err)
 	}
@@ -313,7 +313,7 @@ func TestACorrectionOfAQueuedFactKeepsItsDate(t *testing.T) {
 func TestACorrectionOfNothingMakesNothing(t *testing.T) {
 	inEveryMode(t, func(t *testing.T, l *dateLoom, r *outRig) {
 		for _, handle := range []string{"facts/projects/nothing.md", oneNote + "#2026-01-01-nothing"} {
-			if _, err := r.m.Correct(context.Background(), handle, shipsMon); !errors.Is(err, ErrNotStored) {
+			if _, err := r.m.Correct(WithEveryMemory(context.Background()), handle, shipsMon); !errors.Is(err, ErrNotStored) {
 				t.Errorf("%s: %v, want ErrNotStored", handle, err)
 			}
 		}
@@ -341,7 +341,7 @@ func TestTheOwnTokenKeepsTheSourceOfWhatItCorrects(t *testing.T) {
 		if got := r.m.SourceOfFacts([]string{path}); got.Chat != "C1" || got.Person != "U1" || got.Audience != e.Source.Audience {
 			t.Errorf("outbox=%v: its source is %+v", outbox, got)
 		}
-		if _, err := r.m.Correct(context.Background(), path, "Falcon is green."); err != nil {
+		if _, err := r.m.Correct(WithEveryMemory(context.Background()), path, "Falcon is green."); err != nil {
 			t.Fatal(err)
 		}
 		arrive(t, r)
@@ -373,7 +373,7 @@ func TestTheLocalStoreRefusesADate(t *testing.T) {
 	if err := r.db.AddMemoryEntry(store.StoredMemoryEntry{ID: "a", Namespace: "local", Content: ships}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.CorrectOn(context.Background(), "a", shipsMon, Date{onDay(2026, 3, 2), true}); !errors.Is(err, ErrNoDates) {
+	if _, err := m.CorrectOn(WithEveryMemory(context.Background()), "a", shipsMon, Date{onDay(2026, 3, 2), true}); !errors.Is(err, ErrNoDates) {
 		t.Errorf("%v, want ErrNoDates", err)
 	}
 }

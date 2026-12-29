@@ -9,10 +9,14 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/agent"
+	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/sessiontoken"
+	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
+	"github.com/MelloB1989/karmax/internal/toolscope"
+	"github.com/MelloB1989/karmax/pkg/karmahelper"
 )
 
 // What a session saves or corrects with its own token is filed for the turn it
@@ -238,5 +242,117 @@ func TestAChatsTurnReplacesOnlyWhatThatChatSaid(t *testing.T) {
 				replace("the operator's own token", fullTok, whose, from, true)
 			}
 		})
+	}
+}
+
+// Whatever tool a session's turn changes or removes a memory with, the rule is
+// one (memory.MayTakeAway): a chat's own facts, and for the operator any.
+func TestNoToolOfAChatsTurnChangesWhatThatChatDidNotSay(t *testing.T) {
+	type call struct {
+		tool, review string // review: the resolution, for a question about the fact
+		in           func(id, now string) map[string]any
+	}
+	calls := map[string]call{
+		"forget": {tool: "memory.forget", in: func(id, _ string) map[string]any { return map[string]any{"id": id} }},
+		"ingest": {tool: "memory.ingest", in: func(id, now string) map[string]any {
+			return map[string]any{"content": now, "category": "context", "replaces": id}
+		}},
+		"correct":        {tool: "memory.correct", in: func(id, now string) map[string]any { return map[string]any{"id": id, "content": now} }},
+		"review forgets": {tool: "review.resolve", review: "forgotten"},
+		"review drops":   {tool: "review.resolve", review: "dropped"},
+		"review updates": {tool: "review.resolve", review: "updated"},
+	}
+	for _, people := range []string{"off", "on"} {
+		for name, scopes := range map[string]memory.Scoping{"off": memory.ScopesOff, "shadow": memory.ScopesShadow, "count": memory.ScopesCount, "on": memory.ScopesOn} {
+			t.Run("people="+people+" scopes="+name, func(t *testing.T) {
+				circle.SetGate(people == "on", func(string, circle.Circle, error) {})
+				toolscope.Set(toolscope.Rules{People: people == "on"})
+				t.Cleanup(func() { circle.SetGate(false, nil); toolscope.Set(toolscope.Rules{}) })
+				srv := newWorkerServer(t)
+				srv.mem.UseScopes(scopes)
+				mgr := srv.mem.For("a", "a")
+				orig := executeAgentTool
+				t.Cleanup(func() { executeAgentTool = orig; srv.mem.StopAll() })
+				held := map[string]tools.Tool{
+					"memory.forget":  &builtin.MemoryForgetTool{Store: srv.store, MemoryMgr: mgr, AgentID: "a"},
+					"memory.ingest":  &builtin.MemoryIngestTool{Store: srv.store, MemoryMgr: mgr, AgentID: "a"},
+					"memory.correct": &builtin.MemoryCorrectTool{MemoryMgr: mgr},
+					"review.resolve": &builtin.ReviewResolveTool{Store: srv.store, MemoryMgr: mgr, AgentID: "a"},
+				}
+				executeAgentTool = func(ctx context.Context, _ *agent.Agent, name string, input map[string]any) (tools.ToolResult, error) {
+					return held[name].Execute(ctx, input)
+				}
+				at := func(chat, who string) memory.Source {
+					s := memory.ChatSource("slack", "", chat, who, "m1", time.Now())
+					s.Boundary = "acme"
+					return s
+				}
+				dm := at("D1", "op")
+				dm.Operator, dm.Direct, dm.Audience = true, true, memory.AudienceOperator
+				everyone := at("C2", "cy")
+				everyone.Audience = memory.AudienceBoundary
+				ours := at("C1", "bo")
+				ours.Audience = memory.AudienceBoundary
+				turns := map[string]memory.Source{"operator": dm, "loop": memory.Internal("loop:digest"), "nobody": {}, "member": at("C1", "ana")}
+				srv.SetSessionSource(func(run string) memory.Source { return turns[run] }, false)
+				notes := new(memory.Turn)
+				srv.SetSessionNotes(func(string) *memory.Turn { return notes })
+				facts := map[string]memory.Source{"its own chat's": at("C1", "bo"), "its own, for the company": ours, "another chat's": at("C2", "cy"), "the company's": everyone, "the operator's": dm, "nobody knows whose": {}}
+
+				n := 0
+				for how, c := range calls {
+					for whose, from := range facts {
+						for _, by := range []string{"token/operator", "token/loop", "token/nobody", "token/member", "turn/operator", "turn/loop", "turn/nobody", "turn/member",
+							"the operator's own token"} {
+							door, run, _ := strings.Cut(by, "/")
+							n++
+							id, word := fmt.Sprintf("fact-%d", n), func(k int) string { return fmt.Sprintf("%c%cword%dx%d", 'a'+n%26, 'a'+n/26, n, k) }
+							was, now := word(1)+" "+word(2), word(3)+" "+word(4)
+							if _, err := mgr.Save(context.Background(), memory.MemoryEntry{ID: id, Role: "fact", Content: was, Source: from}); err != nil {
+								t.Fatal(err)
+							}
+							var in map[string]any
+							if c.review == "" {
+								in = c.in(id, now)
+							} else {
+								if err := srv.store.CreateReview(store.StoredReview{ID: "r" + id, Namespace: "a", TargetKind: "memory", TargetID: id, DedupKey: id, Question: "still so?"}); err != nil {
+									t.Fatal(err)
+								}
+								in = map[string]any{"id": "r" + id, "resolution": c.review, "new_content": now}
+							}
+							token, any, query := sessiontoken.ForSession(workerTok, run), turns[run].Operator, ""
+							switch door {
+							case "turn": // the token of one turn, shown by a session that holds the operator's
+								grant, end := karmahelper.OpenTurn(memory.InTurn(memory.WithSource(context.Background(), turns[run]), new(memory.Turn)), []tools.Tool{held[c.tool]})
+								t.Cleanup(end)
+								token, query = fullTok, "?turn="+grant
+							case "the operator's own token":
+								token, any = fullTok, true
+							}
+							w, _ := do(t, srv, http.MethodPost, "/api/tools/"+c.tool+query, token, in)
+							found, err := mgr.Recall(context.Background(), memory.Query{Text: was, TopK: 3}, dm.Asker())
+							if err != nil {
+								t.Fatal(err)
+							}
+							changed := !strings.Contains(fmt.Sprint(found.Results), was)
+							may := any || run == "member" && strings.HasPrefix(whose, "its own")
+							// A review is the operator's to answer where others are kept from it.
+							// With people on, a question is the operator's alone to answer.
+							if !any && people == "on" && c.review != "" {
+								may = false
+							}
+							if changed != may {
+								t.Errorf("%s, %s: %s changed %v, want %v (%d %s)", how, by, whose, changed, may, w.Code, w.Body)
+							}
+							if c.review != "" && !may {
+								if r, err := srv.store.GetReview("r" + id); err != nil || !r.Answerable() {
+									t.Errorf("%s, %s: the question about %s was closed (%v)", how, by, whose, err)
+								}
+							}
+						}
+					}
+				}
+			})
+		}
 	}
 }

@@ -13,8 +13,11 @@ import (
 // chat then tells the group what it read there.
 func TestReview19ACorrectionAfterAPrivateReadIsNotTheGroupsOwn(t *testing.T) {
 	for name, edit := range map[string]func(*Manager, context.Context, string, string) error{
-		"correct": func(m *Manager, ctx context.Context, h, s string) error { _, err := m.Correct(ctx, h, s); return err },
-		"update":  func(m *Manager, ctx context.Context, h, s string) error { return m.Update(ctx, h, s) },
+		"correct": func(m *Manager, ctx context.Context, h, s string) error {
+			_, err := m.Correct(WithEveryMemory(ctx), h, s)
+			return err
+		},
+		"update": func(m *Manager, ctx context.Context, h, s string) error { return m.Update(WithEveryMemory(ctx), h, s) },
 	} {
 		for from, saw := range map[string]func(context.Context){
 			"a direct chat":    func(ctx context.Context) { SawChat(ctx, "slack", "work", "D1") },

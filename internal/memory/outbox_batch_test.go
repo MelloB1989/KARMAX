@@ -312,7 +312,7 @@ func TestForgetsGoTogether(t *testing.T) {
 	_, before := r.count()
 	r.clock.advance(2 * pendingCap)
 	for i := range 40 {
-		if err := r.m.Forget(fmt.Sprintf("facts/context/file%03d.md", i)); err != nil {
+		if err := r.m.Forget(WithEveryMemory(context.Background()), fmt.Sprintf("facts/context/file%03d.md", i)); err != nil {
 			t.Fatal(err)
 		}
 	}

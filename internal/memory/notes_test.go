@@ -91,13 +91,13 @@ func TestForgettingANote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := m.ForgetFact(ctx, n.ID); err != nil || !ok {
+	if ok, err := m.ForgetFact(WithEveryMemory(ctx), n.ID); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if res, _ := m.SearchSemantic("Kestrel frozen", 5); len(res) != 0 {
 		t.Errorf("still recalled: %+v", res)
 	}
-	if err := m.Forget("n_nothing"); !errors.Is(err, ErrNotStored) {
+	if err := m.Forget(WithEveryMemory(context.Background()), "n_nothing"); !errors.Is(err, ErrNotStored) {
 		t.Errorf("a note that is not there: %v", err)
 	}
 }

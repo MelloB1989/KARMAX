@@ -43,7 +43,7 @@ func TestReviewRewordingTheNewerNoteBringsTheOldBack(t *testing.T) {
 	if len(paths) != 1 {
 		t.Fatalf("birch is in %q", paths)
 	}
-	if err := b.m.Update(ctx, paths[0], "From now on, Kite stages on birch."); err != nil {
+	if err := b.m.Update(WithEveryMemory(ctx), paths[0], "From now on, Kite stages on birch."); err != nil {
 		t.Fatal(err)
 	}
 	b.settle()
@@ -62,7 +62,7 @@ func TestReviewRewordingTheOlderNoteMakesItCurrentAgain(t *testing.T) {
 	if len(paths) != 1 {
 		t.Fatalf("alder is in %q", paths)
 	}
-	if err := b.m.Update(ctx, paths[0], "Kite stages its release candidates on alder!"); err != nil {
+	if err := b.m.Update(WithEveryMemory(ctx), paths[0], "Kite stages its release candidates on alder!"); err != nil {
 		t.Fatal(err)
 	}
 	b.settle()
@@ -103,7 +103,7 @@ func TestReviewUndoOfASameMarkBringsTheWholeNoteBack(t *testing.T) {
 	b.say("m1", onAlder, at.Add(-day))
 	extra := "It is slow in the evenings."
 	b.say("m2", onAlder+" "+extra, at)
-	if n, err := b.m.UndoMarks(ctx, "", at.Add(-day)); err != nil { // since memory-mark-3 it is kept at once, so there is nothing to undo
+	if n, err := b.m.UndoMarks(WithEveryMemory(ctx), "", at.Add(-day)); err != nil { // since memory-mark-3 it is kept at once, so there is nothing to undo
 		t.Fatalf("undo: %d, %v", n, err)
 	}
 	b.settle()

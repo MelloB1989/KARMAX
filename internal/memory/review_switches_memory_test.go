@@ -49,7 +49,7 @@ func TestReviewSwitchesALiveLineIsNotWrittenBack(t *testing.T) {
 		t.Fatalf("no line to begin with: %+v %v", got, err)
 	}
 	// What a model does that corrects one detail of the text it was shown.
-	if _, err := m.Correct(ctx, got[0].Entry.ID, got[0].Entry.Content+" Asha reviews it."); err != nil {
+	if _, err := m.Correct(WithEveryMemory(ctx), got[0].Entry.ID, got[0].Entry.Content+" Asha reviews it."); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("KARMAX_MEMORY_LIVE", "")
