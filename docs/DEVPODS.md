@@ -1,0 +1,122 @@
+# Devpods: a chat in a temporary container of its own
+
+A chat of a profile with `devpod: true` runs in a temporary container of its own, a *devpod*, on a machine that has no
+agents. The devpod is destroyed when the chat ends or after 30 minutes idle, and nothing of the chat stays there. It has
+its owner's own short-lived access (GitHub, AWS), handed over from the owner's machine when a command in the devpod
+needs it, and a backup of its session goes to that machine after each turn.
+
+**Known and accepted:** Claude's login, one of the fleet's own accounts, is inside the devpod, and who chats there can
+read it. So give such a profile to your own team alone. The login is masked in the stream, the ledger and the backup.
+
+# The API (contract, version 3)
+
+Everything that is not here is as in [FLEET-CHAT-API.md](FLEET-CHAT-API.md): start, write, stream, end. The JSON types are the Go
+package `fleet/ext/devpods`. `S=$F/v1/chat/sessions/agent-0123` below.
+
+These routes answer the login that owns the chat and nobody else, an admin neither (404). They are refused on a device
+that is shared from another tailnet (403). An error is `{"error": "…"}`.
+
+## The chat
+
+`GET /v1/chat/profiles` marks such a profile with `"devpod": true`. Start a chat with `"profile"`, as ever. Its session has
+`"devpod": {"state": "…"}`, and so has the stream's event `status`, which also comes when only that changes:
+
+| state | |
+|---|---|
+| `none` | not made yet: the first message makes it |
+| `starting` | its machine is woken (this may take 2 to 3 minutes), or it is made |
+| `running` | |
+| `gone` | destroyed, after 30 minutes without a turn and without a client that is connected for access, or lost: see Resume |
+
+When no devpod or no account is free a message waits: status `queued`, with `place` (1 is next).
+
+## Access
+
+**1. Connect.** Open the stream with `access=1`. That connection is what "the client is connected" means: only while it
+is open is the client asked, and 10 minutes after the last one closed the devpod wipes what it was given.
+
+```sh
+curl -N "$S/stream?access=1"
+```
+
+**2. Offer.** Right after, after each reconnect, and whenever the person changes it, say what may be asked for. Until then
+every request is refused. Names only, never a value:
+
+```sh
+curl -X PUT -d '{"access":[{"kind":"github"},{"kind":"aws","name":"dev","set":{"region":"eu-west-1"}},{"kind":"aws","name":"prod","ask":true}]}' $S/access
+# {"client":true,"offer":{…},"open":[],"record":[]}          409: no stream with access=1 is open
+```
+
+Leave out what the person has switched off. `ask` marks what needs a person's yes at the keyboard. fleetd passes the mark
+on; that a person was asked is the client's to see to.
+
+**3. Be asked.** When a command in the devpod needs a key, the stream has:
+
+```
+event: access
+data: {"id":"3f9c…","kind":"aws","name":"dev","time":"2026-01-02T03:04:05Z","until":"2026-01-02T03:06:05Z"}
+```
+
+A stream that is opened while requests are open gets them again: tell them apart by `id`. All connected clients of the
+owner are asked; the first answer counts.
+
+**4. Answer**, within 120 seconds:
+
+```sh
+curl -d '{"values":{"token":"…"}}' $S/access/3f9c…
+curl -d '{"values":{"access_key_id":"…","secret_access_key":"…","session_token":"…"},"expires":"2026-01-02T04:04:05Z"}' $S/access/3f9c…
+curl -d '{"refuse":"production is off in this chat"}' $S/access/3f9c…
+# {"ok":true}
+```
+
+| kind | `name` | `values` | `expires` |
+|---|---|---|---|
+| `github` | none | `token` | optional |
+| `aws` | the profile | `access_key_id`, `secret_access_key`, `session_token` | required |
+
+- 409: it was answered already, is too late, or the devpod asks no more. Drop the value.
+- 400: other values than the kind has, or `expires` has passed. An AWS key that does not expire is not taken.
+- 403: this login has no stream with `access=1` open on this chat.
+- `refuse` is what the model reads: one line, at most 200 bytes.
+
+Then every client has `event: access_over`, `{"id":"3f9c…","how":"answered"}`: `answered`, `refused`, `late` or `gone`.
+
+**Refresh** is the same thing: the devpod uses a value until `expires`, and one hour at the most, then it asks again. So a
+yes to a production profile, once given, is the client's to remember for its hour.
+
+**Wipe.** `DELETE $S/access` takes everything that was handed over out of the devpod now.
+
+**The record.** `GET $S/access` has the last 200 requests, without values: `time`, `login`, `device`, `kind`, `name`, `how`, `until`.
+
+## Backup and resume
+
+After each turn, once there is something new, and once when a stream with `access=1` is opened:
+
+```
+event: backup
+data: {"sum":"9c1e…","time":"2026-01-02T03:10:00Z"}
+```
+
+```sh
+curl -fsS -H 'If-None-Match: "9c1e…"' -o backup.tar.gz $S/backup      # 304: you have it.  409: a turn runs, there is none yet, or the devpod is gone
+curl -fsS -X PUT --data-binary @backup.tar.gz $S/backup               # {"ok":true}
+```
+
+It is one whole `.tar.gz` of at most 200 MB, with the sum in `ETag`. Write it to a new file with mode 0600 and rename it over
+the old one; the client does not look inside. In it are the session file and, for each checkout, a git bundle of the commits that
+are on no remote and a diff of what is not committed. What was handed over is masked in it; a bundle or a diff with such a
+value in it is left out, and its `manifest.json` says so. fleetd keeps no copy, and a devpod is destroyed at its time even
+if nobody fetched the last backup.
+
+While the devpod is `running` there is nothing to resume. When it is `gone`:
+
+1. `PUT` the backup you have. A new devpod is made from it: `starting`, then `running`.
+2. Send the message. (Sent before the `PUT`, it waits for it.)
+
+`"devpod":{"state":"gone","backup":"9c1e…"}` names the newest there was. An older one is taken too. Without a backup, send
+`{"text":"…","fresh":true}`: the chat goes on from its messages alone, without files. `PUT` is 409 in any other state, and
+400 for what is no backup of this chat. An ended chat is not resumed.
+
+## For operators
+
+`GET /v1/devpods` (admins) is `{"devpods":[{"chat","owner","state","account","use","since","last"}],"waiting":0}`.
