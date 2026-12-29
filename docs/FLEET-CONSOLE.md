@@ -317,6 +317,14 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/chat/sessions/{id}/messages/{message}/out` | tailscale | your own client | take a message that stands unsent in the input box out of it: its writer, or an admin |
 | `POST /v1/chat/sessions/{id}/answer` | tailscale | your own client | answer the question it asks |
 | `POST /v1/chat/sessions/{id}/settings` | tailscale | your own client | switch its model or effort, from its next turn on |
+| `GET /v1/chat/sessions/{id}/access` | tailscale | your own client | what its devpod may ask for and was given: names, never a value ([DEVPODS.md](DEVPODS.md)) |
+| `PUT /v1/chat/sessions/{id}/access` | tailscale | your own client | say what its devpod may ask for |
+| `DELETE /v1/chat/sessions/{id}/access` | tailscale | your own client | wipe what its devpod was given |
+| `POST /v1/chat/sessions/{id}/access/{ask}` | tailscale | your own client | answer a request of its devpod |
+| `GET /v1/chat/sessions/{id}/backup` | tailscale | your own client | its session and unpushed work, `.tar.gz` |
+| `PUT /v1/chat/sessions/{id}/backup` | tailscale | your own client | a new devpod from a backup, when the last is gone |
+| `GET /v1/devpods` | full | `fleetctl devpods ls` | every devpod, its owner and account |
+| `DELETE /v1/devpods/{chat}` | full | `fleetctl devpods end` | destroy a chat's devpod; the chat stays |
 | `GET /v1/agents/{slot}/chat` | tailscale | your own client | what a slot is at, for `agents.watch` |
 | `GET /v1/agents/{slot}/chat/messages` | tailscale | your own client | its session's messages, held open for new ones |
 | `GET /v1/agents/{slot}/chat/stream` | tailscale | your own client | it as it goes, `text/event-stream`, from one task to the next |
