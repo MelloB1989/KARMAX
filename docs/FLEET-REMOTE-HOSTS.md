@@ -51,6 +51,7 @@ This holds for every host, with a mirror or without. Before fleetd hands out a t
 - **Source:** `sync.sources.<repo>`, else `sync.source`; else `merge.push_remotes.<repo>` (or `merge.push_remote` when its address ends in the repo's name) unless it is on this machine; else the shared clone's `origin`, read only as an ssh or https address. ssh uses fleetd's user's own key. A token goes only to the address that `chat_fetch.url` or `merge.push_remote` gives.
 - **What moves:** only `refs/remotes/origin/<base>` of `<code>/<repo>`. No branch, no checkout, no prune, no hooks.
 - **Limits:** a fetch takes at most 60s, tasks at once share it, and one younger than 60s serves again. The host's mirror then has 60s to get the commit; if it does not, the brief says so.
+- **A dispatch's time:** a plan task's dispatch has 2 minutes for all its steps, and each step gets a share of what is left, so the brief still goes out when git, the source and the host all hang. Reading the shared clone takes at most 20s.
 - **The brief** names the repo, the base, its full commit and when it was fetched.
 - **No answer:** the task waits and is tried again for up to 10 minutes. Then it goes out with `could not be refreshed, this copy is N hours old`, and its giver is told.
   - A source that did not work the last time either is tried once more, not waited for again.

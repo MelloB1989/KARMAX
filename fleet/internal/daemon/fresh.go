@@ -234,7 +234,7 @@ type seen struct {
 // look reads what fleetd knows of a repo; an error is a reading that failed, which may work when tried again.
 func (f *Fleet) look(ctx context.Context, repo, project string) (k seen, err error) {
 	defer caught(&err)
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(f.fresh.limit, freshLimit))
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(f.fresh.limit, freshLimit)/3)
 	defer cancel()
 	if !syncable(repo) {
 		k.never = errors.New("it is not directly in the code directory")
@@ -301,6 +301,20 @@ func caught(err *error) {
 	}
 }
 
+// part bounds one slow step by a share of the time ctx has left, 1/n of it, and by limit when that is not 0. A dispatch
+// has dispatchTimeout for all its steps: a quarter for each of two freshens, half of what is left for the host's sync and
+// a quarter for its wait, so that about a sixth is left for the brief itself when every one of them hangs.
+func part(ctx context.Context, n int, limit time.Duration) (context.Context, context.CancelFunc) {
+	if dl, ok := ctx.Deadline(); ok {
+		if d := time.Until(dl) / time.Duration(n); limit == 0 || d < limit {
+			limit = d
+		}
+	} else if limit == 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, limit)
+}
+
 // freshen fetches a repo's base and says where it is. It returns nil without an error only where no line is due: no repo,
 // or sync.fresh is off. Whatever keeps fleetd from knowing the base, its source or the clone here, is one failure: it
 // waits, up to hold since the first, and then gives the copy that is here, if it knows that much, with why. A ctx that
@@ -311,17 +325,25 @@ func (f *Fleet) freshen(ctx context.Context, repo, project string, hold time.Dur
 	}
 	for {
 		dl, bounded := ctx.Deadline()
-		k, err := f.look(ctx, repo, project)
+		pctx, cancel := part(ctx, 4, 0)
+		defer cancel()
+		var k seen
+		err := f.unreadNow(repo) // a clone where git hangs is not waited for by each task in turn
+		if err == nil {
+			if k, err = f.look(pctx, repo, project); err != nil {
+				f.unread(repo, err, hold)
+			}
+		}
 		if k.never != nil {
 			f.noteNever(repo, k.never)
 			return f.oldCopy(ctx, repo, k, k.never, time.Time{}), nil
 		}
 		var r freshRepo
 		if err != nil {
-			r = f.unread(repo, err)
+			r = f.unreadSince(repo, err)
 		} else {
 			f.wasRead(repo)
-			r = f.fetchFresh(ctx, k.rem, k.bad, repo, k.base, hold, bounded)
+			r = f.fetchFresh(pctx, k.rem, k.bad, repo, k.base, hold, bounded)
 		}
 		if r.err == nil {
 			return &baseAt{repo: repo, base: k.base, sha: r.SHA, at: r.At}, nil
@@ -339,6 +361,7 @@ func (f *Fleet) freshen(ctx context.Context, repo, project string, hold time.Dur
 		if bounded && dl.Before(until) {
 			return nil, &NotFresh{Repo: repo, Until: until, Cause: r.err}
 		}
+		cancel()
 		select {
 		case <-ctx.Done():
 		case <-f.bgCtx().Done():
@@ -355,7 +378,7 @@ func (f *Fleet) oldCopy(ctx context.Context, repo string, k seen, why error, las
 		var out string
 		err := func() (err error) {
 			defer caught(&err)
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			ctx, cancel := part(ctx, 8, 5*time.Second)
 			defer cancel()
 			out, err = f.git(ctx, f.repoDir(repo), "show", "-s", "--format=%ct", k.copied)
 			return err
@@ -381,8 +404,30 @@ func (f *Fleet) noteNever(repo string, why error) {
 	}
 }
 
-// unread notes that fleetd could not read a repo here, as a fetch that failed; wasRead that it can again.
-func (f *Fleet) unread(repo string, err error) freshRepo {
+// unreadNow is why fleetd could not read a repo here a moment ago, nil when it could or has not tried.
+func (f *Fleet) unreadNow(repo string) error {
+	s := &f.fresh
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.repos[repo+" "]; r != nil && time.Since(r.tried) < cmp.Or(s.again, freshAgain) {
+		return r.err
+	}
+	return nil
+}
+
+// unreadSince is the failure to read a repo here, as noted by unread.
+func (f *Fleet) unreadSince(repo string, err error) freshRepo {
+	f.fresh.mu.Lock()
+	defer f.fresh.mu.Unlock()
+	if r := f.fresh.repos[repo+" "]; r != nil {
+		return *r
+	}
+	return freshRepo{err: err, failing: time.Now()} // somebody else could read it just now
+}
+
+// unread notes that fleetd could not read a repo here, as a fetch that failed; wasRead that it can again. A failure from
+// before a lull says nothing now: tasks wait again.
+func (f *Fleet) unread(repo string, err error, hold time.Duration) {
 	s := &f.fresh
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -392,9 +437,11 @@ func (f *Fleet) unread(repo string, err error) freshRepo {
 		r = &freshRepo{}
 		s.repos[repo+" "] = r
 	}
+	if time.Since(r.tried) > max(hold, time.Minute) {
+		r.failing = time.Time{}
+	}
 	r.tried = time.Now()
 	r.fail(err)
-	return *r
 }
 
 func (f *Fleet) wasRead(repo string) {
@@ -638,6 +685,9 @@ func (f *Fleet) hostGets(ctx context.Context, worker string, b *baseAt) bool {
 	if s == nil {
 		return true
 	}
+	ctx, cancel := part(ctx, 4, cmp.Or(f.fresh.limit, freshLimit))
+	defer cancel()
+	end, _ := ctx.Deadline()
 	has := func(tip string) bool {
 		if tip == "" || tip == b.sha {
 			return tip != ""
@@ -645,7 +695,7 @@ func (f *Fleet) hostGets(ctx context.Context, worker string, b *baseAt) bool {
 		_, err := f.git(ctx, f.repoDir(b.repo), "merge-base", "--is-ancestor", b.sha, tip)
 		return err == nil
 	}
-	for end := time.Now().Add(cmp.Or(f.fresh.limit, freshLimit)); ; {
+	for {
 		_, there, here := s.Tips(ctx, b.repo)
 		if has(there) {
 			return true
@@ -717,6 +767,8 @@ func (f *Fleet) baseNotes(ctx context.Context, from, text string, now time.Time)
 
 // leadBases fetches the repos of a project and tells its lead where their bases are, "" when there is nothing to tell.
 func (f *Fleet) leadBases(ctx context.Context, p ledger.Project) string {
+	ctx, cancel := part(ctx, 1, 2*cmp.Or(f.fresh.limit, freshLimit)) // a pass may hold the project's lock meanwhile
+	defer cancel()
 	repos := []string{p.Repo}
 	ts, err := f.db.PlanTasks(p.ID, "")
 	f.logErr("the repos of project "+p.ID, err)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/mirror"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
@@ -738,5 +739,135 @@ func TestALeadHearsThatItsRepoCannotBeRead(t *testing.T) {
 	cancel()
 	if got := r.f.leadBases(gone, ledger.Project{ID: "shop", Repo: "shop", Base: "main"}); !strings.Contains(got, "fetch it yourself before you plan") {
 		t.Errorf("the lead is told %q when there is no time to ask", got)
+	}
+}
+
+// A dispatch has a fixed time for all its steps. Whatever part of them hangs, for as long as tasks have waited already, the
+// brief goes out within it and with time to spare. 1/40 of the real times; the longest source there is still answers late.
+func TestADispatchEndsInTimeWhateverHangs(t *testing.T) {
+	t.Parallel()
+	const scale = 40
+	for _, hangs := range [][]string{{"reading"}, {"fetch"}, {"reading", "fetch"}, {"slow reading", "fetch"}, {"slow reading"}} {
+		t.Run(strings.Join(hangs, " and "), func(t *testing.T) {
+			t.Parallel()
+			r := newFreshRig(t)
+			f := r.f
+			f.cfg.Sync.Source = "" // the clone's origin is read
+			f.fresh.limit, f.fresh.again, f.fresh.hold = freshLimit/scale, freshAgain/scale, time.Hour
+			long := time.Now().Add(-2 * time.Hour)
+			f.fresh.loaded = true
+			f.fresh.repos = map[string]*freshRepo{}
+			git := f.git
+			f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
+				if slices.Contains(args, "remote.origin.url") {
+					if slices.Contains(hangs, "reading") {
+						<-ctx.Done()
+						return "", ctx.Err()
+					}
+					if slices.Contains(hangs, "slow reading") {
+						time.Sleep(freshLimit / 3 / scale * 8 / 10)
+					}
+				}
+				return git(ctx, dir, args...)
+			}
+			if slices.Contains(hangs, "reading") {
+				f.fresh.repos["shop "] = &freshRepo{err: errors.New("away"), failing: long, tried: time.Now()}
+			}
+			if slices.Contains(hangs, "fetch") {
+				r.set(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
+				f.fresh.repos["shop main"] = &freshRepo{err: errors.New("away"), failing: long, tried: long}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), dispatchTimeout/scale)
+			defer cancel()
+			start := time.Now()
+			if err := r.run(ctx, "agent-02", "T1"); err != nil {
+				t.Fatalf("after %s: %v", time.Since(start), err)
+			}
+			if d := time.Since(start); d > dispatchTimeout/scale*5/6 {
+				t.Errorf("it took %s of %s", d, dispatchTimeout/scale)
+			}
+			if got := relays(r.boxes["agent-02"]); len(got) != 1 || !strings.Contains(got[0], "[fleetd] Repo shop") {
+				t.Errorf("brief = %q", got)
+			}
+		})
+	}
+}
+
+// hangingRemote is a host on which every command hangs.
+type hangingRemote struct{ mirror.Remote }
+
+func (hangingRemote) Run(ctx context.Context, _ string) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The same with the host's sync: the fetch hangs, and so does everything on the host.
+func TestADispatchEndsInTimeWhenItsHostHangsToo(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
+	const scale = 10
+	lp := newLinkedPool(t, true)
+	lp.start(t, true)
+	f := lp.f
+	source := filepath.Join(lp.tmp, "proj-source.git")
+	linkGit(t, lp.tmp, "clone", "-q", "--bare", lp.canon, source)
+	f.cfg.Sync.Fresh, f.merges.fileRemotes = nil, true
+	f.cfg.Sync.Sources = map[string]string{"proj": source}
+	f.fresh.reuse = time.Nanosecond
+	t.Cleanup(f.Shutdown)
+	run := func(ctx context.Context, task string) error {
+		_, err := f.Run(ctx, RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: task}, t0)
+		return err
+	}
+	if err := run(context.Background(), "T1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close("agent-02", "T1", "done", "", "", t0); err != nil {
+		t.Fatal(err)
+	}
+	set(f, "agent-02", func(st *reconcile.State) { st.Done, st.Task = false, "" })
+	s := f.links.syncers["pc2"]
+	s.Remote = hangingRemote{s.Remote}
+	f.fresh.limit, f.fresh.again = freshLimit/scale, freshAgain/scale
+	git := f.git
+	f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
+		if slices.Contains(args, source) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return git(ctx, dir, args...)
+	}
+	long := time.Now().Add(-2 * time.Hour)
+	f.fresh.mu.Lock()
+	*f.fresh.repos["proj main"] = freshRepo{SHA: f.fresh.repos["proj main"].SHA, At: long, err: errors.New("away"), failing: long, tried: long}
+	f.fresh.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), dispatchTimeout/scale)
+	defer cancel()
+	start := time.Now()
+	if err := run(ctx, "T2"); err != nil {
+		t.Fatalf("after %s: %v", time.Since(start), err)
+	}
+	if d := time.Since(start); d > dispatchTimeout/scale*9/10 {
+		t.Errorf("it took %s of %s", d, dispatchTimeout/scale)
+	}
+	if got := relays(lp.boxes["agent-02"]); len(got) != 2 || !strings.Contains(got[1], "Repo proj could not be refreshed") {
+		t.Errorf("briefs = %q", got)
+	}
+}
+
+// A repo that could not be read an hour ago, and again cannot: its task waits, as that failure says nothing of this one.
+func TestAReadingThatFailedLongAgoIsForgotten(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	r.f.fresh.hold = 500 * time.Millisecond
+	r.f.fresh.loaded = true
+	ago := time.Now().Add(-time.Hour)
+	r.f.fresh.repos = map[string]*freshRepo{"shop ": {err: errors.New("away"), failing: ago, tried: ago}}
+	r.unreadable(t)
+	start := time.Now()
+	if err := r.run(context.Background(), "agent-02", "T1"); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 500*time.Millisecond {
+		t.Errorf("it waited %s only", d)
 	}
 }

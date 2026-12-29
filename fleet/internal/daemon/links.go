@@ -283,15 +283,20 @@ func (f *Fleet) syncOutNote(ctx context.Context, worker, repo string) (string, e
 		err = errLinkDown
 		f.synced(s.Host, repo, "out", mirror.Result{}, err)
 	}
+	sctx, stop := part(ctx, 2, 0) // the brief needs the rest; fresh.go
+	defer stop()
+tries:
 	for try := 0; err != errLinkDown && try < syncTries; try++ {
 		if try > 0 {
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
+			case <-sctx.Done():
+				break tries
 			case <-time.After(time.Duration(try) * 2 * time.Second):
 			}
 		}
-		wctx, cancel := context.WithTimeout(ctx, syncTimeout+time.Minute) // the wait for the host too
+		wctx, cancel := context.WithTimeout(sctx, syncTimeout+time.Minute) // the wait for the host too
 		outs, rerr := s.SyncOut(wctx, syncTimeout, []string{repo})
 		cancel()
 		res := outs[repo].Result
@@ -311,7 +316,7 @@ func (f *Fleet) syncOutNote(ctx context.Context, worker, repo string) (string, e
 		if errors.Is(err, mirror.ErrNoBase) {
 			return "", &CheckoutNotReady{Host: s.Host, Repo: repo, Code: "no-base", Cause: err}
 		}
-		if res.BaseSkipped || ctx.Err() != nil || !retryable(err) {
+		if res.BaseSkipped || sctx.Err() != nil || !retryable(err) {
 			break
 		}
 		if _, mt, _ := s.Tips(ctx, repo); mt == "" {
@@ -322,7 +327,9 @@ func (f *Fleet) syncOutNote(ctx context.Context, worker, repo string) (string, e
 	if errors.As(err, &nr) {
 		return "", nr
 	}
-	base, mt, ct := s.Tips(ctx, repo)
+	tctx, done := part(ctx, 4, 10*time.Second)
+	defer done()
+	base, mt, ct := s.Tips(tctx, repo)
 	switch {
 	case base == "":
 		return "", &CheckoutNotReady{Host: s.Host, Repo: repo, Code: "no-base", Cause: err}
