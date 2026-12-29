@@ -146,7 +146,7 @@ func projectCmd(cmd string, args []string) error {
 			if err := json.Unmarshal(raw, &t); err != nil {
 				return err
 			}
-			printProjectTime(os.Stdout, t)
+			printProjectTime(os.Stdout, t, time.Local)
 			return nil
 		})
 	case "import":

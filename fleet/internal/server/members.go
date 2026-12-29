@@ -577,7 +577,7 @@ func (m members) projectTime(_ http.ResponseWriter, r *http.Request, c *Caller) 
 	}
 	for i := range t.Waits {
 		t.Waits[i].Task = ""
-		if t.Waits[i].Kind == fleetapi.TimeQueued { // nor a job's
+		if k := t.Waits[i].Kind; k == fleetapi.TimeQueued || k == fleetapi.TimeNotGiven { // nor a job's, nor what fleetd noted
 			t.Waits[i].What = ""
 		}
 	}
