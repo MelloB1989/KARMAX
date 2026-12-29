@@ -109,6 +109,8 @@ const (
 	chatAnsw = chatOne + "/answer"
 	chatLive = chatOne + "/stream"
 	chatSets = chatOne + "/settings"
+	chatAcc  = chatOne + "/access"
+	chatBkp  = chatOne + "/backup"
 	chatStop = chatOne + "/stop"
 	chatCall = chatOne + "/tools/{call}"
 	chatRead = chatOne + "/read"
@@ -142,7 +144,8 @@ var Table = []API{
 	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: with([]string{"POST " + chatMsgs, "DELETE " + chatBack, "POST " + chatOut, "POST " + chatAnsw, "POST " + chatStop}, filesAttach)},
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
-		Routes: with([]string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "GET " + chatCall, "POST " + chatMsgs, "POST " + chatSets, "POST " + chatStop, "POST " + chatRead, "POST " + chatAnsw}, filesAttach, filesOpen),
+		Routes: with([]string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets, "GET " + chatCall, "POST " + chatStop, "POST " + chatRead, "POST " + chatAnsw,
+			"GET " + chatAcc, "PUT " + chatAcc, "DELETE " + chatAcc, "POST " + chatAcc + "/{ask}", "GET " + chatBkp, "PUT " + chatBkp}, filesAttach, filesOpen),
 		Limits: []string{Profiles, Repos, Sessions, Models, Efforts, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},

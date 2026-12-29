@@ -103,6 +103,7 @@ func (a agentChats) may(c *Caller, m *agentchat.Manager, x agentchat.Chat) bool 
 func (a agentChats) view(m *agentchat.Manager, x agentchat.Chat) fleetapi.ChatSession {
 	s := fleetapi.ChatSession{ID: x.ID, Title: x.Title, Profile: x.Profile, Subject: x.Subject, Created: x.Created, Owner: x.Owner}
 	s.Status, s.Place, s.Why = m.Status(x.ID)
+	s.Devpod = m.PodState(x.ID)
 	if s.Can = []string{fleetapi.CanSend, fleetapi.CanEnd}; s.Status == fleetapi.ChatEnded {
 		s.Can = []string{fleetapi.CanRemove}
 	}
@@ -227,7 +228,7 @@ func (a agentChats) profiles(c *Caller, m *agentchat.Manager, rights []profileRi
 	}
 	out := fleetapi.ChatProfiles{Profiles: []fleetapi.ChatProfile{}, IDs: true}
 	for _, name := range slices.Sorted(maps.Keys(conf.Profiles)) {
-		p := fleetapi.ChatProfile{Name: name, About: conf.Profiles[name].About}
+		p := fleetapi.ChatProfile{Name: name, About: conf.Profiles[name].About, Devpod: conf.Profiles[name].Devpod}
 		for _, r := range rights { // the best entry's count: entries are not summed
 			if slices.Contains(r.names, name) && r.MaxOpen() > p.Limit {
 				p.Limit, p.Open = r.MaxOpen(), 0
@@ -375,6 +376,9 @@ func agentErr(err error) error {
 }
 
 func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Manager) (any, error) {
+	if v, done, err := a.devpod(w, r, m); done {
+		return v, err
+	}
 	c, x, err := a.find(r, m)
 	if err != nil {
 		return nil, err
@@ -436,6 +440,11 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	}
 	if err := askID(in.ID); err != nil {
 		return nil, err
+	}
+	if in.Fresh {
+		if err := m.PodFresh(x.ID); err != nil {
+			return nil, err
+		}
 	}
 	// The right is asked again as the message is filed.
 	still := func() error {

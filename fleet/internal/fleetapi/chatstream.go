@@ -1,6 +1,10 @@
 package fleetapi
 
-import "time"
+import (
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/ext/devpods"
+)
 
 // PathChatStream: GET PathChat + "/{id}/stream?after=C" is a session as it
 // goes, text/event-stream: what is after cursor C, then what comes. An event's
@@ -58,6 +62,8 @@ type ChatStatus struct {
 	Since  time.Time `json:"since,omitzero"`
 	Why    string    `json:"why,omitempty"`
 	Place  int       `json:"place,omitempty"`
+	// Devpod is of a chat that runs in one; its change alone sends the event too.
+	Devpod *devpods.State `json:"devpod,omitempty"`
 }
 
 // ChatTool is a tool's use: Text is its input, as JSON, cut when long.

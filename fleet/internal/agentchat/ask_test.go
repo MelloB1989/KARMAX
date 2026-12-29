@@ -145,7 +145,7 @@ func TestReadAsk(t *testing.T) {
 		blue: "",
 		`{"question":" ","choices":[{"label":"a"},{"label":"b"}]}`:                                                           "empty",
 		`{"question":"q","choices":[{"label":"a"}]}`:                                                                         "1 choices",
-		`{"question":"q","choices":[{"label":"a"},{"label":"A"}]}`:                                                           "are called",
+		`{"question":"q","choices":[{"label":"a"},{"label":"A"}]}`:                                                           "the label of another",
 		`{"question":"q","choices":[{"label":"a"},{"label":""}]}`:                                                            "no label",
 		`{"question":"q","choices":[{"label":"a","suggested":true},{"label":"b","suggested":true}]}`:                         "more than one",
 		`{"question":"q","choices":[{"label":"a","why":"x"},{"label":"b"}]}`:                                                 "why is for",

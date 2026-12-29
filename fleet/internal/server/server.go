@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	api "github.com/MelloB1989/karmax/fleet/ext/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
@@ -1125,6 +1126,35 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	route("POST "+fleetapi.PathQuotaRefresh, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return map[string]bool{"ok": true}, ops.RefreshQuota(r.Context())
 	}, readers...)
+	route("GET "+api.PathList, func(http.ResponseWriter, *http.Request) (any, error) {
+		o, err := opsAs[interface{ DevpodList() (api.List, error) }](ops)
+		if err != nil {
+			return nil, err
+		}
+		l, err := o.DevpodList()
+		if err != nil {
+			return nil, notFound{err}
+		}
+		return l, nil
+	}, full)
+	route("DELETE "+api.PathList+"/{owner}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		o, err := opsAs[interface {
+			EndDevpod(ctx context.Context, owner, by string) error
+		}](ops)
+		if err != nil {
+			return nil, err
+		}
+		by := "operator"
+		if c := callerOf(r); c != nil && c.Login != "" {
+			by = c.Login
+		}
+		if err := o.EndDevpod(r.Context(), r.PathValue("owner"), by); errors.Is(err, daemon.ErrNoDevpod) {
+			return nil, notFound{err}
+		} else if err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+	}, full)
 	route("GET /v1/quota", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		qs, err := ops.Quota()
 		if all, lent := lentAgents(r); !all && err == nil {

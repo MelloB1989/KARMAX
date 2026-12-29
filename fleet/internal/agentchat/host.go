@@ -284,6 +284,11 @@ func (h Container) Look(ctx context.Context, chat, turn string) (Seen, error) {
 	if err != nil {
 		return Seen{}, err
 	}
+	return ParseSeen(b)
+}
+
+// ParseSeen reads what a look's script says of a turn: its state, and below it the end of what Claude Code wrote.
+func ParseSeen(b []byte) (Seen, error) {
 	head, rest, _ := strings.Cut(string(b), "\n")
 	state, code, _ := strings.Cut(strings.TrimSpace(head), " ")
 	switch state {

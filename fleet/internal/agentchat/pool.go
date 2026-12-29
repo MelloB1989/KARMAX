@@ -12,6 +12,9 @@ import (
 
 // agents are those a profile runs on, the one with the most room first when ranked.
 func (m *Manager) agents(p custom.Profile, ranked bool) []string {
+	if p.Devpod {
+		return nil // podFor
+	}
 	if !p.Keeps() || m.Pool == nil {
 		return p.Agents
 	}
@@ -67,7 +70,7 @@ func (m *Manager) rest(ctx context.Context, c Chat, idle, keep time.Duration, no
 	switch {
 	case quiet >= keep:
 		m.save(over(c, now))
-	case quiet < idle:
+	case quiet < idle || m.podQuiet(c, now) < idle:
 	case c.Asleep.IsZero():
 		c.Asleep = now.UTC()
 		m.save(c)

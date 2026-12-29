@@ -441,6 +441,9 @@ func run(cfgPath string, once bool) error {
 		}); err != nil {
 			return err
 		}
+		if err := f.SetDevpods(chats, func(tokenEnv string) string { return loadEnv(cfg.EnvFile)[tokenEnv] }); err != nil {
+			return err
+		}
 		if attached != nil {
 			f.AttachToChats(chats, attached)
 		}
@@ -633,6 +636,9 @@ func run(cfgPath string, once bool) error {
 	}
 	tick(ctx)
 	go f.RunLeadWakes(ctx) // what a restart left untold goes out now
+	if m := f.Devpods(); m != nil {
+		go m.Run(ctx)
+	}
 	if m := f.AgentChats(); m != nil {
 		go m.Run(ctx) // once the first look has said which agents are up
 	}

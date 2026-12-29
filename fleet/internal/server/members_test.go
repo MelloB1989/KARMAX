@@ -242,6 +242,8 @@ POST /v1/karmax/ask
 POST /v1/ask
 POST /v1/assign
 GET /v1/pick
+GET /v1/devpods
+DELETE /v1/devpods/{owner}
 POST /v1/done
 POST /v1/tasks/{id}/brief
 PUT /v1/agents/{agent}/files

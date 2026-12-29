@@ -155,6 +155,9 @@ func (m *Manager) masker() func(string) string {
 
 // begins notes a call of the turn's; ends, how it ended. what is kept only by a reader that is asked for it.
 func (r *reader) begins(id, name string, in json.RawMessage, at time.Time) *fleetapi.ToolCall {
+	if r.keep && name == "mcp__fleet__"+AskTool && len(r.asks) < 8 {
+		r.asks = append(r.asks, askCall{id, in})
+	}
 	c := PlainCall(id, name, in, at, ownTool(name), r.blank)
 	if r.keep && len(r.calls) < fleetapi.CallsMost {
 		r.calls = append(r.calls, c)
