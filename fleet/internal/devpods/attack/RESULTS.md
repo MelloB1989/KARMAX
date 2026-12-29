@@ -3,7 +3,7 @@
 P4 (the attacker) tried to reach a devpod's access — the fleet Claude login in
 the pod's tmpfs, and a person's handed-over GitHub/AWS credentials — from every
 vantage a non-owner has. Every secret below is made up. The run was on a
-dedicated machine, against the devpod image and P1's real Manager (the real
+dedicated machine, against the devpod image and P1's real Manager (verified on the joined whole, release-20 @ 1d6476ee) (the real
 `devpods` network, its nft table, the real login hand-over and mask).
 
 How to read "Verified":
@@ -66,6 +66,18 @@ How to read "Verified":
 | # | Tried | Held because | Verified |
 |---|---|---|---|
 | R3 | Find the chat on the host after the pod ends | Idle-destroy removes the container (`--rm`, `rm -f -v`); nothing is left | live (R-residue) |
+
+## One devpod per person (release-20)
+
+A person's chats share one container; each chat is a separate unix user, HOME=/work/<chat>; the asking chat's identity is the kernel's (SO_PEERCRED) mapped through a root-written `/run/devpod/chats/<uid>`.
+
+| # | Tried | Held because | Verified |
+|---|---|---|---|
+| PP1 | Two (four) starts of one person at one moment | One pod per person: the extra chats share it, over the per-pod turn cap they queue | live (OneDevpod) |
+| PP2 | One chat reads another chat's `/work`, `/proc`, or ends/impersonates it | Separate unix users; the chats-id map is root-only; cross-user `/proc` is hidden | live (OneDevpod) |
+| PP3 | A second chat uses another chat's **production** access (an `ask:true` grant) of the same person | Access is per chat; an `ask` grant is never shared — the second chat's `aws prod` is refused and the secret is nowhere it can read | live (P1-crosschat-prod) |
+| PP4 | Another person acts on this person's chat by its id (real or guessed) through the broker | The broker checks the owner; Offer/Answer by a non-owner is refused | live (P2-crossperson-by-chatid) |
+| PP5 | A chat leaves a process behind that a later chat (reusing the uid) could be spied on by | Ending a chat kills its processes | live (P3-leftover-process) |
 
 ## Known limits (by design, not findings)
 
