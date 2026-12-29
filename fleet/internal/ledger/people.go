@@ -6,7 +6,7 @@ import "time"
 const peopleSchema = `
 CREATE TABLE IF NOT EXISTS people_seen (
   login TEXT PRIMARY KEY, seen INTEGER NOT NULL, client TEXT NOT NULL, file TEXT NOT NULL, fetched INTEGER NOT NULL,
-  shared INTEGER NOT NULL DEFAULT 0);
+  shared INTEGER NOT NULL DEFAULT 1);
 `
 
 // PersonSeen is what a person left behind. In SeePerson an empty Client or File leaves the one before.
@@ -16,7 +16,8 @@ type PersonSeen struct {
 	Client  string // name/version, as the client said it
 	File    string // folder/file
 	Fetched time.Time
-	// Shared is that each visit came from a device shared from another tailnet: such a visit is of no domain.
+	// Shared is that no visit is known to have come from the own tailnet: each came from a device shared from
+	// another one, or an older fleetd wrote the row. Such a person is of no domain.
 	Shared bool
 }
 
