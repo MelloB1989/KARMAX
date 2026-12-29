@@ -1,6 +1,7 @@
 package fleetctl
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -8,11 +9,13 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/deskwords"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
@@ -23,10 +26,21 @@ import (
 //	fleetctl sessions [--json]                       the sessions and their work; a lead's, its project
 //	fleetctl sessions peek <name> [--lines N]        a session's screen now
 //	fleetctl sessions tell <name> "<text>" [--from]  a message to its Claude Code
+//
+// With several hosts saved ls, peek and tell are over all of them, as new,
+// attach, stop and archive always are: a session is <host>/<session> then
+// (package deskwords).
 func sessionsCmd(args []string) error {
 	sub := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub, args = args[0], args[1:]
+	}
+	if overHosts(sub, args) {
+		b, err := hosts.Open("")
+		if err != nil {
+			return err
+		}
+		return deskwords.Run(context.Background(), b, deskwords.StdEnv("fleetctl sessions", sessionName()), append([]string{sub}, args...))
 	}
 	switch sub {
 	case "", "ls", "list":
@@ -101,7 +115,22 @@ func sessionsCmd(args []string) error {
 		fmt.Printf("told %s; it answers %s with `fleetctl tell %s \"<text>\"`\n", pos[0], from, from)
 		return nil
 	}
-	return fmt.Errorf(`usage: fleetctl sessions [--json] | sessions peek <name> [--lines N] | sessions tell <name> "<text>" [--from NAME]`)
+	return fmt.Errorf("usage: fleetctl sessions [--json]\n%s", deskwords.Usage("fleetctl sessions"))
+}
+
+// overHosts: the word is one over all saved hosts. ls, peek and tell are
+// that only where several are saved, or where a host is named.
+func overHosts(sub string, args []string) bool {
+	switch sub {
+	case "new", "attach", "stop", "archive":
+		return true
+	case "ls", "peek", "tell":
+		if severalHosts() != nil {
+			return true
+		}
+		return sub == "ls" && slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(strings.TrimLeft(a, "-"), "host") })
+	}
+	return false
 }
 
 // pickSession is the session called name: by its name, or by a label only

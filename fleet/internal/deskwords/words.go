@@ -193,13 +193,17 @@ func (w *words) find(ctx context.Context, name string, lines int) (target, error
 		return target{}, errors.New("no session is named: want <host>/<session>")
 	}
 	var got []target
-	var away []string
+	var away, elsewhere []string
 	for _, l := range w.ask(ctx, hs, lines) {
 		if l.desk == nil {
 			if named {
 				return target{}, fmt.Errorf("%s is %s", l.Name, l.why())
 			}
-			away = append(away, l.Name)
+			if l.State == hosts.StateNeedsSwitch {
+				elsewhere = append(elsewhere, l.Name) // no word reaches it from here, so it is not the one meant
+			} else {
+				away = append(away, l.Name)
+			}
 			continue
 		}
 		s, ok, err := pick(l.desk.Sessions, session)
@@ -219,6 +223,8 @@ func (w *words) find(ctx context.Context, name string, lines int) (target, error
 		return target{}, fmt.Errorf("%s is on several hosts: say which, %s", hosts.Plain(session), strings.Join(at, " or "))
 	case len(away) > 0:
 		return target{}, fmt.Errorf("%s did not answer and may have a %s too: say the host, <host>/%s", strings.Join(away, ", "), hosts.Plain(session), hosts.Plain(session))
+	case len(got) == 0 && len(elsewhere) > 0:
+		return target{}, fmt.Errorf("no session %s here; %s not asked: on another tailnet", hosts.Plain(name), strings.Join(elsewhere, ", "))
 	case len(got) == 0:
 		return target{}, fmt.Errorf("no session %s (%s ls lists them)", hosts.Plain(name), w.Prog)
 	}

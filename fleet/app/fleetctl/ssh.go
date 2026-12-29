@@ -39,31 +39,41 @@ func sshCmd(cmd string, args []string) error {
 	case typ:
 		mode = fleetapi.TermType
 	}
-	return attach(pos[0], mode, force, os.Stdin, os.Stdout, os.Stderr)
+	return attach(newClient, pos[0], mode, force, os.Stdin, os.Stdout, os.Stderr)
 }
 
 // AttachCommand is a terminal session on a worker for the TUI to suspend
 // into (tea.Exec): the same as fleetctl ssh.
 func AttachCommand(worker string, mode fleetapi.TermMode) tea.ExecCommand {
-	return &attachCmd{worker: worker, mode: mode, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}
+	return attachOn(newClient)(worker, mode)
+}
+
+// attachOn is AttachCommand on the host of conn.
+func attachOn(conn func() (*hosts.Conn, error)) func(worker string, mode fleetapi.TermMode) tea.ExecCommand {
+	return func(worker string, mode fleetapi.TermMode) tea.ExecCommand {
+		return &attachCmd{conn: conn, worker: worker, mode: mode, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}
+	}
 }
 
 type attachCmd struct {
+	conn           func() (*hosts.Conn, error)
 	worker         string
 	mode           fleetapi.TermMode
 	stdin          io.Reader
 	stdout, stderr io.Writer
 }
 
-func (a *attachCmd) Run() error            { return attach(a.worker, a.mode, false, a.stdin, a.stdout, a.stderr) }
+func (a *attachCmd) Run() error {
+	return attach(a.conn, a.worker, a.mode, false, a.stdin, a.stdout, a.stderr)
+}
 func (a *attachCmd) SetStdin(r io.Reader)  { a.stdin = r }
 func (a *attachCmd) SetStdout(w io.Writer) { a.stdout = w }
 func (a *attachCmd) SetStderr(w io.Writer) { a.stderr = w }
 
 // attach runs the session with this terminal in raw mode, and says how it
 // left.
-func attach(worker string, mode fleetapi.TermMode, force bool, stdin io.Reader, stdout, stderr io.Writer) error {
-	c, err := newClient()
+func attach(conn func() (*hosts.Conn, error), worker string, mode fleetapi.TermMode, force bool, stdin io.Reader, stdout, stderr io.Writer) error {
+	c, err := conn()
 	if err != nil {
 		return err
 	}

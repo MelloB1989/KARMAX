@@ -17,14 +17,18 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/claudehooks"
 )
 
-const deskUsage = `usage: fleetctl desk hooks --print | --install | --uninstall`
+const deskUsage = `usage: fleetctl desk | fleetctl desk hooks --print | --install | --uninstall`
 
 // deskCmd is `fleetctl desk`:
 //
+//	fleetctl desk                    the desk alone, full-screen: the sessions of every saved host
 //	fleetctl desk hooks --print      the desk's hooks that keep Claude Code from waiting, as a settings fragment
 //	fleetctl desk hooks --install    merge them into this machine's ~/.claude/settings.json
 //	fleetctl desk hooks --uninstall  take out what --install added, and nothing else
 func deskCmd(args []string) error {
+	if len(args) == 0 && stdioIsTerminal() {
+		return deskAlone()
+	}
 	if len(args) == 0 || args[0] != "hooks" {
 		return errors.New(deskUsage)
 	}

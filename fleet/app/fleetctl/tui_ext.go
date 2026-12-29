@@ -10,16 +10,16 @@ import (
 )
 
 // tuiExts is tui.ExtClient: the extensions of the fleet that is followed.
-type tuiExts struct{ a *hosts.API }
+type tuiExts struct{ api func() *hosts.API }
 
 func (t tuiExts) Extensions(ctx context.Context) ([]fleetapi.Extension, error) {
 	var l fleetapi.Extensions
-	err := t.a.Do(ctx, "GET", fleetapi.PathExtensions, nil, &l, hosts.CallTimeout)
+	err := t.api().Do(ctx, "GET", fleetapi.PathExtensions, nil, &l, hosts.CallTimeout)
 	return l.Extensions, err
 }
 
 func (t tuiExts) Install() string {
-	c := t.a.Cur()
+	c := t.api().Cur()
 	if c.Base == "" || c.Tailnet == "" && c.OnThisMachine() { // loopback serves no builds
 		return ""
 	}
@@ -27,5 +27,5 @@ func (t tuiExts) Install() string {
 }
 
 func (t tuiExts) Transport(extension string) screen.Transport {
-	return hosts.ExtTransport{A: t.a, Prefix: ext.Prefix + extension + "/"}
+	return hosts.ExtTransport{A: t.api(), Prefix: ext.Prefix + extension + "/"}
 }
