@@ -162,8 +162,8 @@ type laneTurnKey struct{}
 // but for a workflow's question, whose sends the workflow must know of. The
 // request the turn works on goes with it, for the delegations the call starts.
 func FromSession(ctx, turn context.Context) context.Context {
-	if req, ok := turn.Value(requestKey{}).(*Request); ok {
-		ctx = context.WithValue(ctx, callersRequestKey{}, req)
+	if req, ok := turn.Value(callersRequestKey{}).(*Request); ok {
+		ctx = withCallersRequest(ctx, req)
 	}
 	if id := comms.TurnOf(turn); strings.HasPrefix(id, WorkflowTurn) {
 		ctx = comms.WithTurn(ctx, id)

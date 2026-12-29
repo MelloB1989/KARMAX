@@ -168,7 +168,14 @@ type requestKey struct{}
 // WithRequest marks the call carrying ctx as working on req. A nil req marks
 // it as working on none, hiding any request an outer call carried.
 func WithRequest(ctx context.Context, req *Request) context.Context {
-	return context.WithValue(ctx, requestKey{}, req)
+	return context.WithValue(withCallersRequest(ctx, req), requestKey{}, req)
+}
+
+// withCallersRequest marks only the calls made with ctx as made for req: what
+// they start serves it. The turn itself is not one that a task takes over when
+// its time runs out, as WithRequest's is.
+func withCallersRequest(ctx context.Context, req *Request) context.Context {
+	return context.WithValue(ctx, callersRequestKey{}, req)
 }
 
 // RequestFrom is the request the call carrying ctx works on, or nil.
