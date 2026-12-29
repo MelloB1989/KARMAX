@@ -400,7 +400,7 @@ func TestAMergeKeepsWhatIsNoLongerSo(t *testing.T) {
 	}
 	ended("before")
 	e := MemoryEntry{Content: "Omar sits in the Delhi office on weekdays.", Category: "context", Tags: []string{"omar-both"}, Importance: 2, Source: Internal("merge")}
-	_, kept, err := r.m.SaveInPlaceOf(ctx, e, one, two)
+	_, kept, err := r.m.SaveInPlaceOf(WithEveryMemory(ctx), e, one, two)
 	if err := errors.Join(append(kept, err)...); err != nil {
 		t.Fatal(err)
 	}

@@ -100,7 +100,7 @@ func TestReplacesTakesNoHowtoTheCallerSees(t *testing.T) {
 func TestForgetAndCorrectByIDOnlyWhatTheCallerSees(t *testing.T) {
 	for _, tool := range []string{"forget", "correct"} {
 		in, sc, db := ingestTool(t)
-		omar, priya := connectorkit.WithActor(context.Background(), "omar"), connectorkit.WithActor(context.Background(), "priya")
+		omar, priya := connectorkit.WithActor(memory.WithEveryMemory(context.Background()), "omar"), connectorkit.WithActor(memory.WithEveryMemory(context.Background()), "priya")
 		ingest(t, in, omar, "The harbour desk opens at nine.", nil)
 		id := heldBy(t, sc.ForMember("omar"), "harbour desk opens at nine")
 		if id == "" {

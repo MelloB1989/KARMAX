@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/memory"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
@@ -99,7 +100,7 @@ func TestAnUpdatedAnswerKeepsTheSubjectsOtherFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	tool := &ReviewResolveTool{Store: s, MemoryMgr: m, AgentID: "nexus", Namespace: "ns"}
-	res, err := tool.Execute(context.Background(), map[string]any{"id": "rv-3", "answer": "Wednesdays now",
+	res, err := tool.Execute(memory.WithEveryMemory(context.Background()), map[string]any{"id": "rv-3", "answer": "Wednesdays now",
 		"resolution": "updated", "new_content": "Basil is watered on Wednesdays."})
 	if err != nil || res.IsError {
 		t.Fatalf("Execute = %v, %v", res, err)

@@ -1017,6 +1017,9 @@ var ErrNoMark = errors.New("memory: there is no such mark")
 // and returns how many. A note that was not kept is kept now. The same two
 // sentences are not marked again.
 func (m *Manager) UndoMarks(ctx context.Context, id string, since time.Time) (n int, err error) {
+	if err := forEverybody(ctx); err != nil {
+		return 0, err
+	}
 	var rows []store.MarkRow
 	switch {
 	case id != "":

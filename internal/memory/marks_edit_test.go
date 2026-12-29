@@ -19,10 +19,13 @@ func TestAnEditKeepsTheMarks(t *testing.T) {
 	ctx := context.Background()
 	const more = " The rack is grey."
 	ways := map[string]func(b markBench, path, was, is string) error{
-		"update":  func(b markBench, path, _, is string) error { return b.m.Update(ctx, path, is) },
-		"correct": func(b markBench, path, _, is string) error { _, err := b.m.Correct(ctx, path, is); return err },
+		"update": func(b markBench, path, _, is string) error { return b.m.Update(WithEveryMemory(ctx), path, is) },
+		"correct": func(b markBench, path, _, is string) error {
+			_, err := b.m.Correct(WithEveryMemory(ctx), path, is)
+			return err
+		},
 		"replace": func(b markBench, path, was, is string) error {
-			_, err := b.m.ReplaceFact(ctx, path, was, b.note("m9", is, b.clock.now()))
+			_, err := b.m.ReplaceFact(WithEveryMemory(ctx), path, was, b.note("m9", is, b.clock.now()))
 			return err
 		},
 	}
@@ -79,7 +82,7 @@ func TestAnEditWithTheModelAway(t *testing.T) {
 	b.compared()
 	b.j.down = true
 	paths, _ := b.holding("birch")
-	if err := b.m.Update(context.Background(), paths[0], "Kite stages on birch, in the north rack."); err != nil {
+	if err := b.m.Update(WithEveryMemory(context.Background()), paths[0], "Kite stages on birch, in the north rack."); err != nil {
 		t.Fatal(err)
 	}
 	b.settle()

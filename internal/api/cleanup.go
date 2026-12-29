@@ -244,7 +244,7 @@ func (s *Server) handleCleanupAnswer(w http.ResponseWriter, r *http.Request) {
 	mgr := s.mem.For("", s.defaultNamespace())
 	switch strings.ToLower(strings.TrimSpace(out.Action)) {
 	case "delete":
-		if err := mgr.Forget(req.MemoryID); err != nil {
+		if err := mgr.Forget(ctx, req.MemoryID); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}

@@ -42,7 +42,7 @@ func TestInPlaceForgettingDoesNotWaitForASlowPass(t *testing.T) {
 	ctx, cancel := context.WithTimeout(own(), 1500*time.Millisecond)
 	defer cancel()
 	t1 := time.Now()
-	ok, err := r.m.ForgetFact(ctx, oldPath)
+	ok, err := r.m.ForgetFact(WithEveryMemory(ctx), oldPath)
 	took := time.Since(t1)
 	t.Logf("forget %v %v took %v; the pass took %v with %v a read", ok, err, took, <-done, late)
 	if took > 1700*time.Millisecond {

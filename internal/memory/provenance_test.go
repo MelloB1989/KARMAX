@@ -206,14 +206,14 @@ func TestSourcesAreBoundedByTheFactsHeld(t *testing.T) {
 				}
 			}
 			if i%2 == 0 {
-				if err := r.m.Forget(kpath + "#" + slug); err != nil {
+				if err := r.m.Forget(WithEveryMemory(context.Background()), kpath+"#"+slug); err != nil {
 					t.Fatal(err)
 				}
-			} else if _, err := r.m.Correct(ctx, kpath+"#"+slug, "Kestrel ships when it is ready."); err != nil {
+			} else if _, err := r.m.Correct(WithEveryMemory(ctx), kpath+"#"+slug, "Kestrel ships when it is ready."); err != nil {
 				t.Fatal(err)
 			}
 			if i%3 == 0 {
-				if err := r.m.Forget("facts/context/heron.md"); err != nil {
+				if err := r.m.Forget(WithEveryMemory(context.Background()), "facts/context/heron.md"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -309,7 +309,7 @@ func TestTheLocalStoreDropsTheSourcesOfWhatItForgets(t *testing.T) {
 	}
 	for _, e := range all {
 		if e.Content == "One." {
-			if err := m.Forget(e.ID); err != nil {
+			if err := m.Forget(WithEveryMemory(context.Background()), e.ID); err != nil {
 				t.Fatal(err)
 			}
 		}

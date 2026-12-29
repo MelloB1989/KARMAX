@@ -144,10 +144,10 @@ func TestUpdatingOrCorrectingToWhatIsThereSendsNothing(t *testing.T) {
 	m, _ := managerWithGitLoom(t, srv.URL)
 	ctx := context.Background()
 
-	if err := m.Update(ctx, "facts/operator/basil.md", doc+"\n"); err != nil {
+	if err := m.Update(WithEveryMemory(ctx), "facts/operator/basil.md", doc+"\n"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Correct(ctx, "facts/operator/basil.md", "Basil gets fed monthly."); err != nil {
+	if _, err := m.Correct(WithEveryMemory(ctx), "facts/operator/basil.md", "Basil gets fed monthly."); err != nil {
 		t.Fatal(err)
 	}
 	if n := posts.Load(); n != 0 {
@@ -185,7 +185,7 @@ func TestAFactForgottenAndSaidAgainIsWrittenAgain(t *testing.T) {
 	doc := st.final("facts/projects/subject.md")
 	time.Sleep(lag + 100*time.Millisecond)
 
-	if err := m.Forget("facts/projects/subject.md#" + slugOf(doc, "bravo")); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), "facts/projects/subject.md#"+slugOf(doc, "bravo")); err != nil {
 		t.Fatalf("Forget: %v", err)
 	}
 	write("bravo is second") // said again: it is news once more
@@ -193,7 +193,7 @@ func TestAFactForgottenAndSaidAgainIsWrittenAgain(t *testing.T) {
 		t.Fatalf("the fact said again was not written:\n%s", got)
 	}
 	// Forgetting another fact of the document leaves the one said again.
-	if err := m.Forget("facts/projects/subject.md#" + slugOf(doc, "charlie")); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), "facts/projects/subject.md#"+slugOf(doc, "charlie")); err != nil {
 		t.Fatalf("Forget: %v", err)
 	}
 	write("delta is fourth")

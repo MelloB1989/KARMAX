@@ -89,7 +89,7 @@ func (f *fakeMemory) SaveInPlaceOf(ctx context.Context, e memory.MemoryEntry, ha
 	}
 	kept := make([]error, len(handles))
 	for i, h := range handles {
-		if removed, err := f.ForgetFact(ctx, h); err != nil || !removed {
+		if removed, err := f.ForgetFact(memory.WithEveryMemory(ctx), h); err != nil || !removed {
 			kept[i] = errors.Join(err, memory.ErrKept)
 		}
 	}

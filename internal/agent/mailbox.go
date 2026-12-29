@@ -22,12 +22,12 @@ import (
 // within itself and concurrent with every other.
 
 const (
-	// mailboxDepth is per conversation. Small on purpose: a chat with hundreds
-	// of queued messages is a chat where answering the oldest first is wrong.
-	mailboxDepth = 32
-	// maxConversations bounds concurrent workers, so a flood of distinct chats
-	// cannot spawn unbounded goroutines each holding a model call.
+	// maxConversations bounds how many conversations are at work at once, so a
+	// flood of distinct chats cannot hold a model call each. One more waits for
+	// a place.
 	maxConversations = 64
+	// manyWait is how many messages may wait before the log says so.
+	manyWait = 500
 	// idleTimeout retires a worker whose conversation has gone quiet.
 	idleTimeout = 5 * time.Minute
 )
@@ -50,12 +50,11 @@ type letter struct {
 // mailbox is one conversation. It outlives a run: the next one takes it over
 // with what is in it and with the turn still at work on it.
 type mailbox struct {
-	mu      sync.Mutex
-	queue   []letter
-	taken   []bus.Event   // out of the queue and not dealt with yet
-	resumed int           // letters in the queue with open set: they do not count against mailboxDepth
-	wake    chan struct{} // something is in the queue
-	turn    chan struct{} // full while a turn of this conversation is at work
+	mu    sync.Mutex
+	queue []letter
+	taken []bus.Event   // out of the queue and not dealt with yet
+	wake  chan struct{} // something is in the queue
+	turn  chan struct{} // full while a turn of this conversation is at work
 }
 
 func newMailbox() *mailbox {
@@ -69,24 +68,14 @@ func (b *mailbox) signal() {
 	}
 }
 
-func (b *mailbox) add(e bus.Event) bool {
+// add puts a letter at the end of the queue, however long it is: the journal
+// holds its turn already (KarmaxRuntime.openTurn), so what waits here is taken
+// up after a restart too, while an event refused here was tried again for a few
+// seconds and then given up.
+func (b *mailbox) add(w letter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(b.queue)-b.resumed >= mailboxDepth {
-		return false
-	}
-	b.queue = append(b.queue, letter{evt: e})
-	b.signal()
-	return true
-}
-
-// addResumed puts a turn a restart took up at the end of the queue, however
-// full it is: the journal holds it already, and a later message waits behind it.
-func (b *mailbox) addResumed(e bus.Event, open func() bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.queue = append(b.queue, letter{evt: e, open: open})
-	b.resumed++
+	b.queue = append(b.queue, w)
 	b.signal()
 }
 
@@ -107,9 +96,6 @@ func (b *mailbox) next() (letter, bool) {
 	w := b.queue[0]
 	b.queue = b.queue[1:]
 	b.taken = append(b.taken, w.evt)
-	if w.open != nil {
-		b.resumed--
-	}
 	return w, true
 }
 
@@ -140,9 +126,11 @@ type mailboxes struct {
 	log      *zap.Logger
 	open     chan struct{} // nothing is handled before it closes; nil is open
 	turnWait time.Duration // turnOverWait
+	places   chan struct{} // one is held by each turn at work: maxConversations
 
 	mu    sync.Mutex
 	boxes map[string]*mailbox
+	many  bool // the log said that more than manyWait wait
 }
 
 func newMailboxes(ctx context.Context, log *zap.Logger, handler func(bus.Event)) *mailboxes {
@@ -151,46 +139,56 @@ func newMailboxes(ctx context.Context, log *zap.Logger, handler func(bus.Event))
 		handler:  func(w letter) *letter { handler(w.evt); return nil },
 		log:      log,
 		turnWait: turnOverWait,
+		places:   make(chan struct{}, maxConversations),
 		boxes:    make(map[string]*mailbox),
 	}
 }
 
-// deliver routes an event to its conversation, reporting false when that
-// conversation is too far behind to take it.
-func (m *mailboxes) deliver(e bus.Event) bool {
-	key := conversationKey(e)
+// deliver routes an event to its conversation. It is never refused: it waits
+// there behind what came before it, and a conversation beyond maxConversations
+// waits for a place.
+func (m *mailboxes) deliver(e bus.Event) { m.put(letter{evt: e}) }
+
+// deliverResumed is deliver for a turn a restart took up.
+func (m *mailboxes) deliverResumed(e bus.Event, open func() bool) {
+	m.put(letter{evt: e, open: open})
+}
+
+func (m *mailboxes) put(w letter) {
+	key := conversationKey(w.evt)
 
 	m.mu.Lock()
 	defer m.mu.Unlock() // to the end: a worker drops its mailbox only while it is empty
 	box, ok := m.boxes[key]
 	if !ok {
-		if len(m.boxes) >= maxConversations {
-			m.log.Warn("too many active conversations to start another",
-				zap.String("conversation", key), zap.Int("active", maxConversations))
-			return false
-		}
 		box = newMailbox()
 		m.boxes[key] = box
 		go m.work(key, box)
 	}
-	return box.add(e)
+	box.add(w)
+	m.sayMany(key)
 }
 
-// deliverResumed is deliver for a turn a restart took up. It is never refused:
-// how many there are is bounded by what the journal held, and the cap on
-// conversations is no reason to drop one.
-func (m *mailboxes) deliverResumed(e bus.Event, open func() bool) {
-	key := conversationKey(e)
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	box, ok := m.boxes[key]
-	if !ok {
-		box = newMailbox()
-		m.boxes[key] = box
-		go m.work(key, box)
+// sayMany says in the log that many messages wait: once, and again only after
+// they went down to half of that. Called with m.mu held.
+func (m *mailboxes) sayMany(key string) {
+	switch n := m.waiting(); {
+	case n > manyWait && !m.many:
+		m.many = true
+		m.log.Warn("many messages wait for their turn; none is given up", zap.Int("waiting", n), zap.String("last_for", key))
+	case n <= manyWait/2:
+		m.many = false
 	}
-	box.addResumed(e, open)
+}
+
+// waiting is how many messages are in the queues. Called with m.mu held.
+func (m *mailboxes) waiting() (n int) {
+	for _, box := range m.boxes {
+		box.mu.Lock()
+		n += len(box.queue)
+		box.mu.Unlock()
+	}
+	return n
 }
 
 func (m *mailboxes) work(key string, box *mailbox) {
@@ -247,6 +245,12 @@ func (m *mailboxes) work(key string, box *mailbox) {
 				patience = over // waited once, not for every event
 			}
 		}
+		placed := false
+		select {
+		case m.places <- struct{}{}:
+			placed = true
+		case <-m.ctx.Done():
+		}
 		if m.ctx.Err() == nil {
 			if w, ok := box.next(); ok {
 				if w.open == nil || w.open() {
@@ -257,6 +261,9 @@ func (m *mailboxes) work(key string, box *mailbox) {
 				}
 				box.dealtWith(w)
 			}
+		}
+		if placed {
+			<-m.places
 		}
 		if mine {
 			<-box.turn

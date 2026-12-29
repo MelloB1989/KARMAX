@@ -63,7 +63,7 @@ func TestForgetTakesAHowtoOnlyByNameOnTheOperatorsWord(t *testing.T) {
 		"its name":                      {operator, map[string]any{"query": "deploy kestrel"}, howto, false},
 		"its id":                        {operator, map[string]any{"id": howto}, howto, false},
 		"its id, from nobody known":     {context.Background(), map[string]any{"id": howto}, "", false},
-		"its name, from nobody known":   {context.Background(), map[string]any{"query": "deploy kestrel"}, fact, true},
+		"its name, from nobody known":   {context.Background(), map[string]any{"query": "deploy kestrel"}, "", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, db, gone := howtoHeld(t)
@@ -89,7 +89,7 @@ func TestAMatterThatIsDoneKeepsItsHowto(t *testing.T) {
 			t.Fatal(err)
 		}
 		tool := &ReviewResolveTool{Store: db, MemoryMgr: m, AgentID: "agent", Namespace: "agent"}
-		if res, err := tool.Execute(context.Background(), map[string]any{"id": "rv", "answer": "yes", "resolution": resolution}); err != nil || res.IsError {
+		if res, err := tool.Execute(memory.WithEveryMemory(context.Background()), map[string]any{"id": "rv", "answer": "yes", "resolution": resolution}); err != nil || res.IsError {
 			t.Fatalf("%v %+v", err, res)
 		}
 		if len(*gone) != want {

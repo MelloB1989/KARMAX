@@ -13,7 +13,7 @@ import (
 
 // apply carries out what the model proposed, refusing anything it may not do:
 // touch a memory it was not shown, forget a whole document to retire one fact
-// in it, or store a secret.
+// in it, or store a secret. What it may change is what ctx says (rightsOf).
 func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResult, src memory.Source, res *Result) {
 	handle := func(n int) (string, bool) {
 		if n < 1 || n > len(shown) {

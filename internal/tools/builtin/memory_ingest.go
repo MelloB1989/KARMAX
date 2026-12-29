@@ -270,6 +270,11 @@ func (t *MemoryIngestTool) Execute(ctx context.Context, input map[string]any) (t
 		} else if !sees {
 			extra += fmt.Sprintf(" The memory %s stays: there is none by that id that you can see.", inPlaceOf)
 			inPlaceOf = ""
+		} else if may, merr := mgr.MayTakeAway(ctx, inPlaceOf); merr != nil {
+			return tools.ErrorResult(fmt.Errorf("could not tell where memory %s is from, so nothing was saved: %w", inPlaceOf, merr)), nil
+		} else if !may {
+			extra += fmt.Sprintf(" The memory %s stays: it was not said in this chat alone, so only the operator may have it replaced.", inPlaceOf)
+			inPlaceOf = ""
 		}
 	}
 	if inPlaceOf != "" {

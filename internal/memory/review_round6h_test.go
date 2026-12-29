@@ -19,7 +19,7 @@ func TestYAForgottenSectionDoesNotLoad(t *testing.T) {
 	r := newOutRig(t)
 	r.st.set(func() { r.st.files[kpath] = threeInvoices })
 	own := WithOwnToken(context.Background())
-	if ok, err := r.m.ForgetFact(own, invoiceOf("04")); !ok || err != nil {
+	if ok, err := r.m.ForgetFact(WithEveryMemory(own), invoiceOf("04")); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	if e, err := r.m.remote.load(context.Background(), invoiceOf("04")); e != nil {
@@ -28,10 +28,10 @@ func TestYAForgottenSectionDoesNotLoad(t *testing.T) {
 	if e, err := r.m.remote.load(context.Background(), invoiceOf("05")); e == nil {
 		t.Errorf("another section with the same words does not load: %v", err)
 	}
-	if _, err := r.m.Correct(own, invoiceOf("03"), "Paid by half in March."); err != nil {
+	if _, err := r.m.Correct(WithEveryMemory(own), invoiceOf("03"), "Paid by half in March."); err != nil {
 		t.Fatal(err)
 	}
-	_, again := r.m.Correct(own, invoiceOf("03"), "Paid by a third in March.")
+	_, again := r.m.Correct(WithEveryMemory(own), invoiceOf("03"), "Paid by a third in March.")
 	r.settle()
 	got := r.st.doc(kpath)
 	if again == nil && strings.Contains(got, "half") {
@@ -61,7 +61,7 @@ func TestYAFailedReadTakesNoOtherSection(t *testing.T) {
 				return true
 			}
 		})
-		ok, err := r.m.ForgetFact(WithOwnToken(context.Background()), invoiceOf("04"))
+		ok, err := r.m.ForgetFact(WithEveryMemory(WithOwnToken(context.Background())), invoiceOf("04"))
 		r.settle()
 		got := r.st.doc(kpath)
 		if left := strings.Count(got, "Paid in full."); left < 2 || left == 3 && ok && err == nil {
@@ -78,7 +78,7 @@ func TestYACorrectionOfAnEndedNoteStays(t *testing.T) {
 	const p = "incidents/2026/12/bo.md"
 	now := r.clock.now()
 	l.docs[p] = &tdoc{content: "Bo is on leave until 25 December.", tags: []string{"bo"}, occ: now.Add(-54 * time.Hour).Unix(), end: now.Add(-6 * time.Hour).Unix()}
-	if _, err := r.m.Correct(WithOwnToken(context.Background()), p, "Bo is on leave until 9 January."); err != nil {
+	if _, err := r.m.Correct(WithEveryMemory(WithOwnToken(context.Background())), p, "Bo is on leave until 9 January."); err != nil {
 		t.Fatal(err)
 	}
 	r.run(3 * 60)

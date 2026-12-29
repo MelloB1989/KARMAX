@@ -2,12 +2,14 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func chatEvent(chat string, n int) bus.Event {
@@ -29,14 +31,10 @@ func TestASlowChatDoesNotBlockAnother(t *testing.T) {
 		fast <- struct{}{}
 	})
 
-	if !m.deliver(chatEvent("slow", 1)) {
-		t.Fatal("delivery to the slow chat was refused")
-	}
+	m.deliver(chatEvent("slow", 1))
 	// Give the slow worker a moment to actually be in the handler.
 	time.Sleep(50 * time.Millisecond)
-	if !m.deliver(chatEvent("other", 1)) {
-		t.Fatal("delivery to the second chat was refused")
-	}
+	m.deliver(chatEvent("other", 1))
 
 	select {
 	case <-fast:
@@ -68,12 +66,7 @@ func TestOneChatStaysInOrder(t *testing.T) {
 	// Retried on backpressure, as the event log's consumer does — the ordering
 	// claim is about what a chat sees, not about the queue never filling.
 	for i := 0; i < n; i++ {
-		for attempt := 0; !m.deliver(chatEvent("one", i)); attempt++ {
-			if attempt > 200 {
-				t.Fatalf("delivery %d never accepted", i)
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+		m.deliver(chatEvent("one", i))
 	}
 	select {
 	case <-done:
@@ -90,27 +83,67 @@ func TestOneChatStaysInOrder(t *testing.T) {
 	}
 }
 
-func TestABackloggedChatIsReportedNotSilentlyDropped(t *testing.T) {
+// More chats at once than may be at work: the rest wait for a place, and each
+// gets its turn.
+func TestAChatBeyondThoseAtWorkWaitsForAPlace(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	const chats = maxConversations + 10
 	block := make(chan struct{})
-	m := newMailboxes(ctx, zap.NewNop(), func(bus.Event) { <-block })
-
-	// One in the handler, mailboxDepth queued, and then it must say no.
-	accepted := 0
-	for i := 0; i < mailboxDepth+50; i++ {
-		if m.deliver(chatEvent("one", i)) {
-			accepted++
+	in := make(chan struct{}, chats)
+	m := newMailboxes(ctx, zap.NewNop(), func(bus.Event) { in <- struct{}{}; <-block })
+	for i := range chats {
+		m.deliver(chatEvent(fmt.Sprint("chat", i), 0))
+	}
+	turns := func(n int) {
+		t.Helper()
+		for i := range n {
+			select {
+			case <-in:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%d of %d turns began", i, n)
+			}
 		}
 	}
-	if accepted > mailboxDepth+1 {
-		t.Errorf("accepted %d events into a chat with depth %d", accepted, mailboxDepth)
-	}
-	if accepted == 0 {
-		t.Error("nothing was accepted at all")
+	turns(maxConversations)
+	select {
+	case <-in:
+		t.Errorf("more than %d chats are at work at once", maxConversations)
+	case <-time.After(100 * time.Millisecond):
 	}
 	close(block)
+	turns(chats - maxConversations)
+}
+
+// A long queue is said in the log once, not for every message in it, and again
+// only for a new one after it went down.
+func TestALongQueueIsSaidInTheLogOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core, logs := observer.New(zap.WarnLevel)
+	step := make(chan struct{})
+	m := newMailboxes(ctx, zap.New(core), func(bus.Event) { <-step })
+	said := func(when string, want int) {
+		t.Helper()
+		if got := logs.FilterMessageSnippet("many messages wait").Len(); got != want {
+			t.Errorf("%s: said %d times, want %d", when, got, want)
+		}
+	}
+	send := func(n int) {
+		for i := range n {
+			m.deliver(chatEvent(fmt.Sprint("chat", i%3), i))
+		}
+	}
+	send(manyWait) // some of these are at work, so not more than manyWait wait
+	said("at the bound", 0)
+	send(100)
+	said("beyond it", 1)
+	for range manyWait + 100 {
+		step <- struct{}{}
+	}
+	send(manyWait + 100)
+	said("a second time", 2)
 }
 
 func TestConversationsAreKeyedByWhatMustStayOrdered(t *testing.T) {

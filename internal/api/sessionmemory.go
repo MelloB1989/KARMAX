@@ -228,12 +228,7 @@ func (s *Server) handleSessionSave(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(memory.WithAsker(r.Context(), asker(r.Context())), 3*time.Minute)
 	defer cancel()
-	if from := sessionOf(ctx).from; from.Known() && (from.Operator || memory.TurnFrom(ctx) != nil) {
-		if from.Operator && from.Audience == "" { // a token says who asks, not for whom a fact is
-			from.Audience = memory.AudienceOperator
-		}
-		ctx = memory.WithSource(ctx, from)
-	}
+	ctx = writingFor(ctx)
 	if s.mem != nil && s.mem.Scopes() == memory.ScopesCount && !s.strictSessions {
 		s.saveAsSaid(w, ctx, in.Fact, in.Tags, in.OccurredAt)
 		return
@@ -257,4 +252,18 @@ func (s *Server) handleSessionSave(w http.ResponseWriter, r *http.Request) {
 		}
 		sayTo(w, text, false)
 	}
+}
+
+// writingFor is ctx for what a session's token writes to memory: it is from the
+// turn the session is on. A chat's is so only when what the turn was shown is
+// known; without that, or between turns, it stays for the operator alone.
+func writingFor(ctx context.Context) context.Context {
+	from := sessionOf(ctx).from
+	if !from.Known() || !from.Operator && memory.TurnFrom(ctx) == nil {
+		return ctx
+	}
+	if from.Operator && from.Audience == "" { // a token says who asks, not for whom a fact is
+		from.Audience = memory.AudienceOperator
+	}
+	return memory.WithSource(ctx, from)
 }

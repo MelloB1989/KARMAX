@@ -66,6 +66,15 @@ func (t *ReviewResolveTool) Execute(ctx context.Context, input map[string]any) (
 		return tools.SuccessResult(map[string]any{"status": "already_resolved"}), nil
 	}
 
+	// Refused before the question is closed: it is still the operator's to answer.
+	if resolution != "kept" && rev.TargetKind == "memory" && rev.TargetID != "" && t.MemoryMgr != nil {
+		if may, err := t.MemoryMgr.MayTakeAway(ctx, rev.TargetID); err != nil {
+			return tools.ErrorResult(fmt.Errorf("could not tell where the memory is from, so the review stays open: %w", err)), nil
+		} else if !may {
+			return tools.ErrorResult(fmt.Errorf("the review stays open: %w", memory.ErrNotThisChats)), nil
+		}
+	}
+
 	status := "resolved"
 	if resolution == "dropped" || resolution == "forgotten" {
 		status = "dismissed"

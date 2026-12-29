@@ -373,6 +373,9 @@ func Narrowest(of ...Source) Source {
 
 // WithSource attaches the origin of the current work to ctx.
 func WithSource(ctx context.Context, s Source) context.Context {
+	if ctx.Value(onBehalfKey{}) != nil {
+		ctx = context.WithValue(ctx, onBehalfKey{}, nil)
+	}
 	return context.WithValue(ctx, sourceKey{}, s)
 }
 

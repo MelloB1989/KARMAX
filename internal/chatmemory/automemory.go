@@ -250,7 +250,7 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 		}
 		if ok {
 			if was.Hash != s.hash {
-				if err := a.Mem.Update(ctx, was.Handle, s.text); err != nil {
+				if err := a.Mem.Update(memory.WithEveryMemory(ctx), was.Handle, s.text); err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", s.path, err))
 					next[was.Tag] = was
 					continue
@@ -294,7 +294,7 @@ func (a *AutoMemory) Sync(ctx context.Context) (AutoResult, error) {
 		if k.Handle == "" {
 			continue // another memory says it, and goes on saying it
 		}
-		if ok, err := a.Mem.ForgetFact(ctx, k.Handle); err != nil || !ok {
+		if ok, err := a.Mem.ForgetFact(memory.WithEveryMemory(ctx), k.Handle); err != nil || !ok {
 			if err == nil {
 				err = errors.New("its memory holds other facts too")
 			}

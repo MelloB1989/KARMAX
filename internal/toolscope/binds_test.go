@@ -40,7 +40,7 @@ func TestAnArgumentThatIsNotTheirsIsRefusedToOthers(t *testing.T) {
 		"somebody else":       {"slack.user", map[string]any{"user": "U2"}, true},
 		"an approval":         {"propose", map[string]any{"title": "x", "withdraw": "p1"}, true},
 		"a proposal":          {"propose", map[string]any{"title": "x"}, false},
-		"a memory by its id":  {"memory.forget", map[string]any{"id": "m1"}, true},
+		"a memory by its id":  {"memory.forget", map[string]any{"id": "m1"}, false}, // memory.MayTakeAway decides,
 		"a file":              {"whatsapp.send_media", map[string]any{"to": "D1", "path": "/x"}, true},
 		"an unknown argument": {"comms.send", map[string]any{"content": "x", "file": "/x"}, true},
 	} {

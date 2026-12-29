@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func TestZSaidAgainThroughTheManager(t *testing.T) {
 	id := l.r.save("kestrel", text).ID
 	l.r.run(60)
 	l.held = true
-	if err := l.r.m.Forget(id); err != nil {
+	if err := l.r.m.Forget(WithEveryMemory(context.Background()), id); err != nil {
 		t.Fatal(err)
 	}
 	l.r.run(1)

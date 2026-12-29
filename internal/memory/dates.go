@@ -76,6 +76,53 @@ func OwnToken(ctx context.Context) bool {
 	return own
 }
 
+// onBehalf is for whom a change to memory is made: for everybody, or for a turn
+// that is from own.
+type onBehalf struct {
+	everybody bool
+	own       Source
+}
+
+type onBehalfKey struct{}
+
+// WithEveryMemory marks what may change or remove any memory: a request with the
+// operator's own token, and KARMAX's own upkeep. Whatever says neither this nor
+// whose turn it is may change none (Manager.MayTakeAway). A WithSource after it
+// undoes it, so a turn started from here has its own rights and not these.
+func WithEveryMemory(ctx context.Context) context.Context {
+	return context.WithValue(ctx, onBehalfKey{}, onBehalf{everybody: true})
+}
+
+// WithTurnOf says whose turn a request is made in, where the work's own source
+// (WithSource) does not: the token of a session names it.
+func WithTurnOf(ctx context.Context, own Source) context.Context {
+	return context.WithValue(ctx, onBehalfKey{}, onBehalf{own: own})
+}
+
+// behalfOf is for whom ctx changes memory: what was said last.
+func behalfOf(ctx context.Context) onBehalf {
+	by, ok := ctx.Value(onBehalfKey{}).(onBehalf)
+	if !ok {
+		by.own = SourceFrom(ctx)
+	}
+	by.everybody = by.everybody || by.own.Operator
+	return by
+}
+
+type operatorsEditKey struct{}
+
+// WithOperatorsEdit marks a call from a turn that is the operator's: a fact it
+// corrects stays with whoever could be told it. Unlike WithOwnToken it does not
+// let the call say where a fact came from.
+func WithOperatorsEdit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, operatorsEditKey{}, true)
+}
+
+func operatorsEdit(ctx context.Context) bool {
+	is, _ := ctx.Value(operatorsEditKey{}).(bool)
+	return is || OwnToken(ctx)
+}
+
 // hasEdit reports rows that reword or remove facts, which is no new event.
 func hasEdit(rows []row) bool {
 	return slices.ContainsFunc(rows, func(r row) bool { return r.entry.Role == roleEdit || !r.adds() })

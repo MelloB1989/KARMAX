@@ -14,6 +14,7 @@ import (
 	gitloom "github.com/GitLoomHQ/gitloom-go/gitloom"
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
+	"github.com/MelloB1989/karmax/internal/work"
 )
 
 // ErrNoRemote means the store has no relationship graph of its own to read.
@@ -253,6 +254,9 @@ func (m *Manager) stillHeld(ctx context.Context, remote *gitloomBackend, r row) 
 // and relationships that make the memory findable — leaving a memory that is
 // accurate and unreachable.
 func (m *Manager) Update(ctx context.Context, handle, content string) (err error) {
+	if err := m.takesAway(ctx, handle); err != nil {
+		return err
+	}
 	if err := safety.CheckWrite(content); err != nil {
 		return err
 	}
@@ -329,10 +333,11 @@ func edit(handle, content string, src Source, about Date) MemoryEntry {
 
 // sourceOfEdit is where a reworded fact comes from: the fact it replaces and
 // whoever is changing it, for the narrower of their audiences. The operator who
-// tidies up with their own token says nothing new, so there it stays.
+// tidies up, with their own token or in a turn of theirs, says nothing new, so
+// there it stays.
 func (m *Manager) sourceOfEdit(ctx context.Context, handle string) Source {
 	of, _ := m.SourceOfFactsIn(ctx, []string{handle})
-	if OwnToken(ctx) {
+	if operatorsEdit(ctx) {
 		return of
 	}
 	return Narrowest(of, SourceFrom(ctx).AfterTurn(ctx))
@@ -395,6 +400,59 @@ func asTheNote(ctx context.Context, remote *gitloomBackend, path string, e *Memo
 	e.Tags, e.NoteAt = userTags(doc), doc.OccurredAt
 }
 
+// ErrNotThisChats is a change to a memory, or its removal, for a turn whose chat
+// did not say it.
+var ErrNotThisChats = errors.New("memory: it was not said in this chat alone, so only the operator may have it changed or removed")
+
+// takesAway is ErrNotThisChats where MayTakeAway says no. Everything of Manager
+// that changes or removes a memory by its handle asks it, so that no tool or
+// route can leave it out.
+func (m *Manager) takesAway(ctx context.Context, handle string) error {
+	if may, err := m.MayTakeAway(ctx, handle); err != nil {
+		return fmt.Errorf("could not tell where memory %s is from, so nothing was changed: %w", handle, err)
+	} else if !may {
+		return ErrNotThisChats
+	}
+	return nil
+}
+
+// forEverybody is ErrNotThisChats for whoever may not change every memory: what
+// goes over many chats' memories at once is for nobody else.
+func forEverybody(ctx context.Context) error {
+	if !behalfOf(ctx).everybody {
+		return ErrNotThisChats
+	}
+	return nil
+}
+
+// MayTakeAway reports whether a call may change the fact at a handle, or have
+// it forgotten. The operator and KARMAX's own upkeep may change any
+// (WithEveryMemory). A turn that is not the operator's changes what was said in
+// its own chat and nowhere else: what a whole company may read is not one chat's
+// to remove, and what nobody knows the origin of is no chat's. A how-to is the
+// operator's.
+func (m *Manager) MayTakeAway(ctx context.Context, handle string) (bool, error) {
+	by := behalfOf(ctx)
+	if by.everybody {
+		return true, nil
+	}
+	own := by.own
+	if own.Conversation == "" || m.HoldsHowto(handle) {
+		return false, nil
+	}
+	if isNote(handle) {
+		if m.noteStore() == nil {
+			return false, nil
+		}
+		notes, err := m.liveNotes(ctx)
+		i := slices.IndexFunc(notes, func(n work.Note) bool { return n.ID == handle })
+		// Of its chat a note keeps only whom it is for.
+		return i >= 0 && notes[i].Audience == own.Conversation, err
+	}
+	of, err := m.SourceOfFactsIn(ctx, []string{handle})
+	return err == nil && (own.Conversation == of.Conversation || sameChat(own, of) || sameWhole(own, of)), err
+}
+
 // mayForget is ErrReplaced when what a handle names was just replaced.
 func (m *Manager) mayForget(ctx context.Context, handle string) error {
 	place := handle
@@ -427,6 +485,9 @@ func (m *Manager) mayForget(ctx context.Context, handle string) error {
 // answered a one-line question and would have no idea what went with it. So the
 // coarse case keeps the memory and says so, and the caller tells them.
 func (m *Manager) ForgetFact(ctx context.Context, handle string) (bool, error) {
+	if err := m.takesAway(ctx, handle); err != nil {
+		return false, err
+	}
 	if isNote(handle) || m.facing(handle) != nil {
 		if err := m.keepFor(ctx, handle); err != nil {
 			return false, err
@@ -495,6 +556,9 @@ func (m *Manager) Correct(ctx context.Context, handle, content string) (replaced
 func (m *Manager) CorrectOn(ctx context.Context, handle, content string, about Date) (replaced bool, err error) {
 	if IsHowtoPath(handle) {
 		return false, refusedHowto("a how-to changes only by being told again as one")
+	}
+	if err := m.takesAway(ctx, handle); err != nil {
+		return false, err
 	}
 	if err := safety.CheckWrite(content); err != nil {
 		return false, err

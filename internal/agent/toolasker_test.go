@@ -49,7 +49,11 @@ func TestTheMemoryToolsAnswerTheirAsker(t *testing.T) {
 		name := c.tool.Manifest().Name
 		sees := func(who memory.Asker) string {
 			t.Helper()
-			res, err := c.tool.Execute(memory.WithAsker(context.Background(), who), c.in)
+			ctx := memory.WithAsker(context.Background(), who)
+			if who.Operator {
+				ctx = memory.WithEveryMemory(ctx)
+			}
+			res, err := c.tool.Execute(ctx, c.in)
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}

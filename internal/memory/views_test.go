@@ -144,7 +144,7 @@ func TestUpdatePreservesWhatMakesAMemoryFindable(t *testing.T) {
 	})
 
 	m, _ := managerWithGitLoom(t, srv.URL)
-	if err := m.Update(context.Background(), "facts/people/omer.md", "the corrected text"); err != nil {
+	if err := m.Update(WithEveryMemory(context.Background()), "facts/people/omer.md", "the corrected text"); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
@@ -169,7 +169,7 @@ func TestForgetRefusesAHandleTheStoreCannotUse(t *testing.T) {
 	srv := fakeGitLoom(t, func(http.ResponseWriter, *http.Request) bool { return false })
 	m, _ := managerWithGitLoom(t, srv.URL)
 
-	err := m.Forget("32f1bed0-7a7a-4e5f-bd5f-21271d56d7d3")
+	err := m.Forget(WithEveryMemory(context.Background()), "32f1bed0-7a7a-4e5f-bd5f-21271d56d7d3")
 	if err == nil {
 		t.Fatal("a row id was accepted as a GitLoom handle")
 	}
@@ -206,7 +206,7 @@ func TestForgettingRefusesToTakeAWholeSubjectWithIt(t *testing.T) {
 	})
 
 	m, _ := managerWithGitLoom(t, srv.URL)
-	removed, err := m.ForgetFact(context.Background(), "facts/context/subject.md")
+	removed, err := m.ForgetFact(WithEveryMemory(context.Background()), "facts/context/subject.md")
 	if err != nil {
 		t.Fatalf("forget: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestForgettingASingleFactStillWorks(t *testing.T) {
 	})
 
 	m, _ := managerWithGitLoom(t, srv.URL)
-	removed, err := m.ForgetFact(context.Background(), "facts/context/one.md")
+	removed, err := m.ForgetFact(WithEveryMemory(context.Background()), "facts/context/one.md")
 	if err != nil || !removed {
 		t.Fatalf("removed = %v, err = %v; a single fact should be forgettable", removed, err)
 	}
@@ -287,7 +287,7 @@ func TestCorrectingAddsToASubjectRatherThanReplacingIt(t *testing.T) {
 	})
 
 	m, _ := managerWithGitLoom(t, srv.URL)
-	replaced, err := m.Correct(context.Background(), "facts/context/subject.md", "the corrected detail")
+	replaced, err := m.Correct(WithEveryMemory(context.Background()), "facts/context/subject.md", "the corrected detail")
 	if err != nil {
 		t.Fatalf("correct: %v", err)
 	}

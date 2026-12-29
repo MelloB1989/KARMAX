@@ -169,7 +169,7 @@ func TestAForgetIsKeptUntilTheStoreShowsIt(t *testing.T) {
 			slug = serverSlug(strings.TrimPrefix(l, "## "))
 		}
 	}
-	if err := m.Forget("facts/projects/subject.md#" + slug); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), "facts/projects/subject.md#"+slug); err != nil {
 		t.Fatalf("Forget section: %v", err)
 	}
 	clock.advance(3 * time.Minute)
@@ -182,7 +182,7 @@ func TestAForgetIsKeptUntilTheStoreShowsIt(t *testing.T) {
 	writeFact(t, m, "delta is alone", "other")
 	st.final("facts/projects/other.md")
 	settle()
-	if err := m.Forget("facts/projects/other.md"); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), "facts/projects/other.md"); err != nil {
 		t.Fatalf("Forget document: %v", err)
 	}
 	clock.advance(3 * time.Minute)

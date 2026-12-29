@@ -402,6 +402,9 @@ func (m *Manager) MergesSafely() bool { return !m.HasRemote() || m.Waits() }
 // them has the words of entry it stays, and only the others go, unless links
 // would be lost by that.
 func (m *Manager) MergeNow(ctx context.Context, run string, notes []MergeNote, entry MemoryEntry) (gone int, err error) {
+	if err := forEverybody(ctx); err != nil {
+		return 0, err
+	}
 	if !m.MergesSafely() {
 		return 0, errors.New("memory: a merge in GitLoom needs the outbox (KARMAX_MEMORY_OUTBOX)")
 	}
@@ -651,6 +654,9 @@ type UndoneMerge struct {
 // UndoMerges puts back what a run of the merge replaced, the last merge first.
 // A merge whose new note was changed or forgotten since is left as it is.
 func (m *Manager) UndoMerges(ctx context.Context, run string) ([]UndoneMerge, error) {
+	if err := forEverybody(ctx); err != nil {
+		return nil, err
+	}
 	if !m.MergesSafely() {
 		return nil, errors.New("memory: an undo in GitLoom needs the outbox (KARMAX_MEMORY_OUTBOX)")
 	}

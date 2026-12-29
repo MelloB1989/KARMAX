@@ -29,7 +29,7 @@ func TestTheAppTakesALateAnswerToAnExpiredQuestion(t *testing.T) {
 		strings.NewReader(`{"answer":"it came yesterday","resolution":"done"}`))
 	r.SetPathValue("id", "rv-1")
 	w := httptest.NewRecorder()
-	srv.handleAnswerReview(w, r)
+	srv.handleAnswerReview(w, operatorsOwn(r))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
 	}
@@ -67,7 +67,7 @@ func TestAnAnswerAboutAReplacedFactIsNotASuccess(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "/api/reviews/rv-2/answer", strings.NewReader(`{"answer":"no","resolution":"forgotten"}`))
 		r.SetPathValue("id", "rv-2")
 		w := httptest.NewRecorder()
-		srv.handleAnswerReview(w, r)
+		srv.handleAnswerReview(w, operatorsOwn(r))
 		return w
 	}
 	if w := answer(); w.Code != http.StatusConflict {

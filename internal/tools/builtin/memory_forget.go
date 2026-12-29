@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -125,6 +126,9 @@ func (t *MemoryForgetTool) forgetOne(ctx context.Context, id string) error {
 		return fmt.Errorf("%s is a how-to, which only the operator may have forgotten", id)
 	}
 	removed, err := t.MemoryMgr.ForgetFact(ctx, id)
+	if errors.Is(err, memory.ErrNotThisChats) {
+		return fmt.Errorf("nothing was forgotten: %s was not said in this chat alone, so only the operator may have it forgotten", id)
+	}
 	if err != nil {
 		return fmt.Errorf("delete memory %s: %w", id, err)
 	}

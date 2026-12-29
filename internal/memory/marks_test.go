@@ -199,7 +199,7 @@ func TestForgettingOrUndoingBringsItBack(t *testing.T) {
 		b.say("m2", onBirch, at)
 		paths, _ := b.holding("birch")
 		for _, p := range paths {
-			if _, err := b.m.ForgetFact(ctx, p); err != nil {
+			if _, err := b.m.ForgetFact(WithEveryMemory(ctx), p); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -212,7 +212,7 @@ func TestForgettingOrUndoingBringsItBack(t *testing.T) {
 		b.say("m1", onAlder, at.Add(-day))
 		b.say("m2", onBirch, at)
 		paths, _ := b.holding("birch")
-		if _, err := b.m.Correct(ctx, paths[0], "Heron stages on birch."); err != nil {
+		if _, err := b.m.Correct(WithEveryMemory(ctx), paths[0], "Heron stages on birch."); err != nil {
 			t.Fatal(err)
 		}
 		b.compared()
@@ -227,14 +227,14 @@ func TestForgettingOrUndoingBringsItBack(t *testing.T) {
 		if err != nil || len(all) != 1 || all[0].Older != onAlder || all[0].Newer != onBirch {
 			t.Fatalf("marks %+v, %v", all, err)
 		}
-		if n, err := b.m.UndoMarks(ctx, all[0].ID, time.Time{}); n != 1 || err != nil {
+		if n, err := b.m.UndoMarks(WithEveryMemory(ctx), all[0].ID, time.Time{}); n != 1 || err != nil {
 			t.Fatal(n, err)
 		}
 		b.tells("alder")
 		b.tells("birch")
 		b.say("m3", onBirch, at.Add(time.Minute))
 		b.tells("alder")
-		if _, err := b.m.UndoMarks(ctx, "nothing", time.Time{}); !errors.Is(err, ErrNoMark) {
+		if _, err := b.m.UndoMarks(WithEveryMemory(ctx), "nothing", time.Time{}); !errors.Is(err, ErrNoMark) {
 			t.Error(err)
 		}
 	})
@@ -247,7 +247,7 @@ func TestForgettingOrUndoingBringsItBack(t *testing.T) {
 		if got := b.say("m2", again, at); got.State != SaveSame {
 			t.Fatalf("%+v", got)
 		}
-		if n, err := b.m.UndoMarks(ctx, "", time.Now().Add(-time.Hour)); n != 2 || err != nil {
+		if n, err := b.m.UndoMarks(WithEveryMemory(ctx), "", time.Now().Add(-time.Hour)); n != 2 || err != nil {
 			t.Fatal(n, err)
 		}
 		b.settle()

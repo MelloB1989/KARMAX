@@ -114,7 +114,7 @@ func TestACachedAnswerDoesNotOutliveAChangeToIt(t *testing.T) {
 	op := Asker{Operator: true}
 	r.st.files[kpath] = "Kestrel is the billing service.\n\n## Kestrel moved\n\n" + kestrel
 	r.recall("Kestrel", op)
-	if err := r.m.Forget(kpath + "#kestrel-moved"); err != nil {
+	if err := r.m.Forget(WithEveryMemory(context.Background()), kpath+"#kestrel-moved"); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
