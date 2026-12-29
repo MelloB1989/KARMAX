@@ -87,7 +87,7 @@ func (f *Fleet) openParts(p ledger.Project, asks []ledger.LeadAsk) (parts []stri
 		}
 	}
 	for _, m := range ms {
-		if m.State != ledger.MilestoneDone && !busy[m.ID] {
+		if m.State != ledger.MilestoneDone && m.State != ledger.MilestoneCancelled && !busy[m.ID] {
 			parts = append(parts, fmt.Sprintf("milestone %s is %s and has no open task", m.ID, m.State))
 		}
 	}

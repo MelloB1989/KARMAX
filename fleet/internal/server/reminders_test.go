@@ -1,10 +1,12 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -431,4 +433,123 @@ func TestALeadChangesARequest(t *testing.T) {
 	if again, code := change(now.Request, "lead-token-shop", `{"title":"Red?"}`); code != 200 || m.asked(again.Request) != "bob@example.org" || again.Title != "Red?" {
 		t.Errorf("%d %+v", code, again)
 	}
+}
+
+// A project that ended asks nobody any more, however it ended and whatever was open before fleetd knew that.
+func TestNobodyIsRemindedForAProjectThatEnded(t *testing.T) {
+	state := func(s string) func(t *testing.T, m *requestRig) {
+		return func(t *testing.T, m *requestRig) {
+			p, err := m.db.Project("shop")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.State = s
+			if err := m.db.PutProject(*p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		end  func(t *testing.T, m *requestRig)
+		want string
+	}{
+		"closed": {func(t *testing.T, m *requestRig) {
+			if ok, err := m.db.CloseProject("shop", m.at, "lead-shop"); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+		}, ledger.RequestWithdrawn},
+		"closed before": {state(ledger.ProjectClosed), ledger.RequestOpen},
+		"done":          {state(ledger.ProjectDone), ledger.RequestOpen},
+		"cancelled":     {state(ledger.ProjectCancelled), ledger.RequestOpen},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newRequestRig(t)
+			m.byDay(9, 0)
+			r := m.ask(`{"to":"operator","kind":"question","title":"Blue?"}`)
+			if at := m.pass(5*time.Hour, nil); len(at) == 0 {
+				t.Fatal("not reminded while it is active")
+			}
+			c.end(t, m)
+			if at := m.pass(30*time.Hour, nil); len(at) != 0 {
+				t.Errorf("reminded at %v", at)
+			}
+			if s := m.request(r.Request).State; s != c.want {
+				t.Errorf("the request is %s, want %s", s, c.want)
+			}
+			if c.want == ledger.RequestWithdrawn {
+				if l, err := m.db.UnreadNotifications("op@example.com"); err != nil || len(l) != 0 {
+					t.Errorf("unread: %+v %v", l, err)
+				}
+				return
+			}
+			state(ledger.ProjectActive)(t, m)
+			if at := m.pass(24*time.Hour, nil); len(at) == 0 {
+				t.Error("not reminded when it is active again")
+			}
+		})
+	}
+}
+
+// What is older than the reminders waits for the next morning when fleetd is updated, and then people are told one after the other.
+func TestTheFirstStartRingsNobodyAtOnce(t *testing.T) {
+	m := newRequestRig(t)
+	start := m.byDay(10, 0)
+	m.notes.svc.Now = func() time.Time { return m.at }
+	for i := range 3 {
+		m.ask(fmt.Sprintf(`{"to":"owner","kind":"question","title":"Old %d"}`, i))
+	}
+	m.pass(5*time.Hour, nil)
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(t.TempDir()), "*", "fleet.db"))
+	if err != nil || len(files) == 0 {
+		t.Fatal(files, err)
+	}
+	raw, err := sql.Open("sqlite", files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if res, err := raw.Exec(`UPDATE requests SET remind=NULL`); err != nil { // files[0] is the rig's ledger
+		t.Fatal(err)
+	} else if n, _ := res.RowsAffected(); n != 3 {
+		t.Fatalf("%d requests", n)
+	}
+	if _, err := raw.Exec(`UPDATE requests SET remind=NULL, reminds=0, reminded=0; DELETE FROM reminders; DELETE FROM notifications WHERE key LIKE 'remind:%'`); err != nil {
+		t.Fatal(err)
+	}
+	m.again()
+	m.notes.svc.Step(t.Context(), m.at)
+	m.pushes.take()
+	m.ask(`{"to":"operator","kind":"question","title":"New"}`)
+	n := len(m.chat.sent)
+	var pushed []string
+	at := m.pass(start.AddDate(0, 0, 1).Sub(m.at), func() {
+		m.notes.svc.Step(t.Context(), m.at)
+		for _, p := range m.pushes.take() {
+			if strings.Contains(p.Title, "till wait") {
+				pushed = append(pushed, m.at.Format("15:04"))
+			}
+		}
+	})
+	day := start.AddDate(0, 0, 1).Format("2 ")
+	for who, want := range map[string]string{"ada@example.com": "08:00", "bob@example.org": "08:40", "op@example.com": "09:20"} {
+		l := at[who]
+		if who == "op@example.com" { // the new one is brought to mind on the day itself, alone
+			if len(l) != 2 || strings.HasPrefix(l[0], day) {
+				t.Fatalf("%s: %v", who, l)
+			}
+			l = l[1:]
+		}
+		if len(l) != 1 || l[0] != day+want {
+			t.Errorf("%s: reminded at %v, want %s", who, l, day+want)
+		}
+	}
+	if !slices.Equal(pushed, []string{"08:05", "08:40"}) { // Ada and Bob have a phone; a push is one look after its round
+		t.Errorf("pushed at %v", pushed)
+	}
+	for _, x := range m.chat.sent[n:] {
+		if ledger.IsReminder(x.Key) && strings.Contains(x.Text, "New") && !strings.Contains(x.Text, "Old") {
+			return
+		}
+	}
+	t.Error("the new one is not brought to mind alone")
 }

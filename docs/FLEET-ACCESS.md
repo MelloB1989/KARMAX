@@ -536,7 +536,7 @@ Updates are in the inbox at once, and go to phones and chats once a day, all in 
 (3 hours; what is `urgent` every hour), and only outside the quiet hours, but for `production`. So it is with what holds work: `question`,
 `blocked`, `approval` and `uat`, and a `review` that names what it `holds`. A person gets one message for all of theirs that are due (what is due
 within half of its pause goes along): what waits, since when, and what stands still by it. A request is brought to mind 4 times in a day at most, and once it was, only each
-morning. An agent's question that no session is left for only stands in the list: nobody is reminded of it, and no reminder counts it. An answer anywhere, a withdrawal or the deadline ends it for everybody; what a reminder in the inbox has of it goes too. An inbox has one
+morning. An agent's question that no session is left for only stands in the list: nobody is reminded of it, and no reminder counts it. A request that is older than the reminders themselves (fleetd was updated) is brought to mind the next morning first, and people hear of these one after the other, within two hours. Nor is anybody reminded of a request whose project is not active; a project that is closed withdraws its open requests, but an extension's. An answer anywhere, a withdrawal or the deadline ends it for everybody; what a reminder in the inbox has of it goes too. An inbox has one
 reminder at a time. What is decided on GitHub is answered there: whoever did so says it with one choice, in the reminder or in the app.
 
 ```yaml

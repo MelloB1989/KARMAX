@@ -19,6 +19,7 @@ const (
 	remindUrgent = time.Hour       // between the reminders of what is urgent
 	remindMost   = 4               // in a day, of one request; from then on once each morning
 	remindLater  = 5 * time.Minute // when it cannot be said now who may read it
+	remindSpread = 2 * time.Hour   // over which people are first told of what is older than the reminders
 	remindLines  = 10              // of one message
 )
 
@@ -97,10 +98,21 @@ func (q *Requests) remind(ctx context.Context) error {
 	}
 	due := false
 	var round []ledger.Request
+	goesOn := map[string]bool{"": true} // projects
 	for _, r := range l {
+		if _, ok := goesOn[r.Project]; !ok {
+			p, e := q.db().Project(r.Project)
+			if e != nil && !errors.Is(e, ledger.ErrNoProject) {
+				return errors.Join(err, e)
+			}
+			goesOn[r.Project] = e == nil && p.State == ledger.ProjectActive
+		}
 		switch at := r.Remind; {
+		case !goesOn[r.Project]: // nothing stands still by it; one that is active again is looked at anew
 		case !holdsWork(r) || quiet(r):
 			err = errors.Join(err, q.db().SetRemind(r.ID, time.Time{}))
+		case at.IsZero() && r.Reminds < 0: // it is older than the reminders: not in the minutes of an update
+			err = errors.Join(err, q.db().SetRemind(r.ID, q.Clock.Morning(now.Add(time.Hour))))
 		case at.IsZero():
 			err = errors.Join(err, q.db().SetRemind(r.ID, q.remindAt(r, now)))
 		case q.Clock.After(now, 0, r.Urgent && r.Production).After(now):
@@ -123,6 +135,7 @@ func (q *Requests) remind(ctx context.Context) error {
 	type person struct {
 		email      string
 		chat, loud bool
+		old        bool // something of theirs is older than the reminders
 		of         []ledger.Request
 	}
 	people := map[string]*person{}
@@ -148,7 +161,7 @@ func (q *Requests) remind(ctx context.Context) error {
 				x = &person{}
 				people[p.Login] = x
 			}
-			x.of, x.loud = append(x.of, r), x.loud || r.Urgent && r.Production
+			x.of, x.loud, x.old = append(x.of, r), x.loud || r.Urgent && r.Production, x.old || r.Reminds < 0
 			// By the same ways as before: a chat that the request did not go to, or did not reach, gets no reminder of it.
 			if q.Chat != nil && p.Chat != ledger.ChatNone && p.Error == "" && mailable(p.Email) && q.Clock.InChat(p.Login, p.Email) {
 				x.chat, x.email = true, p.Email
@@ -157,11 +170,21 @@ func (q *Requests) remind(ctx context.Context) error {
 	}
 	var ms []ledger.Reminder
 	notes := map[string]ledger.Notification{}
+	old, nth := 0, 0
+	for _, x := range people {
+		if x.old {
+			old++
+		}
+	}
 	for _, login := range slices.Sorted(maps.Keys(people)) {
-		x := people[login]
+		x, at := people[login], now
+		if x.old { // not all people at once
+			at = now.Add(remindSpread * time.Duration(nth) / time.Duration(old))
+			nth++
+		}
 		m := ledger.Reminder{Key: ledger.ReminderKey(login, x.loud, now), Login: login, Email: x.email, At: now}
 		if x.chat {
-			m.Chat, m.Due = ledger.ChatWaits, now
+			m.Chat, m.Due = ledger.ChatWaits, at
 		}
 		for _, r := range x.of {
 			m.Requests = append(m.Requests, r.ID)
@@ -171,7 +194,7 @@ func (q *Requests) remind(ctx context.Context) error {
 		if e != nil {
 			return errors.Join(err, e)
 		}
-		ms, notes[m.Key] = append(ms, m), ledger.Notification{Kind: kindOfAll(x.of), Title: title, Body: body}
+		ms, notes[m.Key] = append(ms, m), ledger.Notification{Kind: kindOfAll(x.of), Title: title, Body: body, Due: at}
 	}
 	_, e = q.db().Remind(rs, ms, notes, now) // when one ended just now, the next step looks again
 	return errors.Join(err, e)
