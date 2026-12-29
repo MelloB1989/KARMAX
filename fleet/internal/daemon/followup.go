@@ -88,6 +88,13 @@ func (f *Fleet) followup(ctx context.Context, task, from, text, note string, now
 // but the task is closed regardless: the caller no longer wants it.
 func (f *Fleet) Cancel(ctx context.Context, task, from, reason string, now time.Time) error {
 	t, err := f.openTask(task)
+	if errors.Is(err, ErrNoTask) {
+		if f.cancelWaiting(task) { // fresh.go: a run that waits is on no ledger yet
+			f.event("", "fleet.cancel", "", map[string]string{"task": task, "by": from})
+			return nil
+		}
+		t, err = f.openTask(task) // or it was placed just now
+	}
 	if err != nil {
 		return err
 	}

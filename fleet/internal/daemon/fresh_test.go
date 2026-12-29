@@ -485,3 +485,100 @@ func TestHeldTasksLeaveThePassToOtherProjects(t *testing.T) {
 		}
 	}
 }
+
+// waitingFor starts a run whose source is away and returns once that was tried twice.
+func (r *freshRig) waitingFor(t *testing.T, ctx context.Context, task string) chan error {
+	t.Helper()
+	r.set(away)
+	done := make(chan error, 1)
+	go func() { done <- r.run(ctx, "agent-02", task) }()
+	for end := time.Now().Add(10 * time.Second); r.count() < 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the source is not tried again")
+		}
+	}
+	return done
+}
+
+func ended(t *testing.T, done chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("the run still waits")
+		return nil
+	}
+}
+
+// A run that waits for its source is cancelled by its id, or by its caller going away; nothing is handed out when the
+// source is back.
+func TestACancelEndsTheWaitForASource(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"cancel", "caller gone"} {
+		r := newFreshRig(t)
+		ctx, gone := context.WithCancel(context.Background())
+		defer gone()
+		done := r.waitingFor(t, ctx, "T1")
+		if how == "cancel" {
+			if err := r.f.Cancel(context.Background(), "T1", "karmax", "", t0); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			gone()
+		}
+		err := ended(t, done)
+		if err == nil || (how == "cancel") != errors.Is(err, errCancelled) {
+			t.Errorf("%s: the run ended with %v", how, err)
+		}
+		r.set(nil)
+		if got := relays(r.boxes["agent-02"]); len(got) != 0 {
+			t.Errorf("%s: handed out all the same: %q", how, got)
+		}
+		if _, err := r.f.db.Task("T1"); err == nil {
+			t.Errorf("%s: a task is on the ledger", how)
+		}
+		if err := r.f.Cancel(context.Background(), "T1", "karmax", "", t0); !errors.Is(err, ErrNoTask) {
+			t.Errorf("%s: a second cancel: %v", how, err)
+		}
+	}
+}
+
+// fleetd's stop ends the wait at once, and says that nothing was started.
+func TestAStopEndsTheWaitForASource(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	done := r.waitingFor(t, context.Background(), "T1")
+	r.f.Shutdown()
+	if err := ended(t, done); !errors.Is(err, ErrStopping) {
+		t.Errorf("the run ended with %v", err)
+	}
+	if got := relays(r.boxes["agent-02"]); len(got) != 0 {
+		t.Errorf("handed out: %q", got)
+	}
+}
+
+// A source that did not work the last time either is tried once after a lull, not waited for again.
+func TestASourceThatNeverWorksIsNotWaitedForAgain(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	r.set(away)
+	r.f.fresh.loaded = true
+	ago := time.Now().Add(-time.Hour)
+	r.f.fresh.repos = map[string]*freshRepo{"shop main": {err: errors.New("away"), failing: ago, tried: ago}}
+	done := make(chan error, 1)
+	go func() { done <- r.run(context.Background(), "agent-02", "T1") }()
+	if err := ended(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if got := relays(r.boxes["agent-02"]); r.count() == 0 || len(got) != 1 || !strings.Contains(got[0], "could not be refreshed") {
+		t.Errorf("%d fetches, brief %q", r.count(), got)
+	}
+}
+
+func TestReasonLeavesOutGitsHints(t *testing.T) {
+	err := errors.New("git fetch: exit status 1: hint: Support for <GIT_DIR>/info/grafts is deprecated\nhint: and more of it\nerror: cannot lock ref")
+	if got := reason(err); got != "git fetch: exit status 1: error: cannot lock ref" {
+		t.Errorf("reason = %q", got)
+	}
+}

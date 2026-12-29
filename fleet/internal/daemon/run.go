@@ -341,6 +341,8 @@ type RunRequest struct {
 	ruled bool
 	// passed are the agents the run could not start on.
 	passed []passedOn
+	// waiting is where Cancel finds the run while it has no task on the ledger (fresh.go).
+	waiting *waitingRun
 }
 
 // passedOn is an agent a run could not start on, and why.
@@ -443,8 +445,17 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	if err != nil {
 		return RunReply{}, err
 	}
+	ctx, w, done := f.runWaits(ctx, in.Task) // fresh.go
+	defer done()
+	in.waiting = w
 	if in.From != fleetdAgent && (in.Agent == "" || !f.Sandbox(in.Agent)) { // fresh.go: no agent is held while a source does not answer
 		if _, err := f.freshen(ctx, in.Repo, in.Project, cmp.Or(f.fresh.hold, FreshHold)); err != nil {
+			if f.isCancelled(w) {
+				err = errCancelled
+			}
+			return RunReply{}, err
+		}
+		if err := ctx.Err(); err != nil && !f.isCancelled(w) { // whoever asked is gone
 			return RunReply{}, err
 		}
 	}
@@ -495,11 +506,14 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 			}
 			continue // place passes over it now
 		}
-		if !errors.Is(err, ErrConflict) || errors.Is(err, errOvertaken) || !time.Now().Add(f.waitEvery).Before(deadline) {
+		if !errors.Is(err, ErrConflict) || errors.Is(err, errOvertaken) || errors.Is(err, errCancelled) || !time.Now().Add(f.waitEvery).Before(deadline) {
 			return RunReply{}, in.notStarted(err)
 		}
 		select {
 		case <-ctx.Done():
+			if f.isCancelled(w) {
+				return RunReply{}, errCancelled
+			}
 			return RunReply{}, ctx.Err()
 		case <-time.After(f.waitEvery):
 		}
@@ -580,6 +594,9 @@ func (f *Fleet) retried(ctx context.Context, in RunRequest, rep RunReply, admin 
 func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply, error) {
 	f.runMu.Lock()
 	defer f.runMu.Unlock()
+	if in.waiting != nil && in.waiting.cancelled {
+		return RunReply{}, errCancelled
+	}
 	if in.Still != nil {
 		among, err := in.Still()
 		if err != nil {
@@ -709,6 +726,9 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 	}
 	text = own(oneLine(text)+" ") + in.Brief
 	note, err := f.handout(ctx, rep.Agent, in.Repo, in.Project, rep.Task, in.From, now) // fresh.go: the repo and the host's mirror are current before the brief
+	if t, e := f.db.Task(rep.Task); e == nil && t.Outcome == "cancelled" {              // meanwhile
+		return RunReply{}, errCancelled
+	}
 	if err == nil && note != "" {
 		text += own("\n\n[fleetd] " + note)
 	}

@@ -53,6 +53,9 @@ This holds for every host, with a mirror or without. Before fleetd hands out a t
 - **Limits:** a fetch takes at most 60s, tasks at once share it, and one younger than 60s serves again. The host's mirror then has 60s to get the commit; if it does not, the brief says so.
 - **The brief** names the repo, the base, its full commit and when it was fetched.
 - **No answer:** the task waits and is tried again for up to 10 minutes. Then it goes out with `could not be refreshed, this copy is N hours old`, and its giver is told.
+  - A source that did not work the last time either is tried once more, not waited for again.
+  - `fleetctl cancel <task>` ends the wait, and so does ending the `fleetctl run` that waits. When fleetd stops, the run is answered `run it again` (503), and `fleetctl run` sends it again by itself.
+- **The base** is the project's, else the one `fleet.yaml` gives, else the shared clone's own default branch. When a source changed its default branch, set the base.
 - **No source known:** said once in fleetd's log and in each brief; nothing waits.
 - **The report:** fleetd adds a line when the branch lacks the commit the brief named. It refuses nothing.
 - fleetd's own reviews and guests' sandboxes are left as they are.

@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -64,7 +65,7 @@ type NotFresh struct {
 
 func (e *NotFresh) Error() string {
 	return fmt.Sprintf("repo %s could not be refreshed from its source (%s): the task is not started on old code; it goes out with a warning if that lasts until %s",
-		e.Repo, oneLine(clip(e.Cause.Error(), 200)), e.Until.UTC().Format("15:04 UTC"))
+		e.Repo, reason(e.Cause), e.Until.UTC().Format("15:04 UTC"))
 }
 
 func (e *NotFresh) Unwrap() error { return ErrConflict }
@@ -75,6 +76,73 @@ type baseAt struct {
 	at              time.Time // when it was fetched, or how old the copy is when it was not
 	why             string    // why it is not fresh, "" when it is
 	noSource        bool
+}
+
+// ErrStopping ends the wait for a source when fleetd stops: nothing was started, and whoever asked sends it again.
+var ErrStopping = errors.New("fleetd is stopping and nothing was started: run it again")
+
+// errCancelled is a run that somebody cancelled before its agent had the brief.
+var errCancelled = fmt.Errorf("%w: cancelled before an agent had it", ErrConflict)
+
+// waitingRun is a run in Run that may have no task on the ledger yet; runMu guards it.
+type waitingRun struct {
+	stop      context.CancelFunc
+	cancelled bool
+}
+
+// runWaits lets Cancel find a run by its id until done is called.
+func (f *Fleet) runWaits(ctx context.Context, task string) (_ context.Context, w *waitingRun, done func()) {
+	ctx, stop := context.WithCancel(ctx)
+	w = &waitingRun{stop: stop}
+	f.runMu.Lock()
+	defer f.runMu.Unlock()
+	if f.waiting == nil {
+		f.waiting = map[string][]*waitingRun{}
+	}
+	f.waiting[task] = append(f.waiting[task], w)
+	return ctx, w, func() {
+		stop()
+		f.runMu.Lock()
+		defer f.runMu.Unlock()
+		f.waiting[task] = slices.DeleteFunc(f.waiting[task], func(o *waitingRun) bool { return o == w })
+		if len(f.waiting[task]) == 0 {
+			delete(f.waiting, task)
+		}
+	}
+}
+
+// cancelWaiting ends the runs of a task that is not on the ledger; false when there is none, or it is there by now.
+func (f *Fleet) cancelWaiting(task string) bool {
+	f.runMu.Lock()
+	defer f.runMu.Unlock()
+	if _, err := f.db.Task(task); !errors.Is(err, sql.ErrNoRows) {
+		return false
+	}
+	for _, w := range f.waiting[task] {
+		w.cancelled = true
+		w.stop()
+	}
+	return task != "" && len(f.waiting[task]) > 0
+}
+
+func (f *Fleet) isCancelled(w *waitingRun) bool {
+	f.runMu.Lock()
+	defer f.runMu.Unlock()
+	return w.cancelled
+}
+
+// reason is an error for a brief: one line, without git's hints, which hide the cause.
+func reason(err error) string {
+	var kept []string
+	for l := range strings.Lines(err.Error()) {
+		if before, _, ok := strings.Cut(l, "hint:"); ok {
+			l = before
+		}
+		if l = strings.TrimSpace(l); l != "" {
+			kept = append(kept, l)
+		}
+	}
+	return oneLine(clip(strings.Join(kept, " "), 200))
 }
 
 var errNoSource = errors.New("no source is known for it: set sync.source or sync.sources.<repo> in fleet.yaml")
@@ -177,7 +245,7 @@ func (f *Fleet) freshen(ctx context.Context, repo, project string, hold time.Dur
 				last = time.Unix(n, 0)
 			}
 		}
-		return &baseAt{repo: repo, base: base, sha: copied, at: last, why: oneLine(clip(why.Error(), 200))}
+		return &baseAt{repo: repo, base: base, sha: copied, at: last, why: reason(why)}
 	}
 	rem, _, err := f.source(ctx, repo)
 	if errors.Is(err, errNoSource) {
@@ -198,6 +266,9 @@ func (f *Fleet) freshen(ctx context.Context, repo, project string, hold time.Dur
 	for {
 		dl, bounded := ctx.Deadline()
 		r := f.fetchFresh(ctx, rem, err, repo, base, hold, bounded)
+		if r.err != nil && f.stopping() {
+			return nil, ErrStopping
+		}
 		if r.err == nil {
 			return &baseAt{repo: repo, base: base, sha: r.SHA, at: r.At}, nil
 		}
@@ -213,6 +284,8 @@ func (f *Fleet) freshen(ctx context.Context, repo, project string, hold time.Dur
 		}
 		select {
 		case <-ctx.Done():
+		case <-f.bgCtx().Done():
+			return nil, ErrStopping
 		case <-time.After(min(cmp.Or(f.fresh.again, freshAgain), time.Until(until))):
 		}
 	}
@@ -236,9 +309,6 @@ func (f *Fleet) fetchFresh(ctx context.Context, rem remote, bad error, repo, bas
 			r.err != nil && time.Since(r.tried) < cmp.Or(s.again, freshAgain) {
 			defer s.mu.Unlock()
 			return *r
-		}
-		if time.Since(r.tried) > max(hold, time.Minute) {
-			r.err, r.failing = nil, time.Time{} // nobody asked since: that it failed then says nothing now
 		}
 		done := make(chan struct{})
 		r.running = done
