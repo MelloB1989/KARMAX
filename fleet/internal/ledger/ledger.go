@@ -132,6 +132,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "delivered_at", "INTEGER"},
 		{"tasks", "admin_work", "INTEGER"},
 		{"lead_mail", "maybe", "INTEGER"},
+		{"lead_mail", "again", "INTEGER"},
 		{"tasks", "given", "TEXT"},
 		{"tasks", "auto_closed", "INTEGER"},
 		{"tasks", "ended_grants", "TEXT"},

@@ -856,6 +856,19 @@ func (f *Fleet) alert(ctx context.Context, name, text string) {
 	f.event(name, "fleet.alert", "", map[string]string{"text": text})
 }
 
+// alertOut is alert for what must not be lost: false when it did not go out, and it is to be tried again.
+func (f *Fleet) alertOut(ctx context.Context, name, text string) bool {
+	f.Log("%s", text)
+	if f.notify != nil {
+		if err := f.notify.Notify(ctx, text); err != nil {
+			f.Log("alert %s: %v; trying again", name, err)
+			return false
+		}
+	}
+	f.event(name, "fleet.alert", "", map[string]string{"text": text})
+	return true
+}
+
 // alertHeld tells you, once per message, of one held for a receiver longer
 // than Thresholds.HeldAlertAfter. It stays held: nothing is dropped.
 func (f *Fleet) alertHeld(ctx context.Context, now time.Time) {

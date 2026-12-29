@@ -31,6 +31,7 @@ type LeadMail struct {
 	At      time.Time
 	Sending time.Time // when a send of it began that has not ended: one of a fleetd that stopped in it may have arrived
 	Maybe   int       // sends of it that ran out of time, and may have arrived
+	Again   time.Time // not to be tried before
 	Alerted time.Time // when the operator was told that the lead does not have it
 }
 
@@ -66,7 +67,7 @@ func addLeadMail(e execer, m LeadMail) error {
 
 // UntoldLeads is what the leads are still to be told, oldest first.
 func (db *DB) UntoldLeads() ([]LeadMail, error) {
-	rows, err := db.sql.Query(`SELECT id, project, COALESCE(relay,0), own, task, agent, kind, line, at, sending, alerted, COALESCE(maybe,0)
+	rows, err := db.sql.Query(`SELECT id, project, COALESCE(relay,0), own, task, agent, kind, line, at, sending, alerted, COALESCE(maybe,0), again
 		FROM lead_mail WHERE told IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -76,11 +77,11 @@ func (db *DB) UntoldLeads() ([]LeadMail, error) {
 	for rows.Next() {
 		var m LeadMail
 		var at int64
-		var sending, alerted sql.NullInt64
-		if err := rows.Scan(&m.ID, &m.Project, &m.Relay, &m.Own, &m.Task, &m.Agent, &m.Kind, &m.Line, &at, &sending, &alerted, &m.Maybe); err != nil {
+		var sending, alerted, again sql.NullInt64
+		if err := rows.Scan(&m.ID, &m.Project, &m.Relay, &m.Own, &m.Task, &m.Agent, &m.Kind, &m.Line, &at, &sending, &alerted, &m.Maybe, &again); err != nil {
 			return nil, err
 		}
-		m.At, m.Sending, m.Alerted = time.Unix(at, 0), fromUnix(sending), fromUnix(alerted)
+		m.At, m.Sending, m.Alerted, m.Again = time.Unix(at, 0), fromUnix(sending), fromUnix(alerted), fromUnix(again)
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -96,9 +97,10 @@ func (db *DB) LeadMailUnsent(ids []int64) error {
 	return db.leadMail(`UPDATE lead_mail SET sending=NULL WHERE told IS NULL AND id=?`, nil, ids)
 }
 
-// LeadMailMaybe records that a send of these ran out of time: they may have arrived.
-func (db *DB) LeadMailMaybe(ids []int64) error {
-	return db.leadMail(`UPDATE lead_mail SET sending=NULL, maybe=COALESCE(maybe,0)+1 WHERE told IS NULL AND id=?`, nil, ids)
+// LeadMailMaybe records how often a word may have arrived, with no send of it on its way, and when it is tried again.
+func (db *DB) LeadMailMaybe(id int64, times int, again time.Time) error {
+	_, err := db.sql.Exec(`UPDATE lead_mail SET sending=NULL, maybe=?, again=? WHERE told IS NULL AND id=?`, times, again.Unix(), id)
+	return err
 }
 
 // LeadMailAlerted records that the operator was told of these.
