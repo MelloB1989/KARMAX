@@ -243,6 +243,10 @@ func deskErr(err error) error {
 		return conflict{err}
 	case errors.Is(err, desk.ErrTooLarge):
 		return tooLarge{err}
+	case errors.Is(err, desk.ErrNotTaking): // of a desk that types (desk.Manager.Types), as the next
+		return conflict{err}
+	case errors.Is(err, desk.ErrUnsure): // never a 503: fleetctl asks again after one, and it would be there twice
+		return namedConflict{err, "unsure"}
 	}
 	return err
 }
