@@ -1027,7 +1027,7 @@ func TestAPlanTasksBranchIsInItsBrief(t *testing.T) {
 func (r *freshRig) pushTopic(t *testing.T, name string) string {
 	t.Helper()
 	gitIn(t, r.other, "checkout", "--quiet", "--detach", "origin/main")
-	gitIn(t, r.other, "commit", "--quiet", "--allow-empty", "-m", name)
+	gitIn(t, r.other, "commit", "--quiet", "--allow-empty", "-m", name+time.Now().String()) // never the commit of a branch of that name before
 	gitIn(t, r.other, "push", "--quiet", "origin", "HEAD:refs/heads/"+name)
 	return gitIn(t, r.other, "rev-parse", "HEAD")
 }
@@ -1094,6 +1094,7 @@ func TestABranchThatIsGoneBlocksNoBegunWork(t *testing.T) {
 func TestAnOldBranchInTheWayOfAName(t *testing.T) {
 	t.Parallel()
 	r := newFreshRig(t)
+	r.f.fresh.reuse = time.Nanosecond
 	run := func(agent, branch, sha, old string) {
 		t.Helper()
 		if _, err := r.f.Run(context.Background(), RunRequest{Brief: "go", Repo: "shop", Branch: branch, Agent: agent, From: "karmax", Task: "T-" + agent}, t0); err != nil {
