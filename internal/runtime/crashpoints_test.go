@@ -415,6 +415,7 @@ func TestATaskIsToldOfItsOwnRequestsSendsAmongManyOthers(t *testing.T) {
 		t.Run(c.kind, func(t *testing.T) {
 			rt := sessionRuntime(t)
 			row := interruptedRequest(t, rt, "req-many", c.kind)
+			journalledTurn(t, rt, "evt-other", bus.EventCommsMessage, nil)
 			for i := range 15 {
 				wentOut(t, rt, i, comms.ProducerLoop, "a-list", fmt.Sprintf("loop post %d", i), "")
 				wentOut(t, rt, 100+i, "", "somebody", fmt.Sprintf("other answer %d", i), "evt-other")
@@ -437,6 +438,63 @@ func TestATaskIsToldOfItsOwnRequestsSendsAmongManyOthers(t *testing.T) {
 				t.Errorf("told of others' messages: %s", task.Progress)
 			}
 		})
+	}
+}
+
+// journalledTurn journals the turn of an event.
+func journalledTurn(t *testing.T, rt *KarmaxRuntime, id string, kind bus.EventKind, payload map[string]any) {
+	t.Helper()
+	evt := bus.NewEvent(kind, "nexus", payload)
+	evt.ID = id
+	if !rt.openTurn(evt) {
+		t.Fatalf("the turn of %s is not journalled", id)
+	}
+}
+
+// What was sent by the turn that heard of the end of the request's delegation is
+// the request's own; so is what nothing shows to be another's.
+func TestATaskIsToldWhatItsRequestsDelegationsLedToSending(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	rt := sessionRuntime(t)
+	row := interruptedRequest(t, rt, "req-deleg", agent.RequestChat)
+	journalledTurn(t, rt, "evt-other", bus.EventCommsMessage, nil)
+	journalledTurn(t, rt, "delegation-done-1", bus.EventDelegationDone, map[string]any{"origin_request": "req-deleg"})
+	journalledTurn(t, rt, "delegation-done-2", bus.EventDelegationDone, map[string]any{"origin_request": "delegation-done-1"})
+	journalledTurn(t, rt, "delegation-done-3", bus.EventDelegationDone, map[string]any{"job_id": "3"})
+	journalledTurn(t, rt, "delegation-done-4", bus.EventDelegationDone, map[string]any{"origin_request": "evt-other"})
+	journalledTurn(t, rt, "delegation-done-5", bus.EventDelegationDone, map[string]any{"origin_request": "req-deleg"})
+	for id, events := range map[string][]string{"lane-own": {"evt-other", "delegation-done-5"}, "lane-other": {"evt-other", "delegation-done-4"}} {
+		if err := rt.store.StartTurnBatch(store.TurnBatch{ID: id, AgentID: "nexus", EventIDs: events, Lanes: []string{"x"}, StartedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sends := []struct {
+		turn, text string
+		told       bool
+	}{
+		{"delegation-done-1", "the report is ready", true},
+		{"delegation-done-2", "the second report is ready", true},
+		{"delegation-done-3", "a report of unknown origin", true},
+		{"lane-own", "a report from a turn of two events", true},
+		{"no-such-turn", "from a turn nothing is known of", true},
+		{"evt-other", "an answer to somebody else", false},
+		{"delegation-done-4", "a report for somebody else", false},
+		{"lane-other", "two things for somebody else", false},
+	}
+	for i, s := range sends {
+		wentOut(t, rt, i, "", "a-client", s.text, s.turn)
+	}
+	if !rt.recoverRequest(row) {
+		t.Fatal("no task goes on with the request")
+	}
+	task, _, err := rt.store.GetTaskForRequest("req-deleg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sends {
+		if strings.Contains(task.Progress, s.text) != s.told {
+			t.Errorf("sent by %s, told should be %v: %q", s.turn, s.told, s.text)
+		}
 	}
 }
 

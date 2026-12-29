@@ -133,26 +133,31 @@ func SpokeBeforeStart(st *store.Store, log *zap.Logger, t store.AgentTurn, said 
 	return slices.ContainsFunc(whose, func(w whoseSend) bool { return w == itsOwn || w == nobodySays })
 }
 
-// WithoutOthersSends drops from rows what the ledger of sends has under another
-// turn than t, which a process that is gone left open. What nobody has on record
-// stays: a send told of once too often is better than one made twice.
+// WithoutOthersSends drops from rows what the ledger of sends has under a turn
+// that is shown to be of something else than t's request, which a process that is
+// gone left open. What cannot be told stays: a send told of once too often is
+// better than one made twice.
 func WithoutOthersSends(st *store.Store, log *zap.Logger, t store.AgentTurn, rows []store.StoredChannelMessage) []store.StoredChannelMessage {
 	if len(rows) == 0 || !comms.SendOnce() {
 		return rows // nothing is written down of whose a send is
 	}
-	ids := []string{t.EventID}
-	if t.EventKind == RequestAsk {
-		// A workflow's question sends under an id of its own (WorkflowTurn),
-		// which its request does not know: any of those may be this one's.
-		ledger, err := store.ReadTwice(func() ([]comms.SendRecord, error) { return comms.Sends(st) })
-		if err != nil {
-			log.Warn("could not read whose the sends since a request began are", zap.String("request", t.EventID), zap.Error(err))
-			return rows
+	ledger, err := store.ReadTwice(func() ([]comms.SendRecord, error) { return comms.Sends(st) })
+	if err != nil {
+		log.Warn("could not read whose the sends since a request began are", zap.String("request", t.EventID), zap.Error(err))
+		return rows
+	}
+	ids, seen := []string{t.EventID}, map[string]bool{"": true, t.EventID: true}
+	for _, s := range ledger {
+		if seen[s.Turn] {
+			continue
 		}
-		for _, s := range ledger {
-			if strings.HasPrefix(s.Turn, WorkflowTurn) {
-				ids = append(ids, s.Turn)
-			}
+		seen[s.Turn] = true
+		others, err := turnOfAnother(st, t, s.Turn)
+		if err != nil {
+			log.Warn("could not read what a turn that sent was for", zap.String("turn", s.Turn), zap.Error(err))
+		}
+		if !others {
+			ids = append(ids, s.Turn)
 		}
 	}
 	whose := judgeSends(st, log, ids, rows, func(time.Time) bool { return false })
@@ -163,6 +168,63 @@ func WithoutOthersSends(st *store.Store, log *zap.Logger, t store.AgentTurn, row
 		}
 	}
 	return out
+}
+
+// turnOfAnother reports whether the turn the ledger knows by id is shown to have
+// worked on something else than t's request.
+func turnOfAnother(st *store.Store, t store.AgentTurn, id string) (bool, error) {
+	if strings.HasPrefix(id, WorkflowTurn) {
+		// A workflow's question sends under an id its request does not know: any
+		// of those may be this one's, if it is such a question.
+		return t.EventKind != RequestAsk, nil
+	}
+	events, err := store.ReadTwice(func() ([]string, error) { return st.EventsOfBatch(id) })
+	if err != nil {
+		return false, err
+	}
+	if len(events) == 0 {
+		events = []string{id} // no lane turn: it goes by its event's id
+	}
+	for _, e := range events {
+		if others, err := eventOfAnother(st, t.EventID, e); err != nil || !others {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// eventOfAnother reports whether an event is shown to be about something else
+// than request. The end of a delegation is about the request it was started for,
+// also when that was started by the turn that heard of an earlier one's end.
+func eventOfAnother(st *store.Store, request, event string) (bool, error) {
+	for seen := map[string]bool{}; !seen[event]; {
+		if event == request {
+			return false, nil
+		}
+		seen[event] = true
+		type found struct {
+			turn store.AgentTurn
+			ok   bool
+		}
+		row, err := store.ReadTwice(func() (f found, err error) {
+			f.turn, f.ok, err = st.AgentTurnByEvent(event)
+			return f, err
+		})
+		if err != nil || !row.ok {
+			return false, err
+		}
+		if row.turn.EventKind != string(bus.EventDelegationDone) {
+			return true, nil
+		}
+		var e bus.Event
+		if err := json.Unmarshal([]byte(row.turn.EventJSON), &e); err != nil {
+			return false, err
+		}
+		if event, _ = e.Payload["origin_request"].(string); event == "" {
+			return false, nil // nothing says what it was started for
+		}
+	}
+	return false, nil
 }
 
 // besideBeforeStart says whether something else may have been at work at a time
