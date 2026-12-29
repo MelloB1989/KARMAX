@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // HostLink is how fleetd reaches a host and its code: by default docker over
@@ -64,6 +67,23 @@ type Sync struct {
 	Repos []string `yaml:"repos"`
 	// Every is the background sync period; default 2m.
 	Every time.Duration `yaml:"every"`
+	// Fresh fetches a repo's base from its source before a task on it is handed out; on unless set false.
+	Fresh *bool `yaml:"fresh"`
+	// Source is where a repo is fetched from: an ssh://, user@host:path or https:// address with {repo} for its name.
+	// Sources are the exceptions, by the repo's directory name under code.
+	Source  string            `yaml:"source"`
+	Sources map[string]string `yaml:"sources"`
+}
+
+// Freshens reports whether repos are fetched before a task on them is handed out.
+func (s Sync) Freshens() bool { return s.Fresh == nil || *s.Fresh }
+
+// SourceOf is the address fleet.yaml gives repo, "" for none.
+func (s Sync) SourceOf(repo string) string {
+	if u, ok := s.Sources[repo]; ok {
+		return u
+	}
+	return strings.ReplaceAll(s.Source, "{repo}", repo)
 }
 
 // Forward is one port of fleetd's that a link carries onto its host.
@@ -310,6 +330,19 @@ func (c *Config) linkValidate() error {
 	}
 	if c.Sync.Every < 10*time.Second {
 		return fmt.Errorf("sync: every %s: want at least 10s", c.Sync.Every)
+	}
+	if s := c.Sync.Source; s != "" {
+		if _, err := safegit.URLProtocol(c.Sync.SourceOf("repo")); err != nil {
+			return fmt.Errorf("sync: source: %w", err)
+		}
+		if !strings.Contains(s, "{repo}") {
+			return errors.New("sync: source: want {repo} where the repo's name goes; one repo's address goes under sources")
+		}
+	}
+	for r, u := range c.Sync.Sources {
+		if _, err := safegit.URLProtocol(u); err != nil {
+			return fmt.Errorf("sync: sources: %s: %w", r, err)
+		}
 	}
 	for _, r := range c.Sync.Repos {
 		if !repoName.MatchString(r) || r == ".mirror" {

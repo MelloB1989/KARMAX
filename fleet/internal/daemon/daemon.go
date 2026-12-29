@@ -225,7 +225,8 @@ type Fleet struct {
 	logsTail           time.Duration // how long a job's log may go on after the job has ended
 	snaps              snapState
 	merges             mergeState
-	bg                 bgState // the passes running beside the tick (big.go)
+	fresh              freshState // fresh.go
+	bg                 bgState    // the passes running beside the tick (big.go)
 
 	ruling   rulingState  // rules.go
 	refusals refusalState // gitrefusals.go: refused repos not told yet
@@ -1595,7 +1596,9 @@ func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now t
 	}
 	if _, ok := f.cfg.Worker(from); ok && (kind == "" || kind == ledger.KindReport) {
 		said := text
-		for note := range strings.Lines(withSyncNotes("", f.syncBack(ctx, from, f.reportTask(from, now), branchesIn(text, from)...))) { // syncback.go: the agent's commits reach canonical first
+		notes := f.syncBack(ctx, from, f.reportTask(from, now), branchesIn(text, from)...) // syncback.go: the agent's commits reach canonical first
+		notes = append(notes, f.baseNotes(ctx, from, said, now)...)                        // fresh.go
+		for note := range strings.Lines(withSyncNotes("", notes)) {
 			text += own(note)
 		}
 		note, err := f.checkReport(ctx, from, to, said, true, now) // rules.go: one that lacks what its task owes goes back

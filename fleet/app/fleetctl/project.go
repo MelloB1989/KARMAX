@@ -278,6 +278,13 @@ func leadLine(p fleetapi.ProjectSummary) string {
 func printProject(out io.Writer, d fleetapi.ProjectDetail) error {
 	s := d.Summary
 	fmt.Fprintf(out, "%s  %s  repo %s  base %s  plan %s  lead %s\n", s.ID, stateLine(s), s.Repo, s.Base, dash(shortSHA(s.PlanCommit)), leadLine(s))
+	if s.Source != "" {
+		last := "never fetched"
+		if !s.Fetched.IsZero() {
+			last = fmt.Sprintf("last fetched %s, %d min ago", clock(s.Fetched), int(time.Since(s.Fetched).Minutes()))
+		}
+		fmt.Fprintf(out, "source %s, %s\n", s.Source, last)
+	}
 	fmt.Fprintf(out, "%d/%d merged, %d blocked, %d parked, %d in the merge queue, %d approvals, %d jobs running, %d queued\n",
 		s.Counts["merged"], total(s.Counts), s.Blocked, s.Parked, s.Queue, s.Approvals, s.Jobs, s.JobsQueued)
 	for _, c := range d.Contacts {

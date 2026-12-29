@@ -101,14 +101,23 @@ func (f *Fleet) clone(ctx context.Context, repo string) (string, remote, error) 
 	if err != nil {
 		return "", remote{}, err
 	}
+	dir, err := f.cloneOf(ctx, repo)
+	return dir, rem, err
+}
+
+// cloneOf is fleetd's clone of repo, made on first use.
+func (f *Fleet) cloneOf(ctx context.Context, repo string) (string, error) {
+	mu := f.cloneLock(repo)
+	mu.Lock()
+	defer mu.Unlock()
 	dir := f.cloneDir(repo)
 	if _, err := os.Stat(filepath.Join(dir, "config")); err != nil {
 		if err := f.makeClone(ctx, dir); err != nil {
 			_ = os.RemoveAll(dir)
-			return "", remote{}, fmt.Errorf("fleetd's clone of %s: %w", repo, err)
+			return "", fmt.Errorf("fleetd's clone of %s: %w", repo, err)
 		}
 	}
-	return dir, rem, nil
+	return dir, nil
 }
 
 func (f *Fleet) makeClone(ctx context.Context, dir string) error {
@@ -213,13 +222,19 @@ func (f *Fleet) pushBase(ctx context.Context, dir string, rem remote, base, chec
 // checkout there: its origin/<base> always, its local base only forward and only where nobody has it checked out.
 func (f *Fleet) advanceCanonical(ctx context.Context, repo, base, ref string) error {
 	canon := f.repoDir(repo)
-	if _, err := f.git(ctx, canon, fetchArgs("file", f.cloneDir(repo), "+"+ref+":refs/remotes/origin/"+base)...); err != nil {
+	if err := f.advanceOrigin(ctx, repo, base, ref); err != nil {
 		return err
 	}
 	if f.checkedOut(ctx, canon, base) {
 		return fmt.Errorf("%s is checked out in the canonical repo: it is not moved there (git merge --ff-only in that checkout)", base)
 	}
 	_, err := f.git(ctx, canon, fetchArgs("file", f.cloneDir(repo), ref+":refs/heads/"+base)...)
+	return err
+}
+
+// advanceOrigin moves the canonical repo's origin/<base> to ref of fleetd's clone.
+func (f *Fleet) advanceOrigin(ctx context.Context, repo, base, ref string) error {
+	_, err := f.git(ctx, f.repoDir(repo), fetchArgs("file", f.cloneDir(repo), "+"+ref+":refs/remotes/origin/"+base)...)
 	return err
 }
 

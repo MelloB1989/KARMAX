@@ -538,6 +538,7 @@ func (c *Caller) seesProject(id string) bool {
 // shown is a project's summary without its lead's words and session.
 func shown(p fleetapi.ProjectSummary) fleetapi.ProjectSummary {
 	p.Lead, p.LeadState, p.LastLine, p.Note, p.LeadSession = "", "", "", "", ""
+	p.Source, p.Fetched = "", time.Time{}
 	return p
 }
 

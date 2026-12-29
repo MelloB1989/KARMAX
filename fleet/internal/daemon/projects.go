@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -504,7 +505,7 @@ func (f *Fleet) advanceWith(ctx context.Context, project string, now time.Time, 
 			}
 		}
 		if t.Tries >= maxTries && (t.State == ledger.PlanReady || t.State == ledger.PlanParked) {
-			f.tellLeadOnce(ctx, *p, fmt.Sprintf("failed:%s:%d", t.ID, t.Tries), fmt.Sprintf("plan task %s ended without a report %d times (%s); fleetd stopped running it. "+
+			f.tellLeadReplan(ctx, *p, fmt.Sprintf("failed:%s:%d", t.ID, t.Tries), fmt.Sprintf("plan task %s ended without a report %d times (%s); fleetd stopped running it. "+
 				"Run it again with fleetctl project dispatch %s %s, or re-plan it.", t.ID, t.Tries, firstNonEmpty(t.Note, "no note"), p.ID, t.ID), now)
 		}
 	}
@@ -713,7 +714,7 @@ func (f *Fleet) deadLinks(ctx context.Context, p ledger.Project, v *planView, no
 	}
 	for _, l := range v.links {
 		if d := v.byID[l.Dst]; d != nil && d.Tries >= maxTries && (d.State == ledger.PlanReady || d.State == ledger.PlanParked) {
-			f.tellLeadOnce(ctx, p, fmt.Sprintf("failing:%d:%d", l.ID, d.Tries), fmt.Sprintf("plan task %s waits on %s, which failed %d times; decide: fleetctl project dispatch %s %s, or re-plan.",
+			f.tellLeadReplan(ctx, p, fmt.Sprintf("failing:%d:%d", l.ID, d.Tries), fmt.Sprintf("plan task %s waits on %s, which failed %d times; decide: fleetctl project dispatch %s %s, or re-plan.",
 				l.Src, l.Dst, d.Tries, p.ID, l.Dst), now)
 		}
 	}
@@ -722,13 +723,22 @@ func (f *Fleet) deadLinks(ctx context.Context, p ledger.Project, v *planView, no
 
 // tellLeadOnce tells the lead something once per key, across restarts.
 func (f *Fleet) tellLeadOnce(ctx context.Context, p ledger.Project, key, text string, now time.Time) {
+	f.tellLeadWith(ctx, p, key, func() string { return text }, now)
+}
+
+// tellLeadReplan is tellLeadOnce of what may need a new plan: it names the bases to plan from, fetched now.
+func (f *Fleet) tellLeadReplan(ctx context.Context, p ledger.Project, key, text string, now time.Time) {
+	f.tellLeadWith(ctx, p, key, func() string { return strings.TrimSpace(text + " " + f.leadBases(ctx, p)) }, now)
+}
+
+func (f *Fleet) tellLeadWith(ctx context.Context, p ledger.Project, key string, text func() string, now time.Time) {
 	first, err := f.db.Told(p.ID, key, now)
 	if err != nil {
 		f.Log("ledger: told %s/%s: %v", p.ID, key, err)
 		return
 	}
 	if first {
-		f.tellLead(ctx, p, text, now)
+		f.tellLead(ctx, p, text(), now)
 	}
 }
 
@@ -1060,6 +1070,10 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	from, repo := leadOf(p), firstNonEmpty(t.Repo, p.Repo)
 	was := *t
 	id := TaskID(p.ID+" "+t.ID, now)
+	if _, err := f.freshen(dctx, repo, p.ID, cmp.Or(f.fresh.hold, freshHold)); err != nil { // before a slot is held for it
+		f.Log("project %s: resume %s: %v", p.ID, t.ID, err)
+		return true
+	}
 	// The pick passes over a slot whose sibling holds another skill of one of these names, as Run's does.
 	admin := f.OperatorAssigner(from)
 	names, err := f.withRules(t.Skills, repo, t.Kind) // rules.go
@@ -1127,7 +1141,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 		f.unreserve(t, was, agent, id, false, false, now)
 		return false
 	}
-	note, err := f.syncOut(dctx, agent, repo) // links.go: its host's mirror is current before it carries on
+	note, err := f.handout(dctx, agent, repo, p.ID, id, from, now) // fresh.go: the repo and its host's mirror are current before it carries on
 	if err != nil {
 		f.Log("project %s: resume %s on %s: %v", p.ID, t.ID, agent, err)
 		f.unreserve(t, was, agent, id, false, false, now)
@@ -1296,8 +1310,8 @@ func (f *Fleet) checkLoops(ctx context.Context, ps []ledger.Project, now time.Ti
 			}
 			if first {
 				f.event("", "fleet.loop", "", map[string]any{"project": p.ID, "tasks": ring})
-				f.tellLead(ctx, p, fmt.Sprintf("plan tasks wait on each other in a loop: %s -> %s. Break it: unblock one (a stub against the contract) or re-plan.",
-					strings.Join(ring, " -> "), ring[0]), now)
+				f.tellLead(ctx, p, fmt.Sprintf("plan tasks wait on each other in a loop: %s -> %s. Break it: unblock one (a stub against the contract) or re-plan. %s",
+					strings.Join(ring, " -> "), ring[0], f.leadBases(ctx, p)), now)
 			}
 		}
 		if err := f.db.ForgetTold(p.ID, "loop:", live); err != nil { // a loop that comes back is told again
@@ -1361,6 +1375,7 @@ func (f *Fleet) projectDetail(ctx context.Context, id string) (*fleetapi.Project
 	s := fleetapi.ProjectSummary{ID: p.ID, Repo: p.Repo, Base: p.Base, Lead: p.Lead, LeadState: f.leadState(ctx, p.Lead), State: p.State,
 		PlanCommit: p.PlanCommit, Milestones: []fleetapi.MilestoneSummary{}, Counts: map[string]int{}, Agents: []string{}, Updated: p.Updated,
 		CloseAt: p.CloseAt, ClosedAt: p.ClosedAt, Outcome: p.Outcome, CloseReason: p.CloseReason, LeadSession: p.LeadSession}
+	s.Source, s.Fetched = f.sourceView(ctx, p.Repo, p.Base) // fresh.go
 	if p.State == ledger.ProjectClosed {
 		s.LeadState = fleetapi.LeadArchived
 		if a, err := f.db.LeadArchiveOf(id); err == nil && a != nil {

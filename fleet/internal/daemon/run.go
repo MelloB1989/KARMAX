@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -442,6 +443,11 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	if err != nil {
 		return RunReply{}, err
 	}
+	if in.From != fleetdAgent && (in.Agent == "" || !f.Sandbox(in.Agent)) { // fresh.go: no agent is held while a source does not answer
+		if _, err := f.freshen(ctx, in.Repo, in.Project, cmp.Or(f.fresh.hold, freshHold)); err != nil {
+			return RunReply{}, err
+		}
+	}
 	start := time.Now()
 	deadline := start.Add(in.Queue)
 	passed, passedBy := 0, "" // the agent the task was last passed over by, while it has no other
@@ -702,7 +708,7 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 		text += " Files sent with it are in " + Inbox(rep.Task) + "."
 	}
 	text = own(oneLine(text)+" ") + in.Brief
-	note, err := f.syncOut(ctx, rep.Agent, in.Repo) // links.go: the host's mirror is current before the brief
+	note, err := f.handout(ctx, rep.Agent, in.Repo, in.Project, rep.Task, in.From, now) // fresh.go: the repo and the host's mirror are current before the brief
 	if err == nil && note != "" {
 		text += own("\n\n[fleetd] " + note)
 	}
