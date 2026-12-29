@@ -359,6 +359,33 @@ func TestALeadWhoseProjectIsClosedIsGone(t *testing.T) {
 	}
 }
 
+// While its project has no lead, a question is a quiet request to people. A lead that is there again hears of it at once.
+func TestALeadThatIsThereAgainHearsOfTheQuestionThatPeopleHave(t *testing.T) {
+	t.Parallel()
+	f, _, _, p := awayGiver(t, "cc-1")
+	at := t0.Add(2 * f.cfg.Thresholds.QuestionEscalate)
+	led := p.Lead
+	p.Lead = ""
+	if err := f.db.PutProject(p); err != nil {
+		t.Fatal(err)
+	}
+	f.escalate(t.Context(), at)
+	if n := forPeople(t, f, at); n != 1 {
+		t.Fatalf("%d questions for people", n)
+	}
+	p.Lead = led
+	if err := f.db.PutProject(p); err != nil {
+		t.Fatal(err)
+	}
+	f = loneAgain(t, f)
+	at = at.Add(10 * time.Minute)
+	f.escalate(t.Context(), at)
+	f.escalate(t.Context(), at)
+	if n := saying(texts(t, f, p.Lead), "is the schema frozen?"); n != 1 || forPeople(t, f, at) != 0 {
+		t.Fatalf("the lead has it %d times", n)
+	}
+}
+
 func TestWhatWasOpenBeforeIsToldToTheLeadOnceAnewAndWhatIsHeldStays(t *testing.T) {
 	t.Parallel()
 	f, _, d, p := func() (*Fleet, *outbox, *homeDesk, ledger.Project) { f, d, o, p := wakeFleet(t); return f, o, d, p }()

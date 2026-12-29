@@ -40,6 +40,13 @@ func holdsWork(r ledger.Request) bool {
 	return r.Kind != fleetapi.RequestReview && waits(r.Kind) || r.Kind == fleetapi.RequestReview && len(r.Holds) > 0
 }
 
+// quiet says that a request only stands in the list and rings nobody: it is an agent's question that no session is left
+// for (lone_questions.go). A lead that is there again is told of the question itself.
+func quiet(r ledger.Request) bool {
+	_, is := questionOf(r.KeyOf())
+	return is
+}
+
 // remindAt is when a request that asks nobody more is brought to mind the first time: after the last word to anybody.
 func (q *Requests) remindAt(r ledger.Request, now time.Time) time.Time {
 	last := r.Created
@@ -92,7 +99,7 @@ func (q *Requests) remind(ctx context.Context) error {
 	var round []ledger.Request
 	for _, r := range l {
 		switch at := r.Remind; {
-		case !holdsWork(r):
+		case !holdsWork(r) || quiet(r):
 			err = errors.Join(err, q.db().SetRemind(r.ID, time.Time{}))
 		case at.IsZero():
 			err = errors.Join(err, q.db().SetRemind(r.ID, q.remindAt(r, now)))

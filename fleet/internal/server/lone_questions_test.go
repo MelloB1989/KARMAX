@@ -124,15 +124,43 @@ func TestAQuestionWithNobodyLeftIsOneQuietRequestToTheOperators(t *testing.T) {
 	long := strings.Repeat("which till? ", 600)
 	f := &loneFleet{ask: []ledger.Question{{ID: 7, Agent: "agent-03", Task: "T7", Assigner: "cc-1", Text: "which till?"}, {ID: 8, Agent: "agent-05", Task: "T8", Text: long}}, open: map[int64]bool{7: true, 8: true}}
 	m.q.Questions = f
-	for range 3 {
+	m.byDay(9, 0) // a clock of its own: at night a push waits, and the test would see none
+	m.notes.svc.Now = func() time.Time { return m.at }
+	loud := m.ask(`{"to":"operator","kind":"question","title":"Blue?"}`)
+	m.q.Questions = nil // the first look at the agents' questions comes after the push of that one
+	m.step()
+	m.notes.svc.Step(context.Background(), m.at)
+	m.pushes.take()
+	m.q.Questions = f
+	reminded := 0
+	for range 2 * 24 {
 		m.step()
-		m.at = m.at.Add(6 * time.Hour)
+		m.notes.svc.Step(context.Background(), m.at)
+		for _, p := range m.pushes.take() {
+			if s := fmt.Sprintf("%+v", p); strings.Contains(s, "which till?") || strings.Contains(s, "requests still wait") {
+				t.Fatalf("pushed at %s: %s", m.at, s)
+			}
+			reminded++
+		}
+		m.at = m.at.Add(time.Hour)
+	}
+	if reminded == 0 {
+		t.Fatal("the request beside them is not brought to mind")
+	}
+	for _, x := range m.chat.sent {
+		if strings.Contains(x.Text, "which till?") || strings.Contains(x.Text, "requests still wait") {
+			t.Fatalf("in a chat: %q", x.Text)
+		}
+	}
+	if _, err := m.db.CloseRequest(loud.Request, ledger.RequestWithdrawn, ledger.RequestAnswer{}, false, m.at); err != nil {
+		t.Fatal(err)
 	}
 	l, err := m.db.OpenRequestsKeyed(questionKeys)
 	if err != nil || len(l) != 2 {
 		t.Fatalf("%d requests, %v", len(l), err)
 	}
-	m.notes.svc.Now = func() time.Time { return m.at }
+	m.at = m.at.Add(3 * time.Hour)
+	m.step()
 	m.notes.svc.Step(context.Background(), m.at)
 	if p := m.pushes.take(); len(p) != 0 {
 		t.Fatalf("pushed: %+v", p)
