@@ -83,6 +83,7 @@ var noWords = map[string]string{
 	"/v1/projects/{id}/skills/{name}":               "file",
 	"/v1/projects/{id}/import":                      "plan",
 	"/v1/projects/{id}/dispatch":                    "plan",
+	"/v1/projects/{id}/task":                        "names",
 	"/v1/projects/{id}/close":                       "names",
 	"/v1/projects/{id}/reopen":                      "names",
 	"/v1/projects/{id}/lead":                        "names",

@@ -121,7 +121,7 @@ func (f *Fleet) nudgeLead(ctx context.Context, p ledger.Project, now time.Time) 
 		f.Log("ledger: what the idle lead of %s is told: %v", p.ID, err)
 		return
 	}
-	if len(up) > 0 && f.alertOut(ctx, p.Lead, fmt.Sprintf("project %s: its lead was told %d times of these, and nothing was done with them:%s\nWrite to it, or bring it back with: fleetctl project lead %s --restart",
+	if len(up) > 0 && f.alertOut(ctx, p.Lead, "idle:"+p.ID, now, fmt.Sprintf("project %s: its lead was told %d times of these, and nothing was done with them:%s\nWrite to it, or bring it back with: fleetctl project lead %s --restart",
 		p.ID, len(leadIdlePauses)-1, itemLines(up, false, now), p.ID)) {
 		out := map[string]ledger.LeadNudge{}
 		for _, i := range up {
@@ -269,8 +269,12 @@ func (f *Fleet) waitsForLead(p ledger.Project, now time.Time) (out []leadItem, g
 				return nil, nil, err
 			}
 		case pt.State == ledger.PlanReady && pt.Task == "" && (!f.cfg.Projects.Dispatch() || pt.Tries >= maxTries): // else fleetd gives it
-			out = append(out, leadItem{key: "ready:" + pt.ID, since: pt.Updated, text: fmt.Sprintf("plan task %s is ready and given to nobody, and an agent is free", pt.ID),
-				how:   fmt.Sprintf("give it: fleetctl project dispatch %s %s", p.ID, pt.ID),
+			text, how := fmt.Sprintf("plan task %s is ready and given to nobody, and an agent is free", pt.ID), fmt.Sprintf("give it: fleetctl project dispatch %s %s", p.ID, pt.ID)
+			if pt.Undelivered > 0 { // the lead may have given the work out by another way
+				text = fmt.Sprintf("plan task %s could not be handed out (%s)", pt.ID, clip(oneLine(firstNonEmpty(pt.Note, "no reason noted")), 300))
+				how = fmt.Sprintf("Is its work done or running as another task? Then: fleetctl project task %s %s --by <task>. Else: fleetctl project dispatch %s %s", p.ID, pt.ID, p.ID, pt.ID)
+			}
+			out = append(out, leadItem{key: "ready:" + pt.ID, since: pt.Updated, text: text, how: how,
 				quiet: now.Sub(pt.Updated) < leadIdleFor || f.PickFor(firstNonEmpty(pt.Repo, p.Repo), leadOf(p), "", now).Agent == ""})
 		}
 	}

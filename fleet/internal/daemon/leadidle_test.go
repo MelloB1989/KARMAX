@@ -514,8 +514,8 @@ func TestTheNoticeOfAnIdleLeadIsKeptUntilItIsOut(t *testing.T) {
 	if at, _ := nudges(t, f, d, p, 2, 211); len(at) != 3 { // the operator is due at 192
 		t.Fatalf("the lead was told at %v", at)
 	}
-	if tries != 4 || len(out.alerts) != 0 {
-		t.Fatalf("%d tries by 211, want one in 5 minutes; told %q", tries, out.alerts)
+	if tries != 3 || len(out.alerts) != 0 {
+		t.Fatalf("%d tries by 211, want 3 in 15 minutes and then a pause; told %q", tries, out.alerts)
 	}
 	g, err := New(f.cfg, f.db, f.box, f.push, out)
 	if err != nil {

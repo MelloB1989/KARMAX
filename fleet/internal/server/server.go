@@ -1892,7 +1892,7 @@ var leadWrites = map[string]bool{
 	"POST /v1/tasks/{id}/followup": true, "POST /v1/tasks/{id}/cancel": true, "POST /v1/tasks/{id}/brief": true,
 	"POST /v1/tasks/{id}/answer":  true,
 	"POST " + fleetapi.PathMerges: true, "POST " + fleetapi.PathProject + "{id}/import": true,
-	"POST " + fleetapi.PathProject + "{id}/dispatch": true, "POST " + fleetapi.PathThreads: true,
+	"POST " + fleetapi.PathProject + "{id}/dispatch": true, "POST " + fleetapi.PathProject + "{id}/task": true, "POST " + fleetapi.PathThreads: true,
 	"POST " + fleetapi.PathBlock: true, "POST " + fleetapi.PathPark: true,
 	"POST " + fleetapi.PathRequests: true, "POST " + fleetapi.PathRequest + "{id}/withdraw": true,
 	"POST " + fleetapi.PathJobs: true, "POST " + fleetapi.PathJob + "{id}/cancel": true,

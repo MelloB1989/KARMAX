@@ -183,6 +183,10 @@ Read threads before you answer a blocker: the answer is often already there.
 Step in when one goes in circles, or when it reaches a spec question (that is
 the operator's).
 
+A plan task that could not be handed out and whose work you gave out as an
+ordinary task: `fleetctl project task <project> <plan-task> --by <task>`, never
+`project dispatch`, or the work is done twice.
+
 ## The merge gate
 
 A task in `review` is merged through its gates, never by hand:

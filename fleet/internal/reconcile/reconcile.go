@@ -587,6 +587,8 @@ type DeadLogin struct {
 	// ProbeTold and SessionTold outlive the hold: you were told, and that login has not worked since.
 	ProbeTold   bool `json:"probe_told,omitempty"`
 	SessionTold bool `json:"session_told,omitempty"`
+	// Owed says that you count as told that it is signed out, but the notice has not gone out yet.
+	Owed bool `json:"owed,omitempty"`
 	// Aside is since when the account's workers are passed over because a task could not start on one for its login:
 	// before the login counts as dead, and until it works. AsideTold is as ProbeTold; AsideBack says you are still to be
 	// told that it works again. Of both you are told outside the quiet hours only.

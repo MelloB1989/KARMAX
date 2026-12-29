@@ -237,7 +237,7 @@ func (f *Fleet) judgeLogin(account string, now time.Time) (hold deadLogins, on s
 func (f *Fleet) checkLogins(now time.Time) {
 	f.asidesOver(now)
 	f.mu.Lock()
-	var due, say []string
+	var due, say, owed []string
 	for account, d := range f.dead {
 		if !d.Since().IsZero() {
 			f.login(account)
@@ -247,6 +247,9 @@ func (f *Fleet) checkLogins(now time.Time) {
 		}
 		if d.AsideBack || !d.Aside.IsZero() && !d.Told() {
 			say = append(say, account)
+		}
+		if d.Owed && !d.Since().IsZero() {
+			owed = append(owed, account)
 		}
 	}
 	for account, w := range f.logins {
@@ -264,6 +267,13 @@ func (f *Fleet) checkLogins(now time.Time) {
 		}
 	}
 	f.mu.Unlock()
+	if len(owed) > 0 {
+		f.goPass(&f.loginWG, func(ctx context.Context) {
+			for _, account := range owed {
+				f.saySignedOut(ctx, account, now)
+			}
+		})
+	}
 	if len(say) > 0 && f.cfg.Requests.Awake(now) {
 		f.goPass(&f.loginWG, func(ctx context.Context) {
 			for _, account := range say {
@@ -423,6 +433,7 @@ func (f *Fleet) editLogin(account string, edit func(*reconcile.DeadLogin)) (was,
 // by its own proof: probeWorked, loginWorked. You are told once until then.
 func (f *Fleet) signOut(ctx context.Context, account, on string, now time.Time) {
 	was, is := f.editLogin(account, func(d *reconcile.DeadLogin) {
+		told := d.Told()
 		if d.Since().IsZero() {
 			d.Began = cmp.Or(f.login(account).began(now), now)
 		}
@@ -432,18 +443,54 @@ func (f *Fleet) signOut(ctx context.Context, account, on string, now time.Time) 
 		case on != "" && d.Session.IsZero():
 			d.Session, d.SessionTold, d.Refused, d.On, d.Print = now, true, now, on, ""
 		}
+		d.Owed = d.Owed || !told && d.Told()
 	})
 	if is == was {
 		return
 	}
 	ctx = context.WithoutCancel(ctx) // a relay's may be over: you are told all the same
-	name, who := f.accountAgents(account)
+	name, _ := f.accountAgents(account)
 	if was.Since().IsZero() {
 		f.event(name, "fleet.signed_out", "", map[string]string{"account": account, "on": on})
 	}
-	if !was.Told() {
-		f.alert(ctx, name, who+" is signed out: its Claude login no longer works and needs you. New tasks go to other agents until it works again")
+	if is.Owed {
+		f.saySignedOut(ctx, account, now)
 	}
+}
+
+// saySignedOut tells you, at any hour, that an account is signed out. What does not go out is kept while the account is
+// held, and checkLogins comes again.
+func (f *Fleet) saySignedOut(ctx context.Context, account string, now time.Time) {
+	done, ok := f.beginSaying(account)
+	if !ok {
+		return
+	}
+	defer done()
+	d := f.deadLogin(account)
+	if !d.Owed || d.Since().IsZero() {
+		return
+	}
+	name, who := f.accountAgents(account)
+	out := f.alertOut(ctx, name, fmt.Sprintf("signed-out:%s:%d", account, d.Since().Unix()), now, who+" is signed out: its Claude login no longer works and needs you. New tasks go to other agents until it works again")
+	f.editLogin(account, func(d *reconcile.DeadLogin) {
+		if out {
+			d.Owed = false
+		} else if d.Since().IsZero() {
+			d.AsideBack = false // back meanwhile, and you never heard of it
+		}
+	})
+}
+
+// beginSaying lets one notice at a time go out about an account's login; false while another is on its way.
+func (f *Fleet) beginSaying(account string) (done func(), ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w := f.login(account)
+	if w.saying {
+		return nil, false
+	}
+	w.saying = true
+	return func() { f.mu.Lock(); f.login(account).saying = false; f.mu.Unlock() }, true
 }
 
 // setAside passes name's account over for new tasks from the first task on that could not start there for its login: a
@@ -485,30 +532,27 @@ func (f *Fleet) sayAside(ctx context.Context, account string, now time.Time) {
 	if !f.cfg.Requests.Awake(now) {
 		return
 	}
-	f.mu.Lock()
-	w := f.login(account)
-	busy := w.saying
-	w.saying = true
-	f.mu.Unlock()
-	if busy {
+	done, ok := f.beginSaying(account)
+	if !ok {
 		return
 	}
-	defer func() { f.mu.Lock(); f.login(account).saying = false; f.mu.Unlock() }()
+	defer done()
 	var aside, back bool
+	var since time.Time
 	f.editLogin(account, func(d *reconcile.DeadLogin) {
 		if d.AsideBack && (d.Told() || !d.Aside.IsZero()) { // you still take it for set aside, and it is
 			d.AsideTold, d.AsideBack = d.AsideTold || !d.Aside.IsZero(), false
 		}
-		aside, back = !d.Aside.IsZero() && !d.Told(), d.AsideBack
+		aside, back, since = !d.Aside.IsZero() && !d.Told(), d.AsideBack, d.Aside
 	})
 	first, who := f.accountAgents(account)
 	switch {
 	case back:
-		if f.alertOut(ctx, first, who+"'s Claude login works again: it takes tasks") {
+		if f.alertOut(ctx, first, "back:"+account, now, who+"'s Claude login works again: it takes tasks") {
 			f.editLogin(account, func(d *reconcile.DeadLogin) { d.AsideBack = false })
 		}
 	case aside:
-		out := f.alertOut(ctx, first, who+" is set aside: a task could not start there because its Claude login was refused. fleetd tries the login again and again, and new tasks go to other agents until it works. If it does not come back: log its account in again")
+		out := f.alertOut(ctx, first, fmt.Sprintf("aside:%s:%d", account, since.Unix()), now, who+" is set aside: a task could not start there because its Claude login was refused. fleetd tries the login again and again, and new tasks go to other agents until it works. If it does not come back: log its account in again")
 		f.editLogin(account, func(d *reconcile.DeadLogin) {
 			if !out {
 				d.AsideBack = false // back meanwhile, and you never heard of it
@@ -592,7 +636,9 @@ func (f *Fleet) loginBack(ctx context.Context, account string, edit func(*reconc
 	if !was.Since().IsZero() && is.Since().IsZero() {
 		f.event(name, "fleet.signed_in", "", map[string]string{"account": account})
 	}
-	if (was.AsideTold || saying && !was.Aside.IsZero() && is.Aside.IsZero()) && !was.ProbeTold && !was.SessionTold && !is.Told() {
+	if was.Owed && !is.Told() { // you have not heard that it was signed out, or are hearing it now
+		f.editLogin(account, func(d *reconcile.DeadLogin) { d.Owed, d.AsideBack = false, d.AsideBack || saying })
+	} else if (was.AsideTold || saying && !was.Aside.IsZero() && is.Aside.IsZero()) && !was.ProbeTold && !was.SessionTold && !is.Told() {
 		f.editLogin(account, func(d *reconcile.DeadLogin) { d.AsideTold, d.AsideBack = false, true })
 		f.sayAside(ctx, account, now)
 	} else if was.Told() && !is.Told() {

@@ -661,7 +661,8 @@ func (f *Fleet) undelivered(ctx context.Context, p ledger.Project, t *ledger.Pla
 		return
 	}
 	f.tellLeadOnce(ctx, p, undeliveredKey(t.ID), fmt.Sprintf("plan task %s could not be given to an agent %d times in a row (%s). fleetd goes on trying by itself, less and less often, up to every %s; "+
-		"once the cause is gone, fleetctl project dispatch %s %s runs it at once.", t.ID, n, firstNonEmpty(t.Note, "no note"), Dur(maxUndelivered), p.ID, t.ID), now)
+		"once the cause is gone, fleetctl project dispatch %s %s runs it at once. If its work is done or running as another task, say so, or it is done twice: fleetctl project task %s %s --by <task>",
+		t.ID, n, firstNonEmpty(t.Note, "no note"), Dur(maxUndelivered), p.ID, t.ID, p.ID, t.ID), now)
 }
 
 func undeliveredKey(item string) string { return "undelivered:" + item + ":" }

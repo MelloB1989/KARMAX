@@ -857,16 +857,42 @@ func (f *Fleet) alert(ctx context.Context, name, text string) {
 	f.event(name, "fleet.alert", "", map[string]string{"text": text})
 }
 
-// alertOut is alert for what must not be lost: false when it did not go out, and it is to be tried again.
-func (f *Fleet) alertOut(ctx context.Context, name, text string) bool {
+// alertPauses is how long after a notice did not go out it is tried again: one that arrives although the way there
+// answers with an error must not come every few minutes. After the last try it is given up.
+var alertPauses = [...]time.Duration{2 * time.Minute, 2 * time.Minute, 30 * time.Minute, 2 * time.Hour, 2 * time.Hour, 2 * time.Hour, 2 * time.Hour}
+
+// alertStale is after how long without a try the tries of a notice are of an earlier one.
+const alertStale = 24 * time.Hour
+
+// alertOut is alert for what must not be lost: false when it did not go out and is to be tried again, which may be at
+// every call: key names the notice, and its pauses are kept here. True also once it is given up.
+func (f *Fleet) alertOut(ctx context.Context, name, key string, now time.Time, text string) bool {
+	tries, again, err := f.db.AlertTries(key)
+	f.logErr("ledger: the tries of a notice", err)
+	if now.Sub(again) > alertStale {
+		tries, again = 0, time.Time{}
+	}
+	if now.Before(again) {
+		return false
+	}
 	f.Log("%s", text)
 	if f.notify != nil {
-		ctx, cancel := context.WithTimeout(ctx, f.alertWait) // the CLI, used without a token, has no limit of its own
+		nctx, cancel := context.WithTimeout(ctx, f.alertWait) // the CLI, used without a token, has no limit of its own
 		defer cancel()
-		if err := f.notify.Notify(ctx, text); err != nil {
-			f.Log("alert %s: %v; trying again", name, err)
-			return false
+		if err := f.notify.Notify(nctx, text); err != nil {
+			if ctx.Err() != nil { // fleetd stops: no try of the notice's
+				return false
+			}
+			if tries < len(alertPauses) {
+				f.Log("alert %s: %v; trying again in %s", name, err, Dur(alertPauses[tries]))
+				f.logErr("ledger: the tries of a notice", f.db.SetAlertTries(key, tries+1, now.Add(alertPauses[tries])))
+				return false
+			}
+			f.Log("alert %s: %v; given up after %d tries", name, err, tries+1)
 		}
+	}
+	if tries > 0 {
+		f.logErr("ledger: the tries of a notice", f.db.SetAlertTries(key, 0, time.Time{}))
 	}
 	f.event(name, "fleet.alert", "", map[string]string{"text": text})
 	return true

@@ -144,6 +144,8 @@ Projects (fleetd):
                                       projects and their milestones, tasks, open links and loops
   project import <id>                 read the plan from its base now
   project dispatch <id> <plan-task>   start a plan task now
+  project task <id> <plan-task> --by <task>
+                                      a ready plan task's work is done or running as that task: the plan takes it over
   project close <id> [--now]          close a done project after its grace (--now: at once); its lead's conversation is kept
   project close <id> --outcome shipped|dropped [--merged a,b] [--reason R] [--now]
                                       close a project that is over: the named plan tasks are merged, the others cancelled

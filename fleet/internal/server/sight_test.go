@@ -318,6 +318,11 @@ func (f *sightFake) DispatchPlanTask(_ context.Context, project, id string, _ ti
 	return &fleetapi.PlanTask{}, nil
 }
 
+func (f *sightFake) TakePlanTask(_ context.Context, project, id string, in fleetapi.PlanTaskBy, _ time.Time) (*fleetapi.PlanTask, error) {
+	f.did("take %s %s by %s from %s", project, id, in.By, in.From)
+	return &fleetapi.PlanTask{}, nil
+}
+
 func (f *sightFake) SendThread(_ context.Context, m fleetapi.ThreadSend, _ time.Time) (int64, error) {
 	f.did("thread %s to %s", m.From, m.To)
 	return 1, nil
@@ -983,6 +988,7 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/agents/{agent}/rsh":                        {no, ownOnly, no, "agent"},
 	"POST /v1/projects/{id}/import":                      {ownOnly, no, no, "project"},
 	"POST /v1/projects/{id}/dispatch":                    {ownOnly, no, no, "project"},
+	"POST /v1/projects/{id}/task":                        {ownOnly, no, no, "project"},
 	"POST /v1/threads":                                   {ownOnly, no, itself, "agent"},
 	"POST /v1/block":                                     {itself, no, itself, ""},
 	"POST /v1/park":                                      {itself, no, itself, ""},

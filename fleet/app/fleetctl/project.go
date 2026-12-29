@@ -15,7 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
-const projectUsage = `project add <id> --repo R [--plan P] [--base B] [--contacts FILE] [--brief FILE] | project contacts <id> <file.json> | project ls [--all] | project show <id> | project time <id> [--json] | project import <id> | project dispatch <id> <plan-task> | project close <id> [--now] [--outcome shipped|dropped [--merged a,b] [--reason R]] | project reopen <id> | project lead <id> --restart`
+const projectUsage = `project add <id> --repo R [--plan P] [--base B] [--contacts FILE] [--brief FILE] | project contacts <id> <file.json> | project ls [--all] | project show <id> | project time <id> [--json] | project import <id> | project dispatch <id> <plan-task> | project task <id> <plan-task> --by <task> | project close <id> [--now] [--outcome shipped|dropped [--merged a,b] [--reason R]] | project reopen <id> | project lead <id> --restart`
 
 // projectCmd is project, threads, block and park: big projects, their links and their agents' threads.
 func projectCmd(cmd string, args []string) error {
@@ -176,6 +176,26 @@ func projectCmd(cmd string, args []string) error {
 		}
 		fmt.Printf("%s: %s, task %s on %s\n", pt.ID, pt.State, dash(pt.Task), dash(pt.Agent))
 		return nil
+	case "task":
+		in := fleetapi.PlanTaskBy{From: sessionName()}
+		_, pos, err := flags("project task", args, func(fs *flag.FlagSet) { fs.StringVar(&in.By, "by", "", "") })
+		if err != nil {
+			return err
+		}
+		if len(pos) != 2 || in.By == "" {
+			return errors.New("usage: fleetctl project task <id> <plan-task> --by <task>")
+		}
+		in.Task = pos[1]
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		var pt fleetapi.PlanTask
+		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/task", in, &pt); err != nil {
+			return err
+		}
+		fmt.Printf("%s: %s, task %s on %s\n", pt.ID, pt.State, dash(pt.Task), dash(pt.Agent))
+		return nil
 	case "close":
 		var in fleetapi.ProjectClose
 		_, pos, err := flags("project close", args, func(fs *flag.FlagSet) {
@@ -255,7 +275,7 @@ func projectCmd(cmd string, args []string) error {
 		fmt.Printf("reopened %s: lead %s, %s\n", s.ID, dash(s.Lead), s.Note)
 		return nil
 	}
-	return fmt.Errorf("unknown project command %q (want add, ls, show, import, dispatch, close, reopen or lead)", sub)
+	return fmt.Errorf("unknown project command %q (want add, ls, show, import, dispatch, task, close, reopen or lead)", sub)
 }
 
 // stateLine is a project's state, with when it closes or closed.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -370,5 +371,75 @@ func TestAnAgentBackWhileItsNoticeIsOnItsWay(t *testing.T) {
 				t.Errorf("told %q", out.alerts)
 			}
 		})
+	}
+}
+
+// The notice that an account is signed out is kept until it is out, and one that never went out needs no word at the end.
+func TestTheNoticeOfASignedOutAccountIsKeptUntilItIsOut(t *testing.T) {
+	t.Parallel()
+	for name, heard := range map[string]bool{"it goes out later": true, "the login is back first": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, boxes := newPool(t)
+			a := asking(f, boxes, sayRefused)
+			out := &deafNotify{outbox: &outbox{}, down: true}
+			f.notify = out
+			account := f.worker("agent-01").Account
+			f.signOut(t.Context(), account, "agent-01", t0)
+			if signedRow(t, f, "agent-01").SignedOut.IsZero() || len(out.alerts) != 0 {
+				t.Fatalf("told %q", out.alerts)
+			}
+			g, err := New(f.cfg, f.db, f.box, f.push, out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			look := func(from, to int) {
+				for m := from; m <= to; m++ {
+					g.checkLogins(after(m))
+					g.loginWG.Wait()
+				}
+			}
+			if heard {
+				out.down = false
+				look(1, 6)
+				if len(out.alerts) != 1 || !strings.Contains(out.alerts[0], "is signed out") {
+					t.Fatalf("told %q", out.alerts)
+				}
+			}
+			out.down = false
+			a.answer(sayGood)
+			g.loginWorked(t.Context(), "agent-01", after(10))
+			look(11, 20)
+			if n := len(out.alerts); heard && (n != 2 || !strings.Contains(out.alerts[1], "works again")) || !heard && n != 0 {
+				t.Errorf("told %q", out.alerts)
+			}
+		})
+	}
+}
+
+// A notice that arrives although the way there answers with an error does not come again and again.
+func TestANoticeThatFailsIsTriedLessOftenAndGivenUp(t *testing.T) {
+	t.Parallel()
+	f, _ := newPool(t)
+	var at []int
+	m := 0
+	f.notify = &deafNotify{outbox: &outbox{}, down: true, during: func() { at = append(at, m) }}
+	for ; m < 24*60; m++ {
+		if m == 10 { // over a restart too
+			g, err := New(f.cfg, f.db, f.box, f.push, f.notify)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f = g
+		}
+		if f.alertOut(t.Context(), "agent-01", "k", after(m), "look") {
+			break
+		}
+	}
+	if want := []int{0, 2, 4, 34, 154, 274, 394, 514}; !slices.Equal(at, want) || m != 514 {
+		t.Errorf("tried at %v, given up at %d; want %v", at, m, want)
+	}
+	if tries, _, err := f.db.AlertTries("k"); err != nil || tries != 0 {
+		t.Errorf("%d tries are left, %v", tries, err)
 	}
 }

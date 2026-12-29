@@ -1670,7 +1670,8 @@ gives `skills`, up to five `core` lines and `checks`.
   does not get through) is told to its lead once, after three runs in a row,
   with the error. fleetd goes on trying, less and less often, up to every 30
   minutes, and the task goes on by itself once a run gets through. `fleetctl
-  project dispatch` runs it at once.
+  project dispatch` runs it at once. If the lead gave the work out by another way meanwhile, `fleetctl project task
+  <project> <plan-task> --by <task>` says so: the plan task takes that task as its own, and is not run again.
 - **On the report** fleetd compares the rules with the real diff. A report
   that lacks something fails in the agent's `tell` with the reasons. After
   three times, or when it was queued while fleetd was away, it is delivered
