@@ -205,7 +205,7 @@ func (r *podRig) client(id, owner string) (stop func()) {
 
 func TestDockerAChatIsSavedAndResumed(t *testing.T) {
 	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10})
-	const setup = `git clone -q https://github.com/octocat/Hello-World.git r && cd r && git config user.email ada@example.com && git config user.name ada && git checkout -q -b topic && echo one > one && git add one && git commit -qm one && echo two > two && echo changed >> README && git status --short | wc -l`
+	const setup = `git clone -q https://github.com/octocat/Hello-World.git r 2> /dev/null && cd r && git config user.email ada@example.com && git config user.name ada && git checkout -q -b topic && echo one > one && git add one && git commit -qm one && echo two > two && echo changed >> README && git status --short | wc -l`
 	id := r.open("ada", "run: "+setup)
 	if got := r.answer(id, 1); got != fmt.Sprintf("0 before, login of %d: 2", len(fakeLogin("a1"))) {
 		t.Fatalf("answer %q", got)
@@ -380,5 +380,35 @@ func TestDockerARestartOfFleetdKeepsDevpods(t *testing.T) {
 	}
 	if got := r.in(id, "cat work/a"); got != "a" {
 		t.Errorf("its files: %q", got)
+	}
+}
+
+// Where docker cannot limit the disk, the look every syncEvery does.
+func TestDockerOneThatFillsTheDiskIsDestroyed(t *testing.T) {
+	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10})
+	r.pods.noQuota.Store(true)
+	id := r.open("ada", "run: head -c 1300000000 /dev/zero > fill; stat -c %s fill")
+	if got := r.answer(id, 1); !strings.HasSuffix(got, "1300000000") {
+		t.Fatalf("it could not be filled: %q", got)
+	}
+	r.until("it is destroyed", func() bool { return r.chats.PodState(id).State == api.Lost })
+	if l, err := r.pods.list(context.Background()); err != nil || len(l) != 0 {
+		t.Errorf("left: %v %v", l, err)
+	}
+	if _, why := r.pods.Place(id); !strings.Contains(why, "1 GB on disk") {
+		t.Errorf("why: %q", why)
+	}
+}
+
+// A command that needs more memory than there is dies alone.
+func TestDockerMemoryEndsTheCommandAlone(t *testing.T) {
+	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10})
+	id := r.open("ada", `run: python3 -c "x = bytearray(900 * 1024 * 1024)"; echo "ended with $?"`)
+	if got := r.answer(id, 1); !strings.Contains(got, "ended with 137") {
+		t.Errorf("answer %q", got)
+	}
+	r.send(id, "run: echo still here")
+	if got := r.answer(id, 2); !strings.HasPrefix(got, "1 before") || !strings.HasSuffix(got, "still here") {
+		t.Errorf("after it: %q", got)
 	}
 }
