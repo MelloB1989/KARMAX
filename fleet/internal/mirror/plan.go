@@ -148,6 +148,30 @@ func Outgoing(canon map[string]string, anc Ancestor, ownsTask func(string) bool,
 	return out
 }
 
+// Held are canonical's local branches that stay home only because no remote has them: not named, not matched by a
+// pattern, and no agent's fleet/* branch. Sorted.
+func Held(canon map[string]string, sc Scope) []string {
+	remote := map[string]bool{}
+	for r := range canon {
+		if rest, ok := strings.CutPrefix(r, remotes); ok {
+			if _, n, ok := strings.Cut(rest, "/"); ok {
+				remote[n] = true
+			}
+		}
+	}
+	named := sc.named()
+	var out []string
+	for r := range canon {
+		n, ok := strings.CutPrefix(r, heads)
+		if !ok || remote[n] || named[n] || strings.HasPrefix(n, "fleet/") || sc.takes(n, false) {
+			continue
+		}
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Diverged are the named branches whose local branch and origin's each have commits the other lacks, sorted.
 func Diverged(canon map[string]string, anc Ancestor, names []string) []string {
 	var out []string

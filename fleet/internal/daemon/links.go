@@ -74,11 +74,13 @@ type linkState struct {
 	last    time.Time
 	seen    map[string]map[string]bool // host → repos its tasks named, kept in LinksFile
 	synced  map[string]time.Time
-	syncErr map[string]map[string]string // host → repo → why its last sync failed
-	skipped map[string]string            // host, repo, ref → why the last sync back left it
-	booting map[string]bool              // host/repo first pushes under way
-	backs   map[string]*backWant         // worker and task → what is still to come back
-	told    map[string]bool              // tasks whose failed sync back was reported
+	syncErr map[string]map[string]string   // host → repo → why its last sync failed
+	skipped map[string]string              // host, repo, ref → why the last sync back left it
+	booting map[string]bool                // host/repo first pushes under way
+	backs   map[string]*backWant           // worker and task → what is still to come back
+	told    map[string]bool                // tasks whose failed sync back was reported
+	held    map[string]map[string][]string // host → repo → local branches on no remote that did not go
+	heldLog map[string]bool                // host/repo/branch already said so in the log
 }
 
 // StartLinks starts the ssh link to every host with link: ssh. fleetd calls
@@ -654,6 +656,9 @@ func (f *Fleet) syncedAll(host, way string, outs map[string]mirror.Outcome) {
 		for _, n := range append(o.Notes, o.Warnings...) {
 			f.Log("sync %s %s %s: %s", way, host, repo, n)
 		}
+		if o.Err == nil && o.Base != "" && way != "back" { // a push that ran: Base is set
+			f.noteHeld(host, repo, o.Held)
+		}
 		if o.Err != nil {
 			why := o.Err.Error()
 			var be *mirror.BoxError
@@ -680,6 +685,29 @@ func (f *Fleet) syncedAll(host, way string, outs map[string]mirror.Outcome) {
 		f.links.syncErr[host][repo] = way + ": " + o.Err.Error()
 	}
 }
+
+// noteHeld keeps which local branches of repo stayed home from host because no remote has them, for the link view,
+// and says each in the log once.
+func (f *Fleet) noteHeld(host, repo string, held []string) {
+	f.links.mu.Lock()
+	defer f.links.mu.Unlock()
+	if f.links.held == nil {
+		f.links.held, f.links.heldLog = map[string]map[string][]string{}, map[string]bool{}
+	}
+	if f.links.held[host] == nil {
+		f.links.held[host] = map[string][]string{}
+	}
+	f.links.held[host][repo] = held
+	for _, b := range held {
+		if k := host + "/" + repo + "/" + b; !f.links.heldLog[k] {
+			f.links.heldLog[k] = true
+			f.Log("sync out %s %s: local branch %s is on no remote: not sent; name it as a task's base or add it to sync.branches", host, repo, b)
+		}
+	}
+}
+
+// maxHeldShown is how many held branches the link view lists; HeldMore counts the rest.
+const maxHeldShown = 20
 
 // failAll is every repo failed for one reason.
 func failAll(repos []string, err error) map[string]mirror.Outcome {
@@ -766,7 +794,18 @@ func (f *Fleet) linkView(host string) *fleetapi.HostLink {
 	for r, e := range f.links.syncErr[host] {
 		errs = append(errs, r+": "+e)
 	}
+	var held []string
+	for r, bs := range f.links.held[host] {
+		for _, b := range bs {
+			held = append(held, r+": "+b)
+		}
+	}
 	f.links.mu.Unlock()
+	sort.Strings(held)
+	if len(held) > maxHeldShown {
+		v.HeldMore, held = len(held)-maxHeldShown, held[:maxHeldShown]
+	}
+	v.Held = held
 	sort.Strings(errs)
 	v.SyncErr = strings.Join(errs, "; ")
 	return v

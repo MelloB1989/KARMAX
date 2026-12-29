@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -193,12 +195,39 @@ func TestAMirrorCarriesOriginsBranches(t *testing.T) {
 		t.Errorf("mirror's branches with named bases =\n%s\nwant\n%s", heads, want)
 	}
 
+	// local-only stayed home: the link view says so, and the log once however many rounds.
+	if v := f.linkView("pc2"); v == nil || !slices.Contains(v.Held, "proj: local-only") || slices.Contains(v.Held, "proj: release-25") {
+		t.Errorf("link view's held = %+v", v)
+	}
+	var mu sync.Mutex
+	var said []string
+	f.Log = func(format string, a ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		said = append(said, fmt.Sprintf(format, a...))
+	}
+	f.syncHost(ctx, "pc2", f.links.syncers["pc2"])
+	mu.Lock()
+	if n := slices.IndexFunc(said, func(l string) bool { return strings.Contains(l, "local-only") }); n >= 0 {
+		t.Errorf("said again: %q", said[n])
+	}
+	mu.Unlock()
+	f.links.mu.Lock()
+	logged := f.links.heldLog["pc2/proj/local-only"]
+	f.links.mu.Unlock()
+	if !logged {
+		t.Error("local-only was never said in the log")
+	}
+
 	// sync.branches takes a local branch on no remote.
 	f.cfg.Sync.Branches = []string{"local-*"}
 	f.links.syncers["pc2"].Branches = f.cfg.Sync.Branches
 	f.syncHost(ctx, "pc2", f.links.syncers["pc2"])
 	if got := linkGit(t, m, "rev-parse", "-q", "--verify", "refs/heads/local-only"); got != a {
 		t.Errorf("local-only by pattern = %q", got)
+	}
+	if v := f.linkView("pc2"); len(v.Held) != 0 {
+		t.Errorf("held once sent = %q", v.Held)
 	}
 }
 
@@ -243,5 +272,28 @@ func TestAProjectOnAnAgentsBranchStaysHome(t *testing.T) {
 	}
 	if _, err := f.Run(ctx, RunRequest{Brief: "go", Repo: "proj", Project: "p", Agent: "agent-01", From: "karmax", Task: "T2", AdminWork: true}, t0); err != nil {
 		t.Errorf("run on the branch's own host: %v", err)
+	}
+}
+
+// The link view lists at most maxHeldShown held branches and counts the rest; the log says each once.
+func TestHeldBranchesAreSaidOnceAndCapped(t *testing.T) {
+	t.Parallel()
+	f, _ := newPool(t)
+	var said []string
+	f.Log = func(format string, a ...any) { said = append(said, fmt.Sprintf(format, a...)) }
+	var held []string
+	for i := range maxHeldShown + 3 {
+		held = append(held, fmt.Sprintf("b%02d", i))
+	}
+	f.noteHeld("pc2", "proj", held)
+	f.noteHeld("pc2", "proj", held)
+	if len(said) != len(held) || !strings.Contains(said[0], "local branch b00 is on no remote") {
+		t.Errorf("said %d lines: %q", len(said), said[:min(2, len(said))])
+	}
+	f.links.mu.Lock()
+	got := f.links.held["pc2"]["proj"]
+	f.links.mu.Unlock()
+	if len(got) != len(held) {
+		t.Errorf("held = %q", got)
 	}
 }

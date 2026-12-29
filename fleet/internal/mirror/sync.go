@@ -188,6 +188,8 @@ type Result struct {
 	Ready, NotReady string
 	// Warnings are for fleetd's log alone.
 	Warnings []string
+	// Held are canonical's local branches that did not go because no remote has them (mirror.Held).
+	Held []string
 }
 
 // MirrorPath is a repo's bare mirror on the host.
@@ -265,6 +267,7 @@ func (s *Syncer) pushOut(ctx context.Context, repo, base string, listed map[stri
 	}
 	sc := s.scope(repo, res.Base)
 	ups, skips := PlanPush(canon, mirror, anc, s.OwnsTask, sc)
+	res.Held = Held(canon, sc)
 	for _, n := range Diverged(canon, anc, sc.Named) {
 		res.Brief = append(res.Brief, fmt.Sprintf("Branch %s here has commits its remote lacks, and the remote has commits it lacks: origin/%s is the remote's, and origin/%s is %s's own (%s).",
 			n, n, Aside(n), s.Host, canon[heads+n]))
