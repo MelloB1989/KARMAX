@@ -245,6 +245,29 @@ func TestTheOrganizationOfAClaudeToken(t *testing.T) {
 	if r.ownToken("bela@example.com") != devpods.OwnYes {
 		t.Error("not checked")
 	}
+
+	// Once it is refused it is asked about like any other that was, not at every tick.
+	r.cfg.ClaudeTokens.Orgs, r.a.r.Org, r.ctokens.tries = nil, "", nil
+	r.put(t, "chandra@example.com", false, now)
+	r.cfg.ClaudeTokens.Orgs = []string{"org-company"}
+	r.a.says(fmt.Errorf("%w (HTTP 401)", quotaprobe.ErrDenied))
+	at = now.Add(time.Second)
+	for range 3 { // it is believed when it is refused again
+		r.check(at)
+		at = at.Add(claudeTokenConfirm)
+	}
+	if got := r.state(t, "chandra@example.com", at); got != ClaudeTokenRefused {
+		t.Fatalf("%q", got)
+	}
+	r.check(at)
+	n := r.a.count()
+	for range 5 {
+		at = at.Add(time.Second)
+		r.check(at)
+	}
+	if got := r.a.count() - n; got != 0 {
+		t.Errorf("a refused token without an organization was asked about %d times in 5 ticks", got)
+	}
 }
 
 func TestAClaudeTokenRemovedMeanwhileStaysAway(t *testing.T) {

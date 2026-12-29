@@ -79,7 +79,8 @@ Refusals have a text in `error` and, where a client must know them apart, a word
 - `DELETE` ends all use at once: the token is gone from the ledger, and a devpod that had it is destroyed, with the files in it. When
   its machine does not answer, that is done as soon as it does.
 
-- What runs in a devpod can read the login in it, so only its owner writes in its chats ([DEVPODS.md](DEVPODS.md)). A devpod from before
+- What runs in a devpod can read the login in it, so only its owner writes in its chats ([DEVPODS.md](DEVPODS.md)).
+  What somebody else wrote before a chat had a devpod, and that still waits, is not run: the chat says so. A devpod from before
   that rule may have what somebody else left in it: end those that run (`fleetctl devpods end`) before you set `claude_tokens`.
 
 **What it does not do.** A person can read their own token in their devpod. Who runs fleetd or the devpods' machine can get at it too. A token that was removed or replaced is still good at Anthropic until its owner deletes it at claude.ai, and fleetd no longer

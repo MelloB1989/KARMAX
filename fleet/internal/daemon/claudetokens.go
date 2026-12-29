@@ -392,7 +392,7 @@ func (f *Fleet) checkClaudeTokens(now time.Time) {
 				if !t.Refused.IsZero() && now.Sub(t.Refused) < claudeTokenBack {
 					due = t.Checked.Add(claudeTokenAgain)
 				}
-				if t.Org == "" && !claudeOrg(f.cfg.ClaudeTokens, "") {
+				if t.Refused.IsZero() && t.Org == "" && !claudeOrg(f.cfg.ClaudeTokens, "") {
 					due = t.Checked // taken before orgs were named, and Anthropic did not say whose it is
 				}
 			}

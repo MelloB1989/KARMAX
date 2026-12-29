@@ -14,6 +14,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/ext/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
 // Chats of a profile with devpod: true (docs/DEVPODS.md): each has a container
@@ -77,6 +78,78 @@ func (m *Manager) podState(c *Chat) *devpods.State {
 
 // hadPod says that something is lost with a chat's devpod: before its first answer nothing is.
 func (c *Chat) hadPod() bool { return c.Pod != nil && (c.Pod.Backup != "" || c.Session != "") }
+
+// inPod says that a chat's turns run in its owner's devpod, or will.
+func (m *Manager) inPod(c *Chat) bool {
+	return c.Pod != nil || m.Config().Profiles[c.Profile].Devpod
+}
+
+// foreign says that a message is of somebody other than the chat's owner. One
+// that names nobody is the owner's, unless the chat knows better.
+func (c *Chat) foreign(x ledger.ChatMessage) bool {
+	if x.Role != fleetapi.TurnUser {
+		return false
+	}
+	if x.By != nil && x.By.Login != "" {
+		return !strings.EqualFold(x.By.Login, c.Owner)
+	}
+	return slices.ContainsFunc(c.Others, func(w written) bool { return w.ID == x.ID })
+}
+
+// unowned says that a message waits in a devpod's chat, and it was not looked at yet who wrote it.
+func (m *Manager) unowned(c *Chat) bool {
+	return c.Ended.IsZero() && c.Said > max(c.Answered, c.Owned) && (c.Turn == nil || !c.Turn.Live) && m.inPod(c)
+}
+
+// ownersOnly keeps what others wrote out of a devpod, where only its owner's
+// messages run. Nobody else can write there now (the server's maySteer), but
+// such a message may wait from before: from an older fleetd, or from when the
+// profile had no devpod. Its writer is told. m.mu is held.
+func (m *Manager) ownersOnly(x Chat, now time.Time) {
+	var names []string
+	own := false
+	for after := max(x.Answered, x.Owned); after < x.Said; {
+		ms, err := m.DB.ChatMessages(x.ID, after, 10*MaxPending)
+		if err != nil {
+			m.Log("chat %s: ledger: %v", x.ID, err)
+			return // the next look asks again, and until then nothing runs
+		}
+		if len(ms) == 0 {
+			break
+		}
+		for _, y := range ms {
+			after = y.ID
+			switch {
+			case y.Role != fleetapi.TurnUser || y.ID > x.Said:
+			case !x.foreign(y):
+				own = true
+			default:
+				name := "somebody else"
+				if y.By != nil {
+					if n, _ := y.By.Shown(); n != "" {
+						name = n
+					}
+				}
+				if !slices.Contains(names, name) {
+					names = append(names, name)
+				}
+			}
+		}
+	}
+	// What was looked at before and still waits had its owner's in it, or it would not wait.
+	own = own || x.Owned > x.Answered
+	x.Owned = x.Said
+	if len(names) == 0 {
+		m.save(x)
+		return
+	}
+	if !own {
+		x.Turn, x.Answered, x.Tries, x.After = nil, x.Said, 0, time.Time{}
+	}
+	m.save(x, ledger.ChatMessage{Role: fleetapi.TurnAssistant, At: now, Text: "(The agent has not been given the message of " + strings.Join(names, " and ") +
+		": this chat runs in its owner's devpod, where only its owner's messages run.)"})
+	m.wake()
+}
 
 // podTurns is how many turns run at once in one devpod, which is all of a person's.
 const podTurns = 3
