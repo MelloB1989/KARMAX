@@ -152,10 +152,15 @@ func (f *Fleet) TellAsker(ctx context.Context, asker, project, text string, last
 		f.tellLead(ctx, *p, text, now)
 		return nil
 	}
-	if err := f.leadIsOurs(ctx, *p); err != nil {
+	return f.leadGets(ctx, d, *p, text)
+}
+
+// leadGets gives a project's lead session a message; an error means that it does not have it.
+func (f *Fleet) leadGets(ctx context.Context, d LeadDesk, p ledger.Project, text string) error {
+	if err := f.leadIsOurs(ctx, p); err != nil {
 		return err
 	}
-	if err := f.briefLead(ctx, *p); err != nil { // the brief comes first
+	if err := f.briefLead(ctx, p); err != nil { // the brief comes first
 		return err
 	}
 	if err := f.tellLeadDesk(ctx, d, p.Lead, text); err != nil {

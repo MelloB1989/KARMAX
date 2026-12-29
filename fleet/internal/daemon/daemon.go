@@ -1758,7 +1758,8 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		if f.inbox(from) && ledger.IsPerson(from) && ledger.IsPerson(to) {
 			return 0, fmt.Errorf("%s does not message %s through the fleet: people read the ledger", from, to)
 		}
-		if err := f.db.AddRelay(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, Delivered: true, Writer: line}); err != nil {
+		mail := f.leadMail(from, to, task, kind, string(msg), now) // leadwake.go; a lead's is delivered once its session has it
+		if _, err := f.db.AddRelayMail(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, Delivered: mail == nil || !mail.Own, Writer: line}, mail); err != nil {
 			return 0, err
 		}
 		f.event(from, "fleet.report", "", map[string]any{"to": to, "size": len(msg)})
@@ -1772,7 +1773,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	// On the ledger before it is sent: a fleetd that dies sending it leaves it
 	// there, and the next one sends it again (resend).
 	r, peer := f.threadMeta(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, ReplyTo: replyTo, Writer: line, About: aboutOf(ctx)}, now) // threads.go
-	id, berr := f.db.BeginRelay(r)
+	id, berr := f.db.BeginRelayMail(r, f.leadMail(from, to, task, kind, string(msg), now))
 	if berr != nil {
 		f.Log("ledger: relay to %s: %v", to, berr)
 	} else {
@@ -1947,8 +1948,11 @@ func (f *Fleet) wait(ctx context.Context, agent, task string, after int64, reade
 			return WaitResult{}, err
 		}
 	}
+	lead := LeadWaiting(ctx) // leadwake.go
+	var met int64            // the message found on its way to the lead's session
 	t := time.NewTicker(f.waitEvery)
 	defer t.Stop()
+look:
 	for {
 		var msgs []ledger.Relay
 		var err error
@@ -1962,7 +1966,28 @@ func (f *Fleet) wait(ctx context.Context, agent, task string, after int64, reade
 		}
 		for i := range msgs {
 			if task != "" || msgs[i].From == agent {
-				if reader != "" {
+				if lead != "" {
+					if ctx.Err() != nil { // nobody is there to take it
+						break
+					}
+					got, err := f.db.HandLead(lead, msgs[i].ID, task, reader, met == msgs[i].ID, time.Now())
+					switch {
+					case err != nil:
+						return WaitResult{}, err
+					case got == ledger.LeadTold:
+						after = msgs[i].ID
+						continue
+					case got == ledger.LeadSending:
+						met = msgs[i].ID
+						select {
+						case <-ctx.Done():
+							return WaitResult{Reason: "timeout"}, nil
+						case <-t.C:
+							continue look
+						}
+					}
+					msgs[i].Delivered = true
+				} else if reader != "" {
 					if err := f.db.SetCursor(task, reader, msgs[i].ID); err != nil {
 						return WaitResult{}, err
 					}
