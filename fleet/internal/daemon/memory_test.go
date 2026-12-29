@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
 )
 
@@ -155,5 +156,47 @@ func TestAHostWithKarmaxOffKeepsMemoryAndToolsFromItsAgents(t *testing.T) {
 	f.cfg.Agents["agent-05"] = a
 	if _, err := f.Recall(ctx, "agent-05", "ram", 5); !errors.Is(err, ErrRefused) {
 		t.Errorf("moved onto the host: %v", err)
+	}
+}
+
+// A write filed before its agent's host got karmax: false never runs: waited on, pending or approved, it is refused
+// and ends denied by fleetd with the reason.
+func TestAnApprovalFiledBeforeKarmaxOffNeverRuns(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	g := &gateFake{}
+	f.Karmax, f.cfg.Karmax.Gateway = g, ptr(true)
+	now := time.Now()
+	var ids []int64
+	for _, st := range []string{ledger.Pending, ledger.Approved} {
+		id, err := f.db.AddApproval(ledger.Approval{Kind: ledger.ApprovalKarmax, Agent: "agent-05", Task: "T5", Tool: "comms.send", At: now, Expires: now.Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st == ledger.Approved {
+			if _, err := f.db.MoveApproval(id, ledger.Pending, ledger.Approved, "operator", "", now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ids = append(ids, id)
+	}
+	h := f.cfg.Hosts["pc2"]
+	h.Karmax = ptr(false)
+	f.cfg.Hosts["pc2"] = h
+	who := Requester{Name: "agent-05", Agent: "agent-05", Task: "T5"}
+	for _, id := range ids {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // a pending one would wait its hour
+		_, err := f.AwaitApproval(ctx, who, id)
+		cancel()
+		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "hosts.pc2.karmax is false") {
+			t.Errorf("approval %d: %v", id, err)
+		}
+		a, err := f.db.GetApproval(id)
+		if err != nil || a.State != ledger.Denied || a.DecidedBy != fleetdAgent || !strings.Contains(a.Note, "karmax is false") {
+			t.Errorf("approval %d after: %+v %v", id, a, err)
+		}
+	}
+	if len(g.ran) != 0 {
+		t.Errorf("ran %v", g.ran)
 	}
 }

@@ -289,6 +289,9 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 	if err := f.mayCall(who, a.Tool); err != nil { // asked for before anybody could watch
 		return CallReply{}, err
 	}
+	if err := f.keptApproval(who, a); err != nil { // filed before its host's karmax became false
+		return CallReply{}, err
+	}
 	every := f.waitEvery
 	for {
 		if a.State == ledger.Pending && !time.Now().Before(a.Expires) {
@@ -306,6 +309,9 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 				return reply, fmt.Errorf("%w: approval %d was approved after its wait ended; ask again", ErrRefused, id)
 			}
 			if err := f.mayCall(who, a.Tool); err != nil { // somebody may have begun to watch during the wait
+				return CallReply{}, err
+			}
+			if err := f.keptApproval(who, a); err != nil {
 				return CallReply{}, err
 			}
 			f.calls.Store(id, true) // before the mark, so that nobody finds one without the other
@@ -351,6 +357,21 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 			return CallReply{}, err
 		}
 	}
+}
+
+// keptApproval refuses a KARMAX approval whose agent's host now keeps KARMAX's tools from it (hostKept), and ends a
+// pending or approved one as denied by fleetd with the reason, so that it never runs.
+func (f *Fleet) keptApproval(who Requester, a ledger.Approval) error {
+	err := f.hostKept(cmp.Or(who.Agent, a.Agent))
+	if err == nil {
+		return nil
+	}
+	if a.State == ledger.Pending || a.State == ledger.Approved {
+		if _, merr := f.db.MoveApproval(a.ID, a.State, ledger.Denied, fleetdAgent, strings.TrimPrefix(err.Error(), ErrRefused.Error()+": "), time.Now()); merr != nil {
+			f.Log("approval %d: %v", a.ID, merr)
+		}
+	}
+	return err
 }
 
 func refusal(a ledger.Approval) error {
