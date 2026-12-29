@@ -173,6 +173,7 @@ func TestTheResumePromptCarriesTheTaskItsMessagesAndItsWorktrees(t *testing.T) {
 func TestAHeldQuestionDoesNotEscalateUntilItIsDelivered(t *testing.T) {
 	t.Parallel()
 	f, boxes, _ := newFleet(t)
+	f.cfg.Notifications.AgentQuestions = "people"
 	ctx := context.Background()
 	window := f.cfg.Thresholds.QuestionEscalate
 	_ = f.db.OpenTask("T1", "agent-03", "review-1", t0)

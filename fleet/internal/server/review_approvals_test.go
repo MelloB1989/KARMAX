@@ -179,6 +179,7 @@ func TestReviewACutRunIsNotShownAsRun(t *testing.T) {
 
 func TestReviewAQuestionFindsItsPersonInAnyCase(t *testing.T) {
 	m := newNotifyRig(t)
+	m.cfg.Notifications.AgentQuestions = "people"
 	if err := m.db.OpenTask("T-bob", "agent-03", "Bob@Example.org", time.Now()); err != nil {
 		t.Fatal(err)
 	}

@@ -138,7 +138,7 @@ func TestAnOrchestratorThatIsOffIsOneLineToTheOperatorsWithoutAPush(t *testing.T
 	f.l = f.l[1:] // one was answered meanwhile
 	x = &Notices{N: m.notes, Of: f, Log: t.Logf}
 	look()
-	const line = "question: The orchestrator is off, and questions wait for it"
+	const line = "question: The orchestrator is off, and messages wait for it"
 	if o, a, b := m.kinds(opIP), m.kinds(adaIP), m.kinds(bobIP); o != line || a+b != "" {
 		t.Fatalf("the operator %q, Ada %q, Bob %q", o, a, b)
 	}

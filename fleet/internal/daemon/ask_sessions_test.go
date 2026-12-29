@@ -265,3 +265,25 @@ func TestWhatALeadNeedsOfTheFleetGoesToTheOrchestrator(t *testing.T) {
 		t.Fatal("it was taken with nobody to take it")
 	}
 }
+
+func TestAHeldReportOfAnAgentTellsTheOrchestratorAndNoPhone(t *testing.T) {
+	t.Parallel()
+	f, boxes := newPool(t)
+	o := &outbox{}
+	f.notify = o
+	runT1(t, f, "agent-02")
+	set(f, "agent-02", func(s *reconcile.State) { s.UnreachableSince = t0 })
+	_ = f.TellKind(t.Context(), "agent-01", "agent-02", "it is done", ledger.KindReport, t0)
+	for i := range 3 {
+		f.alertHeld(t.Context(), t0.Add(f.cfg.Thresholds.HeldAlertAfter+time.Duration(i+1)*time.Minute))
+	}
+	n := 0
+	for _, c := range boxes["karmax"].snapshotCalls() {
+		if strings.Contains(c, "to agent-02 has been held") {
+			n++
+		}
+	}
+	if n != 1 || len(o.alerts) != 0 {
+		t.Fatalf("the orchestrator has it %d times, and phones %q", n, o.alerts)
+	}
+}

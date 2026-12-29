@@ -1166,7 +1166,7 @@ func (db *DB) HeldQuestions(but string) ([]Question, error) {
 }
 
 // QuestionsAdrift are the open questions that were to reach the orchestrator before then and have not: held for it, or
-// escalated without any word about them that got through.
+// escalated without any word about them that got through. Other messages held for it as long are among them.
 func (db *DB) QuestionsAdrift(orchestrator string, before time.Time) ([]Question, error) {
 	l, err := db.openQuestions(`AND (r.recipient=? AND NOT COALESCE(r.delivered,0) AND r.error IN (?, ?) AND r.at<=?
 		OR r.escalated<=? AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.about=r.id AND a.recipient=? AND COALESCE(a.delivered,0)))`,
@@ -1174,10 +1174,10 @@ func (db *DB) QuestionsAdrift(orchestrator string, before time.Time) ([]Question
 	if err != nil || orchestrator == "" {
 		return l, err
 	}
-	// What others ask it, as a lead does about the fleet, is under no task.
+	// And all else that is held for it: what a lead needs of the fleet, or an agent's report.
 	rows, err := db.sql.Query(`SELECT r.id, COALESCE(r.sender,''), COALESCE(r.text,''), r.at FROM relays r
-		WHERE r.recipient=? AND r.kind=? AND r.task IS NULL AND NOT COALESCE(r.delivered,0) AND r.error IN (?, ?) AND r.at<=? ORDER BY r.id`,
-		orchestrator, KindQuestion, Held, Interrupted, before.Unix())
+		WHERE r.recipient=? AND (r.task IS NULL OR COALESCE(r.kind,'')<>?) AND r.about IS NULL AND NOT COALESCE(r.delivered,0) AND r.at<=? AND `+pendingWhere+` ORDER BY r.id`,
+		orchestrator, KindQuestion, before.Unix(), Interrupted, Held)
 	if err != nil {
 		return nil, err
 	}

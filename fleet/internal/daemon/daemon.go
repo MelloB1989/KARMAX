@@ -918,8 +918,17 @@ func (f *Fleet) alertHeld(ctx context.Context, now time.Time) {
 			what = "the message on task " + r.Task + " from " + r.From
 		}
 		why, waiting := f.heldFor(r.To)
-		f.alert(ctx, r.To, fmt.Sprintf("%s to %s has been held %s: %s. %s for %s and will be delivered, in order, once it can take messages",
-			what, r.To, Dur(now.Sub(r.At)), why, waiting, r.To))
+		text := fmt.Sprintf("%s to %s has been held %s: %s. %s for %s and will be delivered, in order, once it can take messages",
+			what, r.To, Dur(now.Sub(r.At)), why, waiting, r.To)
+		if _, agent := f.cfg.Worker(r.From); !agent || f.AgentQuestionsToPeople() {
+			f.alert(ctx, r.To, text)
+		} else if orch := f.cfg.Orchestrator.Name; orch != "" && orch != r.To { // no person hears of an agent's message
+			var held *Held
+			if e := f.deliverMsg(ctx, fleetdAgent, orch, text, noTask, "", now, true); e != nil && !errors.As(e, &held) && !lost(e) {
+				f.Log("tell %s of held relay %d: %v; trying again next tick", orch, r.ID, e)
+				continue
+			}
+		}
 		if e := f.db.AlertedRelay(r.ID); e != nil {
 			f.Log("ledger: alerted relay %d: %v", r.ID, e)
 		}

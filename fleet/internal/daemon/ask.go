@@ -333,12 +333,13 @@ func (f *Fleet) tellAgain(ctx context.Context, q ledger.Question, by string, now
 }
 
 // sameQuestion makes the copy of a question that tellAgain filed under its task, which is the open one now, as old as
-// the question itself, so that its wait does not begin anew.
+// the question itself, so that its wait does not begin anew, and as
+// reminded of (standing.go), which this was.
 func (f *Fleet) sameQuestion(q ledger.Question, now time.Time) error {
 	th, err := f.db.TaskThread(q.Task)
 	for _, m := range th {
 		if m.ID > q.ID && m.From == q.Agent && m.Kind == ledger.KindQuestion {
-			err = errors.Join(err, f.db.StampDelivered(m.ID, q.At), f.db.MarkRetold(m.ID, now))
+			err = errors.Join(err, f.db.StampDelivered(m.ID, q.At), f.db.MarkRetold(m.ID, now), f.db.MarkReminded(m.ID, false, now))
 		}
 	}
 	if err != nil {

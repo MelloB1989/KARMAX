@@ -1007,7 +1007,7 @@ func (x *Notices) lostSight(all map[string]known, now time.Time) error {
 	for login, p := range all {
 		if p.any(ofAdmin) {
 			err = errors.Join(err, x.tell(login, notify.Note{Kind: fleetapi.NotifyQuestion, Key: x.adrift, Quiet: true,
-				Title: "The orchestrator is off, and questions wait for it", Body: "Agents asked something that no session has answered. They go on once the orchestrator is back."}))
+				Title: "The orchestrator is off, and messages wait for it", Body: "Agents asked or reported something that no session has taken. It is delivered once the orchestrator is back."}))
 		}
 	}
 	return err
