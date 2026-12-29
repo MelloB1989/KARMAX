@@ -206,7 +206,7 @@ func TestAChatOpensARepo(t *testing.T) {
 	if got := r.ask(id); got != "The repositories that this chat can open:\napi: The interface\ndocs\n" {
 		t.Errorf("the list: %q", got)
 	}
-	if got := r.ask(id, "api"); !strings.HasPrefix(got, "The folder api now has the repository api as it was at its commit of 2023-11-14") {
+	if got := r.ask(id, "api"); !strings.HasPrefix(got, "The folder api now has the repository api as it was at its commit 0123456789ab of 2023-11-14") {
 		t.Error(got)
 	}
 	r.has("a1", id, "api", "web")
