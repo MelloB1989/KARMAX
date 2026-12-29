@@ -217,7 +217,7 @@ func TestDockerAChatIsSavedAndResumed(t *testing.T) {
 
 	stop := r.client(id, "ada")
 	r.until("the token", func() bool {
-		return strings.Contains(r.in(id, `printf 'protocol=https\nhost=github.com\n\n' | git credential fill | sha256sum`), " -")
+		return strings.Contains(r.in(id, `printf 'protocol=https\nhost=github.com\n\n' | git credential fill`), madeUp)
 	})
 	r.send(id, `run: t=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill | sed -n 's/^password=//p'); echo "got ${#t} $t"; echo "$t" > r/leak`)
 	if got := r.answer(id, 2); !strings.Contains(got, fmt.Sprintf("got %d [masked]", len(madeUp))) || !strings.HasPrefix(got, "1 before") {
@@ -387,8 +387,8 @@ func TestDockerARestartOfFleetdKeepsDevpods(t *testing.T) {
 func TestDockerOneThatFillsTheDiskIsDestroyed(t *testing.T) {
 	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10})
 	r.pods.noQuota.Store(true)
-	id := r.open("ada", "run: head -c 1300000000 /dev/zero > fill; stat -c %s fill")
-	if got := r.answer(id, 1); !strings.HasSuffix(got, "1300000000") {
+	id := r.open("ada", "run: dd if=/dev/zero of=fill bs=4M count=310 oflag=direct 2> /dev/null; stat -c %s fill")
+	if got := r.answer(id, 1); !strings.HasSuffix(got, "1300234240") {
 		t.Fatalf("it could not be filled: %q", got)
 	}
 	r.until("it is destroyed", func() bool { return r.chats.PodState(id).State == api.Lost })
