@@ -33,7 +33,8 @@ func Cmd(ctx context.Context, args []string, out io.Writer) error {
        %[1]s hosts add --ssh [user@]host[:port] [--at A] [--name N]  one that ssh reaches; its desk is at A there (127.0.0.1:7878)
        %[1]s hosts rename <host> <name>
        %[1]s hosts rm <host>
-       %[1]s hosts check <host> [--json]`, Program)
+       %[1]s hosts check <host> [--json]
+       %[1]s hosts lan <host> on|off                                  its local network: on (by itself for an admin device) or off`, Program)
 	verb := "ls"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		verb, args = args[0], args[1:]
@@ -60,7 +61,7 @@ func Cmd(ctx context.Context, args []string, out io.Writer) error {
 			pos, args = append(pos, args[0]), args[1:]
 		}
 	}
-	want := map[string]int{"ls": 0, "add": 1, "rename": 2, "rm": 1, "check": 1}
+	want := map[string]int{"ls": 0, "add": 1, "rename": 2, "rm": 1, "check": 1, "lan": 2}
 	n, ok := want[verb]
 	if ssh != "" {
 		n = 0
@@ -115,6 +116,20 @@ func Cmd(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		fmt.Fprintf(out, "%s is now called %s\n", h.Name, pos[1])
+	case "lan":
+		if pos[1] != "on" && pos[1] != "off" {
+			return use
+		}
+		if err := b.LAN(ctx, h.ID, pos[1] == "on"); err != nil {
+			return err
+		}
+		if pos[1] == "off" {
+			fmt.Fprintf(out, "%s is reached over Tailscale only; the host no longer knows this machine's local network key\n", h.Name)
+		} else if g, err := b.saved(h.ID); err == nil && g.LAN.usable() {
+			fmt.Fprintf(out, "%s is tried on its local network first (%s), then over Tailscale\n", h.Name, strings.Join(g.LAN.Addrs, ", "))
+		} else {
+			fmt.Fprintf(out, "%s does not offer its local network to this device: it is reached over Tailscale\n", h.Name)
+		}
 	case "rm":
 		if err := b.Remove(h.ID); err != nil {
 			return err
@@ -128,6 +143,9 @@ func Cmd(ctx context.Context, args []string, out io.Writer) error {
 			}
 		} else if st.State == StateUp {
 			fmt.Fprintf(out, "%s is up (%s), and knows you as %s\n", st.Name, where(st.Host), st.Scope)
+			if st.Way != "" {
+				fmt.Fprintf(out, "way: %s\n", st.Way)
+			}
 			if st.Why != "" {
 				fmt.Fprintln(out, st.Why)
 			}

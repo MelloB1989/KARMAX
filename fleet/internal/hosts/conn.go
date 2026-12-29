@@ -171,6 +171,7 @@ type Conn struct {
 	way    http.RoundTripper
 	book   *Book
 	remote bool
+	lan    *lanPath // the host's local way, tried before Tailscale
 }
 
 func (c *Conn) Do(method, path string, in, out any) error {
