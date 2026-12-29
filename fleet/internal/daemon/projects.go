@@ -39,6 +39,7 @@ type projState struct {
 	handing    map[int64]int                                                              // messages a lead's wait is being given (leadwake.go)
 	waking     map[string]bool                                                            // projects whose lead is being told right now (leadwake.go)
 	wakeAgain  map[string]time.Time                                                       // when a lead that could not be told is tried again
+	idleSince  map[string]time.Time                                                       // since when fleetd sees a lead idle (leadidle.go)
 	closeSeen  map[string]bool                                                            // projects this fleetd's close check has looked at (close.go)
 	closeAsked map[string]bool                                                            // project@question the operator was told holds a done project open
 	wg         sync.WaitGroup
@@ -115,6 +116,9 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 		f.watchLead(ctx, p.ID, now)
 		f.keepLeadTurns(p) // projecttime.go
 		f.closeCheck(ctx, p.ID, now)
+		if cur, err := f.db.Project(p.ID); err == nil { // closeCheck may have closed it
+			f.nudgeLead(ctx, *cur, now)
+		}
 	}
 	f.proj.mu.Lock()
 	due := now.Sub(f.proj.loopAt) >= f.cfg.Projects.LoopCheck

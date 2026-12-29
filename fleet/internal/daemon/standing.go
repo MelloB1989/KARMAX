@@ -500,6 +500,10 @@ func (f *Fleet) remind(ctx context.Context, name string, s *standing, asked time
 	if !s.RemindedUp.IsZero() || now.Before(asked.Add(after)) {
 		return
 	}
+	if id, err := f.leadProject(to); err != nil || id != "" {
+		f.logErr("ledger", err)
+		return // a lead is told while it stands idle, with all else that waits for it (leadidle.go)
+	}
 	if !skip {
 		how := fmt.Sprintf("fleetctl followup %s \"<text>\"", t.ID)
 		if question {
