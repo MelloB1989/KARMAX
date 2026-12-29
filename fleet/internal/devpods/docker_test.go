@@ -282,6 +282,20 @@ func TestDockerNothingLeavesWithoutTheMask(t *testing.T) {
 	id := r.open("ada", "run: echo one")
 	r.answer(id, 1)
 	r.backup(id, "")
+	// What a merge or a stash changed itself is no commit's diff, and is found all the same.
+	r.send(id, `run: v=$(devpod-link login get); for d in merged stashed; do git init -q -b main $d; cd $d; git config user.name ada; git config user.email ada@example.com; echo 1 > f; git add f; git commit -qm base; git checkout -q -b x; echo x > g; git add g; git commit -qm x; git checkout -q main; echo y > h; git add h; git commit -qm y; if [ $d = merged ]; then git merge -q --no-commit x > /dev/null 2>&1; echo "$v" > leak; git add leak; git commit -qm m; else echo "$v" > f; git stash -q; fi; cd ..; done; echo made`)
+	if text := r.answer(id, 2); !strings.HasSuffix(text, "made") {
+		t.Fatal(text)
+	}
+	var file string
+	r.until("a backup that names both", func() bool {
+		file, _ = r.saved(id)
+		out, err := (target.Exec{}).Run(context.Background(), []string{"tar", "xzOf", file, "manifest.json"}, nil)
+		return err == nil && strings.Count(string(out), "its unpushed commits have a value") == 2
+	})
+	if out, err := (target.Exec{}).Run(context.Background(), []string{"tar", "tzf", file}, nil); err != nil || strings.Contains(string(out), ".bundle") {
+		t.Errorf("a bundle left with a value in it: %s %v", out, err)
+	}
 	// The mask's program is the container's own: what cannot reach it says nothing.
 	c, _ := r.chats.Get(id)
 	broken := strings.ReplaceAll(lookScript, "devpod-link mask", "DEVPOD_DIR=/nowhere devpod-link mask")
@@ -576,7 +590,7 @@ func TestDockerOneDevpodForAllChatsOfAPerson(t *testing.T) {
 		t.Errorf("their users: %v", users)
 	}
 	first, _ := r.chats.Get(b)
-	r.send(b, "run: echo again; git init -q own; cd own; git config user.name ada; git config user.email ada@example.com; echo 1 > f; git add f; git commit -qm base; git worktree add -q -b side ../side; echo loose > ../side/loose; echo kept > ../side/f")
+	r.send(b, "run: echo again; git init -q own; cd own; git config user.name ada; git config user.email ada@example.com; echo 1 > f; git add f; git commit -qm base; git worktree add -q -b side ../side; echo loose > ../side/loose; echo kept > ../side/f; echo s1 > f; git stash -q; echo s2 > f; git stash -q -m newest")
 	if text := r.answer(b, 2); !strings.HasPrefix(text, "1 before") {
 		t.Errorf("after the login was changed: %q", text)
 	}
@@ -600,6 +614,9 @@ func TestDockerOneDevpodForAllChatsOfAPerson(t *testing.T) {
 	r.send(b, "run: id -u; ls; cat own/f side/f side/loose; git -C side branch --show-current; git -C own worktree list | wc -l")
 	if text := r.answer(b, 3); !strings.HasPrefix(text, "2 before") || !strings.HasSuffix(text, "10105\nown\nside\n1\nkept\nloose\nside\n2") {
 		t.Errorf("resumed beside the others: %q; %s", text, r.in(b, "cat work/RESTORE.md"))
+	}
+	if got := r.in(b, "cd work/own; git stash list --format=%gs | sed 's/ on .*//; s/.*: //'; git stash show -p stash@{1} | tail -1"); got != "newest\nWIP\n+s1" {
+		t.Errorf("its stashes: %q", got)
 	}
 	// They sleep together: none while one has a turn, and the devpod ends with them.
 	r.send(c, "run: sleep 6")

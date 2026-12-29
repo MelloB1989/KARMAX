@@ -169,7 +169,7 @@ curl -fsS -X PUT --data-binary @backup.tar.gz $S/backup               # {"ok":tr
 
 It is one whole `.tar.gz` of at most 200 MB, with the sum in `ETag`. Write it to a new file with mode 0600 and rename it over
 the old one; the client does not look inside. In it are the session file and, for each checkout, a git bundle of the commits that
-are on no remote and a diff of what is not committed. What was handed over is masked in it; a bundle or a diff with such a
+are on no remote, stashes among them, and a diff of what is not committed. What was handed over is masked in it; a bundle or a diff with such a
 value in it is left out, and its `manifest.json` says so. fleetd keeps no copy, and a devpod is destroyed at its time even
 if nobody fetched the last backup.
 

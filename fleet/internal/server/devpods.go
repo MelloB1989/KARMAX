@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -94,9 +95,36 @@ func (a agentChats) devpod(w http.ResponseWriter, r *http.Request, m *agentchat.
 
 func podAccess(o DevpodOps, pods *devpods.Manager, id string) (any, error) {
 	out := pods.Broker.Access(id)
-	var err error
-	out.Record, err = o.DevpodRecord(id)
-	return out, err
+	filed, err := o.DevpodRecord(id)
+	if err != nil {
+		return nil, err
+	}
+	// The ledger has the chat's own entries, from before fleetd started too. What
+	// the broker knows beyond them is what another chat of the person was given
+	// and this one may use.
+	type entry struct {
+		at                             int64
+		login, device, kind, name, how string
+	}
+	of := func(r api.Record) entry {
+		return entry{r.Time.UnixMilli(), r.Login, r.Device, r.Kind, r.Name, r.How}
+	}
+	own := map[entry]bool{}
+	for _, r := range filed {
+		own[of(r)] = true
+	}
+	for _, r := range out.Record {
+		if own[of(r)] {
+			continue
+		}
+		at := slices.IndexFunc(filed, func(x api.Record) bool { return x.Time.Before(r.Time) })
+		if at < 0 {
+			at = len(filed)
+		}
+		filed = slices.Insert(filed, at, r)
+	}
+	out.Record = filed[:min(len(filed), 200)]
+	return out, nil
 }
 
 func (a agentChats) answerAccess(w http.ResponseWriter, r *http.Request, pods *devpods.Manager, c *Caller, x agentchat.Chat, ask string) (any, error) {

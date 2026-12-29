@@ -183,7 +183,7 @@ func TestADevpodsAccessIsItsOwnersAlone(t *testing.T) {
 	id := m.chat(adaIP, `{"profile":"dev","text":"hello"}`).ID
 	m.pod(id, api.Running)
 	one := chats + "/" + id
-	const offer = `{"access":[{"kind":"github"}]}`
+	const offer = `{"access":[{"kind":"github"},{"kind":"aws","name":"prod","ask":true}]}`
 	if rec := m.do(adaIP, "PUT", one+"/access", offer); rec.Code != 409 {
 		t.Errorf("an offer without a stream: %d %s", rec.Code, rec.Body)
 	}
@@ -244,6 +244,31 @@ func TestADevpodsAccessIsItsOwnersAlone(t *testing.T) {
 	rec := m.do(opIP, "GET", one+"/access", "")
 	if !strings.Contains(rec.Body.String(), `"how":"answered"`) || strings.Contains(rec.Body.String(), "made-up") {
 		t.Errorf("the record: %s", rec.Body)
+	}
+	if n := strings.Count(rec.Body.String(), `"how":"answered"`); n != 1 {
+		t.Errorf("its own entry is there %d times: %s", n, rec.Body)
+	}
+	// Another chat of ada's says what it may use of it; what only the first was given it does not.
+	go func() {
+		v, _, err := ops.pods.Broker.Ask(context.Background(), id, api.AWS, "prod")
+		asked <- got{v, err}
+	}()
+	if json.Unmarshal([]byte(s.podEvent("access").data), &ask); ask.Name != "prod" {
+		t.Fatalf("asked %+v", ask)
+	}
+	until := time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339)
+	if rec := m.do(adaIP, "POST", one+"/access/"+ask.ID, `{"values":{"access_key_id":"made-up-id-0123456789","secret_access_key":"made-up-key-0123456789","session_token":"made-up-session-0123456789"},"expires":"`+until+`"}`); rec.Code != 200 {
+		t.Fatalf("prod: %d %s", rec.Code, rec.Body)
+	}
+	if g := <-asked; g.err != nil {
+		t.Fatal(g.err)
+	}
+	second := m.chat(adaIP, `{"profile":"dev","text":"hello"}`).ID
+	m.pod(second, api.Running)
+	streamOf(t, m.h, adaIP, chats+"/"+second+"/stream?access=1", "").podEvent("backup") // as a client does first
+	rec = m.do(adaIP, "GET", chats+"/"+second+"/access", "")
+	if b := rec.Body.String(); strings.Count(b, `"how":"answered"`) != 1 || !strings.Contains(b, `"kind":"github"`) || strings.Contains(b, "prod") || strings.Contains(b, "made-up") {
+		t.Errorf("the record of another chat: %d %s", rec.Code, b)
 	}
 	for {
 		select {

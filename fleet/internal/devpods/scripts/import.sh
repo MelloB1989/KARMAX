@@ -45,10 +45,14 @@ jq -c '.git[]' manifest.json | while IFS= read -r g; do
   fi
   cd "$to"
   if [ -e "$b" ]; then
-    git fetch -q "$b" '+refs/heads/*:refs/devpod/*' HEAD || { keep "its commits could not be put back"; continue; }
+    has=HEAD # it is not in there when it is a pushed commit
+    git bundle list-heads "$b" HEAD | grep -q . || has=
+    git fetch -q "$b" '+refs/heads/*:refs/devpod/*' '+refs/devpod-stash/*:refs/devpod-stash/*' $has || { keep "its commits could not be put back"; continue; }
     [ -n "$of" ] || {
       git checkout -q --detach FETCH_HEAD 2>/dev/null || git checkout -q --detach
       git for-each-ref --format='%(refname:lstrip=2)' refs/devpod/ | while IFS= read -r r; do git update-ref "refs/heads/$r" "refs/devpod/$r"; done
+      git for-each-ref --sort=-version:refname --format='%(objectname) %(contents:subject)' refs/devpod-stash/ | while read -r c m; do git stash store -q -m "$m" "$c"; done
+      git for-each-ref --format='delete %(refname)' refs/devpod-stash/ | git update-ref --stdin
     }
   fi
   git cat-file -e "$head^{commit}" 2>/dev/null || { keep "its commit $head is not there any more"; continue; }

@@ -37,16 +37,22 @@ while IFS= read -r -d '' g; do
   url=$(git remote get-url origin 2>/dev/null || :)
   if [ -z "$head" ]; then leave "$at" "it has no commit"; continue; fi
   of=${first[$repo]:-}
-  if [ -z "$of" ]; then first[$repo]=$at refs=(--branches HEAD) not=(--remotes)
+  if [ -z "$of" ]; then
+    first[$repo]=$at refs=(--branches HEAD '--glob=refs/devpod-stash/*') not=(--remotes)
+    # Of its stashes git itself names the newest alone.
+    i=0
+    while IFS= read -r c; do i=$((i + 1)); git update-ref "refs/devpod-stash/$i" "$c"; done < <(git rev-list -g refs/stash -- 2>/dev/null)
   else refs=(HEAD) not=(--branches --remotes); fi # its branches are in the first one's
   if [ -n "$(git rev-list -n 1 "${refs[@]}" --not "${not[@]}")" ]; then
     # A bundle is compressed, so the mask is asked about what is in it.
-    if ! git log -p --binary --text --format=raw "${refs[@]}" --not --remotes > "$o/log"; then
+    # -m: what a merge or a stash changed itself is not shown without it.
+    if ! git log -p -m --binary --text --format=raw "${refs[@]}" --not --remotes > "$o/log"; then
       leave "$at" "its unpushed commits could not be read"
     elif masked "$o/log" /dev/null; then
       git bundle create -q "$o/git/$n.bundle" "${refs[@]}" --not --remotes || leave "$at" "its commits could not be bundled"
     else leave "$at" "its unpushed commits have a value in them that was handed over"; fi
   fi
+  [ -n "$of" ] || git for-each-ref --format='delete %(refname)' refs/devpod-stash/ | git update-ref --stdin
   : > "$o/diff"; : > "$o/text"
   cp "$(git rev-parse --git-path index)" "$o/index"
   if GIT_INDEX_FILE=$o/index git add -A . 2>/dev/null &&
