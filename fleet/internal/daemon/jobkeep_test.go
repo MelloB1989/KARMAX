@@ -61,15 +61,15 @@ func TestAKeptHostOutlivesARestart(t *testing.T) {
 	big := submit(t, f, fleetapi.JobRequest{Cmd: "make big", CPU: 6}, t0.Add(time.Minute))
 	tick(f, 2*time.Minute)
 	if got := why(f, big.ID); got != "needs 6 of 7 processors, no host has that free now" {
-		t.Errorf("before an hour: %q", got)
+		t.Errorf("before 30 minutes: %q", got)
 	}
-	tick(f, 62*time.Minute)
-	want := "needs 6 of 7 processors, build-1 is kept for it from " + t0.Add(62*time.Minute).Format("15:04")
+	tick(f, 32*time.Minute)
+	want := "needs 6 of 7 processors, build-1 is kept for it from " + t0.Add(32*time.Minute).Format("15:04")
 	if got := why(f, big.ID); got != want {
-		t.Errorf("after an hour: %q, want %q", got, want)
+		t.Errorf("after 30 minutes: %q, want %q", got, want)
 	}
-	small := submit(t, f, fleetapi.JobRequest{Cmd: "make small", CPU: 2}, t0.Add(63*time.Minute))
-	tick(f, 64*time.Minute)
+	small := submit(t, f, fleetapi.JobRequest{Cmd: "make small", CPU: 2}, t0.Add(33*time.Minute))
+	tick(f, 34*time.Minute)
 	if st := jobState(t, f, small.ID).State; st != ledger.JobQueued {
 		t.Errorf("a job without a usual time on the kept host: %s", st)
 	}
@@ -77,7 +77,7 @@ func TestAKeptHostOutlivesARestart(t *testing.T) {
 	f.StopJobs()
 	g := again(t, f, nil)
 	g.sched.hosts, g.sched.clock, g.stopLook = hosts, clock, time.Millisecond
-	tick(g, 70*time.Minute)
+	tick(g, 40*time.Minute)
 	if got := why(g, big.ID); got != want {
 		t.Errorf("after the restart: %q, want %q", got, want)
 	}
@@ -89,7 +89,7 @@ func TestAKeptHostOutlivesARestart(t *testing.T) {
 	g.sched.wg.Wait()
 	f.sched.wg.Wait()
 	for i := range 4 {
-		tick(g, 80*time.Minute+time.Duration(i)*time.Minute)
+		tick(g, 50*time.Minute+time.Duration(i)*time.Minute)
 		g.sched.wg.Wait()
 	}
 	for _, j := range []*fleetapi.Job{first, big, small} {

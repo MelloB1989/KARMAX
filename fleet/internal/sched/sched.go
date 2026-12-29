@@ -90,7 +90,7 @@ type Config struct {
 	MaxPerTask  int           // concurrent jobs per task; 0 is unlimited
 	MaxPerAgent int           // concurrent jobs per agent; 0 is unlimited
 	AgingStep   time.Duration // a queued job gains one priority per step; 0 means 5m
-	StarveAfter time.Duration // a job waiting this long gets a host kept for it; 0 means 1h
+	StarveAfter time.Duration // a job waiting this long gets a host kept for it; 0 means 30m
 	StuckAfter  time.Duration // queue wait that raises a capacity alert; 0 means 10m
 	PlaceGrace  time.Duration // a placing job with no container after this is lost; 0 means 10m
 	OrphanAfter int           // consecutive reconcile ticks without a live container before a job is orphaned; 0 means 2
@@ -119,7 +119,7 @@ func (c Config) agingStep() time.Duration {
 	return orD(c.AgingStep, 5*time.Minute)
 }
 func (c Config) starveAfter() time.Duration {
-	return orD(c.StarveAfter, time.Hour)
+	return orD(c.StarveAfter, 30*time.Minute)
 }
 func (c Config) stuckAfter() time.Duration {
 	return orD(c.StuckAfter, 10*time.Minute)

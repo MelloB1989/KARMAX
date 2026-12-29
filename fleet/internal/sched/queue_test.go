@@ -109,7 +109,7 @@ func TestTheQueueGoesOnBehindAJobThatNeedsNearlyAWholeHost(t *testing.T) {
 	}
 }
 
-// A stream of small jobs for two hours never holds a large one longer than an hour and the longest running job, with
+// A stream of small jobs for two hours never holds a large one longer than 30 minutes and the longest running job, with
 // their usual times known or not.
 func TestAStreamOfSmallJobsDoesNotStarveALargeOne(t *testing.T) {
 	const longest = 9 * time.Minute
@@ -126,8 +126,8 @@ func TestAStreamOfSmallJobsDoesNotStarveALargeOne(t *testing.T) {
 			}
 			started, _ := simulate(t, Config{}, twoHosts(), js, 8*time.Hour, nil)
 			at, ok := started["big"]
-			if waited := at - 5*time.Minute; !ok || waited > time.Hour+longest {
-				t.Errorf("the big job waited %s (%v), want at most %s", waited, ok, time.Hour+longest)
+			if waited := at - 5*time.Minute; !ok || waited > 30*time.Minute+longest {
+				t.Errorf("the big job waited %s (%v), want at most %s", waited, ok, 30*time.Minute+longest)
 			}
 			if len(started) != len(js) {
 				t.Errorf("started %d of %d", len(started), len(js))
