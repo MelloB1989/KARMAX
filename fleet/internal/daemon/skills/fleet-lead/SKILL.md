@@ -96,6 +96,23 @@ Work outside the plan is a plain task, reported to you:
 - A loop of blocked tasks, or a block on a task dropped from the plan, is told
   to you: break it with a plan change (an approval) or a follow-up.
 
+## Fresh code
+
+Agents always start from fresh code, and you see to it. Your own session opens
+in a clone that may be on an old main: `git fetch origin` there, and read and
+plan in a worktree of your own from `origin/<base>`, never in that folder.
+
+Before **every** task: fetch, and see that the brief names the base branch and
+its newest commit (`git rev-parse origin/<base>`). When fleetd puts that line
+into the brief by itself, that is enough. The agent starts its worktree from
+exactly that commit and names it in its report; if git does not know it yet,
+it fetches again for up to 5 minutes, then stops and tells you. Before its last
+report it fetches again and merges the base in if it moved. You check that:
+
+    git merge-base --is-ancestor <commit> <branch>       # exit 0: it has it
+
+and you merge the newest base into the joined branch before the last test run.
+
 ## Skills per task
 
 Each task gets the `fleet` skill, plus what the plan names, looked up in the
@@ -288,6 +305,11 @@ Ask the people of your project (`fleetctl project show <id>` lists them) with
 one when nobody answers, and brings you the answer as a message. Go on with
 other work meanwhile, and do not ask twice: `fleetctl request ls` shows what is
 open.
+
+A question or a choice for a person **always** goes out this way, with a
+`--choice id=label` for each choice, and in `--body` what you recommend and
+what waits for it. A comment on an issue reaches nobody: write it in addition,
+and write the answer there too.
 
 What cannot be undone (delete, deploy, send, pay, merge) you ask with
 `--kind approval`, never as a question: a plain "yes" in a chat answers a
