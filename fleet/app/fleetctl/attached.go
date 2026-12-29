@@ -74,7 +74,7 @@ func filesClient() (*hosts.Conn, map[string]string, error) {
 	if err := json.Unmarshal(b, &k); err != nil || k.URL == "" || k.Key == "" {
 		return nil, nil, errors.New("this session's key file is not whole: fleetd writes a new one with the next file")
 	}
-	return &hosts.Conn{Base: strings.TrimRight(k.URL, "/")}, map[string]string{fleetapi.FileSessionHeader: name + " " + k.Key}, nil
+	return hosts.LinkConn(strings.TrimRight(k.URL, "/")), map[string]string{fleetapi.FileSessionHeader: name + " " + k.Key}, nil
 }
 
 func filesAsk(path string, out any) error {

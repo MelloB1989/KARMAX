@@ -525,7 +525,7 @@ func TestRediscoveryDoesNotSwitchToAStrangersFleetd(t *testing.T) {
 			newSwitchingTailscaled(t, map[string][]fakePeer{home: {c.peer}}, home)
 			probes(t, map[string]string{"100.64.0.7": a.srv.URL})
 			answer(t, false, false)
-			if err := hosts.SaveFleet(hosts.Fleet{Tailnet: home, URL: "http://127.0.0.1:1", Host: "build-1"}); err != nil {
+			if err := hosts.SaveFleet(hosts.Fleet{Tailnet: home, URL: "http://127.0.0.1:1", Host: "build-1", Device: "n-build-1"}); err != nil {
 				t.Fatal(err)
 			}
 			c2, err := newClient()

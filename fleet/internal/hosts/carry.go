@@ -203,7 +203,14 @@ func (c *Conn) carry(next http.RoundTripper) http.RoundTripper {
 		base = nil // nothing is its address
 	}
 	here := c.here
-	if here == nil && c.Tailnet != "" {
+	if c.bare {
+		here = func(_ context.Context, token bool) (netip.Addr, error) {
+			if token {
+				return netip.Addr{}, &heldBack{StateDenied, "no token goes to an address that no saved host has"}
+			}
+			return netip.Addr{}, nil
+		}
+	} else if here == nil && c.Tailnet != "" {
 		here = savedGuard(c)
 	}
 	return &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next}

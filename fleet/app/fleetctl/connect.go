@@ -32,6 +32,12 @@ func connectCmd(args []string) error {
 		}
 		return err
 	}
+	st, terr := hosts.CurrentTailnet(true)
+	if terr == nil {
+		if err := hosts.Several(st, u); err != nil {
+			return err
+		}
+	}
 	p, err := hosts.ServerFile()
 	if err != nil {
 		return err
@@ -44,7 +50,7 @@ func connectCmd(args []string) error {
 		return err
 	}
 	on := ""
-	if st, err := hosts.CurrentTailnet(true); err == nil {
+	if terr == nil {
 		on = st.Tailnet
 		f := hosts.FleetAt(st, u)
 		f.Named = true
