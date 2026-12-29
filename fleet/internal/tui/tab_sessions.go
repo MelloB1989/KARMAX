@@ -51,19 +51,22 @@ type (
 		err    error
 		focus  string // a session
 		active string // a workspace
+		gen    int    // the FleetGen it was sent under
 	}
 )
 
 // sideRow is a row of the sidebar: a workspace's card, or a session of the
 // shown workspace.
 type sideRow struct {
+	host    string // over several hosts: whose row it is
 	ws      string
-	session string // "" for the workspace's card
+	session string // "" for the workspace's card; with ws "" too, the host's line
 }
 
 // hit is a place on screen the mouse may click.
 type hit struct {
 	b       box
+	host    string // a row of the sidebar over several hosts
 	ws      string // a workspace's card
 	session string // a session's row, tab or pane
 	pane    bool   // the session's terminal: clicks go into it
@@ -81,15 +84,16 @@ type deskTab struct {
 	retryAt time.Time
 	back    time.Duration
 
-	mode     deskMode
-	active   string            // the workspace shown
-	focus    map[string]string // each workspace's focused session
-	sidebar  bool
-	cursor   int // navMode: the sidebar row
-	zoom     bool
-	unread   map[string]string // a session's news while not seen: finished | waiting
-	statuses map[string]string // each session's last status
-	w, h     int
+	mode    deskMode
+	active  string            // the workspace shown
+	focus   map[string]string // each workspace's focused session
+	sidebar bool
+	cursor  int     // navMode: the sidebar row
+	at      sideRow // over several hosts: what the cursor is on, for when the rows move
+	zoom    bool
+	unread  map[string]string // a session's news while not seen: finished | waiting
+	known   *deskNews         // what was last known of each session
+	w, h    int
 
 	// What View drew, for the mouse and the cursor.
 	hits      []hit
@@ -104,11 +108,9 @@ type deskTab struct {
 
 	// What Claude Code said, as notices: the newest first.
 	notices   []notice
-	noteAt    map[string]time.Time // each session's latest note taken
-	hooked    map[string]bool      // its Claude Code has hooks: its notes are the news, not its status
-	termFocus bool                 // the terminal window has the focus (until told otherwise)
-	viewedAt  time.Time            // View last drew the tab: it is on screen
-	panel     *noticePanel         // the notices, listed (!)
+	termFocus bool         // the terminal window has the focus (until told otherwise)
+	viewedAt  time.Time    // View last drew the tab: it is on screen
+	panel     *noticePanel // the notices, listed (!)
 	recent    []string
 	cmds      []string // commands launched from here, newest first (kept)
 	// want is a workspace just made: shown once the desk has it.
@@ -118,17 +120,19 @@ type deskTab struct {
 	toast  ToastMsg
 	toastT time.Time
 	leads  map[string]string // the Ctx's: each lead's session → its project
+	hosts  *deskHosts        // the Ctx's
+	alone  bool              // the Ctx's DeskOnly
 }
 
 func newSessions() Tab {
-	return &deskTab{focus: map[string]string{}, unread: map[string]string{}, statuses: map[string]string{}, sidebar: true,
-		noteAt: map[string]time.Time{}, hooked: map[string]bool{}, termFocus: true}
+	return &deskTab{focus: map[string]string{}, unread: map[string]string{}, known: newDeskNews(), sidebar: true, termFocus: true}
 }
 
 // notice is something a session's Claude Code said: it needs the operator,
 // or its turn ended.
 type notice struct {
 	at      time.Time
+	host    string // "" for the live host while there is one only
 	session string
 	ws      string
 	kind    string // fleetapi.NoteNeeds | NoteDone
@@ -165,6 +169,22 @@ func (d *deskTab) Wake(c *Ctx) tea.Cmd { return d.Update(deskRetryMsg{}, c) }
 // Raw: while typing into a session every key is the session's, Ctrl-C and
 // the digits too.
 func (d *deskTab) Raw() bool { return d.mode == typeMode && !d.Capturing() }
+
+// server is what serves the desk, as the texts call it.
+func (d *deskTab) server() string {
+	if d.alone {
+		return "the host"
+	}
+	return "fleetd"
+}
+
+// onHost is a name with its host before it, where there are several.
+func (d *deskTab) onHost(name string) string {
+	if d.hosts.several() {
+		return d.hosts.nameOf(d.hosts.here) + "/" + name
+	}
+	return name
+}
 
 // Fullscreen: the desk takes the whole terminal, as a multiplexer does.
 func (d *deskTab) Fullscreen() bool { return true }
@@ -212,7 +232,7 @@ func (d *deskTab) sessions() []fleetapi.DeskSession {
 
 func (d *deskTab) host() string {
 	if d.list == nil || d.list.Host == "" {
-		return "fleetd's machine"
+		return d.server() + "'s machine"
 	}
 	return d.list.Host
 }
@@ -300,11 +320,15 @@ func (d *deskTab) settle() {
 	}
 	rows := d.rows()
 	d.cursor = min(max(d.cursor, 0), max(len(rows)-1, 0))
+	d.reseat()
 }
 
 // rows is the sidebar's rows: each workspace, the shown one's sessions
 // under it.
 func (d *deskTab) rows() []sideRow {
+	if d.hosts.several() {
+		return d.hostRows()
+	}
 	var out []sideRow
 	for _, w := range d.workspaces() {
 		out = append(out, sideRow{ws: w.ID})
@@ -321,15 +345,17 @@ func (d *deskTab) rows() []sideRow {
 // shown workspace.
 func (d *deskTab) syncCursor() {
 	for i, r := range d.rows() {
-		if r.ws == d.active && r.session == d.focused() {
-			d.cursor = i
+		if r.host == d.here() && r.ws == d.active && r.session == d.focused() {
+			d.cursor, d.at = i, r
 			return
 		}
 	}
 	for i, r := range d.rows() {
-		if r.ws == d.active && r.session == "" {
-			d.cursor = i
-			return
+		if r.host == d.here() && r.session == "" && (r.ws == d.active || r.ws == "") {
+			d.cursor, d.at = i, r
+			if r.ws != "" {
+				return
+			}
 		}
 	}
 }
@@ -381,7 +407,8 @@ func (d *deskTab) saveUI() {
 
 func (d *deskTab) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 	d.loadUI(c)
-	d.leads = c.Leads
+	d.leads, d.hosts, d.alone = c.Leads, c.Hosts, c.DeskOnly
+	d.reseat()
 	if d.mgr == nil && c.Client != nil {
 		d.mgr = newTermMgr(c.onFleet(), c.Client)
 	}
@@ -391,7 +418,7 @@ func (d *deskTab) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 		d.w, d.h = m.Width, m.Height
 	case deskListMsg:
 		cmds = append(cmds, d.take(m, c))
-	case deskRetryMsg:
+	case deskRetryMsg, hostsMsg:
 	case deskPaintMsg:
 		for _, s := range m.clips {
 			cmds = append(cmds, tea.SetClipboard(s), toastCmd(fmt.Sprintf("copied %d characters", len([]rune(s))), false))
@@ -530,7 +557,7 @@ func (d *deskTab) take(m deskListMsg, c *Ctx) tea.Cmd {
 		return nil
 	}
 	if m.err != nil || m.list == nil {
-		d.err = "fleetd sent no desk"
+		d.err = d.server() + " sent no desk"
 		if m.err != nil {
 			d.err = oneLine(m.err.Error())
 		}
@@ -551,46 +578,16 @@ func (d *deskTab) take(m deskListMsg, c *Ctx) tea.Cmd {
 	return d.news(m.list, first, c)
 }
 
-// news is what changed for the operator since the last list: a note from a
-// session's Claude Code (its hooks), or, for one without hooks, its status
-// (asking, or done working). A notice for a session on screen, in a window
-// looked at, is seen already; any other is marked, kept, said in the
-// footer and sent to the desktop.
+// news is what changed for the operator since the last list (deskNews). A
+// notice for a session on screen, in a window looked at, is seen already;
+// any other is marked, kept, said in the footer and sent to the desktop.
 func (d *deskTab) news(l *fleetapi.DeskList, first bool, c *Ctx) tea.Cmd {
 	looked := d.termFocus && c.Now.Sub(d.viewedAt) < 2*time.Second
 	shown := d.shownSet()
-	var fresh []notice
-	seen := map[string]bool{}
-	for _, s := range l.Sessions {
-		seen[s.Name] = true
-		was, now := d.statuses[s.Name], s.Status
-		d.statuses[s.Name] = now
-		if s.Note != nil {
-			d.hooked[s.Name] = true
-			if s.Note.At.After(d.noteAt[s.Name]) {
-				d.noteAt[s.Name] = s.Note.At
-				if !first {
-					fresh = append(fresh, notice{at: c.Now, session: s.Name, ws: s.Workspace, kind: s.Note.Kind, text: s.Note.Text})
-				}
-			}
-			continue
-		}
-		if first || was == now || d.hooked[s.Name] {
-			continue
-		}
-		switch {
-		case now == fleetapi.StatusWaiting:
-			fresh = append(fresh, notice{at: c.Now, session: s.Name, ws: s.Workspace, kind: fleetapi.NoteNeeds, text: "needs you"})
-		case was == fleetapi.StatusWorking && (now == fleetapi.StatusIdle || now == fleetapi.StatusBackground):
-			fresh = append(fresh, notice{at: c.Now, session: s.Name, ws: s.Workspace, kind: fleetapi.NoteDone, text: "finished its turn"})
-		}
-	}
-	for n := range d.statuses {
-		if !seen[n] {
-			delete(d.statuses, n)
+	fresh := d.known.take(l, first, c.Now)
+	for n := range d.unread {
+		if _, ok := d.known.statuses[n]; !ok {
 			delete(d.unread, n)
-			delete(d.noteAt, n)
-			delete(d.hooked, n)
 		}
 	}
 	var cmds []tea.Cmd
@@ -600,6 +597,7 @@ func (d *deskTab) news(l *fleetapi.DeskList, first bool, c *Ctx) tea.Cmd {
 			continue // the operator is looking at it
 		}
 		d.unread[n.session] = n.kind
+		n.host = d.here()
 		d.notices = append([]notice{n}, d.notices...)
 		s, _ := d.session(n.session)
 		said = append(said, shownName(s)+" "+n.text)
@@ -619,10 +617,10 @@ func (d *deskTab) news(l *fleetapi.DeskList, first bool, c *Ctx) tea.Cmd {
 func (d *deskTab) jump() tea.Cmd {
 	pick := -1
 	for i, n := range d.notices {
-		if _, ok := d.session(n.session); !ok {
+		if _, ok := d.sessionOf(n.host, n.session); !ok {
 			continue
 		}
-		if d.unread[n.session] != "" {
+		if d.isUnread(n) {
 			pick = i
 			break
 		}
@@ -633,8 +631,7 @@ func (d *deskTab) jump() tea.Cmd {
 	if pick < 0 {
 		return toastCmd("nothing new from Claude", false)
 	}
-	d.goTo(d.notices[pick].session)
-	return nil
+	return d.toNotice(d.notices[pick])
 }
 
 // goTo shows session name in its workspace, and types in it.
@@ -884,7 +881,7 @@ func (d *deskTab) typeKey(m tea.KeyPressMsg, c *Ctx) tea.Cmd {
 		if why := cannotType(t); why != "" {
 			return toastCmd(why, true)
 		}
-		return tea.Batch(ctrlV(c.Client, c.Clipboard, name, c.Local), d.uploading(c, "the clipboard"))
+		return tea.Batch(pasteOf(c, ctrlV(c.Client, c.Clipboard, name, c.Local)), d.uploading(c, "the clipboard"))
 	}
 	st, _, _ := t.status()
 	switch st {
@@ -920,6 +917,11 @@ func (d *deskTab) term(name string) *deskTerm {
 // navKey: the keys that move around the desk and change it.
 func (d *deskTab) navKey(k string, c *Ctx) tea.Cmd {
 	rows := d.rows()
+	if r, ok := d.cursorRow(); ok && d.far(r) {
+		if cmd, done := d.farKey(k, r); done {
+			return cmd
+		}
+	}
 	switch k {
 	case "up", "k", "down", "j":
 		by := 1
@@ -927,11 +929,14 @@ func (d *deskTab) navKey(k string, c *Ctx) tea.Cmd {
 			by = -1
 		}
 		d.cursor = min(max(d.cursor+by, 0), max(len(rows)-1, 0))
+		if d.cursor < len(rows) {
+			d.at = rows[d.cursor]
+		}
 		d.follow()
 		return nil
 	case "enter", "i", "esc", "right":
 		if d.cursor < len(rows) && rows[d.cursor].session != "" {
-			d.focus[d.active] = rows[d.cursor].session
+			d.active, d.focus[rows[d.cursor].ws] = rows[d.cursor].ws, rows[d.cursor].session
 		}
 		if d.focused() != "" {
 			d.mode = typeMode
@@ -940,8 +945,8 @@ func (d *deskTab) navKey(k string, c *Ctx) tea.Cmd {
 		return nil
 	case "left", "h":
 		for i := d.cursor; i >= 0 && i < len(rows); i-- {
-			if rows[i].session == "" {
-				d.cursor = i
+			if rows[i].session == "" && (i < d.cursor || !d.hosts.several()) {
+				d.cursor, d.at = i, rows[i]
 				break
 			}
 		}
@@ -1005,12 +1010,15 @@ func (d *deskTab) follow() {
 		return
 	}
 	r := rows[d.cursor]
+	if d.far(r) || r.ws == "" {
+		return // another host shows nothing before it is gone to
+	}
 	if r.ws != d.active {
 		d.active = r.ws
 		d.zoom = false
 		// the rows changed under the cursor: keep it on this workspace
 		for i, x := range d.rows() {
-			if x.ws == r.ws && x.session == "" {
+			if !d.hosts.several() && x.ws == r.ws && x.session == "" {
 				d.cursor = i
 			}
 		}
@@ -1023,9 +1031,11 @@ func (d *deskTab) follow() {
 
 // cursorSession is the session the cursor is on, else the focused one.
 func (d *deskTab) cursorSession() string {
-	rows := d.rows()
-	if d.cursor < len(rows) && rows[d.cursor].session != "" {
-		return rows[d.cursor].session
+	if r, ok := d.cursorRow(); ok && r.session != "" {
+		if d.far(r) {
+			return "" // a session of that name here is another one
+		}
+		return r.session
 	}
 	return d.focused()
 }
@@ -1092,7 +1102,7 @@ func (d *deskTab) paneStep(dx, dy int) bool {
 
 // do sends a change to fleetd: the poll that follows shows it.
 func (d *deskTab) do(c *Ctx, say string, f func(ctx context.Context, cl fleetapi.Client) (deskDoneMsg, error)) tea.Cmd {
-	cl := c.Client
+	cl, gen := c.Client, c.FleetGen
 	if cl == nil {
 		return nil
 	}
@@ -1100,8 +1110,9 @@ func (d *deskTab) do(c *Ctx, say string, f func(ctx context.Context, cl fleetapi
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		defer cancel()
 		m, err := f(ctx, cl)
+		m.gen = gen
 		if err != nil {
-			return deskDoneMsg{err: err}
+			return deskDoneMsg{err: err, gen: gen}
 		}
 		if m.say == "" {
 			m.say = say
@@ -1159,7 +1170,7 @@ func (d *deskTab) shellHere(c *Ctx) tea.Cmd {
 		return cmd
 	}
 	req := fleetapi.DeskCreate{Dir: dir, Command: fleetapi.RunShell, Workspace: d.active}
-	cl := c.Client
+	cl, gen := c.Client, c.FleetGen
 	return tea.Batch(toastCmd("◌ a shell in "+shortDir(dir)+"…", false), func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		defer cancel()
@@ -1167,7 +1178,7 @@ func (d *deskTab) shellHere(c *Ctx) tea.Cmd {
 		if err == nil && s == nil {
 			err = errors.New("fleetd made no session")
 		}
-		return deskMadeMsg{s: s, err: err}
+		return deskMadeMsg{s: s, err: err, gen: gen}
 	})
 }
 
@@ -1308,7 +1319,7 @@ func (d *deskTab) askEnd(c *Ctx) tea.Cmd {
 	if !isClaude(runOf(s)) {
 		why = "What runs in it stops."
 	}
-	d.confirm = &confirm{ask: fmt.Sprintf("End %s? %s", shownName(s), why), act: d.do(c, "ended "+shownName(s), func(ctx context.Context, cl fleetapi.Client) (deskDoneMsg, error) {
+	d.confirm = &confirm{ask: fmt.Sprintf("End %s? %s", d.onHost(shownName(s)), why), act: d.do(c, "ended "+d.onHost(shownName(s)), func(ctx context.Context, cl fleetapi.Client) (deskDoneMsg, error) {
 		return deskDoneMsg{}, cl.DeskEnd(ctx, s.Name)
 	})}
 	return nil
@@ -1388,7 +1399,7 @@ func (d *deskTab) paste(m tea.PasteMsg, c *Ctx) tea.Cmd {
 		for i, f := range files {
 			names[i] = filepath.Base(f)
 		}
-		return tea.Batch(pasteFiles(c.Client, name, files, c.Local), d.uploading(c, strings.Join(names, ", ")))
+		return tea.Batch(pasteOf(c, pasteFiles(c.Client, name, files, c.Local)), d.uploading(c, strings.Join(names, ", ")))
 	}
 	return typePaste(t, m.Content, "")
 }
@@ -1458,6 +1469,8 @@ func (d *deskTab) click(m tea.Mouse, c *Ctx) tea.Cmd {
 		switch {
 		case h.layout:
 			return d.cycleLayout(c)
+		case h.host != "":
+			return d.hostClick(h)
 		case h.session != "":
 			if s, ok := d.session(h.session); ok {
 				d.active, d.focus[s.Workspace] = s.Workspace, s.Name

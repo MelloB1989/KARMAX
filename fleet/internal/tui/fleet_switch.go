@@ -36,6 +36,15 @@ func (a *App) waitFleet() tea.Cmd {
 // onFleet binds the tabs to the followed fleet: its name, its state files, and a
 // client for it alone. waitFleet goes first, so a change in between is seen.
 func (a *App) onFleet() {
+	if h := a.c.Hosts; h != nil && h.moved {
+		a.c.Client = a.opts.Client
+		p := HostPlace{}
+		if a.opts.HostPlace != nil {
+			p = a.opts.HostPlace(h.here)
+		}
+		a.c.DeskState, a.c.FilesState, a.c.Local = p.DeskState, p.FilesState, p.Local
+		return
+	}
 	if a.opts.Fleets == nil {
 		return
 	}
@@ -64,9 +73,15 @@ func (a *App) refreshName() tea.Cmd {
 	return func() tea.Msg { return nameMsg{gen, ask(ctx)} }
 }
 
-// fleetChanged ends the old fleet's work and starts every tab over on the new one.
+// fleetChanged starts over on the fleet followed now, and waits for the next change.
 func (a *App) fleetChanged() tea.Cmd {
 	wait := a.waitFleet()
+	return tea.Batch(wait, a.startOver(nil))
+}
+
+// startOver ends the old fleet's work and starts every tab over on the new one.
+// arrive, when it is not nil, sets up the new desk.
+func (a *App) startOver(arrive func(d *deskTab) tea.Cmd) tea.Cmd {
 	a.fleetStop()
 	a.c.FleetCtx, a.fleetStop = context.WithCancel(a.ctx)
 	a.c.FleetGen++
@@ -93,7 +108,11 @@ func (a *App) fleetChanged() tea.Cmd {
 		a.openPicker(a.picker.err)
 	}
 
-	cmds := []tea.Cmd{wait, a.watch(0), a.askExts(), a.current().Update(tea.WindowSizeMsg{Width: a.w, Height: a.h}, &a.c)}
+	var cmds []tea.Cmd
+	if d, _ := a.desk(); d != nil && arrive != nil {
+		cmds = append(cmds, arrive(d))
+	}
+	cmds = append(cmds, a.watch(0), a.askExts(), a.current().Update(tea.WindowSizeMsg{Width: a.w, Height: a.h}, &a.c))
 	if a.inProj {
 		cmds = append(cmds, a.proj.start(&a.c))
 	}
@@ -145,6 +164,14 @@ func (a *App) fromOldFleet(msg tea.Msg) bool {
 	case extListMsg:
 		return m.gen != a.c.FleetGen
 	case extTickMsg:
+		return m.gen != a.c.FleetGen
+	case deskDoneMsg:
+		return m.gen != a.c.FleetGen
+	case deskMadeMsg:
+		return m.gen != a.c.FleetGen
+	case deskPastedMsg:
+		return m.gen != a.c.FleetGen
+	case dirsMsg:
 		return m.gen != a.c.FleetGen
 	case ToastMsg:
 		return m.Err && strings.Contains(m.Text, ErrFleetChanged.Error())

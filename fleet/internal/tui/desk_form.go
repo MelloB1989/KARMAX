@@ -25,6 +25,7 @@ type (
 	deskMadeMsg struct {
 		s   *fleetapi.DeskSession
 		err error
+		gen int // the FleetGen it was asked under
 	}
 	// dirsTickMsg is a pause in typing the directory: n is its edit count.
 	dirsTickMsg struct{ n int }
@@ -32,6 +33,7 @@ type (
 		n    int
 		dirs []string
 		err  error
+		gen  int
 	}
 )
 
@@ -434,7 +436,7 @@ func (f *launchForm) accept() bool {
 
 // lookup asks fleetd for the directories that match what is typed.
 func (f *launchForm) lookup(c *Ctx) tea.Cmd {
-	cl, n, prefix := c.Client, f.n, f.dir.Value()
+	cl, gen, n, prefix := c.Client, c.FleetGen, f.n, f.dir.Value()
 	if cl == nil {
 		return nil
 	}
@@ -443,7 +445,7 @@ func (f *launchForm) lookup(c *Ctx) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		defer cancel()
 		dirs, err := cl.DeskDirs(ctx, prefix)
-		return dirsMsg{n: n, dirs: dirs, err: err}
+		return dirsMsg{n: n, dirs: dirs, err: err, gen: gen}
 	}
 }
 
@@ -529,7 +531,7 @@ func (d *deskTab) launch(c *Ctx) tea.Cmd {
 	}
 	req := fleetapi.DeskCreate{Name: strings.TrimSpace(f.name.Value()), Dir: dir, Command: command, Workspace: d.active, Branch: f.branchName()}
 	f.busy, f.err = true, ""
-	cl := c.Client
+	cl, gen := c.Client, c.FleetGen
 	wait := callTimeout
 	if req.Branch != "" { // worktrunk makes the worktree first, running the repository's hooks
 		wait = worktreeWait
@@ -541,7 +543,7 @@ func (d *deskTab) launch(c *Ctx) tea.Cmd {
 		if err == nil && s == nil {
 			err = errors.New("fleetd made no session")
 		}
-		return deskMadeMsg{s: s, err: err}
+		return deskMadeMsg{s: s, err: err, gen: gen}
 	}
 }
 

@@ -64,6 +64,15 @@ type Options struct {
 	Fleet       func() string
 	FleetNotice func() string
 	Fleets      Fleets // the followed fleet and the others; nil when it follows none
+	// Hosts is the saved hosts, for the desk over several of them; Client is
+	// the one of Hosts.Current(). nil, or one host: the desk names no host.
+	Hosts Hosts
+	// HostPlace is what of a host lies on this machine; asked when the desk
+	// goes to another host.
+	HostPlace func(id string) HostPlace
+	// DeskOnly shows the desk and nothing else, on hosts that have no fleet:
+	// no snapshot is waited for, and there are no tabs.
+	DeskOnly bool
 	// Name is the followed fleet's own name, as custom.CleanName leaves it,
 	// asked at the start and at each change of fleet; nil: KARMAX.
 	Name func() string
@@ -133,6 +142,18 @@ type Ctx struct {
 	FleetCtx context.Context
 	FleetGen int
 	Name     string // the followed fleet's own name; "" is KARMAX
+	// Hosts is the saved hosts; nil without them.
+	Hosts *deskHosts
+	// DeskOnly is the Options'.
+	DeskOnly bool
+}
+
+// program is the program's own name.
+func (c *Ctx) program() string {
+	if c.DeskOnly {
+		return "fleetdesk"
+	}
+	return "fleetctl"
 }
 
 // name is what the TUI calls the fleet.

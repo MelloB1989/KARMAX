@@ -1,0 +1,367 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	hostbook "github.com/MelloB1989/karmax/fleet/internal/hosts"
+)
+
+// Tests of the desk over several hosts. Every host is a Fake with the
+// demo's desk, so that the same session names are on each of them.
+
+type fakeHosts struct {
+	mu   sync.Mutex
+	list []hostbook.HostDesk
+	ch   chan struct{}
+	cur  string
+	cl   map[string]fleetapi.Client
+	used []string
+	err  error
+}
+
+func (f *fakeHosts) List() []hostbook.HostDesk {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.list)
+}
+
+func (f *fakeHosts) Changed() <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ch
+}
+
+func (f *fakeHosts) Client(id string) fleetapi.Client { return f.cl[id] }
+func (f *fakeHosts) Current() string                  { return f.cur }
+
+func (f *fakeHosts) Use(ctx context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.used = append(f.used, id)
+	if f.err == nil {
+		f.cur = id
+	}
+	return f.err
+}
+
+// set changes a host's entry, and tells of it.
+func (f *fakeHosts) set(id string, do func(x *hostbook.HostDesk)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.list {
+		if f.list[i].ID == id {
+			do(&f.list[i])
+		}
+	}
+	close(f.ch)
+	f.ch = make(chan struct{})
+}
+
+func hostDesk(id string, l *fleetapi.DeskList) hostbook.HostDesk {
+	return hostbook.HostDesk{Status: hostbook.Status{Host: hostbook.Host{ID: id, Name: id, Reach: hostbook.ReachTailnet, Seen: clock()}, State: hostbook.StateUp, Scope: "full"},
+		Desk: l, At: clock()}
+}
+
+// deskList is sessions "name status", all in one workspace called Main.
+func deskList(ss ...string) *fleetapi.DeskList {
+	l := &fleetapi.DeskList{Version: "v1", Workspaces: []fleetapi.DeskWorkspace{{ID: fleetapi.DefaultWorkspace, Name: "Main", Layout: fleetapi.LayoutTabs}}}
+	for i, s := range ss {
+		name, status, _ := strings.Cut(s, " ")
+		x := fleetapi.DeskSession{Name: name, Dir: "/home/op/code/" + name, Command: "claude", Running: true, Order: i, Workspace: fleetapi.DefaultWorkspace, Status: status}
+		if status == "shell" {
+			x.Command, x.Status = fleetapi.RunShell, ""
+		}
+		l.Sessions = append(l.Sessions, x)
+	}
+	return l
+}
+
+type hostsRig struct {
+	t  *testing.T
+	a  *App
+	h  *fakeHosts
+	on map[string]*fleetapi.Fake
+}
+
+// newHostsRig is the desk alone on box-a, with box-b up and box-c off.
+func newHostsRig(t *testing.T, w, h int) *hostsRig {
+	t.Helper()
+	r := &hostsRig{t: t, on: map[string]*fleetapi.Fake{}, h: &fakeHosts{ch: make(chan struct{}), cur: "box-a", cl: map[string]fleetapi.Client{}}}
+	for _, id := range []string{"box-a", "box-b", "box-c"} {
+		f := fleetapi.NewFake(fleetapi.RoleAdmin, clock)
+		r.on[id], r.h.cl[id] = f, f
+		l, err := f.DeskWatch(context.Background(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.h.list = append(r.h.list, hostDesk(id, l))
+	}
+	r.h.list[1].Desk = deskList("import "+fleetapi.StatusWorking, "docs "+fleetapi.StatusIdle)
+	r.h.list[2].Desk = deskList("batch "+fleetapi.StatusWorking, "report "+fleetapi.StatusIdle)
+	r.h.list[2].State, r.h.list[2].At = hostbook.StateOff, clock().Add(-2*time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	r.a = newApp(ctx, Options{Client: r.h.cl["box-a"], Version: "v0.3.0", NoAnim: true, Now: clock, DeskOnly: true, Hosts: r.h})
+	r.a.Init()
+	r.send(tea.WindowSizeMsg{Width: w, Height: h})
+	if r.desk().list == nil {
+		t.Fatal("the desk did not arrive")
+	}
+	return r
+}
+
+func (r *hostsRig) desk() *deskTab { d, _ := r.a.desk(); return d }
+
+// send gives the app msg and what its commands make, in turn.
+func (r *hostsRig) send(msg tea.Msg) {
+	q, lists := []tea.Msg{msg}, map[int]int{} // the lists of each host gone to
+	for i := 0; i < len(q) && i < 80; i++ {
+		switch m := q[i].(type) {
+		case deskPaintMsg, toastDoneMsg:
+			continue
+		case deskListMsg:
+			if lists[m.gen]++; lists[m.gen] > 3 {
+				continue // the fake answers at once, for ever
+			}
+		}
+		_, cmd := r.a.Update(q[i])
+		q = append(q, runCmdFor(cmd, 60*time.Millisecond)...)
+	}
+}
+
+func (r *hostsRig) press(keys ...string) {
+	for _, k := range keys {
+		r.send(deskKey(k))
+	}
+}
+
+func (r *hostsRig) view() string { return ansi.Strip(view(r.a)) }
+
+// to puts the cursor on a row, by keys.
+func (r *hostsRig) to(host, session string) {
+	r.t.Helper()
+	d := r.desk()
+	for _, k := range []string{"up", "down"} {
+		for range 40 {
+			if x, _ := d.cursorRow(); x.host == host && x.session == session && (session != "" || x.ws == "") {
+				return
+			}
+			r.press(k)
+		}
+	}
+	r.t.Fatalf("no row %s/%s in\n%s", host, session, r.view())
+}
+
+func TestGoldenDeskOverThreeHosts(t *testing.T) {
+	for size, s := range map[string][2]int{"120x40": {120, 40}, "80x24": {80, 24}} {
+		r := newHostsRig(t, s[0], s[1])
+		r.desk().toast = ToastMsg{}
+		golden(t, "desk_hosts_"+size, view(r.a))
+		r.press("F")
+		golden(t, "desk_hosts_picker_"+size, view(r.a))
+	}
+}
+
+func TestOneHostIsTheDeskAsItWas(t *testing.T) {
+	draw := func(h Hosts) string {
+		f := fleetapi.NewFake(fleetapi.RoleAdmin, clock)
+		a := newApp(context.Background(), Options{Client: f, Version: "v0.3.0", NoAnim: true, Now: clock, Hosts: h})
+		a.Init()
+		a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+		snap(t, a, f)
+		cmd := goTab(t, a, "Sessions")
+		for _, m := range runCmdFor(cmd, 60*time.Millisecond) {
+			a.Update(m)
+		}
+		out := view(a)
+		press(a, "F")
+		out += view(a)
+		press(a, "?")
+		return out + view(a)
+	}
+	none := draw(nil)
+	one := draw(&fakeHosts{ch: make(chan struct{}), cur: "box-a", list: []hostbook.HostDesk{hostDesk("box-a", deskList("docs "+fleetapi.StatusIdle))}})
+	if none != one {
+		t.Fatalf("one host changes the screen:\n%s", ansi.Strip(one))
+	}
+	if strings.Contains(ansi.Strip(one), "box-a") {
+		t.Fatal("the one host is named")
+	}
+}
+
+func TestEnterOnAnotherHostsSessionGoesThere(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.h.set("box-b", func(x *hostbook.HostDesk) { x.Desk, _ = r.on["box-b"].DeskWatch(context.Background(), "") })
+	r.send(hostsMsg{})
+	old := r.desk()
+	r.to("box-b", "notes")
+	r.press("enter")
+	d := r.desk()
+	if d == old || r.a.c.Hosts.here != "box-b" || r.a.c.Client != r.h.cl["box-b"] || r.a.c.FleetGen != 1 {
+		t.Fatalf("not on box-b: here %s, gen %d", r.a.c.Hosts.here, r.a.c.FleetGen)
+	}
+	if d.focused() != "notes" || d.mode != typeMode {
+		t.Fatalf("in %q, mode %v", d.focused(), d.mode)
+	}
+	if !slices.Equal(r.h.used, []string{"box-b"}) {
+		t.Fatalf("used %v", r.h.used)
+	}
+	eventually(t, "box-b's terminal", func() bool { return r.on["box-b"].DeskTermOf("notes") != nil })
+	if r.on["box-a"].DeskTermOf("notes") != nil && !strings.Contains(r.view(), "box-b/Ops") {
+		t.Fatalf("the head does not name box-b:\n%s", r.view())
+	}
+}
+
+func TestALateAnswerOfTheHostLeftIsDropped(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.press("n") // box-a's form, asking for folders
+	r.press("esc")
+	r.send(goHostMsg{id: "box-b"})
+	d := r.desk()
+	before, focus := len(d.sessions()), d.focused()
+	late := deskList("ghost " + fleetapi.StatusIdle)
+	for _, m := range []tea.Msg{
+		deskListMsg{list: late},
+		deskMadeMsg{s: &late.Sessions[0]},
+		deskDoneMsg{focus: "infra", active: "wops", say: "ended api"},
+		deskPastedMsg{session: focus, kind: "files", paths: []string{"/home/op/x"}, names: []string{"x"}},
+		dirsMsg{dirs: []string{"/home/op/box-a-only"}},
+	} {
+		r.a.Update(m)
+		if len(d.sessions()) != before || d.focused() != focus || d.active == "wops" {
+			t.Fatalf("%T of box-a landed in box-b: %d sessions, focus %q", m, len(d.sessions()), d.focused())
+		}
+	}
+	if _, cmd := r.a.Update(deskDoneMsg{err: errors.New("api could not be ended")}); cmd == nil {
+		t.Fatal("a failure on the host left is not told")
+	} else if m := runCmd(cmd); !slices.ContainsFunc(m, func(m tea.Msg) bool { t, ok := m.(ToastMsg); return ok && t.Err }) {
+		t.Fatalf("a failure on the host left is not told: %v", m)
+	}
+}
+
+func TestAHostThatNeverAnswersHoldsUpNothing(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.h.set("box-b", func(x *hostbook.HostDesk) { x.State, x.Desk, x.At = hostbook.StateChecking, nil, time.Time{} })
+	began := time.Now()
+	r.a.Update(hostsMsg{})
+	for range 20 {
+		r.a.Update(deskKey("down"))
+		view(r.a)
+	}
+	if d := time.Since(began); d > 5*time.Second {
+		t.Fatalf("keys took %s", d)
+	}
+	if v := r.view(); !strings.Contains(v, "… checking") || !strings.Contains(v, "● here") {
+		t.Fatalf("\n%s", v)
+	}
+}
+
+func TestTheCursorStaysOnItsSessionWhenTheListsMove(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.to("box-b", "docs")
+	r.h.set("box-b", func(x *hostbook.HostDesk) { x.Desk = deskList("new", "other", "import", "docs", "last") })
+	r.send(hostsMsg{})
+	if x, _ := r.desk().cursorRow(); x.session != "docs" || x.host != "box-b" {
+		t.Fatalf("the cursor is on %+v", x)
+	}
+	r.h.set("box-b", func(x *hostbook.HostDesk) { x.Desk = deskList("new", "other", "import", "last") })
+	r.send(hostsMsg{})
+	if x, _ := r.desk().cursorRow(); x.session != "" || x.host != "box-b" {
+		t.Fatalf("docs is gone, and the cursor is on %+v", x)
+	}
+}
+
+func TestAnOffHostIsNotGoneTo(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.to("box-c", "batch")
+	r.press("enter")
+	if len(r.h.used) != 0 || r.a.c.Hosts.here != "box-a" {
+		t.Fatalf("went to an off host: %v", r.h.used)
+	}
+	if v := r.view(); !strings.Contains(v, "box-c is off, its list is from") {
+		t.Fatalf("not said:\n%s", v)
+	}
+}
+
+func TestOnlyThePickerSwitchesTheTailnet(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.h.set("box-b", func(x *hostbook.HostDesk) { x.State, x.Tailnet = hostbook.StateNeedsSwitch, "other.example.com" })
+	r.send(hostsMsg{})
+	r.to("box-b", "docs")
+	r.press("enter")
+	if len(r.h.used) != 0 {
+		t.Fatal("a session's ⏎ switched the tailnet")
+	}
+	r.press("F", "down")
+	if v := r.view(); !strings.Contains(v, "needs a switch to tailnet other.example.com") {
+		t.Fatalf("\n%s", v)
+	}
+	r.h.err = errors.New("this machine may not switch")
+	r.press("enter")
+	if r.a.picker == nil || !strings.Contains(r.view(), "this machine may not switch") || r.a.c.Hosts.here != "box-a" {
+		t.Fatalf("a refused switch is not shown:\n%s", r.view())
+	}
+	r.h.err = nil
+	r.press("enter")
+	if r.a.c.Hosts.here != "box-b" || r.a.picker != nil {
+		t.Fatalf("on %s", r.a.c.Hosts.here)
+	}
+}
+
+func TestNewsOfAnotherHostIsSaidAndGoneTo(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.h.set("box-b", func(x *hostbook.HostDesk) {
+		x.Desk = deskList("import "+fleetapi.StatusIdle, "docs "+fleetapi.StatusIdle)
+	})
+	r.send(hostsMsg{})
+	d := r.desk()
+	if len(d.notices) != 1 || d.notices[0].host != "box-b" || d.notices[0].session != "import" {
+		t.Fatalf("%+v", d.notices)
+	}
+	if v := r.view(); !strings.Contains(v, "box-b/import finished its turn") || !strings.Contains(v, "ready") {
+		t.Fatalf("\n%s", v)
+	}
+	r.send(hostsMsg{})
+	if len(d.notices) != 1 {
+		t.Fatal("told twice")
+	}
+	r.press("u")
+	if r.a.c.Hosts.here != "box-b" {
+		t.Fatalf("u stayed on %s", r.a.c.Hosts.here)
+	}
+	if ns := r.desk().notices; !slices.ContainsFunc(ns, func(n notice) bool { return n.host == "box-b" && n.session == "import" }) {
+		t.Fatal("the notices did not come along")
+	}
+}
+
+func TestAKeyOnAnotherHostsRowDoesNothingHere(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.h.set("box-b", func(x *hostbook.HostDesk) { x.Desk = deskList("api") }) // as on box-a
+	r.send(hostsMsg{})
+	r.to("box-b", "api")
+	calls, focus, active := len(r.on["box-a"].Calls), r.desk().focused(), r.desk().active
+	for _, k := range []string{"s", "l", "z", "m", "K", "J", "W", "]"} {
+		r.press(k)
+		if d := r.desk(); d.Capturing() || d.zoom || d.focused() != focus || d.active != active {
+			t.Fatalf("%s opened something for box-a's session", k)
+		}
+	}
+	for _, c := range r.calls("box-a", calls) {
+		t.Errorf("box-a was asked: %s", c)
+	}
+}
+
+// calls is what a host was asked since n, but for the terminals kept warm.
+func (r *hostsRig) calls(id string, n int) []string {
+	return slices.DeleteFunc(slices.Clone(r.on[id].Calls[n:]), func(c string) bool { return strings.HasPrefix(c, "desk term ") })
+}
