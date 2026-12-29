@@ -63,7 +63,8 @@ func askOfFleet(ctx context.Context, ops Ops, in fleetapi.RequestAdd, asker stri
 	if err != nil {
 		return nil, err
 	}
-	return fleetapi.Request{Notification: fleetapi.Notification{Kind: in.Kind, Title: note.Title, Body: note.Body, Link: note.Link, State: ledger.RequestTold, At: now},
+	return fleetapi.Request{Notification: fleetapi.Notification{Kind: in.Kind, Title: note.Title, Body: note.Body, Link: note.Link, At: now,
+		RequestInfo: &fleetapi.RequestInfo{State: ledger.RequestTold}},
 		Project: in.Project, Asker: asker, Created: now, People: []fleetapi.RequestAsked{{Person: fleetapi.Person{Name: to}, At: now}}}, nil
 }
 
