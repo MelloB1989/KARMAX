@@ -140,6 +140,8 @@ func migrate(db *sql.DB) error {
 		{"tasks", "item", "TEXT"},
 		{"tasks", "skills", "TEXT"},
 		{"tasks", "kind", "TEXT"},
+		{"tasks", "base", "TEXT"},
+		{"tasks", "base_commit", "TEXT"},
 		{"plan_tasks", "kind", "TEXT"},
 		{"relays", "project", "TEXT"},
 		{"relays", "to_task", "TEXT"},
@@ -755,6 +757,18 @@ func (db *DB) SetTaskGiven(id, device string) error {
 func (db *DB) SetTaskRepo(id, repo string) error {
 	_, err := db.sql.Exec(`UPDATE tasks SET repo=? WHERE id=?`, nullStr(repo), id)
 	return err
+}
+
+// SetTaskBase records the base branch and the commit of it a task was told to start from.
+func (db *DB) SetTaskBase(id, base, commit string) error {
+	_, err := db.sql.Exec(`UPDATE tasks SET base=?, base_commit=? WHERE id=?`, base, commit, id)
+	return err
+}
+
+// TaskBase is what SetTaskBase recorded, "" for none.
+func (db *DB) TaskBase(id string) (base, commit string, err error) {
+	err = db.sql.QueryRow(`SELECT COALESCE(base,''), COALESCE(base_commit,'') FROM tasks WHERE id=?`, id).Scan(&base, &commit)
+	return base, commit, err
 }
 
 // SetTaskModel records the model a task asked for.

@@ -349,12 +349,18 @@ The repository is the shared code's: pass it with `-C`.
 
     # a task's worktree: a new branch from the default branch, then work in it
     p=$(wt -C <code>/<repo> switch --create fleet/<agent>/<topic> --no-cd --format=json | jq -er .path) && cd "$p"
-    #   … from the newest main:  git -C <code>/<repo> fetch origin main, then add --base origin/main
+    #   … from the base commit your brief names:  add --base <commit>
+    #   … a brief that names none:  git -C <code>/<repo> fetch origin main, then add --base origin/main
     #   … for a kbuild job (the build host cannot see /work):  add --path <code>/.worktrees/<agent>/<topic>
 
     wt -C <code>/<repo> list                                  # every worktree of the repository, everyone's
     wt -C <code>/<repo> list --format=json                    # the same, for jq
 
+- **The base commit.** fleetd fetches a task's repo before it hands the task out,
+  and a `[fleetd]` line in the brief names the base's commit. Start from exactly
+  that one; if git does not know it yet, fetch again for up to 5 minutes, then
+  stop and tell your assigner. Before your last report fetch again and merge the
+  base in if it moved: fleetd says so in the report when the commit is missing.
 - `/work/wt/<repo>.<agent>-<topic>` is where a worktree goes. It lives on your
   own volume, which your slots share. The ones in `wt list` whose path is
   missing here are other agents', in their own containers.

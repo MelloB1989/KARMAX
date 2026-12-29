@@ -23,31 +23,45 @@ import (
 // fleetd that stops in between leaves it to the next one (settleTasks). Meanwhile
 // nothing is sent to a worker whose session is about to be replaced
 // (reopeningOn): messages are held for the old one.
-func (f *Fleet) reopenReported(ctx context.Context, task string, now time.Time) error {
+//
+// The note is what fleetd says of the task's repo in the follow-up, "" when nothing was opened.
+func (f *Fleet) reopenReported(ctx context.Context, task, from string, now time.Time) (string, error) {
 	t, err := f.db.Task(task)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil // openTask says so
+		return "", nil // openTask says so
 	}
 	if err != nil || t.Closed.IsZero() || !t.AutoClosed {
-		return err
+		return "", err
 	}
-	if project, ok := f.db.TaskProject(task); ok && project != "" {
+	project, _ := f.db.TaskProject(task)
+	if project != "" {
 		if err := f.ProjectWritable(project); err != nil {
-			return err
+			return "", err
+		}
+	}
+	if !f.Sandbox(t.Agent) { // fresh.go: before anything is opened, as a source may not answer
+		if _, err := f.freshen(ctx, t.Repo, project, cmp.Or(f.fresh.hold, FreshHold)); err != nil {
+			return "", err
 		}
 	}
 	worker := t.Agent
 	if in, err := f.openIn(t, worker, "", now); err != nil { // its session is still there
-		return err
+		return "", err
 	} else if !in {
 		if worker, err = f.bringBack(ctx, t, now); err != nil {
-			return err
+			return "", err
 		}
+	}
+	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
+	defer cancel()
+	note, err := f.handout(hctx, worker, t.Repo, project, task, from, now)
+	if err != nil { // it is open, and its follow-up goes out all the same
+		note = "fleetd could not bring this host's copy of the repo up to date: " + oneLine(clip(err.Error(), 200))
 	}
 	f.planTaskReopened(task, now)
 	f.event(worker, "fleet.reopen", f.State(worker).SessionID, map[string]string{"task": task})
 	f.sayEndedGrants(ctx, task)
-	return nil
+	return note, nil
 }
 
 // bringBack opens a task again whose session was archived, on a free slot of

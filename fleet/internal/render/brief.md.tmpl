@@ -120,7 +120,8 @@ start.
       p=$(wt -C {{.Code}}/<repo> switch --create fleet/{{.Agent}}/<topic> --no-cd --format=json | jq -er .path) && cd "$p"
 
   That is `/work/wt/<repo>.{{.Agent}}-<topic>`, from the repository's default
-  branch (`--base origin/main` after a `git fetch` for the newest), locked so
+  branch (`--base <commit>` with the base commit your brief names; without
+  one, `--base origin/main` after a `git fetch`), locked so
   a prune elsewhere cannot drop it. `wt -C {{.Code}}/<repo> list` shows the
   repository's worktrees, everyone's. Never `wt merge` (you never merge),
   never remove a worktree you did not make, and leave yours: fleetd removes

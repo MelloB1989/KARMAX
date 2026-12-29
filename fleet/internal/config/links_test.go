@@ -154,10 +154,8 @@ func TestLinkOrchestratorHost(t *testing.T) {
 	}
 }
 
-// A fleet.yaml without link, code or sync parses exactly as it did: the same
-// exec prefixes, URLs and thresholds, and no link anywhere.
-func TestNothingChangesWithoutLinks(t *testing.T) {
-	const plain = `
+// plainYAML has no host on link: ssh.
+const plainYAML = `
 home: /home/op
 relay_listen: 0.0.0.0:7879
 otlp_listen: 127.0.0.1:4318
@@ -170,7 +168,11 @@ agents:
   agent-01: {host: lan-1, token_env: CLAUDE_TOKEN_AGENT_01}
   agent-02: {host: lan-2, token_env: CLAUDE_TOKEN_AGENT_02}
 `
-	c, err := Parse([]byte(plain))
+
+// A fleet.yaml without link, code or sync parses exactly as it did: the same
+// exec prefixes, URLs and thresholds, and no link anywhere.
+func TestNothingChangesWithoutLinks(t *testing.T) {
+	c, err := Parse([]byte(plainYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,12 +192,35 @@ agents:
 		t.Errorf("mirrors %v, sync %+v", c.MirrorHosts(), c.Sync)
 	}
 	// Timing: the tick and every threshold are what the same file gave before links existed.
-	base, err := Parse([]byte(plain + "sync: {every: 5m}\n"))
+	base, err := Parse([]byte(plainYAML + "sync: {every: 5m}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Thresholds != base.Thresholds {
 		t.Errorf("thresholds moved with sync: %+v vs %+v", c.Thresholds, base.Thresholds)
+	}
+}
+
+func TestSyncSource(t *testing.T) {
+	parse := func(sync string) (*Config, error) { return Parse([]byte(plainYAML + "sync: {" + sync + "}\n")) }
+	c, err := parse(`source: "git@example.com:org/{repo}.git", sources: {shop: "https://example.com/old/store.git"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := c.Sync.SourceOf("api"), c.Sync.SourceOf("shop"); a != "git@example.com:org/api.git" || b != "https://example.com/old/store.git" || !c.Sync.Freshens() {
+		t.Errorf("sources %q %q, fresh %v", a, b, c.Sync.Freshens())
+	}
+	if c, err := parse("fresh: false"); err != nil || c.Sync.Freshens() || c.Sync.SourceOf("api") != "" {
+		t.Errorf("fresh: false = %+v, %v", c, err)
+	}
+	for in, want := range map[string]string{
+		`source: "git@example.com:org/one.git"`: "want {repo}",
+		`source: "/srv/{repo}.git"`:             "sync: source",
+		`sources: {shop: "file:///srv/s.git"}`:  "sync: sources: shop",
+	} {
+		if _, err := parse(in); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", in, err, want)
+		}
 	}
 }
 

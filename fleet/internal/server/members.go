@@ -416,7 +416,7 @@ func (m members) run(w http.ResponseWriter, r *http.Request, c *Caller) (any, er
 		}
 		return m.fits(c, ask, time.Now())
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), queue+3*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), queue+daemon.FreshHold+3*time.Minute)
 	defer cancel()
 	rep, err := m.ops.Run(ctx, daemon.RunRequest{Brief: in.Brief, Repo: in.Repo, Agent: in.Agent, From: memberFrom(c, in.From),
 		Task: in.Task, Model: in.Model, Queue: queue, Among: among, Still: still, Given: givenBy(r, c)}, time.Now())
@@ -473,7 +473,7 @@ func (m members) followup(_ http.ResponseWriter, r *http.Request, _ *Caller) (an
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), daemon.FreshHold+3*time.Minute)
 	defer cancel()
 	return followup(ctx, m.ops, r.PathValue("id"), from, text)
 }
@@ -538,6 +538,7 @@ func (c *Caller) seesProject(id string) bool {
 // shown is a project's summary without its lead's words and session.
 func shown(p fleetapi.ProjectSummary) fleetapi.ProjectSummary {
 	p.Lead, p.LeadState, p.LastLine, p.Note, p.LeadSession = "", "", "", "", ""
+	p.Source, p.Fetched = "", time.Time{}
 	return p
 }
 
