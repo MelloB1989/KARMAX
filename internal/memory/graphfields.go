@@ -57,8 +57,9 @@ type graphDates struct {
 	asked       map[string]bool // documents that no listing of their folder has
 	top, bottom time.Time
 	end         bool
-	gap         bool          // a walk broke off before it met the one before it
-	walking     chan struct{} // closed when the walk under way ends
+	further     map[string]time.Time // where the listing of a folder of more than listCap goes on
+	gap         bool                 // a walk broke off before it met the one before it
+	walking     chan struct{}        // closed when the walk under way ends
 }
 
 // walkDates looks up what is not held of these documents and what the store
@@ -71,7 +72,7 @@ func (m *Manager) walkDates(g *gitloomBackend, docs []string) <-chan struct{} {
 		return d.walking
 	}
 	if d.held == nil {
-		d.held, d.asked = map[string]graphDate{}, map[string]bool{}
+		d.held, d.asked, d.further = map[string]graphDate{}, map[string]bool{}, map[string]time.Time{}
 	}
 	done := make(chan struct{})
 	d.walking = done
@@ -137,13 +138,7 @@ func (d *graphDates) walk(ctx context.Context, g *gitloomBackend, docs []string)
 		if joined && (all || len(d.missing(docs)) == 0) {
 			break
 		}
-		// A second on, for the others of that second; then a second less at
-		// least, so that many of one second do not hold it there.
-		next := from.Add(time.Second)
-		if !until.IsZero() && !next.Before(until) {
-			next = until.Add(-time.Second)
-		}
-		until = next
+		until = before(from, until)
 	}
 	if !joined {
 		// More was written since than one walk reads. What it did not reach may
@@ -151,45 +146,67 @@ func (d *graphDates) walk(ctx context.Context, g *gitloomBackend, docs []string)
 		d.mu.Lock()
 		d.top, d.bottom, d.end, d.gap = newest, oldest, false, false
 		maps.DeleteFunc(d.held, func(_ string, h graphDate) bool { return h.updated.Before(oldest) })
+		clear(d.asked)
+		clear(d.further)
 		d.mu.Unlock()
 	}
 	return left, true
 }
 
-// walkFolders looks for the documents a walk did not reach, in their folders.
+// walkFolders looks for the documents a walk did not reach, in their folders. A
+// folder of more than one call lists is read back in time, over as many walks
+// as it takes. What is still not found then never is: the store lists no more
+// than listCap of one second. It is not asked for again.
 func (d *graphDates) walkFolders(ctx context.Context, g *gitloomBackend, docs []string, left int) {
-	full := map[string]bool{} // folders with more in them than one call lists
 	for most := graphFolders; left > 0; left-- {
-		var folders []string
-		for _, p := range d.missing(docs) {
-			if f := path.Dir(p); len(folders) < most && !full[f] && !slices.Contains(folders, f) {
+		missing := d.missing(docs)
+		if len(missing) == 0 {
+			return
+		}
+		folders := []string{path.Dir(missing[0])}
+		d.mu.Lock()
+		until := d.further[folders[0]]
+		for _, p := range missing {
+			f := path.Dir(p)
+			if until.IsZero() && len(folders) < most && d.further[f].IsZero() && !slices.Contains(folders, f) {
 				folders = append(folders, f)
 			}
 		}
-		if len(folders) == 0 {
-			return
-		}
-		o := g.listing(listCap, time.Time{})
+		d.mu.Unlock()
+		o := g.listing(listCap, until)
 		o.Paths = folders
 		page, err := d.list(ctx, g, o)
 		if err != nil {
 			return
 		}
-		if page.n >= listCap { // cut off: fewer at a time
-			if most = max(1, len(folders)/2); len(folders) == 1 {
-				full[folders[0]] = true
-			}
+		if page.n >= listCap && len(folders) > 1 { // cut off: fewer at a time
+			most = len(folders) / 2
 			continue
 		}
-		missing := d.missing(docs)
 		d.mu.Lock()
-		for _, p := range missing {
-			if slices.Contains(folders, path.Dir(p)) {
-				d.asked[p] = true
+		if page.n >= listCap && !page.oldest.IsZero() {
+			d.further[folders[0]] = before(page.oldest, until)
+		} else {
+			delete(d.further, folders[0])
+			for _, p := range missing {
+				if slices.Contains(folders, path.Dir(p)) {
+					d.asked[p] = true // of no account for those that are held now
+				}
 			}
 		}
 		d.mu.Unlock()
 	}
+}
+
+// before is where a listing goes on after a page that was asked for until a
+// time: a second on, for the others of that second; then a second less at
+// least, so that many of one second do not hold it there.
+func before(oldest, until time.Time) time.Time {
+	next := oldest.Add(time.Second)
+	if !until.IsZero() && !next.Before(until) {
+		next = until.Add(-time.Second)
+	}
+	return next
 }
 
 // missing are the documents that are neither held nor asked for in vain.

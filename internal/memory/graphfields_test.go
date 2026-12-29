@@ -387,6 +387,54 @@ func TestEveryShownMemoryGetsItsDate(t *testing.T) {
 	}
 }
 
+func inFolders(folders int, docs []loomDoc) []loomDoc {
+	for i := range docs {
+		docs[i].path = fmt.Sprintf("facts/f%d/n%d.md", i%folders, i)
+	}
+	return docs
+}
+
+// A folder of more than one call lists is read to its end once, whether that
+// brings all of it or not.
+func TestABigFolderIsReadOnce(t *testing.T) {
+	second := func(int) time.Time { return may(20) }
+	newer := many(5200, func(i int) time.Time { return may(28).Add(-time.Duration(i) * time.Minute) })
+	apart := inFolders(1, many(700, func(i int) time.Time { return may(10).Add(-time.Duration(i) * time.Minute) }))
+	for _, c := range []struct {
+		name  string
+		docs  []loomDoc
+		shown int
+		never int // of one second, past the first 200 of their folder
+	}{
+		{"1200 of one second in 4 folders", inFolders(4, many(1200, second)), 1200, 400},
+		{"700 in one folder, past the reach of a walk", append(newer, apart...), 700, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			waitFor(t, time.Minute)
+			l := &datedLoom{docs: c.docs, shown: oldest(c.docs, c.shown)}
+			m, _ := managerWithGitLoom(t, fakeGitLoom(t, l.handle).URL)
+			var calls []int
+			none := 0
+			for range 4 {
+				was := l.listed()
+				none = undated(nodesOf(t, m))
+				calls = append(calls, l.listed()-was)
+			}
+			t.Logf("calls %v, %d never dated", calls, none)
+			if none != c.never || calls[2] != 1 || calls[3] != 1 || max(calls[0], calls[1]) > graphWalkCalls {
+				t.Errorf("calls %v and %d undated, want 1 call from the third look on and %d undated", calls, none, c.never)
+			}
+			l.mu.Lock() // one of the last is told again
+			at := len(l.docs) - 1
+			l.docs[at].created, l.docs[at].updated = may(29), may(29)
+			l.mu.Unlock()
+			if got := nodesOf(t, m)[c.docs[at].path].At; got != "2026-05-29T09:30:00Z" {
+				t.Errorf("at %q after a new write", got)
+			}
+		})
+	}
+}
+
 // The first look is not held up, and the walk it began serves the second.
 func TestTheSecondLookIsComplete(t *testing.T) {
 	waitFor(t, 50*time.Millisecond)
