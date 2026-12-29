@@ -57,78 +57,57 @@ func (p *pulled) PullTranscript(ctx context.Context, sid string) (*agent.Transcr
 	return tr, err
 }
 
-// keepSkills files the skills a transcript of an agent's, its subagents' too, shows for each of the tasks.
-func (f *Fleet) keepSkills(ctx context.Context, name string, tr *agent.Transcript, tasks []string, now time.Time) error {
-	uses, failed, err := observe.Skills(until{ctx, bytes.NewReader(tr.Main)})
-	if err != nil { // half of it would say of a skill that it was not opened
+// keepSkills files the skills that the transcript of an agent's session, its subagents' too, shows for a task and, when
+// since says when the session began, for each that this agent was done with after that. A task's are those from while it
+// was open on this agent, and from after the session was restored, if it was: what it did before, maybe elsewhere and for
+// others, was read when it was archived. Times are to the second, so one of a span's first or last is left out: it may be
+// another task's.
+func (f *Fleet) keepSkills(ctx context.Context, name, sid, task string, tr *agent.Transcript, since, now time.Time) error {
+	restored, err := f.db.RestoredAt(ctx, sid)
+	if err != nil {
 		return err
 	}
+	files := [][]byte{tr.Main}
 	for _, file := range slices.Sorted(maps.Keys(tr.Sub)) {
 		if strings.HasSuffix(file, ".jsonl") {
-			u, x, err := observe.Skills(until{ctx, bytes.NewReader(tr.Sub[file])})
-			if err != nil {
-				return err
-			}
-			uses, failed = append(uses, u...), append(failed, x...)
+			files = append(files, tr.Sub[file])
 		}
 	}
-	for _, t := range tasks {
-		spans, err := f.db.AgentSpans(name, t)
-		if err != nil {
+	var uses []observe.SkillUse
+	var failed []string
+	for _, b := range files {
+		u, x, err := observe.Skills(until{ctx, bytes.NewReader(b)})
+		if err != nil { // half of it would say of a skill that it was not opened
 			return err
 		}
-		its, early := usesOf(t, uses, spans)
-		if err := f.db.KeepSkillUses(ledger.SkillsOfTask, t, its, failed, early, now); err != nil {
+		uses, failed = append(uses, u...), append(failed, x...)
+	}
+	from := since
+	if restored.After(from) {
+		from = restored
+	}
+	tasks, err := f.db.AgentSpans(ctx, name, from)
+	if err != nil {
+		return err
+	}
+	for id, spans := range tasks {
+		if id != task && (since.IsZero() || slices.ContainsFunc(spans, func(s ledger.Span) bool { return s.Ended.IsZero() })) {
+			continue
+		}
+		var its []observe.SkillUse
+		for _, u := range uses {
+			at := u.At.Unix()
+			if at > restored.Unix() && slices.ContainsFunc(spans, func(s ledger.Span) bool {
+				return at > s.Began.Unix() && (s.Ended.IsZero() || at < s.Ended.Unix())
+			}) {
+				its = append(its, u)
+			}
+		}
+		if err := f.db.KeepSkillUses(ctx, ledger.SkillsOfTask, id, its, failed, !restored.IsZero(), now); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// usesOf is which uses in an agent's transcript a task may show: those while it was open, and, as early, those on other
-// work of whoever gave it. One conversation can go through the tasks of several people, and nobody reads there what
-// another's agent opened: what may be another's, or cannot be told, is left out.
-func usesOf(task string, uses []observe.SkillUse, spans []ledger.TaskSpan) (its []observe.SkillUse, early func(observe.SkillUse) bool) {
-	var by string
-	for _, s := range spans {
-		if s.Task == task {
-			by = s.Assigner
-		}
-	}
-	during := func(u observe.SkillUse, is func(ledger.TaskSpan) bool) bool {
-		return slices.ContainsFunc(spans, func(s ledger.TaskSpan) bool { return is(s) && s.Has(u.At) })
-	}
-	same := func(s ledger.TaskSpan) bool { return s.Task == task || by != "" && s.Assigner == by }
-	others := func(s ledger.TaskSpan) bool { return !same(s) }
-	for _, u := range uses {
-		if during(u, same) && !during(u, others) {
-			its = append(its, u)
-		}
-	}
-	return its, func(u observe.SkillUse) bool {
-		return !during(u, func(s ledger.TaskSpan) bool { return s.Task == task })
-	}
-}
-
-// skillsAtArchive files the skills of a session that ends: for its task, and for those that closed while it ran.
-func (f *Fleet) skillsAtArchive(ctx context.Context, name, task string, tr *agent.Transcript, started, now time.Time) {
-	if tr == nil {
-		return
-	}
-	all, err := f.db.Tasks(false, name, 50)
-	f.logErr("the skills of "+name+"'s tasks", err)
-	var ids []string
-	if task != "" {
-		ids = append(ids, task)
-	}
-	for _, t := range all {
-		if t.ID != task && !t.Closed.IsZero() && !started.IsZero() && t.Closed.After(started) {
-			ids = append(ids, t.ID)
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, skillsReadTimeout)
-	defer cancel()
-	f.logErr("the skills "+name+" opened", f.keepSkills(ctx, name, tr, ids, now))
 }
 
 // skillNotes reads which skills an agent that reports has opened, and says which of those its task was given it has not.
@@ -152,7 +131,7 @@ func (f *Fleet) skillNotes(ctx context.Context, from string, now time.Time) []st
 		tr, err = b.PullTranscript(rctx, sid)
 	}
 	if err == nil {
-		err = f.keepSkills(rctx, from, tr, []string{task}, now)
+		err = f.keepSkills(rctx, from, sid, task, tr, time.Time{}, now)
 	}
 	if errors.Is(err, agent.ErrNoTranscript) {
 		return nil
@@ -175,7 +154,7 @@ func (f *Fleet) skillsOf(task string) (*fleetapi.TaskSkills, error) {
 	if err != nil {
 		return nil, err
 	}
-	opened, read, err := f.skillsOpened(ledger.SkillsOfTask, task)
+	opened, read, restored, err := f.skillsOpened(ledger.SkillsOfTask, task)
 	if err != nil || read == nil && len(entries) == 0 {
 		return nil, err
 	}
@@ -183,23 +162,23 @@ func (f *Fleet) skillsOf(task string) (*fleetapi.TaskSkills, error) {
 	for _, e := range entries {
 		name := parseEntry(e).name
 		s.Given = append(s.Given, name)
-		if read != nil && !slices.ContainsFunc(opened, func(u fleetapi.SkillUse) bool { return u.Skill == name }) {
+		if read != nil && !restored && !slices.ContainsFunc(opened, func(u fleetapi.SkillUse) bool { return u.Skill == name }) {
 			s.NotOpened = append(s.NotOpened, name)
 		}
 	}
 	return s, nil
 }
 
-func (f *Fleet) skillsOpened(kind, ref string) (out []fleetapi.SkillUse, read *time.Time, _ error) {
-	uses, at, err := f.db.SkillUses(kind, ref)
+func (f *Fleet) skillsOpened(kind, ref string) (out []fleetapi.SkillUse, read *time.Time, restored bool, _ error) {
+	uses, at, restored, err := f.db.SkillUses(kind, ref)
 	if err != nil || at.IsZero() {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	for _, u := range uses {
-		out = append(out, fleetapi.SkillUse{Skill: u.Skill, First: u.First.UTC(), Times: u.Times, Early: u.Early})
+		out = append(out, fleetapi.SkillUse{Skill: u.Skill, First: u.First.UTC(), Times: u.Times})
 	}
 	at = at.UTC()
-	return out, &at, nil
+	return out, &at, restored, nil
 }
 
 // mergedSkills is the skills of a plan task's earlier fleet tasks and its next one's: what was opened in any, and of the
@@ -223,7 +202,7 @@ func mergedSkills(before, s *fleetapi.TaskSkills) *fleetapi.TaskSkills {
 		if u.First.Before(o.First) {
 			o.First = u.First
 		}
-		o.Times, o.Early = o.Times+u.Times, o.Early && u.Early
+		o.Times += u.Times
 	}
 	return &out
 }
@@ -257,7 +236,7 @@ func (f *Fleet) keepLeadSkills(ctx context.Context, project string, now time.Tim
 			}
 			whole = len(b) // a line that long is passed over: it opens no skill
 		} else if err == nil {
-			err = f.leadSkillsFrom(bytes.NewReader(b[:whole]), p, now)
+			err = f.leadSkillsFrom(ctx, bytes.NewReader(b[:whole]), p, now)
 		}
 		if err != nil {
 			f.logErr("the skills of lead "+p.Lead, err)
@@ -274,12 +253,13 @@ func (f *Fleet) keepLeadSkills(ctx context.Context, project string, now time.Tim
 	}
 }
 
-func (f *Fleet) leadSkillsFrom(r io.Reader, p *ledger.Project, now time.Time) error {
+func (f *Fleet) leadSkillsFrom(ctx context.Context, r io.Reader, p *ledger.Project, now time.Time) error {
 	uses, failed, err := observe.Skills(r)
 	if err != nil {
 		return err
 	}
-	return f.db.KeepSkillUses(ledger.SkillsOfLead, p.ID, uses, failed, func(u observe.SkillUse) bool { return u.At.Unix() < p.Created.Unix() }, now)
+	uses = slices.DeleteFunc(uses, func(u observe.SkillUse) bool { return u.At.Unix() < p.Created.Unix() })
+	return f.db.KeepSkillUses(ctx, ledger.SkillsOfLead, p.ID, uses, failed, false, now)
 }
 
 // keepLeadSkillsOf files the skills in a closed project's kept conversation.
@@ -289,5 +269,5 @@ func (f *Fleet) keepLeadSkillsOf(p ledger.Project, file string) {
 		return // none was kept, which the close says
 	}
 	defer in.Close()
-	f.logErr("the skills of lead "+p.Lead, f.leadSkillsFrom(in, &p, time.Now()))
+	f.logErr("the skills of lead "+p.Lead, f.leadSkillsFrom(context.Background(), in, &p, time.Now()))
 }

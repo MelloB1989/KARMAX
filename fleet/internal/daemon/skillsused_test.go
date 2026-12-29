@@ -126,7 +126,7 @@ func TestSkillsStayWhenTheSessionIsGone(t *testing.T) {
 	delete(b.transcript, "s-agent-03")
 	// What came after its close is not its.
 	s := skillsNow(t, f, "T1")
-	if opened(s) != "worktrunk 1" || s.Opened[0].Early || len(s.NotOpened) != 1 {
+	if opened(s) != "worktrunk 1" || len(s.NotOpened) != 1 {
 		t.Errorf("%+v", s)
 	}
 }
@@ -134,10 +134,10 @@ func TestSkillsStayWhenTheSessionIsGone(t *testing.T) {
 func TestSubagentsSkillsCount(t *testing.T) {
 	t.Parallel()
 	f, _ := skillsTask(t)
-	ok(t, f.keepSkills(t.Context(), "agent-03", &agent.Transcript{Main: []byte(opens("c1", "worktrunk", minute(1))), Sub: map[string][]byte{
+	ok(t, f.keepSkills(t.Context(), "agent-03", "s-agent-03", "T1", &agent.Transcript{Main: []byte(opens("c1", "worktrunk", minute(1))), Sub: map[string][]byte{
 		"subagents/agent-1.jsonl":     []byte(opens("c2", "edit-video", minute(2))),
 		"subagents/agent-1.meta.json": []byte("{}"),
-	}}, []string{"T1"}, minute(3)))
+	}}, time.Time{}, minute(3)))
 	if s := skillsNow(t, f, "T1"); opened(s) != "worktrunk 1, edit-video 1" {
 		t.Errorf("%+v", s)
 	}
@@ -231,7 +231,7 @@ func TestAClosedProjectKeepsItsLeadsSkills(t *testing.T) {
 }
 
 // One conversation goes on through the tasks of several people: nobody reads what another's agent opened.
-func TestATaskShowsOnlyItsOwnAndItsAssignersSkills(t *testing.T) {
+func TestATaskShowsOnlyWhatWasOpenedForIt(t *testing.T) {
 	t.Parallel()
 	f, b := skillsTask(t) // T1, the operator's
 	give := func(task, by string, at int) {
@@ -242,13 +242,14 @@ func TestATaskShowsOnlyItsOwnAndItsAssignersSkills(t *testing.T) {
 	give("T3", "operator", 10)
 	give("T1", "operator", 15) // again
 	b.transcript["s-agent-03"] = opens("c0", "none-given", minute(-5)) + opens("c1", "in-t1", minute(1)) + opens("c2", "in-t2", minute(7)) +
-		opens("c3", "in-t3", minute(12)) + opens("c4", "in-t1-again", minute(16))
+		opens("c3", "in-t3", minute(12)) + opens("c4", "in-t1-again", minute(16)) +
+		opens("c5", "at-the-change", minute(10))
 	for _, c := range []struct{ task, want string }{
-		{"T1", "in-t1 1, in-t3 0, in-t1-again 1"},
+		{"T1", "in-t1 1, in-t1-again 1"},
 		{"T2", "in-t2 1"},
-		{"T3", "in-t1 0, in-t3 1, in-t1-again 0"},
+		{"T3", "in-t3 1"},
 	} {
-		ok(t, f.keepSkills(t.Context(), "agent-03", &agent.Transcript{Main: []byte(b.transcript["s-agent-03"])}, []string{c.task}, minute(20)))
+		ok(t, f.keepSkills(t.Context(), "agent-03", "s-agent-03", c.task, &agent.Transcript{Main: []byte(b.transcript["s-agent-03"])}, time.Time{}, minute(20)))
 		if s := skillsNow(t, f, c.task); opened(s) != c.want {
 			t.Errorf("%s: %s; want %s", c.task, opened(s), c.want)
 		}
@@ -288,7 +289,7 @@ func TestReadingATranscriptEndsAtTheDeadline(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	tr := &agent.Transcript{Main: []byte(opens("c1", "worktrunk", minute(1)))}
-	if err := f.keepSkills(ctx, "agent-03", tr, []string{"T1"}, minute(2)); !errors.Is(err, context.Canceled) {
+	if err := f.keepSkills(ctx, "agent-03", "s-agent-03", "T1", tr, time.Time{}, minute(2)); !errors.Is(err, context.Canceled) {
 		t.Errorf("%v", err)
 	}
 	if s := skillsNow(t, f, "T1"); s == nil || s.ReadAt != nil {
@@ -308,7 +309,75 @@ func TestALeadsLineTooLongToReadIsPassedOver(t *testing.T) {
 	_, err = f.db.SetLeadSession("shop", "lead-1")
 	ok(t, err)
 	f.keepLeadSkills(t.Context(), "shop", minute(2))
-	if us, _, err := f.db.SkillUses(ledger.SkillsOfLead, "shop"); err != nil || len(us) != 1 || us[0].Skill != "grilling" {
+	if us, _, _, err := f.db.SkillUses(ledger.SkillsOfLead, "shop"); err != nil || len(us) != 1 || us[0].Skill != "grilling" {
 		t.Errorf("%+v, %v", us, err)
+	}
+}
+
+// T1 is given to agent-05, which had worked for somebody else while T1 was open on agent-03: that is not T1's, and what
+// agent-03 opened for it stays.
+func TestAMovedTaskDoesNotShowItsNewAgentsOldWork(t *testing.T) {
+	t.Parallel()
+	f, boxes, _ := newFleet(t)
+	withSkills(t, f)
+	f.Tick(t.Context(), t0)
+	give := func(agent, task, by string, at int) {
+		t.Helper()
+		ok(t, f.Assign(t.Context(), agent, task, by, "", minute(at)))
+	}
+	give("agent-03", "T1", "operator", 0)
+	give("agent-05", "T2", "ram@example.com", 2)
+	boxes["agent-03"].transcript["s-agent-03"] = opens("a1", "worktrunk", minute(1)) + opens("a2", "postgres", minute(12))
+	boxes["agent-05"].transcript["s-agent-05"] = opens("c1", "acme-merger", minute(5)) + opens("c2", "edit-video", minute(11))
+	give("agent-05", "T1", "operator", 10)
+	give("agent-03", "T3", "operator", 11)
+	ok(t, f.Tell(t.Context(), "agent-05", "operator", "T1 is done", minute(13)))
+	if s := skillsNow(t, f, "T1"); opened(s) != "edit-video 1" {
+		t.Errorf("on the new agent: %s", opened(s))
+	}
+	// agent-03's session is over: T1 was open there too, though it is not its task any more.
+	_, err := f.archiveSession(t.Context(), "agent-03", f.box("agent-03"), f.State("agent-03"), "s-agent-03", "T3", "done", minute(20))
+	ok(t, err)
+	if s := skillsNow(t, f, "T1"); opened(s) != "worktrunk 1, edit-video 1" {
+		t.Errorf("with the old agent's: %s", opened(s))
+	}
+	if s := skillsNow(t, f, "T3"); opened(s) != "postgres 1" {
+		t.Errorf("T3: %s", opened(s))
+	}
+}
+
+// A session parked on agent-03 goes on on agent-05, which had worked for somebody else at the time.
+func TestARestoredSessionsPastIsNobodysOnItsNewAgent(t *testing.T) {
+	t.Parallel()
+	f, boxes, _ := newFleet(t)
+	withSkills(t, f)
+	f.Tick(t.Context(), t0)
+	ok(t, f.Assign(t.Context(), "agent-03", "shop-1", "lead-shop", "", minute(0)))
+	ok(t, f.Assign(t.Context(), "agent-05", "X", "ram@example.com", "", minute(0)))
+	boxes["agent-03"].transcript["s-agent-03"] = opens("c1", "acme-merger", minute(5))
+	m, err := f.archiveSession(t.Context(), "agent-03", f.box("agent-03"), f.State("agent-03"), "s-agent-03", "shop-1", "parked", minute(8))
+	ok(t, err)
+	ok(t, f.db.CloseTask("shop-1", minute(8), "parked", "", ""))
+	ok(t, f.db.CloseTask("X", minute(9), "done", "", ""))
+	ok(t, f.assign("agent-05", "shop-1b", "lead-shop", minute(20)))
+	ok(t, f.db.OpenTask("Y", "agent-05", "ram@example.com", minute(1))) // as it stays when somebody restores a session by hand
+	ok(t, f.db.SetTaskSkills("shop-1b", []string{"acme-merger", "postgres"}))
+	ok(t, f.restore(t.Context(), m.ID, "agent-05", "shop-1b", minute(20)))
+	boxes["agent-05"].transcript["s-agent-03"] = opens("c1", "acme-merger", minute(5)) + opens("c2", "worktrunk", minute(21))
+	ok(t, f.Tell(t.Context(), "agent-05", "operator", "shop is done", minute(25)))
+	if got := lastReport(t, f, "shop-1b"); !strings.Contains(got, "shop is done") || strings.Contains(got, "not opened") {
+		t.Errorf("it may have opened them before it was parked: %q", got)
+	}
+	ok(t, f.db.CloseTask("Y", minute(28), "done", "", ""))
+	_, err = f.archiveSession(t.Context(), "agent-05", f.box("agent-05"), f.State("agent-05"), "s-agent-03", "shop-1b", "done", minute(30))
+	ok(t, err)
+	for task, want := range map[string]string{"X": "", "Y": "worktrunk 1", "shop-1": "acme-merger 1", "shop-1b": "worktrunk 1"} {
+		s := skillsNow(t, f, task)
+		if s == nil && want == "" {
+			continue
+		}
+		if s == nil || opened(s) != want || len(s.NotOpened) != 0 {
+			t.Errorf("%s: %+v; want %q", task, s, want)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -112,5 +113,51 @@ func TestATasksMessagesAreFoundByAnIndex(t *testing.T) {
 	var plan string
 	if err := db.sql.QueryRow(`EXPLAIN QUERY PLAN SELECT id FROM relays WHERE task='T1' AND id > 0 ORDER BY id`).Scan(&a, &b, &c, &plan); err != nil || !strings.Contains(plan, "relays_task") {
 		t.Errorf("%q %v", plan, err)
+	}
+}
+
+// A ledger of before spans had an agent: those still open get theirs, and every new one.
+func TestATasksSpansKeepTheirAgent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(qs ...string) {
+		t.Helper()
+		for _, q := range qs {
+			if _, err := db.sql.Exec(q); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+	}
+	do(`DROP TRIGGER span_task_agent`, `ALTER TABLE work_spans DROP COLUMN agent`,
+		`INSERT INTO tasks(id, agent, assigned) VALUES('T1','a',60), ('T2','a',70)`, `UPDATE tasks SET closed=90 WHERE id='T2'`)
+	db.Close()
+	if db, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.OpenTask("T1", "b", "operator", time.Unix(100, 0)); err != nil { // moved
+		t.Fatal(err)
+	}
+	for agent, want := range map[string]string{"a": "T1 60-100", "b": "T1 100-"} {
+		m, err := db.AgentSpans(t.Context(), agent, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for id, l := range m {
+			for _, s := range l {
+				end := ""
+				if !s.Ended.IsZero() {
+					end = fmt.Sprint(s.Ended.Unix())
+				}
+				got = append(got, fmt.Sprintf("%s %d-%s", id, s.Began.Unix(), end))
+			}
+		}
+		if strings.Join(got, ", ") != want {
+			t.Errorf("%s: %q, want %q", agent, got, want)
+		}
 	}
 }

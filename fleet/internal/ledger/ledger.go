@@ -193,6 +193,7 @@ func migrate(db *sql.DB) error {
 		{"projects", "contacts", "TEXT"},
 		{"projects", "brief", "TEXT"},
 		{"projects", "contacts_new", "INTEGER"},
+		{"work_spans", "agent", "TEXT"},
 		{"agent_chat_messages", "files", "TEXT"},
 		{"agent_chat_messages", "writer", "TEXT"},
 		{"chat_queue", "whysince", "INTEGER NOT NULL DEFAULT 0"},
@@ -217,6 +218,9 @@ func migrate(db *sql.DB) error {
 		}
 	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS relays_task ON relays(task, id)`); err != nil { // of a column added above
+		return err
+	}
+	if _, err := db.Exec(spanAgents); err != nil { // the same
 		return err
 	}
 	return moveShippedCommit(db)

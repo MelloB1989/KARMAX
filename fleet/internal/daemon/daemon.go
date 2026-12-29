@@ -1327,7 +1327,11 @@ func (f *Fleet) archiveSession(ctx context.Context, name string, b Box, st recon
 		Worktrees: string(wts), ArchiveID: m.ID}); err != nil {
 		f.Log("ledger: end session %s: %v", sid, err)
 	}
-	f.skillsAtArchive(ctx, name, task, src.tr, m.Started, now)
+	if src.tr != nil {
+		sctx, cancel := context.WithTimeout(ctx, skillsReadTimeout)
+		f.logErr("the skills "+name+" opened", f.keepSkills(sctx, name, sid, task, src.tr, m.Started, now)) // skillsused.go
+		cancel()
+	}
 	f.event(name, "fleet.archive", sid, map[string]any{"id": m.ID, "kept_worktrees": len(m.KeptWorktrees())})
 	return m, nil
 }
@@ -2117,6 +2121,9 @@ func (f *Fleet) restore(ctx context.Context, id, onto, task string, now time.Tim
 		if curM, err = f.archiveSession(ctx, name, b, st, cur, curTask, reconcile.ReasonRestored, now); err != nil {
 			return fmt.Errorf("archiving the current session first: %w", err)
 		}
+	}
+	if err := f.db.SessionRestored(m.SessionID, now); err != nil {
+		return err
 	}
 	if _, err := archive.Restore(ctx, b, f.archiveRoot(), id); err != nil {
 		return err

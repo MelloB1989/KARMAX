@@ -403,7 +403,7 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 		out.Tasks = append(out.Tasks, r.TimeTask)
 	}
 
-	if out.LeadSkills, _, err = f.skillsOpened(ledger.SkillsOfLead, id); err != nil {
+	if out.LeadSkills, _, _, err = f.skillsOpened(ledger.SkillsOfLead, id); err != nil {
 		return nil, err
 	}
 

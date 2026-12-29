@@ -56,6 +56,14 @@ END;
 `
 
 // Kinds of a Span.
+// spanAgents keeps with a task's span whose it was. One from before it was kept has none, but for those still open.
+const spanAgents = `
+CREATE TRIGGER IF NOT EXISTS span_task_agent AFTER INSERT ON work_spans WHEN NEW.kind='task' BEGIN
+  UPDATE work_spans SET agent=(SELECT agent FROM tasks WHERE id=NEW.ref) WHERE rowid=NEW.rowid;
+END;
+UPDATE work_spans SET agent=(SELECT agent FROM tasks WHERE id=ref) WHERE kind='task' AND ended IS NULL AND agent IS NULL;
+`
+
 const (
 	SpanTask    = "task"    // a task was open
 	SpanReady   = "ready"   // a plan task waited for an agent
@@ -86,11 +94,11 @@ func startRecording(db *sql.DB, now time.Time) error {
 		return err
 	}
 	for _, q := range []string{
-		`INSERT INTO work_spans SELECT 'task', id, assigned, max(assigned, closed) FROM tasks WHERE assigned IS NOT NULL`,
-		`INSERT INTO work_spans SELECT 'ready', project||'/'||id, updated, NULL FROM plan_tasks WHERE state='ready'`,
-		`INSERT INTO work_spans SELECT 'queued', id, queued, max(queued, COALESCE(started, ended)) FROM jobs`,
-		`INSERT INTO work_spans SELECT 'running', id, started, max(started, ended) FROM jobs WHERE started IS NOT NULL`,
-		`INSERT INTO work_spans SELECT 'closed', id, closed_at, NULL FROM projects WHERE state='closed' AND closed_at IS NOT NULL`,
+		`INSERT INTO work_spans(kind, ref, began, ended) SELECT 'task', id, assigned, max(assigned, closed) FROM tasks WHERE assigned IS NOT NULL`,
+		`INSERT INTO work_spans(kind, ref, began, ended) SELECT 'ready', project||'/'||id, updated, NULL FROM plan_tasks WHERE state='ready'`,
+		`INSERT INTO work_spans(kind, ref, began, ended) SELECT 'queued', id, queued, max(queued, COALESCE(started, ended)) FROM jobs`,
+		`INSERT INTO work_spans(kind, ref, began, ended) SELECT 'running', id, started, max(started, ended) FROM jobs WHERE started IS NOT NULL`,
+		`INSERT INTO work_spans(kind, ref, began, ended) SELECT 'closed', id, closed_at, NULL FROM projects WHERE state='closed' AND closed_at IS NOT NULL`,
 	} {
 		if _, err := tx.Exec(q); err != nil {
 			return err
