@@ -23,7 +23,7 @@ CREATE TRIGGER IF NOT EXISTS span_task_again AFTER UPDATE OF assigned, closed ON
   WHEN NEW.closed IS NULL AND NEW.assigned IS NOT NULL AND (OLD.closed IS NOT NULL OR NEW.assigned IS NOT OLD.assigned) BEGIN
   UPDATE work_spans SET ended=max(began, NEW.assigned) WHERE ref=NEW.id AND kind='task' AND ended IS NULL;
   INSERT INTO work_spans(kind, ref, began) VALUES('task', NEW.id, CASE WHEN NEW.assigned IS NOT OLD.assigned THEN NEW.assigned
-    ELSE COALESCE((SELECT at FROM reopenings WHERE task=NEW.id), CAST(strftime('%s','now') AS INTEGER)) END);
+    ELSE CAST(strftime('%s','now') AS INTEGER) END); -- opened again: its row does not say when
 END;
 
 CREATE TRIGGER IF NOT EXISTS span_plan_new AFTER INSERT ON plan_tasks WHEN NEW.state='ready' BEGIN
