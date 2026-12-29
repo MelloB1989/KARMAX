@@ -274,7 +274,7 @@ func noAccess(all map[string]known, login string) bool {
 // unreached says a request went to nobody who can see it: neither here nor, as far as is known, in a chat.
 func unreached(people []ledger.RequestPerson, all map[string]known) bool {
 	return !slices.ContainsFunc(people, func(p ledger.RequestPerson) bool {
-		return !noAccess(all, p.Login) || p.Chat != ledger.ChatNone && (p.Chat != ledger.ChatDone || p.Error == "")
+		return !noAccess(all, p.Login) || p.Chat != ledger.ChatNone && (p.Chat != ledger.ChatDone && p.Chat != ledger.ChatClosing || p.Error == "")
 	})
 }
 
@@ -854,11 +854,15 @@ func (q *Requests) chats(ctx context.Context) error {
 				continue
 			}
 			if !may || !q.Clock.InChat(p.Login, p.Email) {
-				if p.Tries > 0 && p.ChatKey == chatKey(r, p) { // it may be out
-					err = errors.Join(err, q.stands(p, ledger.ChatClosing, "they may not read it any more"))
-					continue
+				why := "they may not read it any more"
+				if may {
+					why = "requests.chat_to does not name them any more"
 				}
-				err = errors.Join(err, q.stands(p, ledger.ChatDone, "they may not read it any more"))
+				if p.Tries > 0 && p.ChatKey == chatKey(r, p) { // it may be out
+					err = errors.Join(err, q.stands(p, ledger.ChatClosing, "sending it to their chat did not go through, and "+why))
+				} else {
+					err = errors.Join(err, q.stands(p, ledger.ChatDone, why))
+				}
 				if noAccess(all, p.Login) { // the chat was the only way to them
 					err = errors.Join(err, q.noChat(r, p, all, now))
 				}
@@ -889,10 +893,13 @@ func (q *Requests) chats(ctx context.Context) error {
 // chat brings one request to one chat, or says there that it is done.
 func (q *Requests) chat(ctx context.Context, r ledger.Request, p ledger.RequestPerson, all map[string]known, now time.Time) error {
 	if p.Chat == ledger.ChatClosing {
+		if r.State != ledger.RequestOpen && r.State != ledger.RequestTold {
+			p.Error = "" // of a try before. While it is open, it is why they are left out: whoever asked may yet have to be told
+		}
 		if err := q.Chat.Close(ctx, p.ChatKey, howEnded(r, q.N.nameOf)); err != nil && !errors.Is(err, outbound.ErrNoChat) {
 			return q.later(p, err, all, now)
 		}
-		return q.stands(p, ledger.ChatDone, "")
+		return q.stands(p, ledger.ChatDone, p.Error)
 	}
 	// The key is on the ledger, with a try, before anything goes out: what may have gone out is closed later, too.
 	p.ChatKey = chatKey(r, p)
@@ -1009,7 +1016,9 @@ func (q *Requests) later(p ledger.RequestPerson, why error, all map[string]known
 		p.Tries++
 	}
 	was := p.Chat
-	p.Error = cut(why.Error(), 300)
+	if p.Chat != ledger.ChatClosing || p.Error == "" {
+		p.Error = cut(why.Error(), 300)
+	}
 	p.Due = now.Add(queuedAgain)
 	if !errors.Is(why, outbound.ErrQueued) {
 		p.Due = now.Add(min(time.Minute<<min(p.Tries, 5), 30*time.Minute))

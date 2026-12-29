@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -218,7 +219,51 @@ func TestWhoAskedHearsThatAChatTakenFromTheListWasTheOnlyWay(t *testing.T) {
 	if p := m.request(out.Request).People; len(m.chat.sent) != 0 || len(p) != 2 || p[1].Login != "op@example.com" {
 		t.Errorf("sent %+v, people %+v", m.chat.sent, p)
 	}
-	if len(m.told.told) != 1 || !strings.Contains(m.told.told[0], "it did not reach Cy") {
+	if len(m.told.told) != 1 || !strings.Contains(m.told.told[0], "it did not reach Cy (requests.chat_to does not name them any more).") {
 		t.Errorf("the asker was told %q", m.told.told)
+	}
+}
+
+// The same after a send to that chat failed: it may be out, so the chat is closed, and whoever asked hears of it no matter
+// how that goes, or when they can be told.
+func TestWhoAskedHearsOfAChatTakenFromTheListAfterAFailedSend(t *testing.T) {
+	away := errors.New("away")
+	for name, c := range map[string]struct {
+		close  error // what closing the chat says
+		asker  error // what telling the asker says, until the chat was closed or that was tried
+		closed int
+	}{
+		"told before the chat is closed":     {closed: 1},
+		"told after the chat was closed":     {asker: away, closed: 1},
+		"the chat cannot be closed":          {close: away},
+		"nor can the asker be told at first": {close: away, asker: away},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newRequestRig(t)
+			m.chat.fail = away
+			out := m.ask(`{"to":"uat","kind":"uat","title":"for Cy"}`)
+			m.step()
+			if len(m.chat.sent) != 1 {
+				t.Fatalf("sent %+v", m.chat.sent)
+			}
+			m.q.Clock.ChatTo = []string{"ada@example.com"}
+			m.chat.fail, m.told.fail = c.close, c.asker
+			for range 3 {
+				m.at = m.at.Add(2 * time.Minute)
+				m.step()
+			}
+			m.told.fail = nil
+			m.at = m.at.Add(tellAgainAfter)
+			m.step()
+			if p := m.request(out.Request).People; len(m.chat.sent) != 1 || len(p) != 2 || p[1].Login != "op@example.com" {
+				t.Errorf("sent %+v, people %+v", m.chat.sent, p)
+			}
+			if len(m.chat.closed) != c.closed {
+				t.Errorf("closed %q", m.chat.closed)
+			}
+			if len(m.told.told) != 1 || !strings.Contains(m.told.told[0], "it did not reach Cy (sending it to their chat did not go through, and requests.chat_to does not name them any more).") {
+				t.Errorf("the asker was told %q", m.told.told)
+			}
+		})
 	}
 }
