@@ -59,6 +59,7 @@ type event struct {
 	APIErrorState string  `json:"api_error_status"`
 	Result        string  `json:"result"`
 	TotalCostUSD  float64 `json:"total_cost_usd"`
+	cost          float64 // of the turn this result ends; set by dispatch for a Send
 	NumTurns      int     `json:"num_turns"`
 	DurationMS    int64   `json:"duration_ms"`
 	Usage         Usage   `json:"usage"`

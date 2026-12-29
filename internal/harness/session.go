@@ -118,7 +118,8 @@ type Session struct {
 	// event buffer with nobody reading it, stalled the process, and its result
 	// was handed to the next caller as their reply.
 	route   sync.Mutex
-	waiting bool            // a Send is reading events
+	waiting bool            // a Send is reading events, and its result has not come
+	written bool            // that Send's turn is written, or about to be: a result is its own
 	asked   context.Context // that Send's; see turnContext
 	// keepsApart reports that what a turn may be told depends on whom it is for,
 	// and left is who the turns were for that may have left something running in
@@ -468,6 +469,12 @@ func (s *Session) dispatch(ev event) bool {
 	s.noteLeft(ev)
 	s.route.Lock()
 	if s.waiting {
+		// Its result ends the turn here, not when the caller has read it: a
+		// line after it is a turn the session started by itself.
+		if s.written && ev.Type == "result" {
+			s.waiting = false
+			ev.cost = s.turnCost(ev.TotalCostUSD) // before the next turn's
+		}
 		s.route.Unlock()
 		select {
 		case s.events <- ev:
@@ -541,8 +548,15 @@ func (s *Session) dispatch(ev event) bool {
 // assembled as a background turn marked late, and given to onLate (the
 // caller's Options.OnLate) when it ends. Without this the rest of the turn was
 // a background turn of nobody's, and its answer was lost.
-func (s *Session) giveUp(onLate func(Turn)) {
+//
+// It reports false, and does nothing, once the turn's result has come: the
+// whole answer is in the caller's queue then, or on its way there.
+func (s *Session) giveUp(onLate func(Turn)) bool {
 	s.route.Lock()
+	if s.written && !s.waiting {
+		s.route.Unlock()
+		return false
+	}
 	s.waiting = false
 	// A process whose output has ended has nothing more to say about it.
 	if s.bg == nil && !s.ended {
@@ -553,11 +567,11 @@ func (s *Session) giveUp(onLate func(Turn)) {
 		select {
 		case ev, ok := <-s.events:
 			if !ok {
-				return
+				return true
 			}
 			s.dispatch(ev)
 		default:
-			return
+			return true
 		}
 	}
 }
@@ -862,7 +876,7 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	for {
 		s.route.Lock()
 		if s.bg == nil {
-			s.waiting, s.asked = true, ctx
+			s.waiting, s.written, s.asked = true, false, ctx
 			if s.leftoversLocked(ctx) {
 				// Too late to start the process over: this turn is nobody's.
 				s.asked = memory.WithSource(ctx, memory.Source{})
@@ -919,6 +933,9 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 		onWrite()
 	}
 
+	s.route.Lock()
+	s.written = true
+	s.route.Unlock()
 	// Held only around the write itself, not the turn that follows: a Close
 	// racing in here waits a few instructions, never minutes.
 	s.writeMu.Lock()
@@ -937,18 +954,25 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	}
 
 	var sb strings.Builder
+	gone, over := ctx.Done(), deadline.C
 	for {
 		select {
-		case <-ctx.Done():
-			s.giveUp(onLate)
+		case <-gone:
+			if !s.giveUp(onLate) {
+				gone, over = nil, nil // the answer is there: read it
+				continue
+			}
 			return turn, ctx.Err()
-		case <-deadline.C:
+		case <-over:
 			// The session is not trustworthy after a timeout: the process may
 			// still be mid-turn and its next events would land on the wrong
 			// question. The caller resumes, which starts a clean process on the
 			// same transcript. Whatever the process still says about this
 			// turn goes to the background path, as the rest of it (giveUp).
-			s.giveUp(onLate)
+			if !s.giveUp(onLate) {
+				gone, over = nil, nil
+				continue
+			}
 			return turn, fmt.Errorf("%w after %s", ErrTurnTimedOut, timeout)
 		case ev, ok := <-s.events:
 			if !ok {
@@ -973,7 +997,7 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 				if ev.Result == "" {
 					turn.Text = strings.TrimSpace(sb.String())
 				}
-				turn.CostUSD = s.turnCost(ev.TotalCostUSD)
+				turn.CostUSD = ev.cost
 				return turn, turn.Err
 			}
 		}
