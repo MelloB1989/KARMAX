@@ -18,11 +18,14 @@ import (
 var requestUsage = `usage: fleetctl request <role|person> --kind question|approval|uat|review|blocked|update|deploy|live "<text>"
          [--body TEXT] [--choice id=label]... [--reason id]... [--danger id]... [--topic T] [--about [type:]ref@version] [--link URL] [--key K]
          [--authority fleet|karmax|github] [--deadline 48h] [--urgent] [--project P] [--json]
+       fleetctl request --kind fleet "<text>" [--body TEXT] [--link URL]
        fleetctl request ls [--all] [--project P] [--json]
        fleetctl request answer <id> [--choice ID] ["<text>"]
        fleetctl request withdraw <id>
 A role is one of the project's contacts (fleetctl project show); operator is the fleet's admins. --reason names a choice
 that needs words with it. The answer comes to whoever asked, as a message.
+--kind fleet is for what you need of the fleet itself: one more build host, a test sign-in, a broken agent. It goes to the
+orchestrator, not to people.
 What cannot be undone (delete, deploy, send, pay, merge) is asked with --kind approval, never as a question: a plain "yes"
 in a chat answers a question. --danger names a choice that cannot be undone; fleetd refuses it in a question and with
 --kind blocked, which asks for help and not for a decision, and so it does choices whose id decides something: ` + strings.Join(fleetapi.Deciding, ", ") + `;
@@ -69,6 +72,10 @@ func requestCmd(args []string) error {
 	var to []string
 	for _, p := range out.People {
 		to = append(to, firstOf(p.Name, p.Login))
+	}
+	if in.Kind == fleetapi.RequestFleet {
+		fmt.Printf("%s has it; the answer comes to you as a message\n", strings.Join(to, ", "))
+		return nil
 	}
 	word := "asked"
 	if out.Existing {
@@ -119,6 +126,12 @@ func requestOf(args []string, now time.Time) (in fleetapi.RequestAdd, asJSON boo
 	})
 	if err != nil {
 		return in, false, err
+	}
+	if in.Kind == fleetapi.RequestFleet { // it goes to the orchestrator, whoever is named
+		if len(pos) > 1 && (pos[0] == "operator" || pos[0] == "orchestrator") {
+			pos = pos[1:]
+		}
+		pos = append([]string{""}, pos...)
 	}
 	if len(pos) < 2 || in.Kind == "" {
 		return in, false, errors.New(requestUsage)

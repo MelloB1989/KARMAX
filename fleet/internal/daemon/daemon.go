@@ -910,6 +910,9 @@ func (f *Fleet) alertHeld(ctx context.Context, now time.Time) {
 		return
 	}
 	for _, r := range long {
+		if !f.AgentQuestionsToPeople() && (r.Kind == ledger.KindQuestion || r.About != 0) {
+			continue // the orchestrator is told, and when it is off the app says so (ask.go)
+		}
 		what := "a message from " + r.From
 		if r.Task != "" {
 			what = "the message on task " + r.Task + " from " + r.From

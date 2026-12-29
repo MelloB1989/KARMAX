@@ -7,6 +7,7 @@
 package ledger
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -129,6 +130,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "kind", "TEXT"},
 		{"relays", "escalated", "INTEGER"},
 		{"relays", "alerted", "INTEGER"},
+		{"relays", "retold", "INTEGER"},
 		{"relays", "delivered_at", "INTEGER"},
 		{"tasks", "admin_work", "INTEGER"},
 		{"lead_mail", "maybe", "INTEGER"},
@@ -1145,6 +1147,7 @@ type Question struct {
 	// were told; zero before.
 	Escalated time.Time
 	Alerted   time.Time
+	Retold    time.Time // when the session that gave the task was told once more
 }
 
 // Unanswered is the questions asked under open tasks that nothing was filed
@@ -1153,12 +1156,51 @@ type Question struct {
 // has been asked, so its wait has not begun. A question that was held counts
 // from when it was delivered (StampDelivered).
 func (db *DB) Unanswered() ([]Question, error) {
+	return db.openQuestions(`AND (COALESCE(r.delivered,0) OR COALESCE(r.error,'') NOT IN (?, ?, ?))`, Sending, Held, Interrupted)
+}
+
+// HeldQuestions are the ones Unanswered leaves out: held for whoever was asked, who has not got them, but for those that
+// wait for this name.
+func (db *DB) HeldQuestions(but string) ([]Question, error) {
+	return db.openQuestions(`AND NOT COALESCE(r.delivered,0) AND r.error IN (?, ?) AND r.recipient IS NOT ?`, Held, Interrupted, but)
+}
+
+// QuestionsAdrift are the open questions that were to reach the orchestrator before then and have not: held for it, or
+// escalated without any word about them that got through.
+func (db *DB) QuestionsAdrift(orchestrator string, before time.Time) ([]Question, error) {
+	l, err := db.openQuestions(`AND (r.recipient=? AND NOT COALESCE(r.delivered,0) AND r.error IN (?, ?) AND r.at<=?
+		OR r.escalated<=? AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.about=r.id AND a.recipient=? AND COALESCE(a.delivered,0)))`,
+		orchestrator, Held, Interrupted, before.Unix(), before.Unix(), orchestrator)
+	if err != nil || orchestrator == "" {
+		return l, err
+	}
+	// What others ask it, as a lead does about the fleet, is under no task.
+	rows, err := db.sql.Query(`SELECT r.id, COALESCE(r.sender,''), COALESCE(r.text,''), r.at FROM relays r
+		WHERE r.recipient=? AND r.kind=? AND r.task IS NULL AND NOT COALESCE(r.delivered,0) AND r.error IN (?, ?) AND r.at<=? ORDER BY r.id`,
+		orchestrator, KindQuestion, Held, Interrupted, before.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		q := Question{To: orchestrator}
+		var at int64
+		if err := rows.Scan(&q.ID, &q.Agent, &q.Text, &at); err != nil {
+			return nil, err
+		}
+		q.At = time.Unix(at, 0)
+		l = append(l, q)
+	}
+	slices.SortFunc(l, func(a, b Question) int { return cmp.Compare(a.ID, b.ID) })
+	return l, rows.Err()
+}
+
+func (db *DB) openQuestions(which string, args ...any) ([]Question, error) {
 	rows, err := db.sql.Query(`SELECT r.id, r.task, COALESCE(t.agent,''), COALESCE(t.assigner,''), COALESCE(r.recipient,''), COALESCE(r.text,''), COALESCE(r.delivered_at, r.at),
-		r.escalated, r.alerted FROM relays r JOIN tasks t ON t.id = r.task
+		r.escalated, r.alerted, r.retold FROM relays r JOIN tasks t ON t.id = r.task
 		WHERE r.kind=? AND r.sender = t.agent AND t.closed IS NULL
-		AND (COALESCE(r.delivered,0) OR COALESCE(r.error,'') NOT IN (?, ?, ?))
-		AND NOT EXISTS (SELECT 1 FROM relays l WHERE l.task = r.task AND l.id > r.id)
-		ORDER BY r.id`, KindQuestion, Sending, Held, Interrupted)
+		AND NOT EXISTS (SELECT 1 FROM relays l WHERE l.task = r.task AND l.id > r.id) `+which+`
+		ORDER BY r.id`, append([]any{KindQuestion}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1167,11 +1209,11 @@ func (db *DB) Unanswered() ([]Question, error) {
 	for rows.Next() {
 		var q Question
 		var at int64
-		var esc, al sql.NullInt64
-		if err := rows.Scan(&q.ID, &q.Task, &q.Agent, &q.Assigner, &q.To, &q.Text, &at, &esc, &al); err != nil {
+		var esc, al, again sql.NullInt64
+		if err := rows.Scan(&q.ID, &q.Task, &q.Agent, &q.Assigner, &q.To, &q.Text, &at, &esc, &al, &again); err != nil {
 			return nil, err
 		}
-		q.At, q.Escalated, q.Alerted = time.Unix(at, 0), fromUnix(esc), fromUnix(al)
+		q.At, q.Escalated, q.Alerted, q.Retold = time.Unix(at, 0), fromUnix(esc), fromUnix(al), fromUnix(again)
 		out = append(out, q)
 	}
 	return out, rows.Err()
@@ -1258,6 +1300,12 @@ func (db *DB) OpenQuestion(agent string, since time.Time) (open bool, err error)
 // MarkEscalated records when a question went to the orchestrator.
 func (db *DB) MarkEscalated(id int64, at time.Time) error {
 	_, err := db.sql.Exec(`UPDATE relays SET escalated=? WHERE id=?`, at.Unix(), id)
+	return err
+}
+
+// MarkRetold records when whoever gave the task was told of a question once more.
+func (db *DB) MarkRetold(id int64, at time.Time) error {
+	_, err := db.sql.Exec(`UPDATE relays SET retold=? WHERE id=?`, at.Unix(), id)
 	return err
 }
 
@@ -1460,7 +1508,7 @@ func (db *DB) StillPending(id int64) (bool, error) {
 // HeldBefore is the pending relays, to any receiver, written before a time
 // and not yet alerted on: the ones that have waited too long.
 func (db *DB) HeldBefore(cut time.Time) ([]Relay, error) {
-	rows, err := db.sql.Query(`SELECT r.id, COALESCE(r.sender,''), COALESCE(r.recipient,''), r.at, COALESCE(r.task,'')
+	rows, err := db.sql.Query(`SELECT r.id, COALESCE(r.sender,''), COALESCE(r.recipient,''), r.at, COALESCE(r.task,''), COALESCE(r.kind,''), COALESCE(r.about,0)
 		FROM relays r WHERE r.at < ? AND NOT COALESCE(r.alerted,0) AND `+pendingWhere+` ORDER BY r.id`,
 		cut.Unix(), Interrupted, Held)
 	if err != nil {
@@ -1471,7 +1519,7 @@ func (db *DB) HeldBefore(cut time.Time) ([]Relay, error) {
 	for rows.Next() {
 		r := Relay{Held: true}
 		var at int64
-		if err := rows.Scan(&r.ID, &r.From, &r.To, &at, &r.Task); err != nil {
+		if err := rows.Scan(&r.ID, &r.From, &r.To, &at, &r.Task, &r.Kind, &r.About); err != nil {
 			return nil, err
 		}
 		r.At = time.Unix(at, 0)

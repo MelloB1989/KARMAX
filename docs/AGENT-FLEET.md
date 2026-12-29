@@ -328,6 +328,24 @@ Code runs carries the session's id in `CLAUDE_CODE_SESSION_ID`, and claude itsel
 
 All thresholds live in `fleet.yaml`.
 
+<a id="agent-questions"></a>
+### Who hears what an agent asks
+
+Sessions, and no person:
+
+1. The session that gave the task has the question at once. A project's lead at rest is woken, as for a report.
+2. After half of `thresholds.question_escalate` (10 min by default) it is told once more.
+3. After all of it the orchestrator gets the question, with who should have answered. It answers, or decides what is done. If a
+   person is really needed, it asks them itself, in its own words, with `fleetctl request`.
+
+A task that a person gave by hand has no session behind it: its questions go to the orchestrator at once, and the person sees them at the
+task. The same holds for a question held for an agent that is away: after `question_escalate` the orchestrator has it. A sandbox agent's
+question on a guest's task stays with the guest.
+
+Nothing is lost while the orchestrator is off: its messages are held, over a restart of fleetd too, and the operators see one line in the app,
+without a push, until it is back. `notifications.agent_questions: people` in fleet.yaml brings back the notices to people and the alert to
+your phone ([FLEET-ACCESS.md](FLEET-ACCESS.md#agent-questions)).
+
 ### An idle agent with a task open
 
 Its state is `waiting`, and `waits` says which of three it is, since when, and in plain words
@@ -366,7 +384,7 @@ A report is read as finished only when it has `needs: none` or ends in `done`, a
   after a stop in between finishes it, or closes the task as it was and says so in the thread.
 
 **One that asks** is reminded of once to the one it asked after the same time, and once more to the orchestrator
-after as long again. That is whoever gave the task, unless the agent wrote to somebody else: then the giver is told
+after as long again (its question goes there sooner, [below](#agent-questions)). That is whoever gave the task, unless the agent wrote to somebody else: then the giver is told
 nothing of it. Nothing about a guest's task is told to the orchestrator.
 
 Whom an agent asks, and whose message keeps its task open, only the operator's side sees, and the one it asks. Others who
@@ -1966,8 +1984,8 @@ operator's is in its container, so `fleetctl render` gives it, compared with an 
 
 Its brief and the fleet-agent skill tell it what it is: code comes in with `fleetctl sync` into
 `/work/code`, and results go back the same way. Picks pass a sandbox over unless the run is a guest's
-it is lent to; an admin may still name it with `--agent`. A question on a guest's task is told to the
-guest again after `question_escalate`, never to the orchestrator.
+it is lent to; an admin may still name it with `--agent`. A sandbox agent's question on a guest's task is
+told to the guest again after `question_escalate`, never to the orchestrator.
 
 ### The network rules — install once per host, with sudo
 

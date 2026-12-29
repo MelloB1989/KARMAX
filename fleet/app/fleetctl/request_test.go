@@ -24,3 +24,15 @@ func TestRequestFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestARequestOfTheFleetNamesNobody(t *testing.T) {
+	for _, args := range [][]string{{"--kind", "fleet", "One more build host"}, {"operator", "--kind", "fleet", "One more build host"}} {
+		in, _, err := requestOf(args, time.Now())
+		if err != nil || in.To != "" || in.Title != "One more build host" || in.Kind != fleetapi.RequestFleet {
+			t.Errorf("%v: %+v %v", args, in, err)
+		}
+	}
+	if _, _, err := requestOf([]string{"--kind", "fleet"}, time.Now()); err == nil {
+		t.Error("no words are taken")
+	}
+}

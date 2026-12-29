@@ -35,6 +35,7 @@ const approvalGroups = `groups:
 `
 
 type approvalRig struct {
+	cfg   *config.Config
 	t     *testing.T
 	fleet *daemon.Fleet
 	db    *ledger.DB
@@ -58,7 +59,7 @@ func newApprovalRig(t *testing.T, yaml string) *approvalRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &approvalRig{t: t, db: openLedger(t, filepath.Join(t.TempDir(), "fleet.db")), file: filepath.Join(t.TempDir(), custom.File), told: &toldNotify{make(chan string, 20)}}
+	m := &approvalRig{cfg: cfg, t: t, db: openLedger(t, filepath.Join(t.TempDir(), "fleet.db")), file: filepath.Join(t.TempDir(), custom.File), told: &toldNotify{make(chan string, 20)}}
 	box := &orchBox{}
 	if m.fleet, err = daemon.New(cfg, m.db, func(string) daemon.Box { return box }, nil, m.told); err != nil {
 		t.Fatal(err)

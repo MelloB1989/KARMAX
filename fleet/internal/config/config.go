@@ -328,9 +328,19 @@ type Notifications struct {
 	// Content is what a push carries: title (default; the body stays with
 	// fleetd, where the app gets it), full, or none (only that there is news).
 	Content string `yaml:"content"`
+	// AgentQuestions is who is told of what agents ask: session (default),
+	// the session that gave the task and then the orchestrator, or people:
+	// whoever may answer too, in the app and on their phones.
+	AgentQuestions string `yaml:"agent_questions"`
 }
 
+// QuestionsToPeople says that people are told of agents' questions.
+func (n Notifications) QuestionsToPeople() bool { return n.AgentQuestions == "people" }
+
 func (n Notifications) check() error {
+	if !slices.Contains([]string{"", "session", "people"}, n.AgentQuestions) {
+		return fmt.Errorf("notifications.agent_questions %q: want session or people", n.AgentQuestions)
+	}
 	if !slices.Contains([]string{"", "full", "title", "none"}, n.Content) {
 		return fmt.Errorf("notifications.content %q: want full, title or none", n.Content)
 	}
@@ -660,9 +670,10 @@ type Thresholds struct {
 	Low5h                float64       `yaml:"low_5h"`
 	Reserved7d           float64       `yaml:"reserved_7d"`
 	CoolingDefault       time.Duration `yaml:"cooling_default"`
-	// QuestionEscalate is how long a question asked of the operator or a
-	// session may go unanswered before the orchestrator is asked, and how
-	// much longer before you get an alert.
+	// QuestionEscalate is how long a question asked of a session may go
+	// unanswered before the orchestrator is asked; the session is told once
+	// more at half of it. With notifications.agent_questions: people it is
+	// also how much longer before you get an alert.
 	QuestionEscalate time.Duration `yaml:"question_escalate"`
 	// HeldAlertAfter is how long a message may be held for a receiver that
 	// cannot take it before you are told, once. Default 1h.

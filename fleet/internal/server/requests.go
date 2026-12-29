@@ -32,6 +32,41 @@ type PeopleChat interface {
 	Close(ctx context.Context, key, text string) error
 }
 
+// FleetAsker brings the orchestrator what is asked about the fleet itself (daemon.Fleet).
+type FleetAsker interface {
+	AskOfFleet(ctx context.Context, from, project, text string, now time.Time) (orchestrator string, err error)
+}
+
+// askOfFleet is a request of the kind fleet: a message to the orchestrator, which no person is told of.
+func askOfFleet(ctx context.Context, ops Ops, in fleetapi.RequestAdd, asker string) (any, error) {
+	if to := strings.ToLower(strings.TrimSpace(in.To)); to != "" && to != operatorRole {
+		return nil, badRequest{fmt.Errorf("a request of the kind %s goes to the orchestrator: it names nobody", in.Kind)}
+	}
+	if len(in.Choices) > 0 || !in.Deadline.IsZero() || in.Key != "" || in.About != nil || len(in.Except) > 0 || in.Authority != "" {
+		return nil, badRequest{fmt.Errorf("a request of the kind %s is words alone: no choices, deadline, key, about, authority or except", in.Kind)}
+	}
+	note := notify.Note{Title: notify.Line(in.Title), Body: notify.Text(in.Body), Link: in.Link}
+	if err := note.Check(); err != nil {
+		return nil, badRequest{err}
+	}
+	of, err := opsAs[FleetAsker](ops)
+	if err != nil {
+		return nil, err
+	}
+	now, text := time.Now(), note.Title
+	for _, s := range []string{note.Body, note.Link} {
+		if s != "" {
+			text += "\n\n" + s
+		}
+	}
+	to, err := of.AskOfFleet(ctx, asker, in.Project, text, now)
+	if err != nil {
+		return nil, err
+	}
+	return fleetapi.Request{Notification: fleetapi.Notification{Kind: in.Kind, Title: note.Title, Body: note.Body, Link: note.Link, State: ledger.RequestTold, At: now},
+		Project: in.Project, Asker: asker, Created: now, People: []fleetapi.RequestAsked{{Person: fleetapi.Person{Name: to}, At: now}}}, nil
+}
+
 // RequestAskers is what fleetd's core does for requests (daemon.Fleet).
 type RequestAskers interface {
 	TellAsker(ctx context.Context, asker, project, text string, last bool, now time.Time) error
@@ -1428,10 +1463,6 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 	}, full, console, guest, member)
 
 	route("POST "+fleetapi.PathRequests, func(_ http.ResponseWriter, r *http.Request) (any, error) {
-		q, err := of()
-		if err != nil {
-			return nil, err
-		}
 		var in fleetapi.RequestAdd
 		if err := body(r, &in); err != nil {
 			return nil, err
@@ -1447,6 +1478,13 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			asker = me
 		} else if isOperator(r) || asker == "" {
 			asker = ledger.Operator
+		}
+		if in.Kind == fleetapi.RequestFleet {
+			return askOfFleet(r.Context(), ops, in, asker)
+		}
+		q, err := of()
+		if err != nil {
+			return nil, err
 		}
 		x, added, err := q.Add(in, asker)
 		if err != nil {
