@@ -70,7 +70,7 @@ func (t tuiFleets) Switch(ctx context.Context, tn string) error {
 			return on, "" // the follower is not there yet
 		}
 		return on, c.Base
-	}, t.f.Pause)
+	}, func() { t.f.Leave(tn) })
 	return err
 }
 

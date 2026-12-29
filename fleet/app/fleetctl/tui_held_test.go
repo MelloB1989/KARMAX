@@ -38,11 +38,15 @@ func TestAHeldFleetIsSentNothingAndGoesOn(t *testing.T) {
 		t.Fatal("nobody is told")
 	}
 	na, nb := len(a.all()), len(b.all())
+	conn := *ac.F.Client()
+	if err := conn.Do("GET", "/v1/whoami", nil, nil); err == nil || !strings.Contains(err.Error(), "is gone: this machine is on tailnet "+netB) {
+		t.Errorf("a connection: %v", err)
+	}
 	for name, err := range map[string]error{
 		"bound":  func() error { return bound.Decide(ctx, 5, true, "") }(),
 		"follow": ac.Decide(ctx, 5, true, ""),
 	} {
-		if err == nil || !strings.Contains(err.Error(), "is gone: this machine is on tailnet "+netB) {
+		if err == nil || !strings.Contains(err.Error(), netB) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -139,5 +143,28 @@ func TestFTakesTailscaleBack(t *testing.T) {
 	}
 	if desk, _ := tf.State(); !strings.Contains(desk, filepath.Join("fleets", netA)) {
 		t.Fatalf("state %q", desk)
+	}
+}
+
+// A switch that fails leaves the held host on the screen.
+func TestAFailedSwitchKeepsTheHeldFleet(t *testing.T) {
+	ac, a, _, ts := heldApp(t)
+	fakeTailscale(t, ts, abTable, "", nil, 1)
+	setSwitchWait(t, 200*time.Millisecond, 20*time.Millisecond)
+	ctx := context.Background()
+	ts.switchTo(netB)
+	ac.F.Poll(ctx)
+	n, changed := len(a.all()), tuiFleets{ac.F}.Changed()
+	if err := (tuiFleets{ac.F}).Switch(ctx, netA); err == nil {
+		t.Fatal("no error")
+	}
+	ac.F.Poll(ctx)
+	select {
+	case <-changed:
+		t.Fatal("the fleet counts as changed")
+	default:
+	}
+	if on, _ := ac.F.Held(); ac.F.Client().Tailnet != netA || on != netB || len(a.all()) != n {
+		t.Fatalf("on %s, held for %q", ac.F.Client().Tailnet, on)
 	}
 }

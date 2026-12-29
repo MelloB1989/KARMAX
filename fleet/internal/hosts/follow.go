@@ -190,6 +190,20 @@ func (f *Follower) Follow(ctx context.Context, on string, asked bool) {
 	f.Poll(ctx)
 }
 
+// Leave is Pause before a person's switch to tailnet on. A held host is sent
+// nothing already: it stays until this machine is on that tailnet, or back.
+func (f *Follower) Leave(on string) {
+	f.mu.Lock()
+	held := f.held != ""
+	if held {
+		f.let, f.asked = on, true
+	}
+	f.mu.Unlock()
+	if !held {
+		f.Pause()
+	}
+}
+
 // Alone: the last move was the tailnet's, and no person's wish.
 func (f *Follower) Alone() bool {
 	f.mu.Lock()
@@ -212,6 +226,9 @@ func (f *Follower) refusal() error {
 func (f *Follower) Resume(ctx context.Context) {
 	f.mu.Lock()
 	f.paused = false
+	if f.held != "" {
+		f.let, f.asked = "", false // the switch failed: the host stays held
+	}
 	f.mu.Unlock()
 	f.Poll(ctx)
 }
