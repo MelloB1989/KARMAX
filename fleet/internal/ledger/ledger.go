@@ -120,6 +120,11 @@ const linkEscalations = `UPDATE relays SET about = (SELECT MAX(q.id) FROM relays
 		AND instr(relays.text, 'Task ' || q.task || ': ' || q.sender || ' asked ' || q.recipient || ' a question ') = 1)
 	WHERE task IS NULL AND error IN (?, ?, ?)`
 
+// passOvertaken leaves the questions that an older fleetd took for ended, as their task had a later word, where they
+// are: people were told of them then. One about itself is not passed on (openQuestions).
+const passOvertaken = `UPDATE relays SET about = id WHERE kind = ? AND about IS NULL AND task IS NOT NULL
+	AND EXISTS (SELECT 1 FROM relays l WHERE l.task = relays.task AND l.id > relays.id)`
+
 // migrate adds the columns a ledger made by an older fleetd lacks.
 func migrate(db *sql.DB) error {
 	adds := []struct{ table, column, decl string }{
@@ -130,7 +135,6 @@ func migrate(db *sql.DB) error {
 		{"relays", "kind", "TEXT"},
 		{"relays", "escalated", "INTEGER"},
 		{"relays", "alerted", "INTEGER"},
-		{"relays", "retold", "INTEGER"},
 		{"relays", "delivered_at", "INTEGER"},
 		{"tasks", "admin_work", "INTEGER"},
 		{"lead_mail", "maybe", "INTEGER"},
@@ -163,6 +167,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "unsent", "INTEGER"},
 		{"relays", "why", "TEXT"},
 		{"relays", "about", "INTEGER"},
+		{"relays", "retold", "INTEGER"},
 		{"plan_tasks", "tries", "INTEGER"},
 		{"plan_tasks", "undelivered", "INTEGER"},
 		{"plan_tasks", "retry_at", "INTEGER"},
@@ -213,6 +218,11 @@ func migrate(db *sql.DB) error {
 			}
 			if a.column == "about" {
 				if _, err := db.Exec(linkEscalations, KindQuestion, Sending, Interrupted, Held); err != nil {
+					return err
+				}
+			}
+			if a.column == "retold" {
+				if _, err := db.Exec(passOvertaken, KindQuestion); err != nil {
 					return err
 				}
 			}
@@ -1156,19 +1166,35 @@ type Question struct {
 // has been asked, so its wait has not begun. A question that was held counts
 // from when it was delivered (StampDelivered).
 func (db *DB) Unanswered() ([]Question, error) {
-	return db.openQuestions(`AND (COALESCE(r.delivered,0) OR COALESCE(r.error,'') NOT IN (?, ?, ?))`, Sending, Held, Interrupted)
+	return db.openQuestions(`AND NOT EXISTS (SELECT 1 FROM relays l WHERE l.task = r.task AND l.id > r.id) AND `+wasAsked, Sending, Held, Interrupted)
 }
 
-// HeldQuestions are the ones Unanswered leaves out: held for whoever was asked, who has not got them, but for those that
+const wasAsked = `(COALESCE(r.delivered,0) OR COALESCE(r.error,'') NOT IN (?, ?, ?))`
+
+// answered says that somebody answered question q: they wrote to its agent on the task after it, an answer or a
+// follow-up, or replied to it. The agent's own next word, a note to it and fleetd's nudges answer nothing.
+func answered(q string) string {
+	return `EXISTS (SELECT 1 FROM relays l WHERE l.id > ` + q + `.id AND l.recipient = ` + q + `.sender AND l.sender IS NOT ` + q + `.sender
+		AND l.sender IS NOT 'fleetd' AND (l.task = ` + q + `.task AND COALESCE(l.kind,'') IN ('', '` + KindReport + `', '` + KindAnswer + `')
+			OR l.reply_to = ` + q + `.id AND l.kind = '` + KindAnswer + `'))`
+}
+
+// ToPassOn are the questions that sessions are still to be told of: as Unanswered, but only an answer ends one
+// (answered), and a question told again (Relay.About) is not one more.
+func (db *DB) ToPassOn() ([]Question, error) {
+	return db.openQuestions(`AND r.about IS NULL AND NOT `+answered("r")+` AND `+wasAsked, Sending, Held, Interrupted)
+}
+
+// HeldQuestions are the ones ToPassOn leaves out: held for whoever was asked, who has not got them, but for those that
 // wait for this name.
 func (db *DB) HeldQuestions(but string) ([]Question, error) {
-	return db.openQuestions(`AND NOT COALESCE(r.delivered,0) AND r.error IN (?, ?) AND r.recipient IS NOT ?`, Held, Interrupted, but)
+	return db.openQuestions(`AND r.about IS NULL AND NOT `+answered("r")+` AND NOT COALESCE(r.delivered,0) AND r.error IN (?, ?) AND r.recipient IS NOT ?`, Held, Interrupted, but)
 }
 
 // QuestionsAdrift are the open questions that were to reach the orchestrator before then and have not: held for it, or
 // escalated without any word about them that got through. Other messages held for it as long are among them.
 func (db *DB) QuestionsAdrift(orchestrator string, before time.Time) ([]Question, error) {
-	l, err := db.openQuestions(`AND (r.recipient=? AND NOT COALESCE(r.delivered,0) AND r.error IN (?, ?) AND r.at<=?
+	l, err := db.openQuestions(`AND r.about IS NULL AND NOT `+answered("r")+` AND (r.recipient=? AND NOT COALESCE(r.delivered,0) AND r.error IN (?, ?) AND r.at<=?
 		OR r.escalated<=? AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.about=r.id AND a.recipient=? AND COALESCE(a.delivered,0)))`,
 		orchestrator, Held, Interrupted, before.Unix(), before.Unix(), orchestrator)
 	if err != nil || orchestrator == "" {
@@ -1199,7 +1225,7 @@ func (db *DB) openQuestions(which string, args ...any) ([]Question, error) {
 	rows, err := db.sql.Query(`SELECT r.id, r.task, COALESCE(t.agent,''), COALESCE(t.assigner,''), COALESCE(r.recipient,''), COALESCE(r.text,''), COALESCE(r.delivered_at, r.at),
 		r.escalated, r.alerted, r.retold FROM relays r JOIN tasks t ON t.id = r.task
 		WHERE r.kind=? AND r.sender = t.agent AND t.closed IS NULL
-		AND NOT EXISTS (SELECT 1 FROM relays l WHERE l.task = r.task AND l.id > r.id) `+which+`
+		`+which+`
 		ORDER BY r.id`, append([]any{KindQuestion}, args...)...)
 	if err != nil {
 		return nil, err
@@ -1299,7 +1325,15 @@ func (db *DB) OpenQuestion(agent string, since time.Time) (open bool, err error)
 
 // MarkEscalated records when a question went to the orchestrator.
 func (db *DB) MarkEscalated(id int64, at time.Time) error {
-	_, err := db.sql.Exec(`UPDATE relays SET escalated=? WHERE id=?`, at.Unix(), id)
+	_, err := db.sql.Exec(`UPDATE relays SET escalated=? WHERE id=? OR about=? AND task IS NOT NULL AND kind=?`, at.Unix(), id, id, KindQuestion)
+	return err
+}
+
+// ToldAgain makes the copies of a question, filed under its task as it was told again, as old as the question itself,
+// so that its wait does not begin anew, and as retold and reminded of (standing.go), which it was.
+func (db *DB) ToldAgain(q Question, now time.Time) error {
+	_, err := db.sql.Exec(`UPDATE relays SET delivered_at=?, retold=?, reminded=? WHERE about=? AND id>? AND task=? AND kind=?`,
+		q.At.Unix(), now.Unix(), now.Unix(), q.ID, q.ID, q.Task, KindQuestion)
 	return err
 }
 
@@ -1443,12 +1477,12 @@ func (db *DB) InterruptRelays() (int, error) {
 // still open whose receiver no later message got through to. A closed task's
 // last word (the cancel notice, written as it closed) still goes. One about a
 // question goes only while Unanswered has the question.
-const pendingWhere = `r.error IN (?, ?) AND (r.task IS NULL OR (
+var pendingWhere = `r.error IN (?, ?) AND (r.task IS NULL OR (
 			EXISTS (SELECT 1 FROM tasks t WHERE t.id=r.task AND (t.closed IS NULL OR r.at >= t.closed))
 			AND NOT EXISTS (SELECT 1 FROM relays l WHERE l.task=r.task AND l.recipient=r.recipient
 				AND l.id > r.id AND COALESCE(l.delivered,0))))
 		AND (r.about IS NULL OR EXISTS (SELECT 1 FROM relays q JOIN tasks t ON t.id=q.task WHERE q.id=r.about AND t.closed IS NULL
-			AND NOT EXISTS (SELECT 1 FROM relays l WHERE l.task=q.task AND l.id > q.id)))`
+			AND NOT ` + answered("q") + `))`
 
 // Written is the relays from one to another that have a writer and can have
 // reached the receiver between two times, the newest first. One on its way

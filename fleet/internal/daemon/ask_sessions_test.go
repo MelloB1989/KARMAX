@@ -287,3 +287,59 @@ func TestAHeldReportOfAnAgentTellsTheOrchestratorAndNoPhone(t *testing.T) {
 		t.Fatalf("the orchestrator has it %d times, and phones %q", n, o.alerts)
 	}
 }
+
+// Only an answer ends a question: whatever else is filed on the task after it leaves it waiting.
+func TestAQuestionIsPassedOnThoughAnotherWordCameAfterIt(t *testing.T) {
+	t.Parallel()
+	word := func(from, to, task, kind string) func(*testing.T, *Fleet) {
+		return func(t *testing.T, f *Fleet) {
+			if err := f.db.AddRelay(ledger.Relay{From: from, To: to, Task: task, Kind: kind, Text: "a word", At: t0.Add(time.Second), Delivered: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, by := range []string{"cc-1", "operator", "agent-02"} {
+		for _, c := range []struct {
+			name string
+			file func(*testing.T, *Fleet)
+			want int
+		}{
+			{"progress", word("agent-01", by, "T1", ledger.KindProgress), 1},
+			{"a second question", word("agent-01", by, "T1", ledger.KindQuestion), 1},
+			{"a report", word("agent-01", by, "T1", ledger.KindReport), 1},
+			{"a note of the giver", word(by, "agent-01", "T1", ledger.KindProgress), 1},
+			{"a nudge of fleetd", word(fleetdAgent, "agent-01", "T1", ""), 1},
+			{"an answer", word(by, "agent-01", "T1", ledger.KindAnswer), 0},
+			{"a follow-up", word(by, "agent-01", "T1", ""), 0},
+		} {
+			t.Run(by+"/"+c.name, func(t *testing.T) {
+				t.Parallel()
+				f, boxes := newPool(t)
+				askedBy(t, f, by, "")
+				c.file(t, f)
+				for i := range 30 { // 15 windows
+					f.escalate(t.Context(), t0.Add(time.Duration(i+1)*f.cfg.Thresholds.QuestionEscalate/2))
+				}
+				if n := about(boxes["karmax"].snapshotCalls()); n != c.want {
+					t.Fatalf("the orchestrator has it %d times, want %d", n, c.want)
+				}
+			})
+		}
+	}
+}
+
+// Its escalation is held for an orchestrator that is off, and the agent goes on writing.
+func TestAHeldEscalationOutlivesTheAgentsNextWord(t *testing.T) {
+	t.Parallel()
+	f, _ := newPool(t)
+	m, at := escalatedTo(t, f)
+	if err := f.db.AddRelay(ledger.Relay{From: "agent-01", To: "operator", Task: "T1", Kind: ledger.KindProgress, Text: "halfway", At: at, Delivered: true}); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := f.QuestionsAdrift(at.Add(f.cfg.Thresholds.QuestionEscalate)); err != nil || len(l) != 1 {
+		t.Fatalf("adrift: %+v %v", l, err)
+	}
+	if got := arrives(f, m, at); len(got) != 1 {
+		t.Fatalf("it reached the orchestrator %d times", len(got))
+	}
+}

@@ -1816,7 +1816,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			return 0, fmt.Errorf("%s does not message %s through the fleet: people read the ledger", from, to)
 		}
 		mail := f.leadMail(from, to, task, kind, string(msg), now) // leadwake.go; a lead's is delivered once its session has it
-		if _, err := f.db.AddRelayMail(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, Delivered: mail == nil || !mail.Own, Writer: line}, mail); err != nil {
+		if _, err := f.db.AddRelayMail(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, Delivered: mail == nil || !mail.Own, Writer: line, About: aboutOf(ctx)}, mail); err != nil {
 			return 0, err
 		}
 		f.event(from, "fleet.report", "", map[string]any{"to": to, "task": task, "size": len(msg)})

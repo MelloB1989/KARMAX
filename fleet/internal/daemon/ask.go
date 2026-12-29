@@ -190,7 +190,11 @@ func (f *Fleet) Answer(ctx context.Context, task, from, text string, now time.Ti
 // which may answer it with fleetctl answer; one still unanswered a further
 // window later is one phone alert. Both happen once per question.
 func (f *Fleet) escalate(ctx context.Context, now time.Time) {
-	qs, err := f.db.Unanswered()
+	questions := f.db.ToPassOn
+	if f.cfg.Notifications.QuestionsToPeople() {
+		questions = f.db.Unanswered
+	}
+	qs, err := questions()
 	if err != nil {
 		f.Log("ledger: unanswered questions: %v", err)
 		return
@@ -319,8 +323,8 @@ func (f *Fleet) tellAgain(ctx context.Context, q ledger.Question, by string, now
 	case worker:
 		err = f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, by, stillWaits(q, now), noTask, "", now, true)
 	default:
-		if err = f.deliverMsg(ctx, q.Agent, by, stillWaits(q, now), q.Task, ledger.KindQuestion, now, true); err == nil {
-			err = f.sameQuestion(q, now)
+		if err = f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, by, stillWaits(q, now), q.Task, ledger.KindQuestion, now, true); err == nil {
+			f.logErr("ledger: a question told again", f.db.ToldAgain(q, now))
 		}
 	}
 	var held *Held
@@ -330,22 +334,6 @@ func (f *Fleet) tellAgain(ctx context.Context, q ledger.Question, by string, now
 	}
 	f.logErr("ledger: mark retold", f.db.MarkRetold(q.ID, now))
 	f.event(q.Agent, "fleet.retell", "", map[string]string{"task": q.Task, "to": by})
-}
-
-// sameQuestion makes the copy of a question that tellAgain filed under its task, which is the open one now, as old as
-// the question itself, so that its wait does not begin anew, and as
-// reminded of (standing.go), which this was.
-func (f *Fleet) sameQuestion(q ledger.Question, now time.Time) error {
-	th, err := f.db.TaskThread(q.Task)
-	for _, m := range th {
-		if m.ID > q.ID && m.From == q.Agent && m.Kind == ledger.KindQuestion {
-			err = errors.Join(err, f.db.StampDelivered(m.ID, q.At), f.db.MarkRetold(m.ID, now), f.db.MarkReminded(m.ID, false, now))
-		}
-	}
-	if err != nil {
-		f.Log("ledger: the question of %s told again: %v", q.Task, err)
-	}
-	return nil // it is told: not again
 }
 
 // AgentQuestionsToPeople is notifications.agent_questions: people.
@@ -398,24 +386,14 @@ func (f *Fleet) retell(ctx context.Context, q ledger.Question, window time.Durat
 		return
 	}
 	text := stillWaits(q, now)
-	if err := f.deliverMsg(ctx, q.Agent, q.Assigner, text, q.Task, ledger.KindQuestion, now, true); err != nil {
+	if err := f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, q.Assigner, text, q.Task, ledger.KindQuestion, now, true); err != nil {
 		var held *Held
 		if !errors.As(err, &held) {
 			f.Log("retell question %d of %s: %v; trying again next tick", q.ID, q.Task, err)
 			return
 		}
 	}
-	// Both the question and its re-telling: the re-telling is now the task's
-	// latest question, the one escalate looks at next.
-	if th, err := f.db.TaskThread(q.Task); err == nil {
-		for _, m := range th {
-			if m.ID >= q.ID && m.Kind == ledger.KindQuestion {
-				if err := f.db.MarkEscalated(m.ID, now); err != nil {
-					f.Log("ledger: mark escalated: %v", err)
-				}
-			}
-		}
-	}
+	f.logErr("ledger: mark escalated", f.db.MarkEscalated(q.ID, now)) // and with it the re-telling, the task's latest question now
 	f.event(q.Agent, "fleet.retell", "", map[string]string{"task": q.Task, "to": q.Assigner})
 }
 
