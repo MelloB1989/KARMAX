@@ -71,6 +71,8 @@ type TaskDetail struct {
 	Ahead        int       `json:"ahead"`
 	CommitsError string    `json:"commits_error,omitempty"`
 	Stale        string    `json:"stale,omitempty"`
+	// Skills is nil when the task was given none and its session was not read yet.
+	Skills *TaskSkills `json:"skills,omitempty"`
 }
 
 // Message is one message of a task's thread (ledger.Relay).

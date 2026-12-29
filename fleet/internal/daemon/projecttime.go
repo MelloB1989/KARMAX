@@ -342,6 +342,11 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 		r.worked, r.waited = append(r.worked, worked...), append(r.waited, waited...)
 		if t.Assigner != fleetdAgent { // a review is no run of the task itself
 			r.Task, r.runs, r.Reworks = t.ID, r.runs+len(runs[t.ID]), r.Reworks+again
+			s, err := f.skillsOf(t.ID)
+			if err != nil {
+				return nil, err
+			}
+			r.Skills = mergedSkills(r.Skills, s)
 		}
 	}
 	for _, item := range slices.Sorted(maps.Keys(ready)) {
@@ -396,6 +401,10 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 		r.Worked, r.Waited = seconds(joined(r.worked, whole)), seconds(joined(r.waited, whole))
 		r.Reworks += max(0, r.runs-1)
 		out.Tasks = append(out.Tasks, r.TimeTask)
+	}
+
+	if out.LeadSkills, _, err = f.skillsOpened(ledger.SkillsOfLead, id); err != nil {
+		return nil, err
 	}
 
 	for _, w := range people {

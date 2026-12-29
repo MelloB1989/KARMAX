@@ -1309,7 +1309,8 @@ func (f *Fleet) archiveSession(ctx context.Context, name string, b Box, st recon
 		return nil, nil
 	}
 	a := f.worker(name)
-	m, err := archive.Archive(ctx, b, f.archiveRoot(), archive.Info{Agent: name, Host: a.Host, Account: a.Account,
+	src := &pulled{Box: b} // skillsused.go
+	m, err := archive.Archive(ctx, src, f.archiveRoot(), archive.Info{Agent: name, Host: a.Host, Account: a.Account,
 		SessionID: sid, Name: name, Task: task, Reason: reason, At: now})
 	if errors.Is(err, agent.ErrNoTranscript) {
 		_ = f.db.EndSession(ledger.Session{ID: sid, Agent: name, Task: task, Ended: now, Reason: reason})
@@ -1325,6 +1326,7 @@ func (f *Fleet) archiveSession(ctx context.Context, name string, b Box, st recon
 		Worktrees: string(wts), ArchiveID: m.ID}); err != nil {
 		f.Log("ledger: end session %s: %v", sid, err)
 	}
+	f.skillsAtArchive(name, task, src.tr, m.Started, now)
 	f.event(name, "fleet.archive", sid, map[string]any{"id": m.ID, "kept_worktrees": len(m.KeptWorktrees())})
 	return m, nil
 }
@@ -1645,6 +1647,7 @@ func (f *Fleet) TellKind(ctx context.Context, from, to, text, kind string, now t
 		said := text
 		notes := f.syncBack(ctx, from, f.reportTask(from, now), branchesIn(text, from)...) // syncback.go: the agent's commits reach canonical first
 		notes = append(notes, f.baseNotes(ctx, from, said, now)...)                        // fresh.go
+		notes = append(notes, f.skillNotes(ctx, from, now)...)                             // skillsused.go
 		for note := range strings.Lines(withSyncNotes("", notes)) {
 			text += own(note)
 		}

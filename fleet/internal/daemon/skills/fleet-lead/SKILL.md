@@ -297,6 +297,9 @@ source:
   starts with a stop word: `too-big.`, `needs-confirm.`, `ambiguous.`,
   `regressed.` or `blocked.` Review findings come as
   `path:line: bug|risk|nit|question: <problem>. <fix>.`
+- **Did it use the skill?** A report that ends with `[fleetd] given but not
+  opened: <skill>` comes from an agent that never read a skill you gave it: ask
+  why before you accept it. `fleetctl result <id>` lists the skills it opened.
 - **Close every finished task:** once its report is absorbed (a research
   task's findings saved, an implementation task merged, or abandoned and
   dropped from the plan), run `fleetctl done --task <id>`, with `--branch

@@ -571,9 +571,10 @@ func (m members) projectTime(_ http.ResponseWriter, r *http.Request, c *Caller) 
 	if err != nil {
 		return nil, hidden(err, "project", id)
 	}
-	// A task's id is made of its brief's words, which members do not see.
+	// A task's id is made of its brief's words, which members do not see; nor which skills the agents have.
+	t.LeadSkills = nil
 	for i := range t.Tasks {
-		t.Tasks[i].Task = ""
+		t.Tasks[i].Task, t.Tasks[i].Skills = "", nil
 	}
 	for i := range t.Waits {
 		t.Waits[i].Task = ""
