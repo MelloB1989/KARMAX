@@ -142,6 +142,8 @@ func migrate(db *sql.DB) error {
 		{"tasks", "kind", "TEXT"},
 		{"tasks", "base", "TEXT"},
 		{"tasks", "base_commit", "TEXT"},
+		{"tasks", "start_branch", "TEXT"},
+		{"plan_tasks", "branch", "TEXT"},
 		{"plan_tasks", "kind", "TEXT"},
 		{"relays", "project", "TEXT"},
 		{"relays", "to_task", "TEXT"},
@@ -769,6 +771,18 @@ func (db *DB) SetTaskBase(id, base, commit string) error {
 func (db *DB) TaskBase(id string) (base, commit string, err error) {
 	err = db.sql.QueryRow(`SELECT COALESCE(base,''), COALESCE(base_commit,'') FROM tasks WHERE id=?`, id).Scan(&base, &commit)
 	return base, commit, err
+}
+
+// SetTaskStart records the existing branch a task is to go on with, "" for none.
+func (db *DB) SetTaskStart(id, branch string) error {
+	_, err := db.sql.Exec(`UPDATE tasks SET start_branch=? WHERE id=?`, branch, id)
+	return err
+}
+
+// TaskStart is what SetTaskStart recorded, "" for none.
+func (db *DB) TaskStart(id string) (branch string, err error) {
+	err = db.sql.QueryRow(`SELECT COALESCE(start_branch,'') FROM tasks WHERE id=?`, id).Scan(&branch)
+	return branch, err
 }
 
 // SetTaskModel records the model a task asked for.

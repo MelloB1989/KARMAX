@@ -40,7 +40,11 @@ func (f *Fleet) reopenReported(ctx context.Context, task, from string, now time.
 		}
 	}
 	if !f.Sandbox(t.Agent) { // fresh.go: before anything is opened, as a source may not answer
-		if _, err := f.freshen(ctx, t.Repo, project, cmp.Or(f.fresh.hold, FreshHold)); err != nil {
+		branch, err := f.db.TaskStart(task)
+		if err != nil {
+			return "", err
+		}
+		if _, _, err := f.freshStart(ctx, t.Repo, project, branch); err != nil {
 			return "", err
 		}
 	}

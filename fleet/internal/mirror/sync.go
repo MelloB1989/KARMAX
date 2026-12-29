@@ -148,6 +148,9 @@ type Syncer struct {
 	TaskOf func(ref string) string
 	// BaseOf is a repo's base branch from config, "" when config names none.
 	BaseOf func(repo string) string
+	// FromSource are the branches of repo with their commits as last fetched from its source, each "<branch> <commit>".
+	// Only to such a commit does a mirror's branch move other than by fast-forward; nil: never.
+	FromSource func(ctx context.Context, repo string) map[string]bool
 	// Life ends the rounds callers share; nil is never.
 	Life context.Context
 	// TestStickyParents lets mirror_dir sit under a root-owned sticky dir
@@ -238,7 +241,15 @@ func (s *Syncer) pushOut(ctx context.Context, repo, base string, listed map[stri
 			mirror[scratch] = have
 		}
 	}
+	moved, left := s.rewritten(ctx, dir, repo, res.Base, canon, mirror, anc)
+	res.Brief = append(res.Brief, left...)
+	leases := make([]string, 0, len(moved))
+	for _, u := range moved {
+		leases = append(leases, "--force-with-lease="+u.Ref+":"+u.Old)
+		mirror[u.Ref] = u.New // for PlanPush: it is where it belongs
+	}
 	ups, skips := PlanPush(canon, mirror, anc, s.OwnsTask)
+	ups = append(ups, moved...)
 	res.Updated, res.Skipped = ups, skips
 	specs := make([]string, 0, len(ups))
 	for _, u := range ups {
@@ -250,7 +261,7 @@ func (s *Syncer) pushOut(ctx context.Context, repo, base string, listed map[stri
 		}
 	}
 	if len(specs) > 0 {
-		if err := s.push(ctx, dir, m, specs...); err != nil {
+		if err := s.push(ctx, dir, m, append(leases, specs...)...); err != nil {
 			return Result{Skipped: skips, Base: res.Base}, err
 		}
 		if err := s.staged(ctx, dir, ups, mirror); err != nil {
@@ -325,8 +336,13 @@ func (s *Syncer) bootstrap(ctx context.Context, dir, m, base, tip, have string, 
 	return have, nil
 }
 
+// push sends specs to the mirror at m; leases, when there are any, come before them.
 func (s *Syncer) push(ctx context.Context, dir, m string, specs ...string) error {
-	args := append([]string{"push", "--porcelain", "--no-verify", "--no-recurse-submodules", "--receive-pack=" + s.receivePack(), s.Remote.URL(m)}, specs...)
+	args := []string{"push", "--porcelain", "--no-verify", "--no-recurse-submodules", "--receive-pack=" + s.receivePack()}
+	for len(specs) > 0 && strings.HasPrefix(specs[0], "--force-with-lease=") {
+		args, specs = append(args, specs[0]), specs[1:]
+	}
+	args = append(append(args, s.Remote.URL(m)), specs...)
 	_, err := s.git(ctx, dir, args...)
 	return err
 }
@@ -644,15 +660,22 @@ func (s *Syncer) Tips(ctx context.Context, repo string) (base, mirror, canon str
 	if base, _ = s.base(ctx, dir, repo); base == "" {
 		return "", "", ""
 	}
+	mirror, canon = s.TipsOf(ctx, repo, base)
+	return base, mirror, canon
+}
+
+// TipsOf is Tips of one branch.
+func (s *Syncer) TipsOf(ctx context.Context, repo, branch string) (mirror, canon string) {
+	dir := filepath.Join(s.Code, repo)
 	out, _ := s.git(ctx, dir, "for-each-ref", "--format=%(objectname) %(refname)",
-		heads+base, origin+base, s.stage()+"heads/"+base)
+		heads+branch, origin+branch, s.stage()+"heads/"+branch)
 	refs := map[string]string{}
 	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
 		if sha, r, ok := strings.Cut(l, " "); ok {
 			refs[r] = sha
 		}
 	}
-	return base, refs[s.stage()+"heads/"+base], Outgoing(refs, s.ancestor(ctx, dir), nil)[heads+base]
+	return refs[s.stage()+"heads/"+branch], Outgoing(refs, s.ancestor(ctx, dir), nil)[heads+branch]
 }
 
 // Ready is the base commit the host's checkout of repo had at its last sync, "" when it lacked it.

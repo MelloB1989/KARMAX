@@ -52,7 +52,9 @@ func newFreshRig(t *testing.T) *freshRig {
 	f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
 		if slices.Contains(args, r.source) {
 			r.mu.Lock()
-			r.fetches++
+			if !slices.Contains(args, "^refs/heads/fleet/*") { // the fetch of all branches is not counted
+				r.fetches++
+			}
 			before := r.before
 			r.mu.Unlock()
 			if before != nil {
@@ -580,5 +582,154 @@ func TestReasonLeavesOutGitsHints(t *testing.T) {
 	err := errors.New("git fetch: exit status 1: hint: Support for <GIT_DIR>/info/grafts is deprecated\nhint: and more of it\nerror: cannot lock ref")
 	if got := reason(err); got != "git fetch: exit status 1: error: cannot lock ref" {
 		t.Errorf("reason = %q", got)
+	}
+}
+
+// run --branch: the branch's newest commit is what the agent starts from, the base's stands beside it, and the report is
+// held against the branch's. A branch the source has not is refused at once.
+func TestATaskGoesOnWithAnExistingBranch(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	ctx := context.Background()
+	gitIn(t, r.other, "checkout", "--quiet", "-b", "topic")
+	gitIn(t, r.other, "commit", "--quiet", "--allow-empty", "-m", "topic")
+	gitIn(t, r.other, "push", "--quiet", "origin", "topic")
+	topic := gitIn(t, r.other, "rev-parse", "HEAD")
+	gitIn(t, r.other, "checkout", "--quiet", "main")
+	main := r.push(t, "two")
+	run := func(agent, task, branch string, attach bool) error {
+		_, err := r.f.Run(ctx, RunRequest{Brief: "go", Repo: "shop", Branch: branch, Agent: agent, From: "karmax", Task: task, Attach: attach}, t0)
+		return err
+	}
+	want := func(agent string) {
+		t.Helper()
+		got := relays(r.boxes[agent])
+		if len(got) != 1 || !strings.Contains(got[0], "branch topic is at commit "+topic+", fetched") || !strings.Contains(got[0], "base main is at commit "+main) ||
+			!strings.Contains(got[0], "Start your worktree from exactly the commit of branch topic") {
+			t.Errorf("%s's brief = %q, want topic at %s and main at %s", agent, got, topic, main)
+		}
+	}
+	if err := run("agent-02", "T1", "topic", false); err != nil {
+		t.Fatal(err)
+	}
+	want("agent-02")
+	if base, sha, err := r.f.db.TaskBase("T1"); err != nil || base != "topic" || sha != topic {
+		t.Errorf("the task starts from %s %s %v", base, sha, err)
+	}
+	if err := run("agent-01", "T2", "topic", true); err != nil { // its brief comes later, with its files
+		t.Fatal(err)
+	}
+	if _, err := r.f.Brief(ctx, "T2", "karmax", "shop", "go", t0); err != nil {
+		t.Fatal(err)
+	}
+	want("agent-01")
+	start := time.Now()
+	if err := run("agent-03", "T3", "no-such", false); !errors.Is(err, ErrBadInput) || !strings.Contains(err.Error(), "no-such") || time.Since(start) > 20*time.Second {
+		t.Errorf("a branch that is not there: %v after %s", err, time.Since(start))
+	}
+	if _, err := r.f.db.Task("T3"); err == nil {
+		t.Error("a task was placed for it")
+	}
+}
+
+// The branches that a task does not name are fetched too, best effort: they neither hold it nor move a base.
+func TestTheOtherBranchesAreFetchedToo(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	gitIn(t, r.other, "push", "--quiet", "origin", "HEAD:refs/heads/dev", "HEAD:refs/heads/fleet/agent-02/x")
+	if err := r.run(context.Background(), "agent-02", "T1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, r.canon, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/dev", "refs/remotes/origin/fleet", "refs/heads"); got != "refs/heads/main\nrefs/remotes/origin/dev" {
+		t.Errorf("the shared clone has %q", got)
+	}
+	r = newFreshRig(t)
+	head := r.push(t, "two")
+	git := r.f.git
+	r.f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
+		if slices.Contains(args, r.source) && slices.Contains(args, "^refs/heads/fleet/*") {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return git(ctx, dir, args...)
+	}
+	r.f.fresh.limit = 2 * time.Second
+	start := time.Now()
+	if err := r.run(context.Background(), "agent-02", "T1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := relays(r.boxes["agent-02"]); len(got) != 1 || !strings.Contains(got[0], "at commit "+head+", fetched") || time.Since(start) > 20*time.Second {
+		t.Errorf("brief after %s = %q", time.Since(start), got)
+	}
+}
+
+// A branch that was force-pushed at its source is the source's on the agent's host too when the brief names it.
+func TestAForcePushedBranchReachesTheHost(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
+	lp := newLinkedPool(t, true)
+	lp.start(t, true)
+	f, ctx := lp.f, context.Background()
+	source, other := filepath.Join(lp.tmp, "proj-source.git"), filepath.Join(lp.tmp, "other")
+	linkGit(t, lp.tmp, "clone", "-q", "--bare", lp.canon, source)
+	linkGit(t, lp.tmp, "clone", "-q", source, other)
+	linkGit(t, other, "checkout", "-q", "-b", "topic")
+	linkCommit(t, other, "before")
+	linkGit(t, other, "push", "-q", "origin", "topic")
+	f.cfg.Sync.Fresh, f.merges.fileRemotes = nil, true
+	f.cfg.Sync.Sources = map[string]string{"proj": source}
+	f.fresh.reuse = time.Nanosecond
+	t.Cleanup(f.Settle)
+	m := f.links.syncers["pc2"].MirrorPath("proj")
+	run := func(task string) string {
+		t.Helper()
+		set(f, "agent-02", func(st *reconcile.State) { st.Done, st.Task = false, "" })
+		if _, err := f.Run(ctx, RunRequest{Brief: "go", Repo: "proj", Branch: "topic", Agent: "agent-02", From: "karmax", Task: task}, t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close("agent-02", task, "done", "", "", t0); err != nil {
+			t.Fatal(err)
+		}
+		got := relays(lp.boxes["agent-02"])
+		return got[len(got)-1]
+	}
+	run("T1")
+	linkGit(t, other, "reset", "-q", "--hard", "main")
+	now := linkCommit(t, other, "after")
+	linkGit(t, other, "push", "-q", "--force", "origin", "topic")
+	brief := run("T2")
+	if at := linkGit(t, m, "rev-parse", "topic"); at != now || !strings.Contains(brief, "branch topic is at commit "+now) || strings.Contains(brief, "does not have this commit yet") {
+		t.Errorf("the host's topic is at %s, want %s; brief = %q", at, now, brief)
+	}
+	// Somebody's own commit on the host's copy: it stays, and the brief says so.
+	mine := linkGit(t, m, "commit-tree", "-p", now, "-m", "mine", now+"^{tree}")
+	linkGit(t, m, "update-ref", "refs/heads/topic", mine)
+	linkGit(t, other, "reset", "-q", "--hard", "main")
+	now = linkCommit(t, other, "again")
+	linkGit(t, other, "push", "-q", "--force", "origin", "topic")
+	brief = run("T3")
+	if at := linkGit(t, m, "rev-parse", "topic"); at != mine ||
+		!strings.Contains(brief, "Branch topic was rewritten on the remote: "+now+"; here is still "+mine+", with 1 commits that were never on the remote") ||
+		!strings.Contains(brief, "does not have this commit yet") {
+		t.Errorf("the host's topic is at %s, want %s; brief = %q", at, mine, brief)
+	}
+}
+
+// A plan task's branch comes from the plan, and its dispatch names it.
+func TestAPlanTasksBranchIsInItsBrief(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	r.f.SetLeadDesk(&fakeDesk{})
+	gitIn(t, r.other, "push", "--quiet", "origin", "HEAD:refs/heads/topic")
+	pl := ledger.Plan{Milestones: []ledger.Milestone{{Project: "shop", ID: "m1"}}, Tasks: []ledger.PlanTask{{Project: "shop", ID: "cart", Milestone: "m1", Title: "work", Branch: "topic"}}}
+	if err := errors.Join(r.f.db.PutProject(ledger.Project{ID: "shop", Repo: "shop", Base: "main", State: ledger.ProjectActive}), r.f.db.ImportPlan("shop", pl, t0)); err != nil {
+		t.Fatal(err)
+	}
+	r.f.tickPlans(context.Background(), t0)
+	var got []string
+	for _, b := range r.boxes {
+		got = append(got, relays(b)...)
+	}
+	if !strings.Contains(strings.Join(got, "\n"), "branch topic is at commit "+r.first) {
+		t.Errorf("briefs = %q", got)
 	}
 }
