@@ -117,18 +117,18 @@ func TestNothingIsWrittenOnceTheCallersTimeIsGone(t *testing.T) {
 }
 
 // TurnBudget is the longest SendWith can take: waiting out the turn ahead,
-// the turn itself, and starting the process. A caller that bounds the call
+// waiting until the line is taken up, the turn itself, and starting the process. A caller that bounds the call
 // with less cuts off turns the kind's own timeout still allows.
 func TestTurnBudgetCoversTheWaitAndTheTurn(t *testing.T) {
 	sup := New(Config{
 		Binary: "claude", WorkdirRoot: t.TempDir(),
 		Policies: map[string]Policy{"orch": {TurnTimeout: 3 * time.Minute}},
 	}, newMemStore(), NewBreaker(0.9, nil), testLog{t}, nil)
-	if got, want := sup.TurnBudget("orch"), 6*time.Minute+spawnGrace; got != want {
+	if got, want := sup.TurnBudget("orch"), 9*time.Minute+spawnGrace; got != want {
 		t.Errorf("TurnBudget(orch) = %s, want %s", got, want)
 	}
 	// An unconfigured kind is bounded by the default turn timeout.
-	if got, want := sup.TurnBudget("unheard-of"), 4*time.Minute+spawnGrace; got != want {
+	if got, want := sup.TurnBudget("unheard-of"), 6*time.Minute+spawnGrace; got != want {
 		t.Errorf("TurnBudget(unheard-of) = %s, want %s", got, want)
 	}
 }
