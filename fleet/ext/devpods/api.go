@@ -85,9 +85,10 @@ const (
 	Answered = "answered"
 	Refused  = "refused"
 	Late     = "late"
-	Gone     = "gone"  // the devpod asks no more
-	Wiped    = "wiped" // of a Record alone
-	Ended    = "ended" // of a Record alone: an admin, who is its Login, ended the devpod
+	Gone     = "gone"    // the devpod asks no more
+	Ordered  = "ordered" // a wipe that the devpod has not confirmed yet
+	Wiped    = "wiped"   // the devpod has confirmed it
+	Ended    = "ended"   // of a Record alone: an admin, who is its Login, ended the devpod
 )
 
 // Access is what a chat may have, is asking for and had. No value is in it.

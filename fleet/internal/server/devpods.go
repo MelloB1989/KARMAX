@@ -79,9 +79,9 @@ func (a agentChats) devpod(w http.ResponseWriter, r *http.Request, m *agentchat.
 		}
 		v, err = podAccess(o, pods, id)
 	case isAccess && r.Method == http.MethodDelete:
-		pods.Broker.Wipe(id)
-		chatLog("chat: %q wiped the access of %s", c.Login, id)
-		v = map[string]bool{"ok": true}
+		how := pods.Broker.Wipe(id)
+		chatLog("chat: %q wiped the access of %s: %s", c.Login, id, how)
+		v = map[string]string{"how": how}
 	case isAccess:
 		v, err = podAccess(o, pods, id)
 	case r.Method == http.MethodPut:

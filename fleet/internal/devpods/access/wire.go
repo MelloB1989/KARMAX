@@ -15,13 +15,14 @@ import (
 	"github.com/MelloB1989/karmax/fleet/ext/devpods"
 )
 
-// Up is a line from the devpod's program to fleetd: a request, or that it is
-// asked no more.
+// Up is a line from the devpod's program to fleetd: a request, that it is asked
+// no more, or, without an ID, that a wipe is done.
 type Up struct {
 	ID     uint64 `json:"id"`
 	Kind   string `json:"kind,omitempty"`
 	Name   string `json:"name,omitempty"`
 	Cancel bool   `json:"cancel,omitempty"`
+	Wiped  uint64 `json:"wiped,omitempty"`
 }
 
 // Down is a line from fleetd to the devpod's program: the state, whenever it
@@ -32,11 +33,14 @@ type Down struct {
 	Reply
 }
 
-// State is what the program knows of the chat. Wipe orders to wipe at once.
+// State is what the program knows of the chat. Away is since when no client is
+// connected. Wipe is the number of a wipe that is not confirmed yet: it is in
+// every State until it is, and is done once on each pipe.
 type State struct {
 	Client bool              `json:"client"`
 	Offer  []devpods.Offered `json:"offer,omitempty"`
-	Wipe   bool              `json:"wipe,omitempty"`
+	Away   time.Time         `json:"away,omitzero"`
+	Wipe   uint64            `json:"wipe,omitempty"`
 }
 
 // Reply has the values, or why there are none.
@@ -92,7 +96,6 @@ func (b *Broker) Link(ctx context.Context, id string, stdin io.WriteCloser, stdo
 	b.mu.Lock()
 	c := b.chat(id)
 	c.links[dirty] = true
-	sent := c.wipes
 	b.mu.Unlock()
 
 	var wg sync.WaitGroup
@@ -122,10 +125,11 @@ func (b *Broker) Link(ctx context.Context, id string, stdin io.WriteCloser, stdo
 			}
 			writing.Lock()
 			b.mu.Lock()
-			line, _ := json.Marshal(Down{State: &State{
-				Client: len(c.clients) > 0, Offer: slices.Clone(c.offer), Wipe: c.wipes != sent,
-			}})
-			sent = c.wipes
+			state := &State{Client: len(c.clients) > 0, Offer: slices.Clone(c.offer), Away: c.away}
+			if c.wiped < c.wipes {
+				state.Wipe = c.wipes
+			}
+			line, _ := json.Marshal(Down{State: state})
 			b.mu.Unlock()
 			write(append(line, '\n'))
 			writing.Unlock()
@@ -159,8 +163,12 @@ func (b *Broker) Link(ctx context.Context, id string, stdin io.WriteCloser, stdo
 	lines.Buffer(nil, 4<<10)
 	for lines.Scan() {
 		var up Up
-		if err := json.Unmarshal(lines.Bytes(), &up); err != nil || up.ID == 0 {
+		if err := json.Unmarshal(lines.Bytes(), &up); err != nil || (up.ID == 0) == (up.Wiped == 0) {
 			return errors.New("the devpod's program sent a line that is none of ours")
+		}
+		if up.Wiped != 0 {
+			b.confirm(id, c, up.Wiped)
+			continue
 		}
 		if up.Cancel {
 			if end, ok := open.Load(up.ID); ok {

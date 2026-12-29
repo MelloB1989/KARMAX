@@ -8,6 +8,21 @@ needs it, and a backup of its session goes to that machine after each turn.
 **Known and accepted:** Claude's login, one of the fleet's own accounts, is inside the devpod, and who chats there can
 read it. So give such a profile to your own team alone. The login is masked in the stream, the ledger and the backup.
 
+## Limits
+
+- **What runs in the chat can read what it was handed**, while the devpod holds it, and Claude's login all the time. The person
+  gives access to the chat, not to one command.
+- **fleetd forgets a value at the hand-over, but not every copy at once.** The bytes it works with are overwritten. The strings that
+  the JSON of an answer is read into cannot be, in Go: they stay in fleetd's memory until that is used again. So fleetd's machine
+  must write no core files.
+- **Masking knows the usual ways to write a value**: as it is, URL-encoded, in base64 (also inside something longer) and in hex, also
+  broken over lines, cut over two pieces of a stream, or cut off. It does not find one that was changed otherwise: with separators in
+  between (the columns of `xxd`), reversed, in base32, compressed or encrypted. A value under 16 characters is refused (400), as
+  masking it would hide ordinary words.
+- **A machine that is suspended as a whole** stops the devpods' clocks: the 10 minutes and the hour go on when it wakes. fleetd says
+  since when the client is gone, so the 10 minutes are over at once when it is connected again.
+- To mask a value after it was wiped, the devpod keeps its first 8 characters, its length and a keyed sum, never the whole.
+
 # The API (contract, version 3)
 
 Everything that is not here is as in [FLEET-CHAT-API.md](FLEET-CHAT-API.md): start, write, stream, end. The JSON types are the Go
@@ -84,7 +99,9 @@ Then every client has `event: access_over`, `{"id":"3f9c…","how":"answered"}`:
 **Refresh** is the same thing: the devpod uses a value until `expires`, and one hour at the most, then it asks again. So a
 yes to a production profile, once given, is the client's to remember for its hour.
 
-**Wipe.** `DELETE $S/access` takes everything that was handed over out of the devpod now.
+**Wipe.** `DELETE $S/access` takes everything that was handed over out of the devpod now. It answers `{"how":"wiped"}` once
+the devpod has confirmed it, or after 2 seconds `{"how":"ordered"}`: the devpod cannot be reached at the moment, and wipes as
+the first thing when it can, or by itself 10 minutes after it lost fleetd. The record has `ordered`, and `wiped` when it is done.
 
 **The record.** `GET $S/access` has the last 200 requests, without values: `time`, `login`, `device`, `kind`, `name`, `how`, `until`.
 
