@@ -68,9 +68,17 @@ func Main() {
 	cfgPath := flag.String("config", defaultConfig(), "fleet.yaml")
 	once := flag.Bool("once", false, "run one tick and exit")
 	check := flag.Bool("check", false, "check the config and its tokens, then exit")
+	var as []string
+	flag.Func("as", "with -check: also ask each listener's check by this `NAME[:PORT]`, and fail when one refuses it; may be given more than once", func(s string) error {
+		as = append(as, s)
+		return nil
+	})
 	flag.Parse()
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("fleetd: ")
+	if len(as) > 0 && !*check {
+		log.Fatal("-as goes with -check")
+	}
 	if *check {
 		cfg, env, _, err := configure(*cfgPath, false)
 		if err != nil {
@@ -123,8 +131,22 @@ func Main() {
 			}
 		}
 		fmt.Println(cfg.KarmaxSays(env["KARMAX_API_TOKEN"] != ""))
-		for _, l := range server.NewNames(cfg, tailnetSelf(cfg)).Says(context.Background()) {
+		names, refused := server.NewNames(cfg, tailnetSelf(cfg)), false
+		for _, l := range names.Says(context.Background()) {
 			fmt.Println(l)
+		}
+		for _, name := range as {
+			says, ok, err := names.Try(name)
+			for _, l := range says {
+				fmt.Println(l)
+			}
+			if err != nil {
+				log.Fatalf("-as %v", err)
+			}
+			refused = refused || !ok
+		}
+		if refused {
+			log.Fatalf("%s: a listener refuses a name given with -as", *cfgPath)
 		}
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
@@ -158,14 +180,20 @@ func localAPI(t *config.Tailnet) *tailnet.Local {
 	return &tailnet.Local{Socket: t.Socket}
 }
 
-// tailnetSelf asks tailscaled for this machine's own names; nil without a tailnet listener.
+// tailnetSelf asks tailscaled for this machine's own names: the tailnet listener's, else the one that is found, as
+// another listener can be reached by those names too.
 func tailnetSelf(cfg *config.Config) func(context.Context) (tailnet.Peer, error) {
-	if cfg.Tailnet == nil {
-		return nil
+	find := tailnet.Find
+	if cfg.Tailnet != nil {
+		lapi := localAPI(cfg.Tailnet)
+		find = func() (tailnet.Statuser, error) { return lapi, nil }
 	}
-	lapi := localAPI(cfg.Tailnet)
 	return func(ctx context.Context) (tailnet.Peer, error) {
-		s, err := lapi.Status(ctx, false)
+		ts, err := find()
+		if err != nil {
+			return tailnet.Peer{}, err
+		}
+		s, err := ts.Status(ctx, false)
 		if err != nil {
 			return tailnet.Peer{}, err
 		}
