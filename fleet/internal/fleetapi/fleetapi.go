@@ -89,7 +89,9 @@ type Worker struct {
 	Reason   string    `json:"disabled_reason,omitempty"`
 	Cooling  time.Time `json:"cooling_until,omitzero"`
 	// SignedOut is since when its account's login does not work: it gets no tasks, and its quota is from before.
-	SignedOut   time.Time `json:"signed_out,omitzero"`
+	SignedOut time.Time `json:"signed_out,omitzero"`
+	// SetAside is since when it gets no tasks because one could not start there for its login, which is tried again.
+	SetAside    time.Time `json:"set_aside,omitzero"`
 	Unreachable bool      `json:"unreachable,omitempty"`
 	Rotating    bool      `json:"rotating,omitempty"`
 	Waits       *Waits    `json:"waits,omitempty"` // why it is idle with a task open
@@ -185,11 +187,20 @@ type Account struct {
 
 // SignedOutNote says for people that a login has not worked since then.
 func SignedOutNote(since time.Time) string {
+	return "signed out, needs a login (since " + sinceClock(since) + ")"
+}
+
+func sinceClock(since time.Time) string {
 	f := "15:04"
 	if time.Since(since) > 20*time.Hour {
 		f = "2 Jan 15:04"
 	}
-	return "signed out, needs a login (since " + since.Local().Format(f) + ")"
+	return since.Local().Format(f)
+}
+
+// SetAsideNote says for people that no task goes to a worker since one could not start there for its login.
+func SetAsideNote(since time.Time) string {
+	return "set aside: a task could not start for its login (since " + sinceClock(since) + ")"
 }
 
 // Point is one sample of a series.

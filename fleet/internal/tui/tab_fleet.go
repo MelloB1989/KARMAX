@@ -610,6 +610,8 @@ func detailPane(c *Ctx, s fleetapi.Worker, w, h int, rule bool) string {
 	}
 	if !s.SignedOut.IsZero() {
 		lines = append(lines, kv("login", paint(t.Alert, fleetapi.SignedOutNote(s.SignedOut))))
+	} else if !s.SetAside.IsZero() {
+		lines = append(lines, kv("login", paint(t.Alert, fleetapi.SetAsideNote(s.SetAside))))
 	}
 	if s.Reason != "" {
 		lines = append(lines, kv("why", text.Render(s.Reason)))

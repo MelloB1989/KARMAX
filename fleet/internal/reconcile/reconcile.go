@@ -587,6 +587,10 @@ type DeadLogin struct {
 	// ProbeTold and SessionTold outlive the hold: you were told, and that login has not worked since.
 	ProbeTold   bool `json:"probe_told,omitempty"`
 	SessionTold bool `json:"session_told,omitempty"`
+	// Aside is since when the account's workers are passed over because a task could not start on one for its login:
+	// before the login counts as dead, and until it works. AsideTold is as ProbeTold.
+	Aside     time.Time `json:"aside,omitzero"`
+	AsideTold bool      `json:"aside_told,omitempty"`
 	// On is the worker whose container's login was refused, Refused when, and
 	// Print tells that login from the next one (a hash).
 	On      string    `json:"on,omitempty"`
@@ -603,7 +607,7 @@ func (d DeadLogin) Since() time.Time {
 }
 
 // Told says you know of a login that has not worked since.
-func (d DeadLogin) Told() bool { return d.ProbeTold || d.SessionTold }
+func (d DeadLogin) Told() bool { return d.ProbeTold || d.SessionTold || d.AsideTold }
 
 // ReasonAuth is the StopFailure of a session whose login was refused, and the
 // DisabledReason an older fleetd gave for it.

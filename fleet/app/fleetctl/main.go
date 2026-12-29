@@ -1610,6 +1610,8 @@ func table(rows []daemon.Row, orch *outbound.Quota) error {
 		if !r.SignedOut.IsZero() { // its quota is from before
 			state = r.State + ": " + fleetapi.SignedOutNote(r.SignedOut)
 			five, seven, room, r.FiveResets = "-", "-", "-", time.Time{}
+		} else if !r.SetAside.IsZero() {
+			state += ": " + fleetapi.SetAsideNote(r.SetAside)
 		}
 		name := r.Agent
 		if r.Slot > 1 {

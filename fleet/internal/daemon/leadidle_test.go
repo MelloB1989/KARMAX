@@ -237,7 +237,7 @@ func TestALeadIsToldOfADoneProjectFleetdDoesNotClose(t *testing.T) {
 	}
 	f.cfg.Projects.AutoClose = ptr(false)
 	at, texts := nudges(t, f, d, p, 31, 50)
-	if !slices.Equal(at, []int{31}) || !strings.Contains(texts[0], "fleetctl project close wordcount") {
+	if !slices.Equal(at, []int{31}) || !strings.Contains(texts[0], "fleetctl project close wordcount --now") {
 		t.Errorf("told at %v: %q", at, texts)
 	}
 }

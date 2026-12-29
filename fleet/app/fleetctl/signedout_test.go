@@ -26,6 +26,19 @@ func TestLsAndQuotaShowASignedOutAgent(t *testing.T) {
 	}
 }
 
+// One set aside after a start its login refused says so.
+func TestLsAndQuotaShowAnAgentSetAside(t *testing.T) {
+	f := &fakeFleetd{reply: map[string]string{
+		"/v1/status": `{"agents":[{"agent":"agent-01","slot_of":"agent-01","account":"acct-1","state":"standby","set_aside":"2026-12-28T10:00:00Z"}]}`,
+		"/v1/quota":  `{"acct-1":{"Account":"acct-1","FiveHour":37,"SevenDay":41}}`,
+	}}
+	for _, cmd := range []string{"ls", "quota"} {
+		if out, err := fleetctl(t, f, cmd); err != nil || !strings.Contains(out, "set aside: a task could not start for its login (since ") {
+			t.Errorf("%s: %v\n%s", cmd, err, out)
+		}
+	}
+}
+
 // A run with files says when its brief waits for a login, or went on to another agent.
 func TestRunAttachSaysWhereTheBriefIs(t *testing.T) {
 	for reply, want := range map[string]string{

@@ -232,7 +232,8 @@ func (f *Fleet) waitsForLead(p ledger.Project, now time.Time) ([]leadItem, error
 			for _, pt := range plan {
 				at = later(at, pt.Updated)
 			}
-			out = append(out, leadItem{key: "close", since: at, text: "everything is done and the project is still open", how: "close it: fleetctl project close " + p.ID})
+			out = append(out, leadItem{key: "close", since: at, text: "everything is done and the project is still open",
+				how: fmt.Sprintf("only the operator closes it (fleetctl project close %s --now): ask with fleetctl tell operator \"<text>\" --kind question, or add work", p.ID)})
 		}
 	}
 	slices.SortStableFunc(out, func(a, b leadItem) int { return a.since.Compare(b.since) })

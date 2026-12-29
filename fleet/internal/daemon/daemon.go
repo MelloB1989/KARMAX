@@ -2123,6 +2123,8 @@ type Row struct {
 	Cooling  time.Time `json:"cooling_until,omitzero"`
 	// SignedOut is since when its account's login does not work (signedout.go).
 	SignedOut time.Time `json:"signed_out,omitzero"`
+	// SetAside is since when no task goes to it because one could not start there for its login (setAside).
+	SetAside time.Time `json:"set_aside,omitzero"`
 	// Unreachable: its host did not answer the last tick.
 	Unreachable bool `json:"unreachable,omitempty"`
 	// Rotating: its task is done, and its fresh session is not up yet.
@@ -2179,7 +2181,7 @@ func (f *Fleet) Status(now time.Time) []Row {
 		rows = append(rows, Row{Agent: name, SlotOf: a.Agent, Slot: a.Slot, Host: a.Host, Account: a.Account, State: string(phase), Task: task,
 			Idle: idle, IdleS: idleS, Model: st.Model, Alerts: activeAlerts(st), RecordedAt: st.RecordedAt, FiveHour: q.FiveHour, SevenDay: q.SevenDay, FiveResets: q.FiveHourResets,
 			SevenResets: q.SevenDayResets, QuotaAt: q.At, WeekRoom: WeekRoom(q.SevenDay, q.SevenDayResets, now), Context: st.ContextPct, Low: low,
-			Reserved: reserved, Models: a.Models, Session: st.SessionID, Reason: st.DisabledReason, Cooling: st.CoolingUntil, SignedOut: st.SignedOut,
+			Reserved: reserved, Models: a.Models, Session: st.SessionID, Reason: st.DisabledReason, Cooling: st.CoolingUntil, SignedOut: st.SignedOut, SetAside: st.DeadLogin.Aside,
 			Unreachable: !st.UnreachableSince.IsZero(), Rotating: st.Done, Waits: waits})
 	}
 	return rows

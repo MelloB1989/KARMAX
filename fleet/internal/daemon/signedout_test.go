@@ -430,8 +430,32 @@ func TestTheTryKeepsTheLoginToItself(t *testing.T) {
 	if strings.Contains(string(args), "tok-fake") || string(in) != "header = \"Authorization: Bearer tok-fake\"\n" {
 		t.Errorf("args %q, stdin %q", args, in)
 	}
-	if _, err := run(); err == nil {
-		t.Error("a container without a login gave an answer")
+	creds := filepath.Join(bin, ".claude", ".credentials.json")
+	if err := os.MkdirAll(filepath.Dir(creds), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]int{ // no login at all is an answer; one that has expired says nothing
+		"": noLogin, `{}`: noLogin, `{"claudeAiOauth":{"accessToken":"","expiresAt":99999999999999}}`: noLogin,
+		`{"claudeAiOauth":{"accessToken":"tok-old","expiresAt":1}}`: 4, `not json`: 4,
+		`{"claudeAiOauth":{"accessToken":"tok-new","expiresAt":99999999999999}}`: 0,
+	} {
+		if file != "" {
+			if err := os.WriteFile(creds, []byte(file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.RemoveAll(creds); err != nil {
+			t.Fatal(err)
+		}
+		out, err := run()
+		got := 0
+		if x := (*exec.ExitError)(nil); errors.As(err, &x) {
+			got = x.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if got != want || want != 0 && out != "" {
+			t.Errorf("%q: exit %d, want %d, said %q", file, got, want, out)
+		}
 	}
 }
 
