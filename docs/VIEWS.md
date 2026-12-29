@@ -11,9 +11,16 @@ design system is in `internal/views/design/gallery.html`, six whole pages are in
 |---|---|---|---|---|
 | KARMAX itself, if its agent has `views.*` | yes | yes | yes | yes |
 | A working session on the host (worker token) | yes | yes | yes | yes |
-| A session KARMAX started (browser token) | yes | no | yes | no |
+| A session KARMAX started (browser token) | yes | no | its own | no |
 | A fleet session, through fleetd | as `karmax.tools` in fleet.yaml says | | | |
 | A paired phone | reads by the routes below | | no | no |
+
+A session KARMAX started makes new views and changes those that were last saved under its own name. A session its token
+does not name shares one name with all others of that kind. Together these sessions have 10 of the 50 places; a view
+of theirs has `narrow: true` in the list.
+
+A page never asks the operator for an answer, a code, a login or an approval. The check cannot read what words mean, so
+this is a rule for whoever writes one, and the app shows a fixed bar outside the page that says who it is from.
 
 `updated_by` is what the daemon knows of the caller: the session its token proves, `KARMAX` for its own turns, else which
 kind of token it was. What a caller says of itself is not looked at. What a view says is content that some session
@@ -45,10 +52,15 @@ the phone's text size, turns JavaScript off and refuses every navigation. The ch
 a new version. `removed.json` in a folder says that a view was removed and how far its numbers went, so that a new view
 of that name is never taken for an old one. A page is checked again each time it is read.
 
+The event log keeps the id, the title and the sizes of a call of `views.save`, never the page: a tool says so of itself
+with `LogsOnly` in its manifest. A page that a session writes into a shell command is in the record of that command.
+
 ## Changing it
 
 - The check is `internal/views/check.go`: a list of what is allowed. It never repairs a page. To allow more, add it there,
   an attack on it in `check_test.go`, and a word in the skill.
+- Shadows and filters are in `internal/views/effects.go`: a phone paints them again for every element that has one, so
+  their lengths, their number and the elements they are given to have a limit.
 - The colours come from the app: `go generate ./internal/views` writes them from `fleet/expo-chat/src/themes.ts` into
   `karmax.css`. A test fails when the two differ, and one when words or marks lose their contrast.
 - An icon is a word in `views.Icons`; the app has the picture. Add it to both.
