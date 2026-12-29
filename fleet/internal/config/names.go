@@ -25,11 +25,14 @@ func (c *Config) namesValidate() error {
 	return nil
 }
 
+// containersName is what render calls fleetd's host in every container it writes.
+const containersName = "host.docker.internal"
+
 // OwnNames is each name fleet.yaml calls fleetd by, lower case, without
-// addresses: names, and the hosts of its listeners and of the URLs that lead
-// to it.
+// addresses: names, the hosts of its listeners and of the URLs that lead to
+// it, and the containers' name for its host.
 func (c *Config) OwnNames() []string {
-	out := slices.Clone(c.Names)
+	out := append(slices.Clone(c.Names), containersName)
 	listens := []string{c.Listen, c.RelayListen, c.OTLPListen, c.HostFiles.LAN()}
 	var urls []string
 	if c.Tailnet != nil {

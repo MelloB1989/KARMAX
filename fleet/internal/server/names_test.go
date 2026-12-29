@@ -114,12 +114,8 @@ func TestEachListenerTakesFleetdsNames(t *testing.T) {
 			if s := rec.Body.String(); !strings.Contains(s, "box-ts.example.ts.net") || !strings.Contains(s, "names:") {
 				t.Errorf("%s at %q does not say what works: %s", l, host, s)
 			}
-			want := 403
-			if l == "api" || l == "relay" || l == "otlp" {
-				want = 204 // the token says who calls
-			}
-			if rec := askNamed(h, host, "x"); rec.Code != want {
-				t.Errorf("%s at %q with a token: %d, want %d", l, host, rec.Code, want)
+			if rec := askNamed(h, host, "x"); rec.Code != 403 {
+				t.Errorf("%s at %q with a token: %d", l, host, rec.Code)
 			}
 		}
 	}
@@ -137,7 +133,7 @@ func TestAnotherNameIsLoggedOnceAndNotWithoutEnd(t *testing.T) {
 	}
 	askNamed(n.Only("relay", served), "way.example.com", "x")
 	if l := logged(); len(l) != 2 || !strings.Contains(l[1], "relay: ") || !strings.Contains(l[1], "way.example.com") {
-		t.Errorf("a name served for its token: logged %q", l)
+		t.Errorf("another listener: logged %q", l)
 	}
 	for i := range 500 {
 		askNamed(h, fmt.Sprintf("n%d.example.com", i), "")

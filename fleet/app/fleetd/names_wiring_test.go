@@ -96,13 +96,20 @@ agents: {agent-03: {host: box-b, token_env: T3}}
 	}()
 
 	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
-	ask := func(l, host string) int {
+	ask := func(l, host, path, token string) int {
 		scheme := "http://"
 		if l == "files" {
 			scheme = "https://"
 		}
 		for ; ctx.Err() == nil; time.Sleep(50 * time.Millisecond) { // until it is up
-			req, _ := http.NewRequest("GET", scheme+addr[l]+"/healthz", nil)
+			method := "GET"
+			if path == "/v1/traces" {
+				method = "POST"
+			}
+			req, _ := http.NewRequest(method, scheme+addr[l]+path, nil)
+			if token != "" {
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
 			if host != "" {
 				req.Host = host
 			}
@@ -116,7 +123,7 @@ agents: {agent-03: {host: box-b, token_env: T3}}
 		return 0
 	}
 	for l := range addr {
-		if code := ask(l, "other.example.com"); code != 403 {
+		if code := ask(l, "other.example.com", "/healthz", ""); code != 403 {
 			t.Errorf("%s at another name: %d", l, code)
 		}
 		want := 200
@@ -124,9 +131,26 @@ agents: {agent-03: {host: box-b, token_env: T3}}
 			want = 404 // they have no /healthz
 		}
 		for _, host := range []string{"", "localhost:17878", "box-a.example.ts.net:7878", "box-a"} {
-			if code := ask(l, host); code != want {
+			if code := ask(l, host, "/healthz", ""); code != want {
 				t.Errorf("%s at %q: %d, want %d", l, host, code, want)
 			}
+		}
+	}
+	// A token does not make another name fleetd's, a valid one neither.
+	full, relay, wrong := strings.Repeat("f0", 20), strings.Repeat("e1", 20), strings.Repeat("d2", 20)
+	for _, c := range []struct {
+		l, path, token string
+		own            int // the answer at fleetd's own name
+	}{
+		{"api", "/v1/status", full, 200}, {"api", "/v1/status", wrong, 401},
+		{"relay", "/v1/status", relay, 200}, {"relay", "/v1/status", wrong, 401},
+		{"otlp", "/v1/traces", relay, 200}, {"otlp", "/v1/traces", wrong, 401},
+	} {
+		if code := ask(c.l, "host.docker.internal:7879", c.path, c.token); code != c.own {
+			t.Errorf("%s %s at the containers' name: %d, want %d", c.l, c.path, code, c.own)
+		}
+		if code := ask(c.l, "other.example.com", c.path, c.token); code != 403 {
+			t.Errorf("%s %s at another name with a token: %d", c.l, c.path, code)
 		}
 	}
 }

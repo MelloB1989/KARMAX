@@ -57,10 +57,6 @@ func NewNames(cfg *config.Config, self func(context.Context) (tailnet.Peer, erro
 	return n
 }
 
-// tokenListeners are those whose callers show a token, from containers and
-// other hosts too, by names fleetd cannot all know.
-var tokenListeners = []string{"api", "relay", "otlp"}
-
 // takes says r is addressed to fleetd. An address cannot be anybody else's
 // name, and a request with no name at all (HTTP/1.0, a listen of :7878) has
 // none to be wrong.
@@ -73,8 +69,8 @@ func (n *Names) takes(r *http.Request) bool {
 }
 
 // Only is h for requests addressed to fleetd, checked before anything else is
-// done with them. On a listener of tokens, a request that brings one is
-// judged by it, and its name only logged: refusing it could stop the fleet.
+// done with them. A token changes nothing: no listener is out of a browser's
+// reach, also not one on the loopback or a container bridge.
 func (n *Names) Only(listener string, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if n.takes(r) {
@@ -82,11 +78,6 @@ func (n *Names) Only(listener string, h http.Handler) http.Handler {
 			return
 		}
 		name := clip(r.Host)
-		if slices.Contains(tokenListeners, listener) && r.Header.Get("Authorization") != "" {
-			n.tell(listener, "served", name, "%s: a request with a token to %q, which is none of fleetd's names: served; add it to names: in fleet.yaml if it is one", listener, name)
-			h.ServeHTTP(w, r)
-			return
-		}
 		if n.host.ask != nil && n.host.peer(r.Context()).DNSName == "" {
 			err := fmt.Errorf("fleetd cannot tell yet whether %q is its name, as tailscaled does not say this machine's: try again, or use %s", name, n.works(r.Context(), listener))
 			n.tell(listener, "unknown", name, "%s: %v", listener, err)
@@ -153,11 +144,7 @@ func (n *Names) Says(ctx context.Context) []string {
 		if l.addr == "" {
 			continue
 		}
-		s := fmt.Sprintf("%s (%s) answers to: %s", l.name, l.addr, line)
-		if slices.Contains(tokenListeners, l.name) {
-			s += "; to another name only with a token, and logs it"
-		}
-		out = append(out, s)
+		out = append(out, fmt.Sprintf("%s (%s) answers to: %s", l.name, l.addr, line))
 	}
 	return out
 }

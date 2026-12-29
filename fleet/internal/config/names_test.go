@@ -23,7 +23,7 @@ func TestNamesAreHostNamesAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := c.OwnNames(); !slices.Equal(got, []string{"fleet", "fleet.example.com", "fleet_1", "localhost"}) {
+	if got := c.OwnNames(); !slices.Equal(got, []string{"fleet", "fleet.example.com", "fleet_1", "host.docker.internal", "localhost"}) {
 		t.Errorf("%q", got)
 	}
 }

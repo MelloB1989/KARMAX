@@ -78,6 +78,7 @@ fleetd answers only to its own names, on every listener and for every caller. A 
 - the machine's hostname, its MagicDNS name (`box-a.example.ts.net`) and that name's first label;
 - a name in `fleet.yaml` itself: in a listen address, a host's `fleetd_url` and `otlp_url`, `ssh.bind`, `console.fleetd_url`
   or `karmax.asks.callback_url`;
+- `host.docker.internal`, the containers' name for fleetd's host;
 - a name under `names:`, for one of your own in DNS or `/etc/hosts`, or that of a proxy in front of fleetd. A proxy that
   passes the caller's `Host` on needs that name here; `X-Forwarded-Host` is not read. There are no wildcards.
 
@@ -86,9 +87,8 @@ names: [fleet.example.com]
 ```
 
 Any other name gets 403 and a sentence with the names that work. fleetd logs it once for each name, and at most 50 names
-for each listener. On `listen`, `relay_listen` and `otlp_listen` a request that brings a token is still judged by the token
-under any name, and the name is logged: add it to `names:` when it is one of yours. Until tailscaled has said the
-machine's MagicDNS name, an unknown name gets 503 instead; addresses and the other names work meanwhile.
+for each listener. A token does not change this. Until tailscaled has said the machine's MagicDNS name, an unknown name
+gets 503 instead; addresses and the other names work meanwhile.
 
 `fleetd -check` prints the names of each listener. The chat API and the rights of groups are stricter: they take the tailnet
 address and the MagicDNS name alone.
