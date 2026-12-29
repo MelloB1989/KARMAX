@@ -611,6 +611,9 @@ func TestEveryKeyIsTheSameWithOneHost(t *testing.T) {
 	}
 	if !slices.Equal(c0, c1) {
 		t.Errorf("asked %v, and with one host %v", c0, c1)
+	}
+}
+
 // What is typed between the asking for a host and its coming is meant for
 // neither of the two.
 func TestNoKeyActsWhileTheDeskIsOnItsWay(t *testing.T) {
