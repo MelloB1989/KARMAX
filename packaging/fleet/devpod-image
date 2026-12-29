@@ -20,14 +20,18 @@ while [ $# -gt 0 ]; do
   esac
   shift 2
 done
-node=$(version NODE_VERSION) go=$(version GO_VERSION)
-[ -n "$claude" ] && [ -n "$node" ] && [ -n "$go" ] || { echo "$agents has no version of Claude Code, node or go" >&2; exit 1; }
+[ -n "$claude" ] || { echo "$agents has no version of Claude Code" >&2; exit 1; }
+set -- --build-arg CLAUDE_VERSION="$claude"
+for v in NODE GO GOPLS TYPESCRIPT TSSERVER_LS PYRIGHT; do
+  is=$(version "${v}_VERSION")
+  [ -n "$is" ] || { echo "$agents has no ${v}_VERSION" >&2; exit 1; }
+  set -- "$@" --build-arg "${v}_VERSION=$is"
+done
 # The tag names what is in it: Claude Code's version and the commit.
 commit=$(git rev-parse --short=8 HEAD)
 [ -z "$(git status --porcelain -- packaging/fleet fleet)" ] || commit=$commit-changed
 tag=$name:$claude-$commit
-docker build -f packaging/fleet/Dockerfile.devpod -t "$tag" \
-  --build-arg CLAUDE_VERSION="$claude" --build-arg NODE_VERSION="$node" --build-arg GO_VERSION="$go" .
+docker build -f packaging/fleet/Dockerfile.devpod -t "$tag" "$@" .
 echo
 echo "In fleet.yaml:"
 echo "devpods:"
