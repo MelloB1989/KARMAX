@@ -18,9 +18,14 @@ Where the time went. These overlap: they do not add up to the whole.
   work: the messages from before it are deleted.
   No times came from: reviews
 
-TASK                                       QUEUED   WORKED   WAITED  REWORKS
-count                                         45s    2h00m    1h53m        1
-20260302-a-task-outside-of-the-plan-wit…       0s    1h20m    1h00m        0
+TASK                         QUEUED  WORKED  WAITED REWORKS  SKILLS OPENED
+count                           45s   2h00m   1h53m       1  go-test, worktrunk
+20260302-a-task-outside-of…      0s   1h20m   1h00m       0  not known
+
+Skills given but not opened
+  count: postgres
+
+Skills the lead opened: grilling
 
 The longest waits
     1h53m  2 Mar 14:54  to 2 Mar 16:47   agents waiting for the lead's answer

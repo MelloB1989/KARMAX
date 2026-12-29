@@ -4,11 +4,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
 // result is `fleetctl result <task>`: the task, its reports and its commits.
@@ -38,6 +40,32 @@ func result(args []string) error {
 	return nil
 }
 
+func printSkillsUsed(w io.Writer, s *fleetapi.TaskSkills) {
+	switch {
+	case s == nil:
+		return
+	case s.ReadAt == nil:
+		fmt.Fprintf(w, "skills given: %s (which were opened is not known yet)\n", strings.Join(s.Given, ", "))
+		return
+	case len(s.Opened) == 0:
+		fmt.Fprintln(w, "skills opened: none")
+	}
+	for i, u := range s.Opened {
+		head := "skills opened:"
+		if i > 0 {
+			head = "              "
+		}
+		times := fmt.Sprintf("%d×", u.Times)
+		if u.Early {
+			times += ", and before this task"
+		}
+		fmt.Fprintf(w, "%s %s  %s, first %s\n", head, u.Skill, times, u.First.Local().Format("2006-01-02 15:04"))
+	}
+	if len(s.NotOpened) > 0 {
+		fmt.Fprintf(w, "given but not opened: %s\n", strings.Join(s.NotOpened, ", "))
+	}
+}
+
 func printResult(w *os.File, r daemon.TaskResult) {
 	t := r.Task
 	fmt.Fprintf(w, "task %s  agent %s  assigned by %s", t.ID, t.Agent, t.Assigner)
@@ -56,6 +84,7 @@ func printResult(w *os.File, r daemon.TaskResult) {
 		fmt.Fprintf(w, "  pr %s", t.PR)
 	}
 	fmt.Fprintln(w)
+	printSkillsUsed(w, r.Skills)
 	if len(r.Reports) == 0 {
 		fmt.Fprintln(w, "no reports")
 	}

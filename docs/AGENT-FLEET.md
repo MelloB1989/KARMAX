@@ -1640,6 +1640,27 @@ with them and the command that installs them, so the agent has the skill
 before it reads the task. Skills an agent installs live in its own
 `~/.claude/skills` volume and outlast its sessions.
 
+### Which skills an agent used
+
+`fleetctl result <task>` lists the skills the task's agent opened, when first and how often, and those
+it was given (`--skill`, the plan or a rule) but never opened. `fleetctl project time <id>` has a column
+with them, a list of what was given but not opened, and the skills the lead itself opened. `--json` on
+either has it all (`skills`, `lead_skills`). A report of a task that was given a skill and has not opened
+it ends with one line of fleetd's:
+
+    [fleetd] given but not opened: go-test
+
+- It is read from the session's transcript, its subagents' too: a call of the Skill tool, or the skill's
+  `SKILL.md` under a `.claude` directory read with Read or a plain `cat`, `head`, `sed` or the like. A call
+  that failed does not count. Opened means just that: it does not say the agent did what the skill says,
+  and a file read another way (a script, an unusual command) is not seen.
+- It is read when the task reports (not at a progress note or a question) and when its session is archived;
+  a lead's when a task of its project reports and when the project closes. fleetd keeps it with the task or
+  the project, so it stays when the session is gone. Tasks from before fleetd did this show nothing.
+- A skill opened before the task began, in a conversation the task went on in, counts as opened and is
+  marked so. What was opened after the task closed is not counted for it.
+- When a transcript cannot be read, the report says nothing about skills and the result says it is not known.
+
 ## Skills and checks by rule
 
 fleetd can choose a task's skills itself, and hold the work to checks that are

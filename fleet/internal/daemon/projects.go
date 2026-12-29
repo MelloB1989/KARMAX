@@ -36,6 +36,8 @@ type projState struct {
 	tokens     sync.Mutex                                                                 // a lead token is minted or revoked under it, so none is minted for a closed project
 	turnsMu    sync.Mutex                                                                 // guards turnsRead, and is held while turns are filed
 	turnsRead  map[string]int64                                                           // how far each lead's turns are filed (projecttime.go)
+	skillsMu   sync.Mutex                                                                 // guards skillsRead, and is held while a lead's skills are filed
+	skillsRead map[string]int64                                                           // how far each lead's transcript is read for them (skillsused.go)
 	extraSpans func(ctx context.Context, project string) ([]fleetapi.ExtraSpan, []string) // projecttime.go
 	handing    map[int64]int                                                              // messages a lead's wait is being given (leadwake.go)
 	waking     map[string]bool                                                            // projects whose lead is being told right now (leadwake.go)

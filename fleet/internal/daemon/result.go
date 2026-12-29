@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
@@ -35,6 +36,8 @@ type TaskResult struct {
 	Ahead        int            `json:"ahead"`
 	CommitsError string         `json:"commits_error,omitempty"`
 	Stale        string         `json:"stale,omitempty"` // links.go: the branch in its host's checkout is not canonical's
+	// Skills is nil when the task was given none and its session was not read yet (skillsused.go).
+	Skills *fleetapi.TaskSkills `json:"skills,omitempty"`
 }
 
 // Result reads a task back. Commits come from git on fleetd's host, when the
@@ -59,6 +62,9 @@ func (f *Fleet) Result(task string) (TaskResult, error) {
 		r.Commits, r.CommitsError = f.commits(t.Repo, t.Branch)
 		r.Ahead = len(r.Commits)
 		r.Stale = f.staleTip(t.Repo, t.Branch, t.Agent)
+	}
+	if r.Skills, err = f.skillsOf(task); err != nil {
+		return TaskResult{}, err
 	}
 	return r, nil
 }
