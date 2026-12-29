@@ -853,7 +853,11 @@ func (m *Manager) Limited(chat string, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if p, _ := m.room(chat); p != nil && p.account != "" {
-		m.limited[p.account] = now.Add(limitWait)
+		wait := limitWait
+		if OwnerOf(p.account) != "" {
+			wait = ownWait
+		}
+		m.limited[p.account] = now.Add(wait)
 	}
 }
 

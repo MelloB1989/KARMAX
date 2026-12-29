@@ -244,8 +244,6 @@ POST /v1/assign
 GET /v1/pick
 GET /v1/devpods
 DELETE /v1/devpods/{owner}
-GET /v1/claude-tokens/me
-PUT /v1/claude-tokens/me
 GET /v1/claude-tokens
 DELETE /v1/claude-tokens/{login}
 POST /v1/done

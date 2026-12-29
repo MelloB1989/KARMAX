@@ -167,6 +167,15 @@ func TestAPersonsOwnTokenComesFirst(t *testing.T) {
 	r.Need("c-asha", "asha", r.now)
 	r.steps()
 	r.on("asha", "a1")
+	r.mu.Lock()
+	r.limited[OwnAccount("asha")] = r.now // some time later it can be used again
+	r.mu.Unlock()
+	r.steps()
+	r.on("asha", OwnAccount("asha"))
+	r.Limited("c-asha", r.now.Add(time.Hour))
+	r.Need("c-asha", "asha", r.now)
+	r.steps()
+	r.on("asha", "a1")
 
 	// A fleetd that is started anew knows that a turn may still run on it.
 	r = newOwnRig(t, d, accounts.Account{Name: "a1", WeekRoom: 9})

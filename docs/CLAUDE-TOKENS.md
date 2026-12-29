@@ -8,7 +8,7 @@ nothing of this is there, and everything is as before.
 claude_tokens:
   required: false            # true: clients ask each person for a token
   orgs: []                   # the only organization ids whose tokens are taken; empty: any Claude account's
-  pool: false                # the fleet works on these tokens too: not built yet, see "The pool"
+  pool: false                # true: clients tell people that their token does shared work too
   pool_min_left_5h: 50       # percent
   pool_min_left_week: 40     # percent
   owner_quiet: 30m
@@ -73,7 +73,8 @@ Refusals have a text in `error` and, where a client must know them apart, a word
 - fleetd checks each token every 6 hours, and at once when a turn failed on it. It is `refused` when two checks in a row, a minute
   or more apart, are refused; no answer changes nothing. Later checks go on, so one that is taken again is `ok` again.
 - A devpod with its person's token is no part of `per_account`, and never waits for an account of the fleet. When the token's limit
-  is reached, or it is refused or ended, the devpod goes on with an account of the fleet, as it does when one of those runs out.
+  is reached, or it is refused or ended, the devpod goes on with an account of the fleet, as it does when one of those runs out,
+  and goes back to the token when that can be used again (after a limit: tried again half an hour later).
 - A new token is used from the devpod's next turn.
 - `DELETE` ends all use at once: the token is gone from the ledger, and a devpod that had it is destroyed, with the files in it. When
   its machine does not answer, that is done as soon as it does.
@@ -82,8 +83,8 @@ Refusals have a text in `error` and, where a client must know them apart, a word
 in it. A token that was removed or replaced is still good at Anthropic until its owner deletes it at claude.ai, and fleetd no longer
 knows it, so it is not blanked any more.
 
-# The pool
+# Shared work
 
-`pool: true` has clients tell each person that the fleet works on their token too, and ask again those who were not told. **The
-lending itself is not built:** no token serves anything but its owner's devpod, and `fleetd -check` says so. `pool_min_left_5h`,
-`pool_min_left_week` and `owner_quiet` are its limits; they are checked when `fleet.yaml` is read, and nothing uses them yet.
+`pool: true` has clients tell each person that their token does shared work too, and ask those again who were not told. That is all
+it does: a token serves its owner's devpod and nothing else. `pool_min_left_5h`, `pool_min_left_week` and `owner_quiet` are checked
+when `fleet.yaml` is read, and nothing uses them.

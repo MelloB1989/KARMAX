@@ -37,6 +37,10 @@ func OwnerOf(account string) string {
 	return login
 }
 
+// ownWait is limitWait for a person's own token: nothing here knows its
+// windows, and each try too early is a turn that begins twice.
+const ownWait = 30 * time.Minute
+
 // owns asks for every devpod's person, without the lock: who answers reads the ledger.
 func (m *Manager) owns() map[string]Own {
 	if m.Own == nil {
@@ -77,7 +81,8 @@ func (m *Manager) mind(ctx context.Context, p *pod, own map[string]Own, now time
 			m.Log("devpod of %s: their token is there no more: it is ended", p.owner)
 			m.do(p, func() { _ = m.destroy(ctx, p) })
 		}
-	case p.renew && is == OwnYes, is == OwnNo && OwnerOf(p.account) != "":
+	case p.renew && is == OwnYes, is == OwnNo && OwnerOf(p.account) != "",
+		p.account != "" && OwnerOf(p.account) == "" && m.ownFor(p, own, now) != "": // theirs can be used again
 		p.renew = false
 		p.account, p.asked = "", now
 	}
