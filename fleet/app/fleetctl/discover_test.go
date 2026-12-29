@@ -176,6 +176,9 @@ func laptopEnv(t *testing.T) string {
 	dir := t.TempDir()
 	t.Setenv("FLEETD_URL", "")
 	t.Setenv("FLEET_TOKEN", "")
+	for _, k := range []string{"FLEET_TOKEN_FILE", "FLEET_AGENT_KEY", "FLEET_SANDBOX_KEY"} { // as on a laptop, not in an agent's container
+		t.Setenv(k, "")
+	}
 	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "none.yaml"))
 	t.Setenv("FLEETCTL_SERVER_FILE", filepath.Join(dir, "cfg", "server"))
 	return dir

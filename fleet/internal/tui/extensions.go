@@ -39,6 +39,9 @@ type (
 // fleetTabs are the fleet view's tabs, made anew: fleetctl's own, then the
 // registered screens', which show while the fleet has their extension.
 func (a *App) fleetTabs() []Tab {
+	if a.c.DeskOnly {
+		return []Tab{newSessions()}
+	}
 	tabs := defaultTabs()
 	a.extOf, a.extOn = map[Tab]string{}, nil
 	if a.opts.Ext == nil {

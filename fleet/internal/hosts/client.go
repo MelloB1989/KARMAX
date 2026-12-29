@@ -146,7 +146,7 @@ func (a *API) call(ctx context.Context, method, path string, in, out any, timeou
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("fleetd at %s did not answer in time: %w", c.Base, context.DeadlineExceeded)
 		}
-		return fmt.Errorf("fleetd unreachable at %s: %w", c.Base, err)
+		return &away{c.Base, err}
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
@@ -154,11 +154,7 @@ func (a *API) call(ctx context.Context, method, path string, in, out any, timeou
 		return err
 	}
 	if resp.StatusCode >= 300 {
-		var e struct{ Error string }
-		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return &StatusError{Code: resp.StatusCode, Msg: e.Error, Body: b}
-		}
-		return &StatusError{Code: resp.StatusCode, Msg: "fleetd: " + resp.Status, Body: b}
+		return refused(resp, b)
 	}
 	if out != nil {
 		return json.Unmarshal(b, out)
@@ -284,6 +280,7 @@ func (a *API) Desk(ctx context.Context, lines int) (*fleetapi.DeskList, error) {
 	if err := a.Do(ctx, "GET", fleetapi.PathDesk+"?lines="+fmt.Sprint(lines), nil, &l, CallTimeout); err != nil {
 		return nil, err
 	}
+	cleanList(&l)
 	return &l, nil
 }
 
@@ -296,6 +293,7 @@ func (a *API) DeskCreate(ctx context.Context, c fleetapi.DeskCreate) (*fleetapi.
 	if err := a.Do(ctx, "POST", fleetapi.PathDesk, c, &s, wait); err != nil {
 		return nil, err
 	}
+	cleanSession(&s)
 	return &s, nil
 }
 
@@ -309,6 +307,9 @@ func (a *API) DeskDirs(ctx context.Context, prefix string) ([]string, error) {
 	}
 	if err := a.Do(ctx, "GET", fleetapi.PathDeskDirs+"?prefix="+url.QueryEscape(prefix), nil, &d, CallTimeout); err != nil {
 		return nil, err
+	}
+	for i := range d.Dirs {
+		d.Dirs[i] = Plain(d.Dirs[i])
 	}
 	return d.Dirs, nil
 }

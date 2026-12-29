@@ -67,7 +67,7 @@ func (c *Conn) TailnetFleet() error {
 // not come along.
 func (c *Conn) use(f Fleet) {
 	if c.book != nil {
-		*c = Conn{Agent: c.Agent, Timeout: c.Timeout, Looked: c.Looked}
+		*c = Conn{Agent: c.Agent, Timeout: c.Timeout, Looked: c.Looked, stop: c.stop}
 	}
 	c.Base, c.Tailnet, c.Host, c.Reached, c.id = f.URL, f.Tailnet, f.Host, f.Reached, f.ID
 	c.bare, c.Fleetd = false, false
@@ -133,16 +133,12 @@ func (c *Conn) Open(ctx context.Context, method, path string, body io.Reader, hd
 		ExpectContinueTimeout: 3 * time.Second, DisableKeepAlives: true}
 	resp, err := (&http.Client{Transport: c.carry(c.over(tr))}).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fleetd unreachable at %s: %w", c.Base, err)
+		return nil, &away{c.Base, err}
 	}
 	if resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		var e struct{ Error string }
-		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return nil, &StatusError{Code: resp.StatusCode, Msg: e.Error, Body: b}
-		}
-		return nil, &StatusError{Code: resp.StatusCode, Msg: "fleetd: " + resp.Status, Body: b}
+		return nil, refused(resp, b)
 	}
 	return resp, nil
 }
@@ -163,7 +159,8 @@ type Conn struct {
 	// here, when set, is the carrier's: it checks before each request that this
 	// is the host that Base was saved for.
 	here func(ctx context.Context, token bool) (place, error)
-	id   string // its host in the book; "" when it is not known to be one
+	stop func() error // a follower's: why nothing is sent there now
+	id   string       // its host in the book; "" when it is not known to be one
 	// bare: Base came from a link, or was saved for no known tailnet. No token
 	// or key of this machine's goes there.
 	bare bool
@@ -208,16 +205,12 @@ func (c *Conn) send(method, path string, in, out any) error {
 	tr := &http.Transport{Proxy: proxyFor, DialContext: dialTo(&net.Dialer{Timeout: 10 * time.Second}), DisableKeepAlives: true}
 	resp, err := (&http.Client{Timeout: timeout, Transport: c.carry(c.over(tr))}).Do(req)
 	if err != nil {
-		return fmt.Errorf("fleetd unreachable at %s: %w", c.Base, err)
+		return &away{c.Base, err}
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		var e struct{ Error string }
-		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return &StatusError{Code: resp.StatusCode, Msg: e.Error, Body: b}
-		}
-		return &StatusError{Code: resp.StatusCode, Msg: "fleetd: " + resp.Status, Body: b}
+		return refused(resp, b)
 	}
 	if out != nil {
 		return json.Unmarshal(b, out)
@@ -233,6 +226,16 @@ type StatusError struct {
 }
 
 func (e *StatusError) Error() string { return e.Msg }
+
+// refused is the error of an answer with an error status. Its words go to a
+// terminal, so only plain text of them is kept.
+func refused(resp *http.Response, b []byte) *StatusError {
+	var e struct{ Error string }
+	if json.Unmarshal(b, &e) == nil && e.Error != "" {
+		return &StatusError{Code: resp.StatusCode, Msg: plainLines(e.Error), Body: b}
+	}
+	return &StatusError{Code: resp.StatusCode, Msg: "fleetd: " + Plain(resp.Status), Body: b}
+}
 
 // Status is the HTTP status fleetd answered (the TUI's Files tab tells a
 // refusal from a link that broke by it).
@@ -327,15 +330,11 @@ func (c *Conn) AsOperator() (*Conn, error) {
 // TermDialError is what fleetd said when it refused the upgrade.
 func TermDialError(base string, resp *http.Response, err error) error {
 	if resp == nil {
-		return fmt.Errorf("fleetd unreachable at %s: %w", base, err)
+		return &away{base, err}
 	}
 	var b []byte
 	if resp.Body != nil {
 		b, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
 	}
-	var e struct{ Error string }
-	if json.Unmarshal(b, &e) == nil && e.Error != "" {
-		return &StatusError{Code: resp.StatusCode, Msg: e.Error, Body: b}
-	}
-	return &StatusError{Code: resp.StatusCode, Msg: "fleetd: " + resp.Status, Body: b}
+	return refused(resp, b)
 }

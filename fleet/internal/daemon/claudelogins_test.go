@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"os"
@@ -518,5 +519,121 @@ func TestARenderedLoginThatCannotBeReadIsNoOtherLogin(t *testing.T) {
 	}
 	if err := r.GiveClaudeToken("asha@example.com", "agent-05", "op@example.com", now); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A token whose use cannot be recorded takes no working login away: the agent keeps the one before, and the admin hears what to do.
+func TestANewTokenWhoseUseCannotBeRecordedTakesNoLoginAway(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	r.put(t, "asha@example.com", true, now)
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	r.render(t)
+	raw, err := sql.Open("sqlite", filepath.Join(r.cfg.StateDir, "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER uses_down BEFORE INSERT ON claude_token_uses BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.PutClaudeToken(context.Background(), "asha@example.com", madeUpToken("next"), "", true, now); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := hostctl.GivenLogin(r.cfg, "agent-03"); v != madeUpToken("asha") || err != nil {
+		t.Errorf("agent-03 has another login, or none: %v", err)
+	}
+	if ls, err := r.db.ClaudeLogins(); err != nil || len(ls) != 1 || ls[0].Agent != "agent-03" {
+		t.Errorf("%+v %v", ls, err)
+	}
+	r.checkLeftOut(now)
+	if !r.deadLogin("agent-03").Since().IsZero() {
+		t.Error("agent-03 is signed out")
+	}
+	if !r.told(t, "op@example.com", "asha@example.com", "agent-03 keeps the one before", "`fleetctl claude-tokens use asha@example.com agent-03`") {
+		t.Error("the admin is not told what to do")
+	}
+}
+
+// A start that cannot give an agent its person's token tells the admin who gave it, not the log alone.
+func TestAStartThatCannotGiveALoginTellsWhoGaveIt(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	r.put(t, "asha@example.com", true, now)
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	r.render(t)
+	const started = "As fleetd started"
+
+	back := unread(t, r.cfg.EnvFile) // it cannot be compared
+	r.SetClaudeTokens(r.a)
+	back()
+	if !r.told(t, "op@example.com", started, "asha@example.com", "agent-03", "agents' logins") {
+		t.Error("an unreadable env file: nobody is told")
+	}
+
+	// asha's new token cannot be compared, so agent-03 keeps the one before; then bela gives the same token to agent-05.
+	next := madeUpToken("next")
+	back = unread(t, r.cfg.EnvFile)
+	if _, err := r.PutClaudeToken(context.Background(), "asha@example.com", next, "", true, now); err != nil {
+		t.Fatal(err)
+	}
+	back()
+	if _, err := r.PutClaudeToken(context.Background(), "bela@example.com", next, "bela@example.com", true, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.GiveClaudeToken("bela@example.com", "agent-05", "ed@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	r.render(t)
+	r.SetClaudeTokens(r.a)
+	if v, _ := hostctl.GivenLogin(r.cfg, "agent-03"); v != madeUpToken("asha") {
+		t.Error("agent-03 does not keep the one before")
+	}
+	if !r.told(t, "op@example.com", started, "asha@example.com", "agent-03", "agent-05 logs in with the same token") {
+		t.Error("a conflict at the start: the admin who gave asha's token is not told")
+	}
+}
+
+// A start that takes a person's token from its agent, as it may not log in with it any more, tells the admin who gave it, once.
+func TestAStartThatTakesALoginAwayTellsWhoGaveIt(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	r.put(t, "asha@example.com", true, now)
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	r.render(t)
+	count := func() int {
+		t.Helper()
+		ls, err := r.db.InboxOf("op@example.com", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, l := range ls {
+			if strings.Contains(l.Text, "As fleetd started, agent-03 stopped logging in with the Claude token of asha@example.com") {
+				n++
+			}
+		}
+		return n
+	}
+	was := r.cfg.ClaudeTokens
+	r.cfg.ClaudeTokens = &config.ClaudeTokens{Required: true, Pool: true, Orgs: []string{"org-another"}}
+	r.SetClaudeTokens(r.a)
+	if r.PersonsLogin("agent-03") {
+		t.Error("still given")
+	}
+	if count() != 1 || !r.told(t, "op@example.com", "agent-03 stopped logging in", "claude_tokens.orgs") {
+		t.Errorf("told %d times, want once with why", count())
+	}
+	r.SetClaudeTokens(r.a) // nothing more is taken away
+	if count() != 1 {
+		t.Errorf("a second start told it again: %d", count())
+	}
+	r.cfg.ClaudeTokens = was
+	r.SetClaudeTokens(r.a)
+	if !r.PersonsLogin("agent-03") || count() != 1 {
+		t.Errorf("back: given %v, told %d", r.PersonsLogin("agent-03"), count())
 	}
 }

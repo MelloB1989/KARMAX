@@ -77,12 +77,20 @@ func (l *Local) WhoIs(ctx context.Context, addr string) (Who, error) {
 		return Who{}, err
 	}
 	l.mu.Lock()
-	if s, ok := l.seen[ip]; ok && time.Since(s.at) < remember {
-		l.mu.Unlock()
+	s, ok := l.seen[ip]
+	l.mu.Unlock()
+	if ok && time.Since(s.at) < remember {
 		return s.who, nil
 	}
-	l.mu.Unlock()
+	return l.WhoIsNow(ctx, addr)
+}
 
+// WhoIsNow is WhoIs without what was remembered; its answer is remembered.
+func (l *Local) WhoIsNow(ctx context.Context, addr string) (Who, error) {
+	ip, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return Who{}, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		"http://"+localAPIHost+"/localapi/v0/whois?addr="+url.QueryEscape(addr), nil)
 	if err != nil {

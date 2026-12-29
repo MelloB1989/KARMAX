@@ -395,7 +395,11 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	var index []Route
 	may := map[scope][]string{}
 	inGroups := memberRoutes(ops)
+	noFleet := isDeskOnly(ops) // deskonly.go
 	route := func(pattern string, h func(w http.ResponseWriter, r *http.Request) (any, error), allowed ...scope) {
+		if noFleet && !deskRoutesOnly[pattern] {
+			return
+		}
 		allowed = withSandboxScope(pattern, allowed)
 		tagged := slices.Contains(allowed, guest) // a guest device may ask this by its tag
 		forMember := inGroups[pattern]
@@ -494,7 +498,11 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"version": Version, "uptime_s": int64(time.Since(started).Seconds())})
+		out := map[string]any{"version": Version, "uptime_s": int64(time.Since(started).Seconds())}
+		if noFleet {
+			out["kind"] = "desk" // a client knows it before it sends a token
+		}
+		_ = json.NewEncoder(w).Encode(out)
 	})
 	route("GET /v1", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return index, nil
@@ -518,7 +526,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if (s == full || s == relay || s == operator) && karmaxOff(ops) != nil {
 			out["karmax"] = "off" // fleetctl mcp offers no karmax tool then
 		}
-		if k := memoryKind(r, ops); k != "" {
+		if k := memoryKind(r, ops); k != "" && !noFleet {
 			out["memory"] = k
 		}
 		if c := callerOf(r); c != nil {

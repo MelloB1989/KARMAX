@@ -257,7 +257,7 @@ func (a *API) filesCall(ctx context.Context, method, path string, in, out any, t
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("fleetd at %s did not answer in time", a.C.Base)
 		}
-		return fmt.Errorf("fleetd unreachable at %s: %w", a.C.Base, err)
+		return &away{a.C.Base, err}
 	}
 	defer resp.Body.Close()
 	if err := statusOf(resp); err != nil {
@@ -357,7 +357,7 @@ func (a *API) sendBulk(ctx context.Context, method, path string, body io.Reader,
 			return resp, t.route, nil
 		}
 		if t.route != fleetapi.RouteLAN || ctx.Err() != nil {
-			return nil, t.route, fmt.Errorf("fleetd unreachable at %s: %w", t.Base, err)
+			return nil, t.route, &away{t.Base, err}
 		}
 		lanDown(t.Base)
 		if body != nil {

@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS notify_people (
   login TEXT PRIMARY KEY, name TEXT NOT NULL, stable_id TEXT NOT NULL, shared INTEGER NOT NULL, seen INTEGER NOT NULL, settings TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS notify_devices (
   id TEXT PRIMARY KEY, login TEXT NOT NULL, token TEXT NOT NULL UNIQUE, platform TEXT NOT NULL, version TEXT NOT NULL,
-  added INTEGER NOT NULL, seen INTEGER NOT NULL, stable_id TEXT NOT NULL, shared INTEGER NOT NULL);
+  added INTEGER NOT NULL, seen INTEGER NOT NULL, stable_id TEXT NOT NULL, shared INTEGER NOT NULL, mark TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT, login TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
   body TEXT NOT NULL, link TEXT NOT NULL, sender TEXT NOT NULL, at INTEGER NOT NULL, read INTEGER,
@@ -44,6 +44,7 @@ type NotifyDevice struct {
 	ID, Login, Token, Platform, Version string
 	StableID                            string // the tailnet device that registered it
 	Shared                              bool   // that device is of another tailnet
+	Mark                                string // the phone's for this fleetd, which its pushes carry; "" for none
 	Added, Seen                         time.Time
 }
 
@@ -112,9 +113,9 @@ func (db *DB) PutNotifyDevice(d NotifyDevice, most int, now time.Time) (id strin
 	if _, err := tx.Exec(`DELETE FROM notify_devices WHERE token=? AND login<>lower(?)`, d.Token, d.Login); err != nil {
 		return "", err
 	}
-	if err := tx.QueryRow(`INSERT INTO notify_devices(id, login, token, platform, version, added, seen, stable_id, shared) VALUES(?,lower(?),?,?,?,?,?,?,?)
-		ON CONFLICT(token) DO UPDATE SET platform=excluded.platform, version=excluded.version, seen=excluded.seen, stable_id=excluded.stable_id, shared=excluded.shared RETURNING id`,
-		d.ID, d.Login, d.Token, d.Platform, d.Version, now.Unix(), now.Unix(), d.StableID, d.Shared).Scan(&id); err != nil {
+	if err := tx.QueryRow(`INSERT INTO notify_devices(id, login, token, platform, version, added, seen, stable_id, shared, mark) VALUES(?,lower(?),?,?,?,?,?,?,?,?)
+		ON CONFLICT(token) DO UPDATE SET platform=excluded.platform, version=excluded.version, seen=excluded.seen, stable_id=excluded.stable_id, shared=excluded.shared, mark=excluded.mark RETURNING id`,
+		d.ID, d.Login, d.Token, d.Platform, d.Version, now.Unix(), now.Unix(), d.StableID, d.Shared, d.Mark).Scan(&id); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`DELETE FROM notify_devices WHERE login=lower(?) AND id<>? AND id NOT IN (
@@ -126,7 +127,7 @@ func (db *DB) PutNotifyDevice(d NotifyDevice, most int, now time.Time) (id strin
 
 // NotifyDevices are a login's, or everybody's with "".
 func (db *DB) NotifyDevices(login string) ([]NotifyDevice, error) {
-	rows, err := db.sql.Query(`SELECT id, login, token, platform, version, added, seen, stable_id, shared FROM notify_devices WHERE ?='' OR login=lower(?) ORDER BY added, rowid`, login, login)
+	rows, err := db.sql.Query(`SELECT id, login, token, platform, version, added, seen, stable_id, shared, mark FROM notify_devices WHERE ?='' OR login=lower(?) ORDER BY added, rowid`, login, login)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +136,7 @@ func (db *DB) NotifyDevices(login string) ([]NotifyDevice, error) {
 	for rows.Next() {
 		var d NotifyDevice
 		var added, seen int64
-		if err := rows.Scan(&d.ID, &d.Login, &d.Token, &d.Platform, &d.Version, &added, &seen, &d.StableID, &d.Shared); err != nil {
+		if err := rows.Scan(&d.ID, &d.Login, &d.Token, &d.Platform, &d.Version, &added, &seen, &d.StableID, &d.Shared, &d.Mark); err != nil {
 			return nil, err
 		}
 		d.Added, d.Seen = time.Unix(added, 0), time.Unix(seen, 0)

@@ -1,6 +1,6 @@
 //go:build !windows
 
-package fleetctl
+package ttylink
 
 import (
 	"context"
@@ -9,8 +9,8 @@ import (
 	"syscall"
 )
 
-// winch ticks when the terminal changes size (SIGWINCH).
-func winch(ctx context.Context, _ func() (int, int, bool)) <-chan struct{} {
+// Winch ticks when the terminal changes size (SIGWINCH).
+func Winch(ctx context.Context, _ func() (int, int, bool)) <-chan struct{} {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGWINCH)
 	out := make(chan struct{}, 1)
@@ -31,5 +31,5 @@ func winch(ctx context.Context, _ func() (int, int, bool)) <-chan struct{} {
 	return out
 }
 
-// enableVT: a Unix terminal reads escape sequences already.
-func enableVT(int) func() { return func() {} }
+// EnableVT: a Unix terminal reads escape sequences already.
+func EnableVT(int) func() { return func() {} }

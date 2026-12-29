@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -510,6 +511,22 @@ func TestTheTailnetAnswersToFleetdsOwnNamesAlone(t *testing.T) {
 		}
 		if rec := ask(route, "box-b.example.com:7878"); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "box-b.example.com") {
 			t.Errorf("%s at another name: %d %.80s", route, rec.Code, rec.Body)
+		}
+	}
+}
+
+// The answer to another name says which address to use, with the port of the listener asked, and names none of fleetd's names.
+func TestAnotherNameIsToldWhichAddressToUse(t *testing.T) {
+	t.Parallel()
+	n, _ := namesRig(t, boxA)
+	for l, want := range map[string]string{"tailnet": "http://<name>:7878", "relay": "http://<name>:7879", "otlp": "http://<name>:4318"} {
+		rec := askNamed(n.Only(l, served), "other.example.com:7878", "")
+		var body struct{ Error string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != 403 {
+			t.Fatalf("%s: %d %s", l, rec.Code, rec.Body)
+		}
+		if s := body.Error; !strings.Contains(s, "Use this machine's Tailscale name, "+want+".") || !strings.Contains(s, "names:") || strings.Contains(s, "box-ts") || strings.Contains(s, "100.64.0.1") {
+			t.Errorf("%s: %s", l, s)
 		}
 	}
 }

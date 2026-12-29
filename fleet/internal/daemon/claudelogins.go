@@ -256,8 +256,11 @@ func (f *Fleet) loginReplaced(t ledger.ClaudeToken, value string, now time.Time)
 		f.logErr("the login of "+l.Agent, f.db.RemoveClaudeLogin(t.Login))
 		text = fmt.Sprintf("%s gave a new Claude token, which %s does not get: %v. ", t.Login, l.Agent, no)
 	} else if err = f.db.AddClaudeTokenUse(ledger.ClaudeTokenUse{At: now, Login: t.Login, Task: l.Agent, Via: viaAgent}); err != nil {
-		f.Log("claude token of %s: its use could not be recorded, so %s does not get it: %v", t.Login, l.Agent, err)
-		value, text = "", fmt.Sprintf("%s gave a new Claude token, and fleetd could not record its use for %s: give it again. ", t.Login, l.Agent)
+		// Its working login is not taken away for a ledger that failed: it keeps the one before.
+		f.Log("claude token of %s: its use could not be recorded, so %s keeps the one before: %v", t.Login, l.Agent, err)
+		f.tellGranter(l.By, fmt.Sprintf("%s gave a new Claude token, and fleetd could not record its use for %s, so %s keeps the one before until you run `fleetctl claude-tokens use %s %s` and then %s.",
+			t.Login, l.Agent, l.Agent, t.Login, l.Agent, howToRoll), now)
+		return
 	}
 	if err := hostctl.GiveLogin(f.cfg, l.Agent, value); err != nil {
 		f.Log("claude token of %s: it cannot be written for %s: %v", t.Login, l.Agent, err)
@@ -281,6 +284,11 @@ func (f *Fleet) settleClaudeLogins(now time.Time) {
 		return
 	}
 	want := map[string]bool{}
+	type lostLogin struct {
+		ledger.ClaudeLogin
+		why error
+	}
+	var lost []lostLogin
 	for _, l := range ls {
 		t, _, err := f.db.ClaudeToken(l.Login)
 		if err != nil && !errors.Is(err, ledger.ErrNoClaudeToken) {
@@ -299,6 +307,9 @@ func (f *Fleet) settleClaudeLogins(now time.Time) {
 		}
 		if err != nil {
 			f.Log("claude token of %s: %s does not log in with it from the next render on: %v", l.Login, l.Agent, err)
+			if f.PersonsLogin(l.Agent) { // taken away by this start: a later one finds nothing given, and is silent
+				lost = append(lost, lostLogin{l, err})
+			}
 			continue
 		}
 		want[l.Agent] = true
@@ -309,8 +320,10 @@ func (f *Fleet) settleClaudeLogins(now time.Time) {
 		if err == nil {
 			err = hostctl.GiveLogin(f.cfg, l.Agent, v)
 		}
-		if err != nil {
+		if err != nil { // the login it had may be none: the admin who gave the token hears it, not the log alone
 			f.Log("claude token of %s: the login of %s stays as it was: %v", l.Login, l.Agent, err)
+			f.tellGranter(l.By, fmt.Sprintf("As fleetd started, the Claude token of %s was not given to %s, whose login it is: %v. %s keeps the login it had before, which may be none, until this is mended and you run %s.",
+				l.Login, l.Agent, err, l.Agent, howToRoll), now)
 		}
 	}
 	given, _ := hostctl.GivenLogins(f.cfg)
@@ -320,6 +333,9 @@ func (f *Fleet) settleClaudeLogins(now time.Time) {
 		}
 	}
 	f.checkLeftOut(now)
+	for _, l := range lost { // the admin who gave the token hears it, not the log alone
+		f.tellGranter(l.By, fmt.Sprintf("As fleetd started, %s stopped logging in with the Claude token of %s: %v. %s", l.Agent, l.Login, l.why, f.thenLogsIn(l.Agent)), now)
+	}
 }
 
 // checkLeftOut holds each agent whose login was taken away and that has no

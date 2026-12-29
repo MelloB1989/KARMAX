@@ -125,6 +125,8 @@ type Manager struct {
 	Relay func(ctx context.Context, to, from, text string) error
 	// RelayAs is Relay for a session of another OS user, sent as that user: their sessions are theirs to reach.
 	RelayAs func(ctx context.Context, user, to, from, text string) error
+	// Types makes Tell type the message, as its person's own words (Say): no relay, no model, and no word of who sent it.
+	Types bool
 	// Told, when set, is called with each message that Tell sends to a session,
 	// right before it goes: the session's hook can ask about it at once.
 	Told func(session, text string)
@@ -734,7 +736,7 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return invalidf("nothing to tell %s", name)
 	}
-	if m.Relay == nil {
+	if m.Relay == nil && !m.Types {
 		return invalidf("this fleetd cannot message sessions")
 	}
 	m.readFiles(ctx, name)
@@ -764,6 +766,10 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 	switch {
 	case !up:
 		return invalidf("%s is not running", r.Name)
+	case m.Types && r.Command == runShell && !p.claude: // Say would wait for a Claude Code that is not coming
+		return fmt.Errorf("%w: %s is a shell", ErrNotTaking, r.Name)
+	case m.Types:
+		return m.Say(ctx, r.Name, text, nil)
 	case p.peer == "":
 		return invalidf("no Claude Code in %s is taking messages (it is a shell, or still starting)", r.Name)
 	}
