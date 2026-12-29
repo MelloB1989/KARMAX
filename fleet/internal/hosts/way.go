@@ -192,8 +192,9 @@ func (b *Book) guard(h record) func(ctx context.Context, token bool) (netip.Addr
 	}
 }
 
-// ownLoopback is the address of a host on this machine, or of one that ssh
-// reaches at its own: ssh has checked that machine's key.
+// ownLoopback is the address of a host on this machine, where proveOwner
+// looks at each connection; or of one that ssh reaches at its own: ssh has
+// checked that machine's key, and nobody which account holds the port there.
 func ownLoopback(base string) (netip.Addr, error) {
 	ip, ok := loopback(base)
 	if !ok {
@@ -234,11 +235,10 @@ func savedGuard(c *Conn) func(ctx context.Context, token bool) (netip.Addr, erro
 // way is a new set of connections to h.
 func way(h *record) *http.Transport {
 	t := &http.Transport{Proxy: proxyFor, DialContext: dialTo(&net.Dialer{Timeout: 10 * time.Second})}
-	switch h.Reach {
-	case ReachSSH:
+	if _, own := loopback(h.URL); h.Reach == ReachSSH {
 		t = sshdial.Client(h.SSH, hostPort(h.URL)).Transport.(*http.Transport)
-	case ReachLocal:
-		t.Proxy = nil
+	} else if own {
+		t.Proxy, t.DialContext = nil, dialProven
 	}
 	t.MaxIdleConnsPerHost = 4 // through ssh, a connection is a process: keep a few
 	t.IdleConnTimeout, t.TLSHandshakeTimeout, t.MaxResponseHeaderBytes = 30*time.Second, 10*time.Second, 64<<10
