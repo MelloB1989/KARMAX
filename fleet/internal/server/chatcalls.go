@@ -39,21 +39,43 @@ func blankIn(ctx context.Context) func(string) string {
 // notShown stands for what a call shows while it is not known what is a secret.
 const notShown = "(not shown: fleetd cannot tell now what in it is a secret)"
 
+// blankFor is how long the secrets that fleetd holds are taken as read: a stream lasts, and a new one may come meanwhile.
+const blankFor = 30 * time.Second
+
 // withBlank has a request's calls go without the secrets that fleetd holds; they are read when the first is shown.
 func withBlank(r *http.Request, ops Ops) *http.Request {
-	held := sync.OnceValue(func() func(string) string {
-		o, err := opsAs[agentWatchOps](ops)
-		if err != nil || o.AgentWatch() == nil { // no fleet: what looks like a secret is taken out all the same
-			return agentwatch.Blank
+	var mu sync.Mutex
+	var mask func(string) string
+	var at time.Time
+	return r.WithContext(context.WithValue(r.Context(), blankKey{}, func(s string) string {
+		mu.Lock()
+		if mask == nil || time.Since(at) > blankFor {
+			mask, at = maskOf(ops), time.Now()
 		}
-		mask, err := o.AgentWatch().Masker()
-		if err != nil {
-			chatLog("chat: what is a secret: %v", err)
-			return func(string) string { return notShown }
-		}
-		return func(s string) string { return agentwatch.Blank(mask(s)) }
-	})
-	return r.WithContext(context.WithValue(r.Context(), blankKey{}, func(s string) string { return held()(s) }))
+		f := mask
+		mu.Unlock()
+		return f(s)
+	}))
+}
+
+func maskOf(ops Ops) func(string) string {
+	o, err := opsAs[agentWatchOps](ops)
+	if err != nil || o.AgentWatch() == nil { // no fleet: what looks like a secret is taken out all the same
+		return agentwatch.Blank
+	}
+	held, err := o.AgentWatch().Masker()
+	if err != nil {
+		chatLog("chat: what is a secret: %v", err)
+		return func(string) string { return notShown }
+	}
+	return func(s string) string { return agentwatch.Blank(held(s)) }
+}
+
+func (s chatReader) blanks() func(string) string {
+	if s.blank == nil {
+		return agentwatch.Blank
+	}
+	return s.blank
 }
 
 func deskCall(id, name string, in json.RawMessage, at time.Time, blank func(string) string) *fleetapi.ToolCallWhole {

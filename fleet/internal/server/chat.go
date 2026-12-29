@@ -23,6 +23,7 @@ import (
 	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/agentwatch"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
@@ -1025,6 +1026,8 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 				whole := string(bl.Input)
 				if show != nil {
 					whole = show(cmp.Or(bl.Name, "?"), whole)
+				} else {
+					whole = agentwatch.Input(bl.Name, whole, seen.blanks())
 				}
 				in := []rune(whole)
 				if len(in) > toolRunes {

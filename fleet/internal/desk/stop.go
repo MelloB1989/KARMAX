@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 )
 
@@ -22,11 +23,15 @@ const (
 // box; messages that it has taken itself come next. may, when given, is asked
 // right before the key, and its undo is called when none was pressed.
 func (m *Manager) Stop(ctx context.Context, name string, may func() (undo func(), err error)) (bool, error) {
+	asked := time.Now()
 	leave, err := m.saying.enter(ctx, name) // no Escape between a message's paste and its Enter
 	if err != nil {
 		return false, err
 	}
 	defer leave()
+	if m.stoppedAfter(name, asked) { // somebody else's stop ended the answer that this one is for
+		return false, nil
+	}
 	if busy, _, _, err := m.inTurn(ctx, name); err != nil || !busy {
 		return false, err
 	}
@@ -67,11 +72,13 @@ func (m *Manager) Stop(ctx context.Context, name string, may func() (undo func()
 	for time.Since(since) < stopShows {
 		busy, user, id, err := m.inTurn(ctx, name)
 		if err == nil && !busy {
+			m.noteStop(name)
 			m.touch()
 			return true, nil
 		}
 		if err == nil { // it may be in its next turn already
 			if b, e := m.TranscriptEnd(ctx, user, id, stopTail); e == nil && interrupted(b, since) {
+				m.noteStop(name)
 				m.touch()
 				return true, nil
 			}
@@ -81,6 +88,24 @@ func (m *Manager) Stop(ctx context.Context, name string, may func() (undo func()
 		}
 	}
 	return false, fmt.Errorf("%w: Claude Code does not show that it stopped", ErrNotTaking)
+}
+
+// stoppedAfter says that a stop of session name was done after a time.
+func (m *Manager) stoppedAfter(name string, at time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stopped[name].After(at)
+}
+
+// noteStop notes that session name was stopped just now.
+func (m *Manager) noteStop(name string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped == nil {
+		m.stopped = map[string]time.Time{}
+	}
+	maps.DeleteFunc(m.stopped, func(_ string, at time.Time) bool { return time.Since(at) > time.Hour })
+	m.stopped[name] = time.Now()
 }
 
 // inTurn says whether session name's Claude Code is in a turn, and which one it is.

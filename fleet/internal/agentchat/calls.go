@@ -31,11 +31,12 @@ func PlainCall(id, name string, in json.RawMessage, at time.Time, secret bool, m
 		c.Title, c.Input = LookedInto, LookedInto
 		return c
 	}
+	seen := agentwatch.Input(name, string(in), mask) // the title too is of this: what is hidden here is hidden there
 	var f map[string]any
-	_ = json.Unmarshal(in, &f)
+	_ = json.Unmarshal([]byte(seen), &f)
 	for _, k := range titleOf {
 		if s, _ := f[k].(string); strings.TrimSpace(s) != "" {
-			c.Title = title(mask(s))
+			c.Title = title(s)
 			break
 		}
 	}
@@ -46,9 +47,9 @@ func PlainCall(id, name string, in json.RawMessage, at time.Time, secret bool, m
 				words = append(words, s)
 			}
 		}
-		c.Title = title(mask(strings.Join(words, " ")))
+		c.Title = title(strings.Join(words, " "))
 	}
-	c.Input, c.InputCut = cutCall(agentwatch.Input(name, string(in), mask))
+	c.Input, c.InputCut = cutCall(seen)
 	return c
 }
 
@@ -89,9 +90,12 @@ func EndCall(c fleetapi.ToolCall, failed bool, at time.Time) fleetapi.ToolCall {
 	return c
 }
 
-// callLooks is how much of an output is looked at for what must not be shown: a
-// secret that begins within what is shown is whole in it.
-const callLooks = 4 * fleetapi.CallMost
+// callLooks is how much of an output is looked at for what must not be shown,
+// and callEnds how much of its end is left out then: more than a secret has.
+const (
+	callLooks = 128 << 10
+	callEnds  = 16 << 10
+)
 
 // CallOutput is a tool's result as it may be seen: its text, and a word for what is none.
 func CallOutput(content json.RawMessage, mask func(string) string) (string, bool) {
@@ -115,7 +119,10 @@ func CallOutput(content json.RawMessage, mask func(string) string) (string, bool
 	if long {
 		s = strings.ToValidUTF8(s[:callLooks], "")
 	}
-	s, cut := cutCall(mask(s))
+	if s = mask(s); long { // a secret that lay across the cut is not known by its beginning
+		s = strings.ToValidUTF8(s[:max(0, len(s)-callEnds)], "")
+	}
+	s, cut := cutCall(s)
 	return s, cut || long
 }
 

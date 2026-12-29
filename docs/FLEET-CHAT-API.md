@@ -151,7 +151,7 @@ curl -X POST $F/v1/chat/sessions/chat-0123456789abcdef/stop
 
 - `"stopped":false`: no answer was being written, and nothing changed. `can` of a session has `stop` while there is one.
 - It takes the right to write there. A 409 is a session here whose screen cannot be stopped now, for a dialog is open:
-  answer that. The session itself is never ended, what waits in the queue stays there and goes on by itself, and the next
+  answer that. Two at one moment end one answer, and one of them is told `false`. The session itself is never ended, what waits in the queue stays there and goes on by itself, and the next
   message goes on in the same chat.
 - What was said until then stays. An assistant's message with `stopped` says who stopped it, in `/messages` and as the
   stream's event `message`:
@@ -242,7 +242,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR&last=100
 - A cursor's form is fleetd's own: compare it, keep it, do not read it. One that fleetd cannot read is a 400.
 - A compacted session goes on in the same transcript: its cursors stay good.
 
-A tool's `text` is its input, cut at 2000 characters. **What an assistant does** is in `call`, the same object everywhere:
+A tool's `text` is its input without secrets, cut at 2000 characters. **What an assistant does** is in `call`, the same object everywhere:
 
 ```json
 {"id":"toolu_01","name":"Bash","title":"go test ./...","state":"ok","at":"2026-01-02T03:04:05Z","ms":5120}

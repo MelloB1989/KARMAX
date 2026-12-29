@@ -272,7 +272,7 @@ func (r *reader) line(b []byte) {
 		for _, bl := range blocks {
 			switch was, known := r.open[cmp.Or(bl.Of, bl.ID)]; {
 			case bl.Type == "tool_use" && !known:
-				r.tool(fleetapi.ChatTool{ID: bl.ID, Tool: bl.Name, Text: toolSays(bl.Name, bl.Input), State: fleetapi.ToolRunning, Call: r.begins(bl.ID, bl.Name, bl.Input, l.At)})
+				r.tool(fleetapi.ChatTool{ID: bl.ID, Tool: bl.Name, Text: toolSays(bl.Name, bl.Input, r.blank), State: fleetapi.ToolRunning, Call: r.begins(bl.ID, bl.Name, bl.Input, l.At)})
 			case bl.Type == "tool_result" && known && was.State == fleetapi.ToolRunning:
 				was.State, was.Call = fleetapi.ToolDone, r.ends(was.Call, bl.Failed, bl.Content, l.At)
 				r.tool(was)
@@ -343,12 +343,12 @@ func (r *reader) told() {
 	r.tell(r.now)
 }
 
-// ToolText is a tool's input as a chat shows it.
-func ToolText(in json.RawMessage) string {
-	if r := []rune(string(in)); len(r) > toolRunes {
+// ToolText is a tool's input, without its secrets, as a chat shows it.
+func ToolText(in string) string {
+	if r := []rune(in); len(r) > toolRunes {
 		return string(r[:toolRunes]) + "…"
 	}
-	return string(in)
+	return in
 }
 
 // TurnID is the turn a chat is in, "" for none.

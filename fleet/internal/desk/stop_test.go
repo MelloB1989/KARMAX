@@ -97,3 +97,31 @@ func TestInterrupted(t *testing.T) {
 		t.Error("the line of a stop is not known from others")
 	}
 }
+
+// Two people stop at one moment, and the next turn begins at once: the second does not end that one.
+func TestTwoStopsEndOneAnswer(t *testing.T) {
+	t.Parallel()
+	d, got := stopDesk(t, `busy "$id"`)
+	eventually(t, "it is in a turn", func() bool { busy, _, _, err := d.inTurn(context.Background(), "chat-1"); return busy && err == nil })
+	leave, err := d.saying.enter(context.Background(), "chat-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan bool, 1)
+	go func() {
+		did, err := d.Stop(context.Background(), "chat-1", nil)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- did
+	}()
+	time.Sleep(200 * time.Millisecond) // it waits behind the first, whose stop is done now
+	d.noteStop("chat-1")
+	leave()
+	if <-done || typed(got) != "" {
+		t.Errorf("the second one stopped the next answer: typed %q", typed(got))
+	}
+	if did, err := d.Stop(context.Background(), "chat-1", nil); !did || err != nil {
+		t.Errorf("a stop that comes later: %v %v", did, err)
+	}
+}

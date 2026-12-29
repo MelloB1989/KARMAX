@@ -114,3 +114,22 @@ func TestCallTitles(t *testing.T) {
 		t.Errorf("output %q", s)
 	}
 }
+
+// The old field text is as clean as the new ones, and a file of secrets hides the title too.
+func TestNoSecretInACallsWords(t *testing.T) {
+	t.Parallel()
+	shown, _ := heard("\n", begins, used("t1", "Bash", `{"command":"API_TOKEN=abcdefgh12345678 gh api user"}`, "", false))
+	x := shown[len(shown)-1].Tools[0]
+	if strings.Contains(x.Text+x.Call.Title, "abcdefgh12345678") || !strings.Contains(x.Text, "gh api user") {
+		t.Errorf("told %q, %q", x.Text, x.Call.Title)
+	}
+	if c := PlainCall("t1", "Grep", json.RawMessage(`{"pattern":"hush-hush","path":"/home/op/.env"}`), time.Time{}, false, agentwatch.Blank); strings.Contains(c.Title+c.Input, "hush") {
+		t.Errorf("of a file of secrets: %+v", c)
+	}
+	held := "held" + strings.Repeat("v", 60)
+	mask := func(s string) string { return strings.ReplaceAll(s, held, "") }
+	out, _ := json.Marshal(strings.Repeat(held, callLooks/len(held)) + strings.Repeat(" ", callLooks%len(held)/2) + held + "end")
+	if s, cut := CallOutput(out, mask); strings.Contains(s, "held") || !cut {
+		t.Errorf("a secret across the cut shows: %q", s)
+	}
+}

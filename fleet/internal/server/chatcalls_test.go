@@ -47,3 +47,16 @@ func TestCallsOfASession(t *testing.T) {
 		t.Errorf("a stranger: %d %s", r.Code, r.Body)
 	}
 }
+
+func TestAToolsTextHasNoSecret(t *testing.T) {
+	t.Parallel()
+	c := newQueueRig(t)
+	c.f.write("claude-mate", strings.Replace(callBegins, "make test", "API_TOKEN=abcdefgh12345678 make test", 1))
+	ms := c.read(writerIP(1)).Messages
+	if len(ms) != 1 || strings.Contains(ms[0].Text+ms[0].Call.Title, "abcdefgh12345678") || !strings.Contains(ms[0].Text, "make test") {
+		t.Errorf("read %+v", ms)
+	}
+	if b := c.do(writerIP(1), "GET", queueChat+"/messages?last=5", "").Body.String(); strings.Contains(b, "abcdefgh12345678") {
+		t.Errorf("a page has it: %s", b)
+	}
+}
