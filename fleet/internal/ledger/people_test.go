@@ -96,3 +96,32 @@ func TestSeePeopleIsOneTransaction(t *testing.T) {
 		t.Errorf("%+v %v", got, err)
 	}
 }
+
+// A ledger made by either side of release-25 alone opens with both columns: people_seen.shared and notify_devices.mark.
+func TestALedgerOfEitherSideGetsBothColumns(t *testing.T) {
+	for name, drop := range map[string]string{
+		"without people_seen.shared":  `ALTER TABLE people_seen DROP COLUMN shared`,
+		"without notify_devices.mark": `ALTER TABLE notify_devices DROP COLUMN mark`,
+		"without either":              `ALTER TABLE people_seen DROP COLUMN shared; ALTER TABLE notify_devices DROP COLUMN mark`,
+	} {
+		path := filepath.Join(t.TempDir(), "fleet.db")
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.sql.Exec(drop); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		if db, err = Open(path); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, c := range [][2]string{{"people_seen", "shared"}, {"notify_devices", "mark"}} {
+			var n int
+			if err := db.sql.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name=?`, c[0], c[1]).Scan(&n); err != nil || n != 1 {
+				t.Errorf("%s: %s.%s is not there: %v", name, c[0], c[1], err)
+			}
+		}
+		db.Close()
+	}
+}
