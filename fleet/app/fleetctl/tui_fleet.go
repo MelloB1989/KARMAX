@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"sync"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 	"github.com/MelloB1989/karmax/fleet/internal/tui"
 )
@@ -66,7 +66,7 @@ func (f *follower) run(ctx context.Context) {
 // poll reads the tailnet once, and moves to its fleet when it changed.
 func (f *follower) poll(ctx context.Context) {
 	pctx, cancel := context.WithTimeout(ctx, followEvery)
-	st, err := upStatus(pctx, f.ts, true)
+	st, err := hosts.UpStatus(pctx, f.ts, true)
 	cancel()
 	if err != nil {
 		return // Tailscale down or switching: requests fail, and say so
@@ -80,11 +80,11 @@ func (f *follower) poll(ctx context.Context) {
 	}
 	if same && (cur.base != "" || none != nil && time.Since(looked) < researchNone) {
 		f.mu.Lock()
-		f.path = pathTo(st, cur.base, f.host)
+		f.path = hosts.PathTo(st, cur.base, f.host)
 		f.mu.Unlock()
 		return
 	}
-	nf, err := fleetFor(st, f.say, false)
+	nf, err := hosts.FleetFor(st, f.say, false)
 	next := *cur
 	next.tailnet, next.looked = st.Tailnet, false
 	f.mu.Lock()
@@ -103,11 +103,11 @@ func (f *follower) poll(ctx context.Context) {
 		return
 	}
 	next.base, next.host, next.reached = nf.URL, nf.Host, nf.Reached
-	f.c, f.none, f.host, f.path = &next, nil, nf.Host, pathTo(st, nf.URL, nf.Host)
+	f.c, f.none, f.host, f.path = &next, nil, nf.Host, hosts.PathTo(st, nf.URL, nf.Host)
 	if !same || none != nil {
 		f.notice = fmt.Sprintf("now on tailnet %s: fleetd %s", st.Tailnet, nf.Host)
 	}
-	saveLast(st.Tailnet)
+	hosts.SaveLast(st.Tailnet)
 	f.changed()
 }
 
@@ -149,19 +149,6 @@ func (f *follower) changed() {
 	f.gen = make(chan struct{})
 }
 
-// pathTo is how traffic flows to the peer base is on (or, by name, host).
-func pathTo(st *tailnet.Status, base, host string) string {
-	if u, err := url.Parse(base); err == nil {
-		if p, ok := st.Find(u.Hostname()); ok {
-			return p.Path()
-		}
-	}
-	if p, ok := st.Find(host); ok && host != "" {
-		return p.Path()
-	}
-	return ""
-}
-
 // takeNotice is the last switch's notice, once.
 func (f *follower) takeNotice() string {
 	f.mu.Lock()
@@ -191,11 +178,11 @@ func (t tuiFleets) Changed() <-chan struct{} {
 	return gen
 }
 
-func (t tuiFleets) State() (desk, files string) { return statePaths(t.f.client().tailnet) }
+func (t tuiFleets) State() (desk, files string) { return hosts.StatePaths(t.f.client().tailnet) }
 
 func (t tuiFleets) List() []tui.FleetChoice {
-	all := loadFleets()
-	if fleetHost() != "" || runsHere(all, tailnet.Peer{}, false) != "" {
+	all := hosts.LoadFleets()
+	if hosts.FleetHost() != "" || hosts.RunsHere(all, tailnet.Peer{}, false) != "" {
 		return nil
 	}
 	on := t.f.client().tailnet
@@ -207,17 +194,17 @@ func (t tuiFleets) List() []tui.FleetChoice {
 }
 
 func (t tuiFleets) Switch(ctx context.Context, tn string) error {
-	all := loadFleets()
-	if err := switchRefusal(all); err != nil {
+	all := hosts.LoadFleets()
+	if err := hosts.SwitchRefusal(all); err != nil {
 		return err
 	}
-	to, err := findFleet(all, tn)
+	to, err := hosts.FindFleet(all, tn)
 	if err != nil {
 		return err
 	}
 	defer t.f.resume(ctx)
-	_, err = switchFleet(ctx, t.f.ts, to, func(ctx context.Context) (string, string) {
-		on, c := onNow(ctx, t.f.ts), t.f.client()
+	_, err = hosts.SwitchFleet(ctx, t.f.ts, to, func(ctx context.Context) (string, string) {
+		on, c := hosts.OnNow(ctx, t.f.ts), t.f.client()
 		if c.tailnet != on {
 			return on, "" // the follower is not there yet
 		}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
@@ -151,8 +152,8 @@ func (f *switchingTailscaled) switchTo(tailnet string) {
 func probes(t *testing.T, urls map[string]string) func() []string {
 	var mu sync.Mutex
 	var asked []string
-	old := probeURL
-	probeURL = func(ip netip.Addr) string {
+	old := hosts.ProbeURL
+	hosts.ProbeURL = func(ip netip.Addr) string {
 		mu.Lock()
 		asked = append(asked, ip.String())
 		mu.Unlock()
@@ -161,7 +162,7 @@ func probes(t *testing.T, urls map[string]string) func() []string {
 		}
 		return "http://127.0.0.1:1"
 	}
-	t.Cleanup(func() { probeURL = old })
+	t.Cleanup(func() { hosts.ProbeURL = old })
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -210,7 +211,7 @@ func TestCommandsGoToTheCurrentTailnetsFleetd(t *testing.T) {
 		t.Fatalf("home again, probed once: a %v", a.paths)
 	}
 	got := map[string]string{}
-	for _, f := range loadFleets() {
+	for _, f := range hosts.LoadFleets() {
 		got[f.Tailnet] = f.Host + " " + f.URL
 	}
 	if got[home] != "build-1 "+a.srv.URL || got[office] != "runner-1 "+b.srv.URL {
@@ -258,16 +259,16 @@ func TestDiscoveryKeepsTheFleetdThatKnowsYou(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), c.want) {
 					t.Fatalf("err %v, want %q", err, c.want)
 				}
-				if len(loadFleets()) != 0 {
-					t.Fatalf("saved %v", loadFleets())
+				if len(hosts.LoadFleets()) != 0 {
+					t.Fatalf("saved %v", hosts.LoadFleets())
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if f, ok := fleetOn(home); !ok || f.Host != c.want {
-				t.Fatalf("saved %+v", loadFleets())
+			if f, ok := hosts.FleetOn(home); !ok || f.Host != c.want {
+				t.Fatalf("saved %+v", hosts.LoadFleets())
 			}
 		})
 	}
@@ -290,8 +291,8 @@ func TestTheOldSavedServerMigrates(t *testing.T) {
 	if a.count("/v1/tasks") != 1 || len(asked()) != 0 {
 		t.Fatalf("a %v, probed %v", a.paths, asked())
 	}
-	if f, ok := fleetOn(home); !ok || f.URL != a.srv.URL {
-		t.Fatalf("saved %+v", loadFleets())
+	if f, ok := hosts.FleetOn(home); !ok || f.URL != a.srv.URL {
+		t.Fatalf("saved %+v", hosts.LoadFleets())
 	}
 }
 
@@ -301,14 +302,14 @@ func TestAFleetdThatStoppedAnsweringIsFoundAgain(t *testing.T) {
 	a := newTailnetFleetd(t, "home", "full")
 	newSwitchingTailscaled(t, map[string][]fakePeer{home: {{name: "build-2", ip: "100.64.0.3"}}}, home)
 	probes(t, map[string]string{"100.64.0.3": a.srv.URL})
-	if err := saveFleet(savedFleet{Tailnet: home, URL: "http://127.0.0.1:1", Host: "build-1"}); err != nil {
+	if err := hosts.SaveFleet(hosts.Fleet{Tailnet: home, URL: "http://127.0.0.1:1", Host: "build-1"}); err != nil {
 		t.Fatal(err)
 	}
 	captureStdout(t, func() error { return run("tasks", []string{"--json"}) })
 	if a.count("/v1/tasks") != 1 {
 		t.Fatalf("a %v", a.paths)
 	}
-	if f, _ := fleetOn(home); f.URL != a.srv.URL || f.Host != "build-2" {
+	if f, _ := hosts.FleetOn(home); f.URL != a.srv.URL || f.Host != "build-2" {
 		t.Fatalf("saved %+v", f)
 	}
 }
@@ -317,7 +318,7 @@ func TestFleetdURLStillWins(t *testing.T) {
 	laptopEnv(t)
 	a, c := newTailnetFleetd(t, "home", "full"), newTailnetFleetd(t, "elsewhere", "full")
 	ts := newSwitchingTailscaled(t, map[string][]fakePeer{home: {{name: "build-1", ip: "100.64.0.3"}}}, home)
-	if err := saveFleet(savedFleet{Tailnet: home, URL: a.srv.URL, Host: "build-1"}); err != nil {
+	if err := hosts.SaveFleet(hosts.Fleet{Tailnet: home, URL: a.srv.URL, Host: "build-1"}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FLEETD_URL", c.srv.URL)
@@ -348,17 +349,17 @@ func TestConnectSavesUnderTheCurrentTailnet(t *testing.T) {
 	b := newTailnetFleetd(t, "office", "guest")
 	newSwitchingTailscaled(t, map[string][]fakePeer{office: {{name: "runner-1", ip: "127.0.0.1"}}}, office)
 	captureStdout(t, func() error { return run("connect", []string{b.srv.URL}) })
-	if f, ok := fleetOn(office); !ok || f.URL != b.srv.URL || f.Host != "runner-1" {
-		t.Fatalf("saved %+v", loadFleets())
+	if f, ok := hosts.FleetOn(office); !ok || f.URL != b.srv.URL || f.Host != "runner-1" {
+		t.Fatalf("saved %+v", hosts.LoadFleets())
 	}
 }
 
 func TestFleetsListsEachTailnetsFleetAndForgets(t *testing.T) {
 	laptopEnv(t)
 	newSwitchingTailscaled(t, map[string][]fakePeer{home: {{name: "build-1", ip: "100.64.0.3", curAddr: "192.168.1.20:41641", relay: "fra"}}}, home)
-	for _, f := range []savedFleet{{Tailnet: home, URL: "http://100.64.0.3:7878", Host: "build-1"},
+	for _, f := range []hosts.Fleet{{Tailnet: home, URL: "http://100.64.0.3:7878", Host: "build-1"},
 		{Tailnet: office, URL: "http://100.64.1.3:7878", Host: "runner-1"}} {
-		if err := saveFleet(f); err != nil {
+		if err := hosts.SaveFleet(f); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -369,8 +370,8 @@ func TestFleetsListsEachTailnetsFleetAndForgets(t *testing.T) {
 		t.Fatalf("fleets:\n%s", out)
 	}
 	captureStdout(t, func() error { return run("fleets", []string{"forget", office}) })
-	if _, ok := fleetOn(office); ok || len(loadFleets()) != 1 {
-		t.Fatalf("after forget %+v", loadFleets())
+	if _, ok := hosts.FleetOn(office); ok || len(hosts.LoadFleets()) != 1 {
+		t.Fatalf("after forget %+v", hosts.LoadFleets())
 	}
 	if err := run("fleets", []string{"forget", office}); err == nil {
 		t.Fatal("forgot it twice")
@@ -451,12 +452,12 @@ func TestTheTUIFollowsTheTailnet(t *testing.T) {
 // answer stands in for the terminal: confirm answers yes, or asked false off one; it returns the questions.
 func answer(t *testing.T, yes, asked bool) *[]string {
 	var qs []string
-	old := confirm
-	confirm = func(q string) (bool, bool) {
+	old := hosts.Confirm
+	hosts.Confirm = func(q string) (bool, bool) {
 		qs = append(qs, q)
 		return yes, asked
 	}
-	t.Cleanup(func() { confirm = old })
+	t.Cleanup(func() { hosts.Confirm = old })
 	return &qs
 }
 
@@ -491,7 +492,7 @@ func TestDiscoveryTrustsOnlyYourOrTaggedDevices(t *testing.T) {
 			if c.wantAsked > 0 && (*qs)[0] != "fleetd on desk-9 (owned by sam@example.com) knows you as admin. Use it for tailnet office.example.com?" {
 				t.Fatalf("asked %q", (*qs)[0])
 			}
-			f, saved := fleetOn(office)
+			f, saved := hosts.FleetOn(office)
 			if strings.Contains(c.want, " ") {
 				if err == nil || !strings.Contains(err.Error(), c.want) || saved {
 					t.Fatalf("err %v, want %q; saved %+v", err, c.want, f)
@@ -523,7 +524,7 @@ func TestRediscoveryDoesNotSwitchToAStrangersFleetd(t *testing.T) {
 			newSwitchingTailscaled(t, map[string][]fakePeer{home: {c.peer}}, home)
 			probes(t, map[string]string{"100.64.0.7": a.srv.URL})
 			answer(t, false, false)
-			if err := saveFleet(savedFleet{Tailnet: home, URL: "http://127.0.0.1:1", Host: "build-1"}); err != nil {
+			if err := hosts.SaveFleet(hosts.Fleet{Tailnet: home, URL: "http://127.0.0.1:1", Host: "build-1"}); err != nil {
 				t.Fatal(err)
 			}
 			c2, err := newClient()
@@ -531,7 +532,7 @@ func TestRediscoveryDoesNotSwitchToAStrangersFleetd(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = c2.do("GET", "/v1/tasks", nil, nil)
-			f, _ := fleetOn(home)
+			f, _ := hosts.FleetOn(home)
 			if c.ok != (err == nil) || c.ok != (f.URL == a.srv.URL) || c.ok != (a.count("/v1/tasks") == 1) {
 				t.Fatalf("err %v, saved %+v, fleetd saw %v", err, f, a.paths)
 			}

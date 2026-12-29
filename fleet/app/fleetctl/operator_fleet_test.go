@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
@@ -69,14 +70,14 @@ func (f *authFleetd) requests() int {
 
 func writeToken(t *testing.T, tailnet, tok string, mode os.FileMode) {
 	t.Helper()
-	putFile(t, fileOf(t, tailnet, tokenFile), tok, mode)
+	putFile(t, fileOf(t, tailnet, hosts.TokenFile), tok, mode)
 }
 
 // noEnvToken unsets FLEET_OPERATOR_TOKEN until the test ends.
 func noEnvToken(t *testing.T) {
 	t.Helper()
-	t.Setenv(operatorTokenEnv, "")
-	os.Unsetenv(operatorTokenEnv)
+	t.Setenv(hosts.OperatorTokenEnv, "")
+	os.Unsetenv(hosts.OperatorTokenEnv)
 }
 
 func decideOn(c *client) error {
@@ -106,8 +107,8 @@ func TestAFollowedSwitchNeverCarriesATokenAcross(t *testing.T) {
 	dir := twoFleets(t, a.srv.URL, b.srv.URL)
 	legacyFiles(t, dir)
 	writeServer(t, dir, a.srv.URL)
-	t.Setenv(operatorTokenEnv, "op-env")
-	t.Setenv(operatorTokenTailnetEnv, netA)
+	t.Setenv(hosts.OperatorTokenEnv, "op-env")
+	t.Setenv(hosts.OperatorTokenTailnetEnv, netA)
 	ts := newSwitchingTailscaled(t, map[string][]fakePeer{netA: nil, netB: nil}, netA)
 	c, err := newClient() // the single token is A's
 	if err != nil {
@@ -125,7 +126,7 @@ func TestAFollowedSwitchNeverCarriesATokenAcross(t *testing.T) {
 	ts.switchTo(netB)
 	ac.f.poll(ctx)
 	decide(b, "")
-	os.Unsetenv(operatorTokenEnv)
+	os.Unsetenv(hosts.OperatorTokenEnv)
 	decide(b, "")
 	for _, tok := range []string{"op-env", "op-legacy"} {
 		if b.sawToken(tok) {
@@ -186,9 +187,9 @@ func TestAFleetHostStillUsesItsSingleToken(t *testing.T) {
 	t.Setenv("FLEET_TOKEN", "the-full-token")
 	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "fleet.yaml"))
 	putFile(t, filepath.Join(dir, "fleet.yaml"), "", 0o600)
-	old := localIP
-	localIP = func(ip netip.Addr) bool { return ip.IsLoopback() }
-	t.Cleanup(func() { localIP = old })
+	old := hosts.LocalIP
+	hosts.LocalIP = func(ip netip.Addr) bool { return ip.IsLoopback() }
+	t.Cleanup(func() { hosts.LocalIP = old })
 	c, err := newClient()
 	if err != nil {
 		t.Fatal(err)

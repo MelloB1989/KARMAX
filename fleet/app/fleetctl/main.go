@@ -34,6 +34,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
@@ -315,18 +316,10 @@ type exitCode struct{ code int }
 
 func (e exitCode) Error() string { return fmt.Sprintf("exit %d", e.code) }
 
-func configPath() string {
-	if p := os.Getenv("FLEET_CONFIG"); p != "" {
-		return p
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".karmax", "fleet", "fleet.yaml")
-}
-
 func loadConfig() (*config.Config, error) {
-	c, err := config.Load(configPath())
+	c, err := config.Load(hosts.ConfigPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no fleet.yaml at %s (set FLEET_CONFIG); this command runs on a fleet host", configPath())
+		return nil, fmt.Errorf("no fleet.yaml at %s (set FLEET_CONFIG); this command runs on a fleet host", hosts.ConfigPath())
 	}
 	return c, err
 }
@@ -386,7 +379,7 @@ func newClient() (*client, error) {
 			c.agent = identity.Value(name, key)
 		}
 	}
-	if _, err := os.Stat(configPath()); errors.Is(err, os.ErrNotExist) && c.token == "" {
+	if _, err := os.Stat(hosts.ConfigPath()); errors.Is(err, os.ErrNotExist) && c.token == "" {
 		// Not a fleet host: the tailnet says who this is.
 		if c.base == "" {
 			if err := c.tailnetFleet(); err != nil {
@@ -1481,7 +1474,7 @@ func jsonFlag(on bool) []string {
 // onFleetHost is whether this machine has a fleet.yaml, so it can run
 // render, up and down itself rather than ask fleetd to.
 func onFleetHost() bool {
-	_, err := os.Stat(configPath())
+	_, err := os.Stat(hosts.ConfigPath())
 	return err == nil
 }
 
@@ -1681,7 +1674,7 @@ func clip(s string, n int) string {
 func upDown(cmd string, args []string) error {
 	var whenIdle, dryRun, plan bool
 	var timeout time.Duration
-	_, hosts, err := flags(cmd, args, func(fs *flag.FlagSet) {
+	_, on, err := flags(cmd, args, func(fs *flag.FlagSet) {
 		if cmd == "up" {
 			fs.BoolVar(&dryRun, "dry-run", false, "")
 			fs.BoolVar(&plan, "plan", false, "")
@@ -1698,7 +1691,7 @@ func upDown(cmd string, args []string) error {
 	}
 	if cmd == "up" {
 		warnConfig(os.Stderr, cfg)
-		if err := renderCurrent(cfg, configPath()); err != nil {
+		if err := renderCurrent(cfg, hosts.ConfigPath()); err != nil {
 			return err
 		}
 	}
@@ -1708,7 +1701,7 @@ func upDown(cmd string, args []string) error {
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	return hostctl.Update(ctx, cfg, cmd == "up", hosts, hostctl.Options{
+	return hostctl.Update(ctx, cfg, cmd == "up", on, hostctl.Options{
 		Run: hostctl.ExecRunner, Docker: runDocker, DryRun: dryRun || plan, WhenIdle: whenIdle,
 		States: fleetdStates, Sleep: sleepCtx, Every: 10 * time.Second,
 	}, os.Stdout)

@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // installYAML is what fleetd serves at /install.yaml, kept under that name
@@ -20,13 +21,13 @@ import (
 const installYAML = "install.yaml"
 
 // installFile is where tailnet's fleet's install.yaml is kept; with no
-// tailnet, beside serverFile.
+// tailnet, beside hosts.ServerFile.
 func installFile(tailnet string) (string, error) {
 	if tailnet == "" {
-		dir, err := configDir()
+		dir, err := hosts.ConfigDir()
 		return filepath.Join(dir, installYAML), err
 	}
-	return fleetFile(tailnet, installYAML)
+	return hosts.FleetFile(tailnet, installYAML)
 }
 
 // fetchInstall is the install.yaml of the fleetd at base. No token goes with
@@ -66,7 +67,7 @@ func keepInstall(tailnet string, b []byte) {
 		return
 	}
 	if os.MkdirAll(filepath.Dir(p), 0o700) == nil {
-		_ = writeWhole(p, b, 0o600)
+		_ = hosts.WriteWhole(p, b, 0o600)
 	}
 }
 
@@ -74,10 +75,10 @@ func keepInstall(tailnet string, b []byte) {
 // device, unless a fleet is saved here already: that one keeps its name.
 func keepFirstInstall(base string) {
 	on := ""
-	if st, err := currentTailnet(false); err == nil {
+	if st, err := hosts.CurrentTailnet(false); err == nil {
 		on = st.Tailnet
 	}
-	if _, saved := fleetOn(on); saved || on == "" && savedServer() != "" {
+	if _, saved := hosts.FleetOn(on); saved || on == "" && hosts.SavedServer() != "" {
 		return
 	}
 	if b, err := fetchInstall(context.Background(), base); err == nil {
@@ -123,7 +124,7 @@ func nameOr(c custom.Client) string {
 
 // ownFleetd: c talks to this machine's own fleetd, by the local config.
 func ownFleetd(c *client) bool {
-	host, err := hasFleetYAML()
+	host, err := hosts.HasFleetYAML()
 	return err == nil && host && c.tailnet == "" && onFleetdsMachine(c.base)
 }
 
@@ -135,7 +136,7 @@ func shownName(c *client) string {
 	}
 	// Its client part alone: the rest is fleetd's to judge, which may have
 	// extensions that this fleetctl does not know.
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(configPath()), custom.File))
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(hosts.ConfigPath()), custom.File))
 	if err != nil {
 		return custom.DefaultName
 	}
@@ -150,7 +151,7 @@ func shownName(c *client) string {
 // is the name then. An empty answer removes the kept one; a failure keeps it.
 // A fleetd that connect did not save (FLEETD_URL) has no file to keep.
 func refreshName(ctx context.Context, c *client) string {
-	if !ownFleetd(c) && (c.tailnet != "" || c.base == savedServer()) {
+	if !ownFleetd(c) && (c.tailnet != "" || c.base == hosts.SavedServer()) {
 		if b, err := fetchInstall(ctx, c.base); err == nil {
 			keepInstall(c.tailnet, b)
 		}

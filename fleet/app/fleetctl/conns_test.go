@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // connCount is a fleetd that counts its connections.
@@ -84,7 +86,7 @@ func TestASingleRequestLeavesNoConnection(t *testing.T) {
 			}
 			return err
 		},
-		"a probe":           func(ctx context.Context, base string) error { _, err := probeWhoami(ctx, base); return err },
+		"a probe":           func(ctx context.Context, base string) error { _, err := hosts.ProbeWhoami(ctx, base); return err },
 		"the fleet's names": func(ctx context.Context, base string) error { fetchInstall(ctx, base); return nil },
 	} {
 		t.Run(name, func(t *testing.T) {

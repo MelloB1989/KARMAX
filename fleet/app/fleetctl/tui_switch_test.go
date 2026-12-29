@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 	"github.com/MelloB1989/karmax/fleet/internal/tui"
 )
@@ -56,7 +57,7 @@ func TestTheTUISwitchesThroughTailscale(t *testing.T) {
 	if desk, _ := tf.State(); !strings.Contains(desk, filepath.Join("fleets", netB)) {
 		t.Fatalf("state %q", desk)
 	}
-	if l, _ := lastFleet(); l.Tailnet != netB {
+	if l, _ := hosts.LastFleet(); l.Tailnet != netB {
 		t.Fatalf("last %q", l.Tailnet)
 	}
 }

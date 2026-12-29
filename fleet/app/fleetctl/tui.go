@@ -23,6 +23,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/clipboard"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
 	"github.com/MelloB1989/karmax/fleet/internal/tui"
@@ -73,13 +74,13 @@ func tuiCmd(args []string) error {
 			return err
 		}
 		ac := &apiClient{c: c, from: sessionName()}
-		tokenNote = func(string) {} // the screen is the TUI's
+		hosts.TokenNote = func(string) {} // the screen is the TUI's
 		if c.tailnet != "" {
-			if ts, err := tailscaled(); err == nil {
-				sf, _ := fleetOn(c.tailnet)
+			if ts, err := hosts.Tailscaled(); err == nil {
+				sf, _ := hosts.FleetOn(c.tailnet)
 				ac.f = newFollower(ts, c, sf.Host)
 				opts.Fleet, opts.FleetNotice, opts.Fleets = ac.f.header, ac.f.takeNotice, tuiFleets{ac.f}
-				tokenNote = ac.f.tell
+				hosts.TokenNote = ac.f.tell
 				go ac.f.run(ctx)
 			}
 		}
@@ -93,7 +94,7 @@ func tuiCmd(args []string) error {
 		opts.Screens, opts.Ext = screen.All(), tuiExts{ac}
 		opts.Name = func() string { return shownName(now()) }
 		opts.RefreshName = func(ctx context.Context) string { return refreshName(ctx, now()) }
-		opts.DeskState, opts.FilesState = statePaths(c.tailnet)
+		opts.DeskState, opts.FilesState = hosts.StatePaths(c.tailnet)
 		opts.Clipboard = clipboard.Bridge()
 		opts.Local = onFleetdsMachine(c.base) && os.Getenv("FLEET_DESK_UPLOAD") != "1"
 	}
@@ -135,7 +136,7 @@ func onFleetdsMachine(base string) bool {
 			return true
 		}
 	}
-	_, err := os.Stat(configPath())
+	_, err := os.Stat(hosts.ConfigPath())
 	return err == nil && os.Getenv("FLEETD_URL") == ""
 }
 

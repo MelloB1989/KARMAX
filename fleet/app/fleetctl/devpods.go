@@ -24,6 +24,7 @@ import (
 	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/ext/devpods"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 )
 
@@ -160,7 +161,7 @@ func devpodsOpen(args []string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := fleetDir(cmp.Or(c.tailnet, c.base))
+	dir, err := hosts.FleetDir(cmp.Or(c.tailnet, c.base))
 	if err != nil {
 		return err
 	}
@@ -324,7 +325,7 @@ Share it? [y/N] `, podText(strings.Join(want, ", ")), t.opt.Dir)
 	if err := os.MkdirAll(t.dir, 0o700); err != nil {
 		return err
 	}
-	return writeWhole(file, b, 0o600)
+	return hosts.WriteWhole(file, b, 0o600)
 }
 
 func (t *podTerm) run(repo string) error {
