@@ -231,8 +231,9 @@ func (f *Fleet) endAsk(q ledger.Question, text string) bool {
 	if a == nil || a.done {
 		return false
 	}
-	if last, err := f.OpenQuestion(q.Task); err != nil || last == nil || last.ID != q.ID {
-		return false // it is blocked on another
+	qs, err := f.db.LoneQuestions() // not OpenQuestion: that finds the copy that whoever gave the task was told again with
+	if err != nil || slices.ContainsFunc(qs, func(o ledger.LoneQuestion) bool { return o.Task == q.Task && o.ID > q.ID }) {
+		return false // it is blocked on a later one
 	}
 	a.done = true
 	a.ch <- text

@@ -150,6 +150,7 @@ func TestABlockedAskEndsWithTheWordToGoOn(t *testing.T) {
 	}()
 	waitFor(t, func() bool { q, _ := f.OpenQuestion("T1"); return q != nil })
 	before := len(boxes["agent-01"].snapshotCalls())
+	f.escalate(t.Context(), t0.Add(f.cfg.Thresholds.QuestionEscalate/2)) // it is told again, which is no other question
 	f.escalate(t.Context(), t0.Add(f.cfg.Thresholds.QuestionEscalate))
 	r := <-got
 	if r.TimedOut || !strings.Contains(r.Answer, "best judgement") {
