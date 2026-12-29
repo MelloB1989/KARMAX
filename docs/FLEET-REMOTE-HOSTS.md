@@ -39,7 +39,25 @@ hosts:
 sync:
   every: 2m        # default; at least 10s
   repos: [KARMAX]  # default: every repo a task to the host names
+  source: git@github.com:example-org/{repo}.git   # where every repo is fetched from before a task
+  sources: {wordcount: https://github.com/example/wordcount.git}   # the exceptions
+  fresh: true      # default; false hands tasks out without fetching
 ```
+
+## Fresh code before a task
+
+This holds for every host, with a mirror or without. Before fleetd hands out a task with a repo (a run, a plan task, a resumed session, a follow-up that opens a task again), and before a lead starts or is told to plan again, it fetches the repo's base from its source.
+
+- **Source:** `sync.sources.<repo>`, else `sync.source`; else `merge.push_remotes.<repo>` (or `merge.push_remote` when its address ends in the repo's name) unless it is on this machine; else the shared clone's `origin`, read only as an ssh or https address. ssh uses fleetd's user's own key. A token goes only to the address that `chat_fetch.url` or `merge.push_remote` gives.
+- **What moves:** only `refs/remotes/origin/<base>` of `<code>/<repo>`. No branch, no checkout, no prune, no hooks.
+- **Limits:** a fetch takes at most 60s, tasks at once share it, and one younger than 60s serves again. The host's mirror then has 60s to get the commit; if it does not, the brief says so.
+- **The brief** names the repo, the base, its full commit and when it was fetched.
+- **No answer:** the task waits and is tried again for up to 10 minutes. Then it goes out with `could not be refreshed, this copy is N hours old`, and its giver is told.
+- **No source known:** said once in fleetd's log and in each brief; nothing waits.
+- **The report:** fleetd adds a line when the branch lacks the commit the brief named. It refuses nothing.
+- fleetd's own reviews and guests' sandboxes are left as they are.
+
+`fleetctl project show <project>` has the source and the last fetch; fleetd logs them for each repo at its start.
 
 ## Sync
 

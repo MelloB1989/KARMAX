@@ -69,6 +69,12 @@ milestones:
 - A task you drop from the plan is cancelled; its agent is stopped.
 - A working example: `fleet/examples/sample-project/` in the fleet's repo.
 
+## Fresh code
+
+- fleetd fetches a repo from its source before it hands a task out, and the brief names the base's commit; `fleetctl project show` has the source and the last fetch.
+- In each report check that the branch has that commit: fleetd adds a `[fleetd]` line when it does not, or when it could not tell. A task on a copy that "could not be refreshed" may need its work brought up to date.
+- Plan from origin's base, at the commit fleetd told you, never from what is checked out in the folder you opened in.
+
 ## Dispatch, depends_on, block, park, resume
 
 fleetd dispatches every `ready` task by itself (`projects.auto_dispatch`, on

@@ -192,6 +192,25 @@ func TestAPassIsNotKeptByASourceThatIsAway(t *testing.T) {
 	}
 }
 
+// A source that failed long ago and is back: the next task gets its commit, whatever failed then, also with a deadline.
+func TestAnOldFailureDoesNotSendATaskOutOnOldCode(t *testing.T) {
+	t.Parallel()
+	for name, tried := range map[string]time.Duration{"nobody asked since": time.Hour, "still failing a moment ago": 30 * time.Second} {
+		r := newFreshRig(t)
+		head := r.push(t, "two")
+		r.f.fresh.loaded = true
+		r.f.fresh.repos = map[string]*freshRepo{"shop main": {err: errors.New("away"), failing: time.Now().Add(-time.Hour), tried: time.Now().Add(-tried)}}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*FreshHold)
+		defer cancel()
+		if err := r.run(ctx, "agent-02", "T1"); err != nil {
+			t.Fatal(name, err)
+		}
+		if got := relays(r.boxes["agent-02"]); len(got) != 1 || !strings.Contains(got[0], "at commit "+head+", fetched") {
+			t.Errorf("%s: brief = %q", name, got)
+		}
+	}
+}
+
 func TestTwoTasksShareOneFetch(t *testing.T) {
 	t.Parallel()
 	r := newFreshRig(t)

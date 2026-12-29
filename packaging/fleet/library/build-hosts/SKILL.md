@@ -21,6 +21,7 @@ The job gets a copy of your worktree, runs on a build host, streams its log and 
 ## Rules
 
 - **Commit before you run.** fleetd compares the files it ships with the commit's own, whatever `git status` says: with one changed, extra or missing file the job proves nothing.
+- **Test on the newest base.** Before the last full run fetch, and merge the base in if it moved past the commit your brief names: a pass on old code proves little.
 - **No git in a job's command.** The copy has no `.git`: `git status` there exits 128, and the job is failed however many tests passed.
 - Files with a secret's name (`.env`, `*.pem`) are held back. A test must not have such a name: a job that ran without a test proves nothing.
 - **A fleetd restart does not end a job.** `job run` says so, waits and goes on to the job's own exit code. Exit 75 means that fleetd was away and the result is not known, not that the job failed: read what it printed, look at `fleetctl jobs`, and do not start the job again before that.

@@ -27,7 +27,7 @@ func TestProjectShowPrintsTasksBlocksAndLoops(t *testing.T) {
 	at := time.Now().Add(-time.Hour).Truncate(time.Minute)
 	d := fleetapi.ProjectDetail{
 		Summary: fleetapi.ProjectSummary{ID: "shop", Repo: "shop", Base: "main", Lead: "lead-shop", LeadState: "idle", State: "active",
-			PlanCommit: "0123456789abcdef", Counts: map[string]int{"merged": 1, "blocked": 1, "working": 1}, Blocked: 1,
+			Source: "git@example.com:org/shop.git (sync.source)", Fetched: at, PlanCommit: "0123456789abcdef", Counts: map[string]int{"merged": 1, "blocked": 1, "working": 1}, Blocked: 1,
 			Milestones: []fleetapi.MilestoneSummary{{ID: "m1", Title: "Cart", State: "active", Done: 1, Total: 3}}},
 		Tasks: []fleetapi.PlanTask{
 			{ID: "cart", Milestone: "m1", State: "merged"},
@@ -44,6 +44,7 @@ func TestProjectShowPrintsTasksBlocksAndLoops(t *testing.T) {
 	}
 	for _, want := range []string{
 		"shop  active  repo shop  base main  plan 0123456789  lead lead-shop (idle)",
+		"source git@example.com:org/shop.git (sync.source), last fetched " + at.Format("15:04"),
 		"1/3 merged, 1 blocked, 0 parked",
 		"m1  Cart  active  1/3 merged",
 		"checkout  blocked  agent-05  20261221-shop-checkout-ab12  tax",

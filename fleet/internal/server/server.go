@@ -730,7 +730,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			return lent, nil
 		}
 		// A queued run holds the request open for the queue time.
-		ctx, cancel := context.WithTimeout(r.Context(), queue+3*time.Minute)
+		ctx, cancel := context.WithTimeout(r.Context(), queue+daemon.FreshHold+3*time.Minute)
 		defer cancel()
 		rep, err := ops.Run(ctx, daemon.RunRequest{Brief: in.Brief, Repo: in.Repo, Agent: in.Agent, From: in.From,
 			Task: in.Task, Model: in.Model, Queue: queue, Limit: limit, Attach: in.Attach,
@@ -796,7 +796,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			in.From = memberFrom(c, in.From)
 		}
 		asLead(r, &in.From)
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+		ctx, cancel := context.WithTimeout(r.Context(), daemon.FreshHold+3*time.Minute)
 		defer cancel()
 		return followup(ctx, ops, r.PathValue("id"), in.From, in.Text)
 	}, and(fullOnly, guest)...)
@@ -867,7 +867,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			in.From = memberFrom(c, in.From)
 		}
 		asLead(r, &in.From)
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+		ctx, cancel := context.WithTimeout(r.Context(), daemon.FreshHold+3*time.Minute)
 		defer cancel()
 		rep, err := ops.Brief(ctx, r.PathValue("id"), in.From, in.Repo, in.Brief, time.Now())
 		if err != nil {

@@ -1070,7 +1070,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	from, repo := leadOf(p), firstNonEmpty(t.Repo, p.Repo)
 	was := *t
 	id := TaskID(p.ID+" "+t.ID, now)
-	if _, err := f.freshen(dctx, repo, p.ID, cmp.Or(f.fresh.hold, freshHold)); err != nil { // before a slot is held for it
+	if _, err := f.freshen(dctx, repo, p.ID, cmp.Or(f.fresh.hold, FreshHold)); err != nil { // before a slot is held for it
 		f.Log("project %s: resume %s: %v", p.ID, t.ID, err)
 		return true
 	}

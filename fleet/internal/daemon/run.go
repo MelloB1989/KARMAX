@@ -444,7 +444,7 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 		return RunReply{}, err
 	}
 	if in.From != fleetdAgent && (in.Agent == "" || !f.Sandbox(in.Agent)) { // fresh.go: no agent is held while a source does not answer
-		if _, err := f.freshen(ctx, in.Repo, in.Project, cmp.Or(f.fresh.hold, freshHold)); err != nil {
+		if _, err := f.freshen(ctx, in.Repo, in.Project, cmp.Or(f.fresh.hold, FreshHold)); err != nil {
 			return RunReply{}, err
 		}
 	}

@@ -30,8 +30,9 @@ const (
 	freshLimit = 60 * time.Second // one fetch, and the wait until the agent's host has its commit
 	freshReuse = 60 * time.Second // a fetch younger than this serves again
 	freshAgain = 15 * time.Second // between two tries of a source that does not answer
-	freshHold  = 10 * time.Minute // how long tasks wait for such a source
-	seedLimit  = 10 * time.Minute // the first copy of a repo's objects, from the shared clone
+	// FreshHold is how long tasks wait for such a source; a request that starts one stays open for it.
+	FreshHold = 10 * time.Minute
+	seedLimit = 10 * time.Minute // the first copy of a repo's objects, from the shared clone
 )
 
 type freshState struct {
@@ -196,7 +197,7 @@ func (f *Fleet) freshen(ctx context.Context, repo, project string, hold time.Dur
 	}
 	for {
 		dl, bounded := ctx.Deadline()
-		r := f.fetchFresh(ctx, rem, err, repo, base, bounded)
+		r := f.fetchFresh(ctx, rem, err, repo, base, hold, bounded)
 		if r.err == nil {
 			return &baseAt{repo: repo, base: base, sha: r.SHA, at: r.At}, nil
 		}
@@ -218,8 +219,9 @@ func (f *Fleet) freshen(ctx context.Context, repo, project string, hold time.Dur
 }
 
 // fetchFresh is one fetch of a repo's base, shared by all who ask meanwhile; its answer serves for freshReuse, a failure
-// for freshAgain. It takes at most freshLimit; brief callers do not wait for a source that already fails.
-func (f *Fleet) fetchFresh(ctx context.Context, rem remote, bad error, repo, base string, brief bool) freshRepo {
+// for freshAgain. It takes at most freshLimit; brief callers do not wait on a source that fails, unless it has for hold:
+// their task would go out on the old copy, so the newest try decides.
+func (f *Fleet) fetchFresh(ctx context.Context, rem remote, bad error, repo, base string, hold time.Duration, brief bool) freshRepo {
 	s, key := &f.fresh, repo+" "+base
 	limit := cmp.Or(s.limit, freshLimit)
 	s.mu.Lock()
@@ -234,6 +236,9 @@ func (f *Fleet) fetchFresh(ctx context.Context, rem remote, bad error, repo, bas
 			r.err != nil && time.Since(r.tried) < cmp.Or(s.again, freshAgain) {
 			defer s.mu.Unlock()
 			return *r
+		}
+		if time.Since(r.tried) > max(hold, time.Minute) {
+			r.err, r.failing = nil, time.Time{} // nobody asked since: that it failed then says nothing now
 		}
 		done := make(chan struct{})
 		r.running = done
@@ -260,7 +265,7 @@ func (f *Fleet) fetchFresh(ctx context.Context, rem remote, bad error, repo, bas
 			return *r
 		}
 	}
-	if brief && r.err != nil {
+	if brief && r.err != nil && time.Since(r.failing) < hold {
 		defer s.mu.Unlock()
 		return *r
 	}
@@ -398,7 +403,7 @@ func (f *Fleet) handout(ctx context.Context, worker, repo, project, task, from s
 	var b *baseAt
 	if from != fleetdAgent && !f.Sandbox(worker) {
 		var err error
-		if b, err = f.freshen(ctx, repo, project, cmp.Or(f.fresh.hold, freshHold)); err != nil {
+		if b, err = f.freshen(ctx, repo, project, cmp.Or(f.fresh.hold, FreshHold)); err != nil {
 			return "", err
 		}
 	}
