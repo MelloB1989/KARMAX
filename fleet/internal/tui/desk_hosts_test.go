@@ -537,6 +537,12 @@ func TestAHostWithoutAFleetShowsTheDeskAlone(t *testing.T) {
 	if v := r.view(); !strings.Contains(v, "● here") || strings.Contains(v, "connecting to") {
 		t.Fatalf("\n%s", v)
 	}
+	d := r.desk()
+	r.h.set("box-c", func(x *hostbook.HostDesk) { x.Has = nil }) // its routes could not be read this time
+	r.send(hostsMsg{})
+	if len(r.a.visible()) != 1 || r.desk() != d {
+		t.Fatal("the desk started over, though the host is the same as before")
+	}
 	r.to("box-b", "notes")
 	r.press("enter")
 	if r.a.c.Hosts.here != "box-b" || r.shown() != "Sessions" || r.desk().focused() != "notes" || len(r.a.visible()) < 5 {

@@ -62,13 +62,16 @@ type deskHosts struct {
 	news  map[string]*deskNews
 	// unread is the news not seen of the hosts that are not live.
 	unread map[string]map[string]string
+	// lone is the hosts that have a desk and no fleet, as they last said:
+	// one whose routes could not be read this time is what it was.
+	lone map[string]bool
 }
 
 func newDeskHosts(api Hosts) *deskHosts {
 	if api == nil {
 		return nil
 	}
-	h := &deskHosts{api: api, here: api.Current(), news: map[string]*deskNews{}, unread: map[string]map[string]string{}}
+	h := &deskHosts{api: api, here: api.Current(), news: map[string]*deskNews{}, unread: map[string]map[string]string{}, lone: map[string]bool{}}
 	h.look()
 	h.note(time.Time{})
 	return h
@@ -81,6 +84,11 @@ func (h *deskHosts) look() {
 	h.list = h.api.List()
 	if _, ok := h.find(h.here); !ok && known {
 		h.list = append([]hostbook.HostDesk{was}, h.list...)
+	}
+	for _, x := range h.list {
+		if x.Has != nil {
+			h.lone[x.ID] = !x.Has["GET "+fleetapi.PathWatch]
+		}
 	}
 }
 
@@ -243,8 +251,7 @@ func (a *App) alone() bool {
 	if !a.c.Hosts.several() {
 		return false
 	}
-	x, _ := a.c.Hosts.find(a.c.Hosts.here)
-	return x.Has != nil && !x.Has["GET "+fleetapi.PathWatch]
+	return a.c.Hosts.lone[a.c.Hosts.here]
 }
 
 // reopen starts over on the same host.
