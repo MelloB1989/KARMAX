@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
@@ -15,7 +16,10 @@ import (
 
 func chatSubjectRoute(handle func(string, func(http.ResponseWriter, *http.Request, chatRights) (any, error))) {
 	handle("PATCH "+fleetapi.PathChat+"/{id}", func(http.ResponseWriter, *http.Request, chatRights) (any, error) {
-		return nil, badRequest{errors.New("only a chat with an agent has a subject")}
+		return nil, badRequest{errors.New("only a chat with an agent takes a subject or a title here")}
+	})
+	handle("POST "+fleetapi.PathChat+"/{id}"+fleetapi.PathChatRead, func(http.ResponseWriter, *http.Request, chatRights) (any, error) {
+		return nil, badRequest{errors.New("only of a chat with an agent it is known how far it was read")}
 	})
 }
 
@@ -44,7 +48,7 @@ func (a agentChats) starts(c *Caller, m *agentchat.Manager, profile string) []pr
 // on are those of the chats that the entry counts for a subject.
 func (p profileRight) on(subject string, held []agentchat.Chat) (out []agentchat.Chat) {
 	for _, x := range held {
-		if x.About() == subject && slices.Contains(p.names, x.Profile) {
+		if x.About() == subject && !(x.Own && x.Subject == "") && slices.Contains(p.names, x.Profile) {
 			out = append(out, x)
 		}
 	}
@@ -87,6 +91,9 @@ func taken(ps []profileRight, profile, subject string, held []agentchat.Chat) *a
 // joins is the chat of the same profile that a start goes on in as things are
 // now, "" for none: files that were uploaded for that chat may come with it.
 func (a agentChats) joins(c *Caller, m *agentchat.Manager, start agentchat.Chat) string {
+	if start.Own {
+		return ""
+	}
 	held := slices.DeleteFunc(m.All(), func(x agentchat.Chat) bool {
 		return !x.Ended.IsZero() || !strings.EqualFold(x.Owner, start.Owner)
 	})
@@ -109,7 +116,66 @@ func (a agentChats) withSubject(r *http.Request, m *agentchat.Manager) (any, err
 			out.Sessions = append(out.Sessions, a.kind(callerOf(r), m, x))
 		}
 	}
-	return out, nil
+	if err := a.unread(callerOf(r), m, out.Sessions); err != nil {
+		return nil, err
+	}
+	return out, listOrder(r, out.Sessions)
+}
+
+func (a agentChats) setTitle(r *http.Request, m *agentchat.Manager, x agentchat.Chat, in fleetapi.ChatPatch) (any, error) {
+	title := strings.TrimSpace(*in.Title)
+	if in.Subject != "" {
+		return nil, badRequest{errors.New("a subject or a title: one of them in a request")}
+	}
+	if title == "" {
+		return nil, badRequest{errors.New("title is empty")}
+	}
+	if err := agentchat.CheckTitle(title); err != nil {
+		return nil, badRequest{err}
+	}
+	c, err := a.now(r) // the body took its time
+	if err != nil {
+		return nil, err
+	}
+	if x, err = m.SetTitle(x.ID, title, func() error {
+		if !a.may(c, m, x) {
+			return noChat(x.ID)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return a.kind(c, m, x), nil
+}
+
+// readUpto is POST …/read: how far the caller has read the chat.
+func (a agentChats) readUpto(w http.ResponseWriter, r *http.Request, m *agentchat.Manager) (any, error) {
+	leave, err := agentWrites.enter(callerOf(r).Login, "writes")
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	var in fleetapi.ChatRead
+	if err := chatBody(w, r, &in); err != nil {
+		return nil, err
+	}
+	c, x, err := a.find(r, m)
+	if err != nil {
+		return nil, err
+	}
+	n, err := strconv.ParseInt(in.Upto, 10, 64)
+	if err != nil || n <= 0 {
+		return nil, badRequest{errors.New("upto: want a message's id, as /messages has it")}
+	}
+	if there, err := m.HasMessage(x.ID, n); err != nil {
+		return nil, err
+	} else if !there {
+		return nil, badRequest{errors.New("upto: no such message in this chat")}
+	}
+	if err := m.DB.ChatRead(x.ID, c.Login, n); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"ok": true}, nil
 }
 
 // setSubject is PATCH of a chat.
@@ -122,6 +188,9 @@ func (a agentChats) setSubject(w http.ResponseWriter, r *http.Request, m *agentc
 	var in fleetapi.ChatPatch
 	if err := chatBody(w, r, &in); err != nil {
 		return nil, err
+	}
+	if in.Title != nil {
+		return a.setTitle(r, m, x, in)
 	}
 	if err := agentchat.CheckSubject(in.Subject); err != nil {
 		return nil, badRequest{err}

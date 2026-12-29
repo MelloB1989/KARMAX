@@ -63,6 +63,9 @@ type RequestChoice struct {
 	Label       string `json:"label"`
 	NeedsReason bool   `json:"needs_reason,omitempty"`
 	Danger      bool   `json:"danger,omitempty"` // it cannot be undone: refused in a question
+	// Suggested is what who asks would take, at most one, and Why in a line. Nothing is chosen for it.
+	Suggested bool   `json:"suggested,omitempty"`
+	Why       string `json:"why,omitempty"`
 }
 
 // Deciding are the ids of choices that decide something. A question, or who is blocked, may not offer them: clients take a question's answer
@@ -160,9 +163,11 @@ type RequestInfo struct {
 	Authority string          `json:"authority,omitempty"`
 	State     string          `json:"state,omitempty"` // open, answered, withdrawn, expired, or told: it waits for no answer
 	// Answerable says that who reads it may answer it now, with {id}/answer. Every request has it, also when false.
-	Answerable *bool          `json:"answerable,omitempty"`
-	Answer     *RequestAnswer `json:"answer,omitempty"`
-	Next       *RequestNext   `json:"next,omitempty"`
+	Answerable *bool `json:"answerable,omitempty"`
+	// Words says that an answer may be the person's own words alone, beside the choices.
+	Words  bool           `json:"words,omitempty"`
+	Answer *RequestAnswer `json:"answer,omitempty"`
+	Next   *RequestNext   `json:"next,omitempty"`
 }
 
 // RequestAsked is somebody a request went to.

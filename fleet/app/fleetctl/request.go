@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -16,14 +17,15 @@ import (
 )
 
 var requestUsage = `usage: fleetctl request <role|person> --kind question|approval|uat|review|blocked|update|deploy|live "<text>"
-         [--body TEXT] [--choice id=label]... [--reason id]... [--danger id]... [--topic T] [--about [type:]ref@version] [--link URL] [--key K]
+         [--body TEXT] [--choice id=label]... [--reason id]... [--danger id]... [--suggest id [--why TEXT]] [--topic T] [--about [type:]ref@version] [--link URL] [--key K]
          [--authority fleet|karmax|github] [--deadline 48h] [--urgent] [--project P] [--json]
        fleetctl request --kind fleet "<text>" [--body TEXT] [--link URL]
        fleetctl request ls [--all] [--project P] [--json]
        fleetctl request answer <id> [--choice ID] ["<text>"]
        fleetctl request withdraw <id>
 A role is one of the project's contacts (fleetctl project show); operator is the fleet's admins. --reason names a choice
-that needs words with it. The answer comes to whoever asked, as a message.
+that needs words with it. --suggest names the choice you would take and --why says why in a line: people see it, and
+nothing is chosen for it. A question with choices takes their own words too. The answer comes to whoever asked, as a message.
 --kind fleet is for what you need of the fleet itself: one more build host, a test sign-in, a broken agent. It goes to the
 orchestrator, not to people.
 What cannot be undone (delete, deploy, send, pay, merge) is asked with --kind approval, never as a question: a plain "yes"
@@ -101,7 +103,7 @@ func firstOf(l ...string) string {
 
 // requestOf reads a request's flags.
 func requestOf(args []string, now time.Time) (in fleetapi.RequestAdd, asJSON bool, err error) {
-	var about string
+	var about, suggest, why string
 	var deadline time.Duration
 	reasons, dangers := map[string]bool{}, map[string]bool{}
 	_, pos, err := flags("request", args, func(fs *flag.FlagSet) {
@@ -123,6 +125,8 @@ func requestOf(args []string, now time.Time) (in fleetapi.RequestAdd, asJSON boo
 		})
 		fs.Func("reason", "", func(s string) error { reasons[s] = true; return nil })
 		fs.Func("danger", "", func(s string) error { dangers[s] = true; return nil })
+		fs.StringVar(&suggest, "suggest", "", "")
+		fs.StringVar(&why, "why", "", "")
 	})
 	if err != nil {
 		return in, false, err
@@ -148,6 +152,15 @@ func requestOf(args []string, now time.Time) (in fleetapi.RequestAdd, asJSON boo
 	}
 	for id := range reasons {
 		return in, false, fmt.Errorf("--reason %s: no --choice has this id", id)
+	}
+	if suggest != "" {
+		i := slices.IndexFunc(in.Choices, func(c fleetapi.RequestChoice) bool { return c.ID == suggest })
+		if i < 0 {
+			return in, false, fmt.Errorf("--suggest %s: no --choice has this id", suggest)
+		}
+		in.Choices[i].Suggested, in.Choices[i].Why = true, why
+	} else if why != "" {
+		return in, false, errors.New("--why is the reason of --suggest <id>")
 	}
 	for id := range dangers {
 		return in, false, fmt.Errorf("--danger %s: no --choice has this id", id)
