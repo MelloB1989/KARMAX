@@ -74,6 +74,15 @@ Roster and records (fleetd):
   sessions tell <name> "<text>" [--from NAME]
                                       a message to a session's Claude Code, over Claude Code's own channel
                                       between sessions; it answers with: fleetctl tell <from> "<text>"
+  sessions ls [--host H] [--json]     with several hosts saved (see hosts): the sessions of all of them. A
+                                      session is <host>/<session> then, for peek and tell too
+  sessions new <folder> [--host H] [--name N] [--branch B] [--command C | --shell]
+  sessions attach <host>/<session> [--force]
+                                      this terminal in it; Ctrl-] leaves, --force takes the keyboard
+  sessions stop <host>/<session>      end it
+  sessions archive [<host>/<session>] end it, and note here how to bring it back with
+                                      sessions new --resume <host>/<session>; alone: what is noted
+  desk                                the sessions alone, full-screen, over all saved hosts
   skills [--json]                     the operator's own Claude Code skills, as fleetd publishes them from its
                                       machine (fleet.yaml skills), and which are installed here
   skills install <name>… | --all [--dir D]

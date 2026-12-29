@@ -1,6 +1,6 @@
 //go:build windows
 
-package fleetctl
+package ttylink
 
 import (
 	"context"
@@ -9,9 +9,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// winch ticks when the console changes size: Windows has no SIGWINCH, so
+// Winch ticks when the console changes size: Windows has no SIGWINCH, so
 // the size is polled every 250 ms.
-func winch(ctx context.Context, size func() (int, int, bool)) <-chan struct{} {
+func Winch(ctx context.Context, size func() (int, int, bool)) <-chan struct{} {
 	out := make(chan struct{}, 1)
 	go func() {
 		c, r, _ := size()
@@ -35,9 +35,9 @@ func winch(ctx context.Context, size func() (int, int, bool)) <-chan struct{} {
 	return out
 }
 
-// enableVT makes the console draw the session's escape sequences, and
+// EnableVT makes the console draw the session's escape sequences, and
 // returns what puts it back.
-func enableVT(fd int) func() {
+func EnableVT(fd int) func() {
 	if fd < 0 {
 		return func() {}
 	}

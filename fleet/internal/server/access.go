@@ -96,5 +96,9 @@ func refuseDevice(w http.ResponseWriter, devices Devices, wh tailnet.Who) {
 		writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
 		return
 	}
-	writeErr(w, http.StatusForbidden, errors.New(access.Refusal(wh)))
+	says := access.Refusal
+	if d, ok := devices.(interface{ Refusal(tailnet.Who) string }); ok { // a desk host's own words
+		says = d.Refusal
+	}
+	writeErr(w, http.StatusForbidden, errors.New(says(wh)))
 }

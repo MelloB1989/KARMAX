@@ -48,6 +48,7 @@ func (a *API) DeskWatch(ctx context.Context, since string) (*fleetapi.DeskList, 
 	if err := a.Do(ctx, "GET", fleetapi.PathDesk+"?"+q.Encode(), nil, &l, (deskWait+20)*time.Second); err != nil {
 		return nil, err
 	}
+	cleanList(&l)
 	return &l, nil
 }
 
@@ -60,6 +61,7 @@ func (a *API) DeskWorkspaceCreate(ctx context.Context, c fleetapi.DeskWorkspaceC
 	if err := a.Do(ctx, "POST", fleetapi.PathDeskWorkspaces, c, &w, CallTimeout); err != nil {
 		return nil, err
 	}
+	cleanWorkspace(&w)
 	return &w, nil
 }
 
@@ -107,7 +109,7 @@ func (a *API) paste(ctx context.Context, session, file string, body io.Reader, s
 	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := a.C.HTTP().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fleetd unreachable at %s: %w", a.C.Base, err)
+		return nil, &away{a.C.Base, err}
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

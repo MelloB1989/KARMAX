@@ -1,0 +1,24 @@
+ KARMAX ▸ desk      3 hosts │ ▰ box-a/Main   ~/code/a… ◆ 1 need you · tabs  NAV 
+                            │▍⠋ Fix the cache eviction    1›                    
+▸ box-a              ● here │                                                   
+  Main                    2 │⏺ Read(internal/http/router.go)                    
+   ⠋ Fix the cache… working │  ⎿  Read 142 lines                                
+   ◆ Landing page… asks you │                                                   
+  Ops                     2 │⏺ Write(internal/http/ratelimit.go)                
+   › infra            shell │  ⎿  Wrote 58 lines to internal/http/ratelimit.go  
+   ○ notes             idle │                                                   
+                            │⏺ Bash(go test ./internal/http/...)                
+▾ box-b              ● 2 up │  ⎿  Running…                                      
+  Main                    2 │                                                   
+   ⠋ import         working │✶ Percolating… (47s · ↑ 2.1k tokens · esc to interr
+   ○ docs              idle │upt)                                               
+                            │                                                   
+▾ box-c        ○ off 2h ago │╭──────────────────────────────────────────────────
+  Main                    2 │──────────────────────────╮                        
+   · batch      as of 19:04 ││ >                                                
+   · report     as of 19:04 │                          │                        
+                            │╰──────────────────────────────────────────────────
+                            │──────────────────────────╯                        
+                            │  ⏵⏵ accept edits on (shift+tab to cycle)          
+ ⏎ type · F host · / find   │$                                                  
+ ^] out · n new · s shell   │ box-a · full rights · F host · ? keys · q quit    

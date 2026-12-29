@@ -1,6 +1,7 @@
 package hosts
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -472,8 +473,8 @@ func stateOf(err error) (State, string) {
 	if errors.As(err, &ue) {
 		err = ue.Err
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return StateOff, "it did not answer in time"
+	if why := notThere(err); why != "" {
+		return StateOff, why
 	}
 	return StateOff, said(err.Error())
 }
@@ -512,6 +513,9 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 	}
 	fail := func(err error) (Status, error) {
 		s, why := stateOf(err)
+		if notThere(err) != "" {
+			err = errors.New(why)
+		}
 		return Status{Host: r.Host, State: s, Why: why}, err
 	}
 	if f, err := b.read(); err != nil {
@@ -547,6 +551,10 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 		}
 		if err := Several(ts, r.URL); err != nil {
 			return fail(err)
+		}
+		if p, ok := peerAt(ts, r.URL); ok && p.ID == ts.Self.ID {
+			pu, _ := url.Parse(r.URL) // peerAt has read it
+			return fail(fmt.Errorf("%s is this machine itself, which has no rights over its own tailnet address: %s hosts add 127.0.0.1:%s", said(pu.Hostname()), Program, cmp.Or(pu.Port(), "80")))
 		}
 		fl = FleetAt(ts, r.URL)
 		fl.Named = true

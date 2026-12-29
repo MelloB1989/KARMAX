@@ -33,17 +33,51 @@ type WhoIs interface {
 type TailnetOption func(*tailnetCustom)
 
 type tailnetCustom struct {
-	client []func() (custom.Client, error)
-	groups []*Groups
-	self   func(context.Context) (tailnet.Peer, error)
-	record func(Use)
-	queue  *ChatQueue
-	seen   func(ledger.PersonSeen)
+	client   []func() (custom.Client, error)
+	groups   []*Groups
+	self     func(context.Context) (tailnet.Peer, error)
+	record   func(Use)
+	queue    *ChatQueue
+	askEvery time.Duration // 0: never
+	seen     func(ledger.PersonSeen)
 }
 
 // WithLog has every request made with a group's rights recorded, allowed or refused.
 func WithLog(record func(Use)) TailnetOption {
 	return func(c *tailnetCustom) { c.record = record }
+}
+
+// WithAskAgain asks who is behind an open request's address again, every so
+// often: what is open ends when the device there is another person's or has
+// got a tag. Without it an open request keeps the identity it began with.
+func WithAskAgain(every time.Duration) TailnetOption {
+	return func(c *tailnetCustom) { c.askEvery = every }
+}
+
+// whoIsNow is a WhoIs that remembers answers, and can be asked past them.
+type whoIsNow interface {
+	WhoIsNow(ctx context.Context, addr string) (tailnet.Who, error)
+}
+
+// stillThere is who has addr now, when that is still the device and the
+// person of was. While tailscaled does not answer, was counts.
+func stillThere(ctx context.Context, who WhoIs, addr string, was tailnet.Who) (tailnet.Who, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ask := who.WhoIs
+	if n, ok := who.(whoIsNow); ok {
+		ask = n.WhoIsNow
+	}
+	is, err := ask(ctx, addr)
+	switch {
+	case errors.Is(err, tailnet.ErrNotPeer):
+		return was, errors.New("this device is not on the tailnet any more")
+	case err != nil:
+		return was, nil
+	case is.StableID != was.StableID || is.Login != was.Login:
+		return was, errors.New("this device is another person's now, or has a tag: connect again")
+	}
+	return is, nil
 }
 
 // WithClient answers GET /install.yaml with what f returns, asked per
@@ -216,6 +250,13 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			return c
 		}
 		st := newStanding(caller(d, grants), changed, devices.RightsChanged, func() (*Caller, error) {
+			if opts.askEvery > 0 { // not r's context: a queued message is asked for after its request
+				is, err := stillThere(context.Background(), who, r.RemoteAddr, wh)
+				if err != nil {
+					return nil, err
+				}
+				wh = is
+			}
 			d, err := devices.ResolveDevice(wh, time.Now())
 			grants, member := lets()
 			if err == nil && d.Role == "" && member {
@@ -229,6 +270,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			}
 			return caller(d, grants), nil
 		})
+		st.every = opts.askEvery
 		st.notice = func() {
 			for _, g := range groups {
 				g.now()

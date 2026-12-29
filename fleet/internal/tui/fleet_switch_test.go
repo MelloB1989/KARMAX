@@ -27,10 +27,14 @@ type fakeFleets struct {
 	asked       []string
 	err         error
 	hold        chan struct{} // non-nil: Switch waits for it
+	held        string
+	turn        chan struct{}
+	followed    []string
+	alone       bool
 }
 
 func newFakeFleets(rows ...FleetChoice) *fakeFleets {
-	return &fakeFleets{rows: rows, ch: make(chan struct{})}
+	return &fakeFleets{rows: rows, ch: make(chan struct{}), turn: make(chan struct{})}
 }
 
 func (f *fakeFleets) change() {
@@ -47,6 +51,29 @@ func (f *fakeFleets) Changed() <-chan struct{} {
 }
 
 func (f *fakeFleets) State() (string, string) { return f.desk, f.files }
+
+func (f *fakeFleets) Held() (string, <-chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.held, f.turn
+}
+
+// goTo puts this machine on another tailnet, "" back on the fleet's own.
+func (f *fakeFleets) goTo(tailnet string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.held = tailnet
+	close(f.turn)
+	f.turn = make(chan struct{})
+}
+
+func (f *fakeFleets) Follow(_ context.Context, tailnet string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.followed = append(f.followed, tailnet)
+}
+
+func (f *fakeFleets) Alone() bool { return f.alone }
 
 func (f *fakeFleets) List() []FleetChoice { return f.rows }
 

@@ -571,3 +571,23 @@ func TestTheOperatorsSessionsAskTheOrchestrator(t *testing.T) {
 		t.Fatalf("refused callers reached the fleet: %v", f.calls)
 	}
 }
+
+// What a desk that types says of a message that did not go, and of one that
+// may have: neither is a code that fleetctl asks again after.
+func TestAToldMessageThatDidNotGoIsAConflict(t *testing.T) {
+	t.Parallel()
+	for _, k := range []struct {
+		err  error
+		code string
+	}{
+		{fmt.Errorf("%w: a dialog is up", desk.ErrNotTaking), ""},
+		{fmt.Errorf("%w (its Enter was not seen)", desk.ErrUnsure), "unsure"},
+	} {
+		rec := httptest.NewRecorder()
+		answer(rec, nil, deskErr(k.err))
+		var got struct{ Error, Code string }
+		if rec.Code != 409 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Error != k.err.Error() || got.Code != k.code {
+			t.Errorf("%v: %d %s", k.err, rec.Code, rec.Body)
+		}
+	}
+}
