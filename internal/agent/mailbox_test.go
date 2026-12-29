@@ -9,6 +9,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/bus"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func chatEvent(chat string, n int) bus.Event {
@@ -113,6 +114,36 @@ func TestAChatBeyondThoseAtWorkWaitsForAPlace(t *testing.T) {
 	}
 	close(block)
 	turns(chats - maxConversations)
+}
+
+// A long queue is said in the log once, not for every message in it, and again
+// only for a new one after it went down.
+func TestALongQueueIsSaidInTheLogOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core, logs := observer.New(zap.WarnLevel)
+	step := make(chan struct{})
+	m := newMailboxes(ctx, zap.New(core), func(bus.Event) { <-step })
+	said := func(when string, want int) {
+		t.Helper()
+		if got := logs.FilterMessageSnippet("many messages wait").Len(); got != want {
+			t.Errorf("%s: said %d times, want %d", when, got, want)
+		}
+	}
+	send := func(n int) {
+		for i := range n {
+			m.deliver(chatEvent(fmt.Sprint("chat", i%3), i))
+		}
+	}
+	send(manyWait) // some of these are at work, so not more than manyWait wait
+	said("at the bound", 0)
+	send(100)
+	said("beyond it", 1)
+	for range manyWait + 100 {
+		step <- struct{}{}
+	}
+	send(manyWait + 100)
+	said("a second time", 2)
 }
 
 func TestConversationsAreKeyedByWhatMustStayOrdered(t *testing.T) {

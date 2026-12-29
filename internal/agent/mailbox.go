@@ -26,6 +26,8 @@ const (
 	// flood of distinct chats cannot hold a model call each. One more waits for
 	// a place.
 	maxConversations = 64
+	// manyWait is how many messages may wait before the log says so.
+	manyWait = 500
 	// idleTimeout retires a worker whose conversation has gone quiet.
 	idleTimeout = 5 * time.Minute
 )
@@ -128,6 +130,7 @@ type mailboxes struct {
 
 	mu    sync.Mutex
 	boxes map[string]*mailbox
+	many  bool // the log said that more than manyWait wait
 }
 
 func newMailboxes(ctx context.Context, log *zap.Logger, handler func(bus.Event)) *mailboxes {
@@ -163,6 +166,29 @@ func (m *mailboxes) put(w letter) {
 		go m.work(key, box)
 	}
 	box.add(w)
+	m.sayMany(key)
+}
+
+// sayMany says in the log that many messages wait: once, and again only after
+// they went down to half of that. Called with m.mu held.
+func (m *mailboxes) sayMany(key string) {
+	switch n := m.waiting(); {
+	case n > manyWait && !m.many:
+		m.many = true
+		m.log.Warn("many messages wait for their turn; none is given up", zap.Int("waiting", n), zap.String("last_for", key))
+	case n <= manyWait/2:
+		m.many = false
+	}
+}
+
+// waiting is how many messages are in the queues. Called with m.mu held.
+func (m *mailboxes) waiting() (n int) {
+	for _, box := range m.boxes {
+		box.mu.Lock()
+		n += len(box.queue)
+		box.mu.Unlock()
+	}
+	return n
 }
 
 func (m *mailboxes) work(key string, box *mailbox) {
