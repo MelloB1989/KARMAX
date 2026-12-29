@@ -31,6 +31,7 @@ type fakeHosts struct {
 	env        map[string]string // each job's env file, as Start got it
 	say        string            // Follow writes this to the log too
 	exit       int               // Follow ends with it, when it is not 0
+	recorded   map[string]int    // the exit codes the jobs' wrappers recorded
 	jobFiles   []string          // what JobFiles finds
 	fetchMax   int64             // the last Fetch's maxBytes
 	fetchMaxes []int64           // every Fetch's maxBytes
@@ -196,8 +197,11 @@ func (h *fakeHosts) Stop(_ context.Context, host sched.Host, id string) (bool, e
 	return was == "running", nil
 }
 
-func (h *fakeHosts) Recorded(context.Context, sched.Host, sched.Config, string) (int, bool, error) {
-	return 0, false, nil
+func (h *fakeHosts) Recorded(_ context.Context, _ sched.Host, _ sched.Config, id string) (int, bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	code, ok := h.recorded[id]
+	return code, ok, nil
 }
 
 func (h *fakeHosts) Kill(_ context.Context, host sched.Host, container string) error {

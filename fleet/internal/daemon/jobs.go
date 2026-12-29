@@ -74,6 +74,7 @@ type schedState struct {
 	seen    map[string]time.Time // when each build host last answered
 	down    map[string]bool      // build hosts whose last probe failed
 	stopped map[string]bool      // build hosts whose last two probes failed
+	away    map[string]time.Time // when each build host last counted as stopped
 	probe   map[string]hostNote  // what each build host's last probe found wrong (hostnote.go)
 	sweep   map[string]hostNote  // and its last sweep
 	live    map[string]context.CancelCauseFunc
@@ -145,7 +146,7 @@ func (f *Fleet) schedInit() *schedState {
 		s.ending = map[string]bool{}
 	}
 	if s.down == nil {
-		s.down, s.stopped = map[string]bool{}, map[string]bool{}
+		s.down, s.stopped, s.away = map[string]bool{}, map[string]bool{}, map[string]time.Time{}
 		s.moving, s.probing, s.failing = map[string]bool{}, map[string]bool{}, map[string]time.Time{}
 	}
 	if s.probe == nil {
@@ -717,6 +718,9 @@ func (f *Fleet) observeBuildHosts(ctx context.Context, now time.Time) map[string
 			s.down[name] = err != nil
 			// Down at two probes in a row: EnsureHost wakes it without a ping.
 			s.stopped[name] = err != nil && was
+			if s.stopped[name] && ctx.Err() == nil {
+				s.away[name] = now
+			}
 			if err == nil {
 				s.seen[name] = now
 				delete(s.failing, name)
@@ -1061,15 +1065,51 @@ func (f *Fleet) anyJobOpen() bool {
 	return err != nil || len(js) > 0
 }
 
+// stoppedWakeable reports whether a build host counts as stopped and can be woken.
+func (f *Fleet) stoppedWakeable(name string) bool {
+	bh, ok := f.buildHostCfg(name)
+	return ok && !bh.Disabled && len(bh.Wake) > 0 && f.sched.isStopped(name)
+}
+
+// wentAway reports whether job j's build host counted as stopped at some time since the job started.
+func (f *Fleet) wentAway(j ledger.Job) bool {
+	s := &f.sched
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, ok := s.away[j.Host]
+	return ok && at.After(j.Started)
+}
+
+const hostTaken = "its build host was taken away or restarted while it ran: how far it got is not known, so it was not run again"
+
+// cutOff reports whether a job's exit code is that of a container that went down with its machine and not of its
+// command, whose wrapper records the code. 255 is what docker gives a container it finds dead when it starts; 137 and
+// 143 are a kill, which counts only when the host was away.
+func (f *Fleet) cutOff(ctx context.Context, j ledger.Job, h sched.Host, sc sched.Config, exit int) bool {
+	if exit != 255 && !((exit == 137 || exit == 143) && f.wentAway(j)) {
+		return false
+	}
+	_, ok, err := f.sched.hosts.Recorded(ctx, h, sc, j.ID)
+	return err == nil && !ok
+}
+
 // placeJobs puts each queued job that fits on a host and starts its runner.
 func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time) {
 	var active, queue []sched.Job
 	byID := map[string]ledger.Job{}
 	perHost := map[string]int{}
+	// A stopped host has no load, and is woken so that its jobs are settled by what it says once it answers. Until then
+	// they stay open: two failed probes may be the network's, and then they still run.
+	dead := map[string]bool{}
 	for _, j := range jobs {
 		byID[j.ID] = j
 		if j.State == ledger.JobQueued {
 			queue = append(queue, toSched(j))
+		} else if dead[j.Host] || f.stoppedWakeable(j.Host) {
+			if !dead[j.Host] && f.wake.canWake(j.Host) {
+				f.EnsureHost(ctx, j.Host)
+			}
+			dead[j.Host] = true
 		} else {
 			active = append(active, toSched(j))
 			perHost[j.Host]++
@@ -1121,7 +1161,7 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 	}
 	up := map[string]bool{}
 	for _, p := range sched.Place(sc, hosts, active, queue, now).Placed {
-		if !asleep[p.Host] {
+		if !asleep[p.Host] || dead[p.Host] { // one with jobs was asked to wake above, and takes more once it was looked at
 			continue
 		}
 		ok, asked := up[p.Host]
@@ -1519,8 +1559,15 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		state, msg = ledger.JobCancelled, "cancelled"
 	case cause == errJobLost:
 		state, msg = ledger.JobLost, "its container went away while fleetd followed it"
+		if f.wentAway(j) {
+			msg = hostTaken
+		}
+	case ferr != nil && f.wentAway(j):
+		state, msg = ledger.JobLost, hostTaken+" ("+ferr.Error()+")"
 	case ferr != nil:
 		state, msg = ledger.JobFailed, ferr.Error()
+	case f.cutOff(bg, j, h, sc, exit):
+		state, msg = ledger.JobLost, hostTaken
 	default:
 		code = &exit
 		state, msg = exitResult(exit, logPath)

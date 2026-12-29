@@ -225,6 +225,35 @@ func byHand(st reconcile.State, want string) bool {
 	return st.ModelHand != "" && st.ModelHand == st.ModelID && st.ModelHandSession == st.SessionID && st.ModelHandWant == want
 }
 
+// askedHere says this session, in this process, was asked for want.
+func askedHere(st reconcile.State, want string) bool {
+	return st.ModelAsked == want && st.ModelAskedKey == st.SessionID+"/"+st.Proc
+}
+
+// clearSwitch gets a session past a switch dialog that applyModel does not answer, for it did not ask in this process
+// (a restart brought the session back at it) or the live model is not known (no status line, known is false). The dialog
+// for the model wanted gets its yes; one for another model is left, and the tick asks for the right one after it. A
+// person's pane gets no key until they have been away for handsAway. It reports whether it dealt with a dialog.
+func (f *Fleet) clearSwitch(ctx context.Context, name string, b Box, st reconcile.State, o reconcile.Obs, known bool, now time.Time) bool {
+	if !o.ContainerUp || o.Unreachable != "" || st.Done || o.Attached || o.Taken != "" || reconcile.Blocking(o.Screen) != reconcile.SwitchDialog {
+		return false
+	}
+	want := f.wantedModel(name, st).Wanted
+	if known && askedHere(st, want) || !st.AttachedAt.IsZero() && now.Sub(st.AttachedAt) < handsAway {
+		return false
+	}
+	screen, err := b.Peek(ctx, 40)
+	if err != nil || !showsSwitch(screen) {
+		return false
+	}
+	if otherSwitch(screen, want) {
+		f.leaveSwitch(ctx, name)
+	} else {
+		f.answerSwitch(ctx, name, b, want)
+	}
+	return true
+}
+
 // applyModel types /model into an idle session whose model is not the one
 // wanted, once per change (and once more in each fresh session or process),
 // and again, up to modelAskMax times, when it did not take for modelAskAgain;
@@ -244,7 +273,7 @@ func (f *Fleet) applyModel(ctx context.Context, name string, b Box, st reconcile
 	if byHand(st, want) {
 		return st
 	}
-	asked := st.ModelAsked == want && st.ModelAskedKey == key
+	asked := askedHere(st, want)
 	if asked && (st.ModelAsks >= modelAskMax || !idle || now.Sub(st.ModelAskedAt) < modelAskAgain) {
 		if !st.AttachedAt.Equal(now) { // else the dialog is that person's to answer
 			f.answerSwitch(ctx, name, b, want)
@@ -479,6 +508,26 @@ func showsSwitch(screen string) bool {
 // followed by exactly the options 1 (selected, "Yes, switch to …" the model fleetd asked for, want) and 2 ("No…"), and
 // after them nothing but a key hint.
 func switchYes(screen, want string) (string, bool) {
+	to, ok := switchTo(screen)
+	if !ok || want == "" {
+		return "", false
+	}
+	if exact, bare, _ := names(to, want); !exact && !bare {
+		return "", false // a switch someone else asked for
+	}
+	return "1", true
+}
+
+// otherSwitch says the screen shows the switch dialog, in the layout fleetd knows, for a model that is not want.
+func otherSwitch(screen, want string) bool {
+	_, known := switchTo(screen)
+	_, yes := switchYes(screen, want)
+	return known && !yes
+}
+
+// switchTo is the model the switch dialog at the foot of screen would switch to, when its layout is the one switchYes
+// describes.
+func switchTo(screen string) (string, bool) {
 	lines := strings.Split(screen, "\n")
 	title := switchTitle(lines)
 	if title < 0 {
@@ -499,10 +548,7 @@ func switchYes(screen, want string) (string, bool) {
 		opts[1][2] != "2" || !strings.HasPrefix(opts[1][3], "No") {
 		return "", false
 	}
-	if exact, bare, _ := names(yesLabel.FindStringSubmatch(opts[0][3])[1], want); !exact && !bare {
-		return "", false // a switch someone else asked for
-	}
-	return "1", true
+	return yesLabel.FindStringSubmatch(opts[0][3])[1], true
 }
 
 // noSession is tmux saying the session (or its server) is not there: a session that was just rotated is not up yet.
@@ -516,7 +562,7 @@ func noSession(err error) bool {
 func (f *Fleet) switchModel(ctx context.Context, b Box, want string, patient bool) error {
 	start := time.Now()
 	deadline := start.Add(f.modelWait)
-	typed, answered, taken := false, 0, ""
+	typed, left, answered, taken := false, false, 0, ""
 	for {
 		screen, err := b.Peek(ctx, 40)
 		switch {
@@ -529,7 +575,8 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string, patient boo
 		case screen == "":
 		case showsSwitch(screen):
 			key, ok := switchYes(screen, want)
-			if !ok {
+			leave := !ok && !typed && otherSwitch(screen, want) // it stood there before this /model: left, not answered
+			if !ok && !leave {
 				return errUnknownDialog
 			}
 			if taken, err = b.Taken(ctx); err != nil {
@@ -540,6 +587,15 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string, patient boo
 			}
 			if taken != "" {
 				break // never a key into a person's pane
+			}
+			if leave {
+				if !left {
+					if err := b.Keys(ctx, "Escape"); err != nil && !errors.Is(err, agent.ErrDialog) {
+						return err
+					}
+					left = true
+				}
+				break
 			}
 			if answered < 2 {
 				err := b.Keys(ctx, key)

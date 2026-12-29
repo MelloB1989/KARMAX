@@ -190,15 +190,31 @@ func (c *counter) Write(p []byte) (int, error) { *c += counter(len(p)); return l
 // desk made it again: the hours between are no work of the lead's.
 func TestARestoredLeadsTurnEndedWhenItWasLastAlive(t *testing.T) {
 	t.Parallel()
-	for name, c := range map[string]struct{ transcript, want time.Duration }{
-		"by its transcript":                      {2 * time.Hour, 2 * time.Hour},
-		"by its hook, later than its transcript": {5 * time.Hour, 3*time.Hour - time.Second},
+	for name, c := range map[string]struct {
+		transcript, want time.Duration
+		cleared          bool
+	}{
+		"by its transcript":                      {2 * time.Hour, 2 * time.Hour, false},
+		"by the one it ran since a /clear":       {2 * time.Hour, 2 * time.Hour, true},
+		"by its hook, later than its transcript": {5 * time.Hour, 3*time.Hour - time.Second, false},
 	} {
 		d := newTestDesk(t)
 		lead := d.create(fleetapi.DeskCreate{Name: "lead-shop", Dir: "~/code", Command: "claude --model opus"})
 		d.used(lead.Claude)
 		d.list(0)
-		now := time.Now()
+		now, running := time.Now(), lead.Claude
+		if c.cleared {
+			running = "99999999-2222-4333-8444-555555555555"
+			d.used(running)
+			eventually(t, "claude's session file", func() bool {
+				files, _ := filepath.Glob(filepath.Join(d.ClaudeDir, "sessions", "*.json"))
+				return len(files) == 1
+			})
+			f := d.statusFile(t, "lead-shop")
+			f.f["sessionId"] = running
+			f.write("busy", now, false)
+			d.list(0)
+		}
 		f := d.turnsFile("lead-shop")
 		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
 			t.Fatal(err)
@@ -208,7 +224,7 @@ func TestARestoredLeadsTurnEndedWhenItWasLastAlive(t *testing.T) {
 			t.Fatal(err)
 		}
 		last := now.Add(-c.transcript)
-		if err := errors.Join(os.Chtimes(f, began, began), os.Chtimes(d.transcriptPath(lead.Claude), last, last)); err != nil {
+		if err := errors.Join(os.Chtimes(f, began, began), os.Chtimes(d.transcriptPath(running), last, last)); err != nil {
 			t.Fatal(err)
 		}
 		d.tmux("kill-server")

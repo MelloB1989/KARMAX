@@ -133,11 +133,16 @@ func (db *DB) ProjectSpans(project string) ([]Span, error) {
 }
 
 // ProjectTask is a task filed under a project, with the plan task it is a run of.
-type ProjectTask struct{ ID, Item, Agent, Assigner string }
+type ProjectTask struct {
+	ID, Item, Agent, Assigner string
+	Outcome                   string    // of a closed one
+	Assigned, Closed          time.Time // Closed is zero while it is open
+}
 
 // ProjectTasks is every task filed under a project, oldest first.
 func (db *DB) ProjectTasks(project string) ([]ProjectTask, error) {
-	rows, err := db.sql.Query(`SELECT id, COALESCE(item,''), COALESCE(agent,''), COALESCE(assigner,'') FROM tasks WHERE project=? ORDER BY assigned, rowid`, project)
+	rows, err := db.sql.Query(`SELECT id, COALESCE(item,''), COALESCE(agent,''), COALESCE(assigner,''),
+		COALESCE(outcome,''), COALESCE(assigned,0), COALESCE(closed,0) FROM tasks WHERE project=? ORDER BY assigned, rowid`, project)
 	if err != nil {
 		return nil, err
 	}
@@ -145,8 +150,13 @@ func (db *DB) ProjectTasks(project string) ([]ProjectTask, error) {
 	var out []ProjectTask
 	for rows.Next() {
 		var t ProjectTask
-		if err := rows.Scan(&t.ID, &t.Item, &t.Agent, &t.Assigner); err != nil {
+		var assigned, closed int64
+		if err := rows.Scan(&t.ID, &t.Item, &t.Agent, &t.Assigner, &t.Outcome, &assigned, &closed); err != nil {
 			return nil, err
+		}
+		t.Assigned = time.Unix(assigned, 0)
+		if closed != 0 {
+			t.Closed = time.Unix(closed, 0)
 		}
 		out = append(out, t)
 	}

@@ -253,6 +253,9 @@ containers' files as they are.
   pane is taken and that needs another model first, also when that happens after the pick; a run with `--agent`, or with
   its files already sent, waits a minute for the pane, then fails. A model picked by hand while attached stays until the
   agent's next task.
+  A session that stands at the "Switch model?" dialog, as one can after a restart, is answered yes when the dialog names
+  the model wanted (the task's, if it has one); a dialog for another model is left with Escape and the right one asked
+  for. No key is pressed while a person is at the pane, or was in the last two minutes.
 - **Messaging across subscriptions** is socket-level, not account-level. S1 runs the two ends on two
   accounts to prove it.
 

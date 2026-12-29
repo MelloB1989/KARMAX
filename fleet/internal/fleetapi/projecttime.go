@@ -24,6 +24,7 @@ type ProjectTime struct {
 const (
 	TimeAgents      = "agents"       // agents at work
 	TimeReady       = "ready"        // plan tasks waiting for an agent
+	TimeNotGiven    = "not_given"    // plan tasks that failed to be handed out so often that they wait for the lead
 	TimeQueued      = "jobs_queued"  // jobs waiting for a build host
 	TimeRunning     = "jobs_running" // jobs running
 	TimeLeadAnswer  = "lead_answer"  // agents waiting for the lead's answer
@@ -43,12 +44,14 @@ type TimePart struct {
 
 // TimeTask is one plan task, or a task outside the plan.
 type TimeTask struct {
-	Item    string `json:"item,omitempty"`
-	Task    string `json:"task,omitempty"` // its latest fleet task
-	Queued  int64  `json:"queued"`
-	Worked  int64  `json:"worked"`
-	Waited  int64  `json:"waited"`
-	Reworks int    `json:"reworks"` // how often it was worked on again after it was reported done or closed
+	Item   string `json:"item,omitempty"`
+	Task   string `json:"task,omitempty"` // its latest fleet task
+	Queued int64  `json:"queued"`
+	// NotGiven is how long it could not be handed out, which Queued leaves out.
+	NotGiven int64 `json:"not_given,omitempty"`
+	Worked   int64 `json:"worked"`
+	Waited   int64 `json:"waited"`
+	Reworks  int   `json:"reworks"` // how often it was worked on again after it was reported done or closed
 }
 
 // TimeWait is one wait.
@@ -56,7 +59,7 @@ type TimeWait struct {
 	Kind    string    `json:"kind"` // a part's
 	Item    string    `json:"item,omitempty"`
 	Task    string    `json:"task,omitempty"`
-	What    string    `json:"what,omitempty"` // "question", "report", "approval 7 (merge)", "job j12"
+	What    string    `json:"what,omitempty"` // "question", "report", "approval 7 (merge)", "job j12", why it could not be handed out
 	From    time.Time `json:"from"`
 	To      time.Time `json:"to"`
 	Seconds int64     `json:"seconds"`
