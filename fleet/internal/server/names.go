@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -84,12 +85,40 @@ func (n *Names) Only(listener string, h http.Handler) http.Handler {
 		name := clip(r.Host)
 		if n.tailnet && n.host.peer(r.Context()).DNSName == "" {
 			n.tell(listener, "unknown", name, "%s: cannot tell yet whether %q is this machine's name: tailscaled does not say it. These work: %s", listener, name, n.works(r.Context(), listener))
-			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot tell yet whether %q is its name, as tailscaled does not answer: try again. If this is a name of yours for it, add it under names: in fleet.yaml", name))
+			n.refuse(w, r, listener, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot tell yet whether %q is its name, as tailscaled does not answer: try again. If this is a name of yours for it, add it under names: in fleet.yaml", name))
 			return
 		}
 		n.tell(listener, "refused", name, "%s: refused: fleetd does not answer to %q. These work: %s. If it is a name of yours for fleetd, add it under names: in fleet.yaml", listener, name, n.works(r.Context(), listener))
-		writeErr(w, http.StatusForbidden, fmt.Errorf("fleetd does not answer to %q. If this is a name of yours for it, add it under names: in fleet.yaml", name))
+		n.refuse(w, r, listener, http.StatusForbidden, fmt.Errorf("fleetd does not answer to %q. If this is a name of yours for it, add it under names: in fleet.yaml", name))
 	})
+}
+
+// notInstalled is what an install line under another name gets: a script that
+// says why nothing is installed, and fails. curl -f shows no body of a 403.
+// It is the same bytes for everybody: a shell runs it, so nothing of the
+// request may ever be in it, and nothing of fleetd's.
+const (
+	notInstalledWhy = "Nothing was installed: the server does not answer to this address. Use the name that Tailscale has for the machine, or add this address under names: in fleet.yaml. If Tailscale has only just started there, try again."
+	notInstalledSh  = "echo '" + notInstalledWhy + "' >&2\nexit 1\n"
+	notInstalledPs1 = "throw '" + notInstalledWhy + "'\n"
+)
+
+// notInstalled is keyed by the request as it was sent: no other spelling of a path is one of these.
+// A folder of customize.yaml's files: is not here: the answer would tell anybody which folders there are.
+var notInstalled = map[string]string{"/install.sh": notInstalledSh, "/install.ps1": notInstalledPs1}
+
+// refuse answers a request to another name.
+func (n *Names) refuse(w http.ResponseWriter, r *http.Request, listener string, code int, err error) {
+	script, ok := notInstalled[r.RequestURI]
+	if !ok || r.Method != http.MethodGet || listener != "tailnet" { // the listener that has the installers
+		writeErr(w, code, err)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, script)
 }
 
 // works is the names to call a listener by.

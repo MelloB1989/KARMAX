@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -114,7 +115,7 @@ func TestEachListenerTakesFleetdsNames(t *testing.T) {
 			if rec.Code != 403 {
 				t.Errorf("%s at %q: %d", l, host, rec.Code)
 			}
-			if s := rec.Body.String(); !strings.Contains(s, "does not answer to") || !strings.Contains(s, "names:") || strings.Contains(s, "box-ts.example.ts.net") || strings.Contains(s, "100.64.0.1") || strings.Contains(s, "callback") {
+			if s := strings.ReplaceAll(rec.Body.String(), host, ""); !strings.Contains(s, "does not answer to") || !strings.Contains(s, "names:") || strings.Contains(s, "box-ts.example.ts.net") || strings.Contains(s, "100.64.0.1") || strings.Contains(s, "callback") {
 				t.Errorf("%s at %q: want the setting and none of fleetd's names: %s", l, host, s)
 			}
 			if rec := askNamed(h, host, "x"); rec.Code != 403 {
@@ -211,6 +212,7 @@ func TestTheTailscaleNameIsServedAsSoonAsTailscaledSaysIt(t *testing.T) {
 	t.Parallel()
 	for state, away := range map[string]error{"away": errAway, "starting": nil} {
 		synctest.Test(t, func(t *testing.T) {
+			defer time.Sleep(askGap + askFor + time.Second) // the last question is over
 			ts := &tailscaledStub{err: away}
 			n, _ := namesRig(t, ts.ask)
 			h := n.Only("tailnet", served)
@@ -244,6 +246,7 @@ func TestTheTailscaleNameIsServedAsSoonAsTailscaledSaysIt(t *testing.T) {
 func TestARequestIsNotAnsweredByAnOlderQuestion(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
+		defer time.Sleep(askGap + askFor + time.Second) // the last question is over
 		ts := &tailscaledStub{err: errAway, takes: 500 * time.Millisecond}
 		n, _ := namesRig(t, ts.ask)
 		h := n.Only("tailnet", served)
@@ -258,9 +261,34 @@ func TestARequestIsNotAnsweredByAnOlderQuestion(t *testing.T) {
 	})
 }
 
+// The chat API's own check of the name has the same: a v6 address that tailscaled has only just said.
+func TestATailnetAddressIsKnownAsSoonAsTailscaledSaysIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		defer time.Sleep(askGap + askFor + time.Second) // the last question is over
+		up := false
+		h := newHost("100.64.0.1:7878", func(ctx context.Context) (tailnet.Peer, error) {
+			if !up {
+				return tailnet.Peer{}, errAway
+			}
+			return boxA(ctx)
+		})
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Host = "[fd7a::1]:7878"
+		if h.named(r) {
+			t.Error("known before tailscaled said it")
+		}
+		up = true
+		if !h.named(r) {
+			t.Error("refused after tailscaled was up")
+		}
+	})
+}
+
 func TestANewTailscaleNameIsTakenWhileFleetdRuns(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
+		defer time.Sleep(askGap + askFor + time.Second) // the last question is over
 		ts := &tailscaledStub{name: "box-ts.example.ts.net"}
 		n, _ := namesRig(t, ts.ask)
 		h := n.Only("tailnet", served)
@@ -268,7 +296,9 @@ func TestANewTailscaleNameIsTakenWhileFleetdRuns(t *testing.T) {
 			t.Fatal(rec.Code)
 		}
 		ts.set("box-new.example.ts.net", nil)
-		time.Sleep(4 * time.Second)
+		askNamed(h, "box-new:7878", "") // may be refused, and has tailscaled asked
+		time.Sleep(askGap)
+		synctest.Wait()
 		if rec := askNamed(h, "box-new:7878", ""); rec.Code != 204 {
 			t.Errorf("the new name: %d %s", rec.Code, rec.Body)
 		}
@@ -285,6 +315,7 @@ func TestOtherNamesDoNotFloodTailscaled(t *testing.T) {
 		"up": {name: "box-ts.example.ts.net"}, "away": {err: errAway}, "hangs": {takes: time.Hour},
 	} {
 		synctest.Test(t, func(t *testing.T) {
+			defer time.Sleep(askGap + askFor + time.Second) // the last question is over
 			n, _ := namesRig(t, ts.ask)
 			h := n.Only("tailnet", served)
 			var wg sync.WaitGroup
@@ -339,6 +370,62 @@ func TestAProxyInFrontMayKeepTheHostOrNot(t *testing.T) {
 			}
 		}
 		front.Close()
+	}
+}
+
+func TestAnInstallLineUnderAnotherNameSaysWhy(t *testing.T) {
+	t.Parallel()
+	up, _ := namesRig(t, boxA)
+	away, _ := namesRig(t, (&tailscaledStub{err: errAway}).ask)
+	ask := func(n *Names, listener, method, target, host string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, target, nil)
+		r.Host = host
+		rec := httptest.NewRecorder()
+		n.Only(listener, served).ServeHTTP(rec, r)
+		return rec
+	}
+	for path, script := range map[string]string{"/install.sh": notInstalledSh, "/install.ps1": notInstalledPs1} {
+		hosts := []string{"other.example.com", "other.example.com:7878", "a'b", `a"b`, "$(touch x)", "`touch x`", "a\nexit 0", "a\r\n", "%s%d%n%27", "';exit 0;'", "a;b", "\\"}
+		for _, host := range hosts {
+			rec := ask(up, "tailnet", "GET", path, host)
+			if rec.Code != 200 || rec.Body.String() != script || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Errorf("%s at %q: %d %v %q", path, host, rec.Code, rec.Header(), rec.Body)
+			}
+		}
+		if rec := ask(away, "tailnet", "GET", path, "other.example.com"); rec.Code != 200 || rec.Body.String() != script {
+			t.Errorf("%s while tailscaled is away: %d %q", path, rec.Code, rec.Body)
+		}
+		if rec := ask(up, "tailnet", "GET", path, "box-ts:7878"); rec.Code != 204 {
+			t.Errorf("%s at fleetd's name: %d", path, rec.Code)
+		}
+		for _, l := range []string{"api", "relay", "otlp", "files"} {
+			if rec := ask(up, l, "GET", path, "other.example.com"); rec.Code != 403 {
+				t.Errorf("%s on %s: %d", path, l, rec.Code)
+			}
+		}
+		for _, m := range []string{"HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH", "get"} {
+			if rec := ask(up, "tailnet", m, path, "other.example.com"); rec.Code != 403 {
+				t.Errorf("%s %s: %d", m, path, rec.Code)
+			}
+		}
+		for _, p := range []string{path + "/", "/" + path, path + "?x=1", path + "?", "/." + path, "/x/.." + path, strings.ToUpper(path), "/%69nstall.sh", "/tool", path + "%20", path + "x", "http://other.example.com" + path} {
+			if rec := ask(up, "tailnet", "GET", p, "other.example.com"); rec.Code != 403 {
+				t.Errorf("GET %s: %d", p, rec.Code)
+			}
+		}
+	}
+	for _, sh := range []string{"sh", "bash"} {
+		c := exec.Command(sh)
+		c.Stdin = strings.NewReader(notInstalledSh)
+		var out, said strings.Builder
+		c.Stdout, c.Stderr = &out, &said
+		var exit *exec.ExitError
+		if err := c.Run(); !errors.As(err, &exit) || out.Len() > 0 || said.String() != notInstalledWhy+"\n" {
+			t.Errorf("%s: %v, out %q, said %q", sh, err, out.String(), said.String())
+		}
+	}
+	if strings.ContainsAny(notInstalledWhy, "'\u2019\n") || !strings.HasPrefix(notInstalledPs1, "throw '") {
+		t.Error("the sentence ends its own quotes")
 	}
 }
 
@@ -418,6 +505,9 @@ func TestTheTailnetAnswersToFleetdsOwnNamesAlone(t *testing.T) {
 		routes = append(routes, pathValue.ReplaceAllString(rt.Route, "T1"))
 	}
 	for _, route := range routes {
+		if route == "GET /install.sh" || route == "GET /install.ps1" { // TestAnInstallLineUnderAnotherNameSaysWhy
+			continue
+		}
 		if rec := ask(route, "box-b.example.com:7878"); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "box-b.example.com") {
 			t.Errorf("%s at another name: %d %.80s", route, rec.Code, rec.Body)
 		}

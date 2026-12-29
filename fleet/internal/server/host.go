@@ -45,29 +45,37 @@ func newHost(listen string, ask func(context.Context) (tailnet.Peer, error)) *ho
 // requests want one; askFor is how long one may take.
 const askGap, askFor = time.Second, 2 * time.Second
 
-// peer is the machine on the tailnet as it is known: asked again once a
-// minute, without a wait. Until its name is known, a request in five seconds waits.
-func (h *host) peer(ctx context.Context) tailnet.Peer {
+// last is the machine as tailscaled last said it, and whether it has said its
+// name yet. Once a minute it is asked again, without a wait.
+func (h *host) last() (self tailnet.Peer, known bool) {
 	h.mu.Lock()
-	self, known, since := h.self, !h.learnt.IsZero(), time.Since(h.asked)
-	if h.ask != nil && known && time.Since(h.learnt) > time.Minute && since > 5*time.Second {
+	defer h.mu.Unlock()
+	known = !h.learnt.IsZero()
+	if h.ask != nil && known && time.Since(h.learnt) > time.Minute && time.Since(h.asked) > 5*time.Second {
 		h.question()
 	}
-	h.mu.Unlock()
-	if h.ask == nil || known || since < 5*time.Second {
-		return self
-	}
-	return h.fresh(ctx, 0)
+	return h.self, known
 }
 
-// fresh is the machine as tailscaled says it now: its last answer when that
-// is not older than age, or that to a question put after this call. Many at
-// once share one. While tailscaled does not answer, what it last said.
-func (h *host) fresh(ctx context.Context, age time.Duration) tailnet.Peer {
+// peer is the machine on the tailnet. Until its name is known, one request in five seconds waits for it.
+func (h *host) peer(ctx context.Context) tailnet.Peer {
+	self, known := h.last()
+	h.mu.Lock()
+	lately := time.Since(h.asked) < 5*time.Second
+	h.mu.Unlock()
+	if h.ask == nil || known || lately {
+		return self
+	}
+	return h.fresh(ctx)
+}
+
+// fresh is the machine as tailscaled says it to a question put after this
+// call. Many at once share one. While tailscaled does not answer, what it last said.
+func (h *host) fresh(ctx context.Context) tailnet.Peer {
 	from := time.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for h.ask != nil && time.Since(h.learnt) > age && h.asked.Before(from) {
+	for h.ask != nil && !h.asked.After(from) {
 		done := h.question()
 		h.mu.Unlock()
 		select {
@@ -149,20 +157,33 @@ func hostName(r *http.Request) string {
 // name lead to fleetd's address, and is then no other site to its browser; it
 // cannot have fleetd's.
 //
-// Before it says no, tailscaled is asked for this request, when its last
-// answer is older than three seconds: Tailscale may just have come up, or the
-// machine have a new name.
+// A no to a name has tailscaled asked again, as the machine may have a new
+// one: the next request knows it. Until tailscaled has said a name at all, as
+// when Tailscale is just coming up, the request waits for its answer.
 func (h *host) named(r *http.Request) bool {
 	name := hostName(r)
+	ip, err := netip.ParseAddr(name)
 	is := func(self tailnet.Peer) bool {
-		if ip, err := netip.ParseAddr(name); err == nil {
+		if err == nil {
 			return ip.Unmap() == h.listen || self.Has(name)
 		}
 		dns := strings.ToLower(self.DNSName)
 		short, _, _ := strings.Cut(dns, ".")
 		return name != "" && (name == dns || name == short)
 	}
-	return is(h.peer(r.Context())) || is(h.fresh(r.Context(), 3*time.Second))
+	self, known := h.last()
+	if is(self) {
+		return true
+	}
+	if known || h.ask == nil {
+		if h.ask != nil && err != nil {
+			h.mu.Lock()
+			h.question()
+			h.mu.Unlock()
+		}
+		return false
+	}
+	return is(h.fresh(r.Context()))
 }
 
 var errOwnHost = errors.New("the chat API takes no request from fleetd's own machine: whatever runs there, a chat session too, would pass for its owner. Call it from another device")

@@ -87,9 +87,13 @@ names: [fleet.example.com]
 ```
 
 Letter case, the port and a dot at the end do not matter. Any other name gets 403, with a token too. fleetd logs it with
-the names that work, once for each name, and at most 50 names for each listener. Before it refuses, fleetd asks tailscaled
-again, at most once a second, so a new Tailscale name works at once or within seconds. Until tailscaled has said the
-machine's name, an unknown name gets 503 instead; addresses and the other names work meanwhile.
+the names that work, once for each name, and at most 50 names for each listener. A refusal has fleetd ask tailscaled
+again, at most once a second, so a new Tailscale name works from the second request. Until tailscaled has said the
+machine's name, a request waits for its answer, and an unknown name gets 503 instead; addresses and the other names work meanwhile.
+
+The install lines (`/install.sh`, `/install.ps1`) under another name get a fixed script instead of the 403, as
+`curl -f` would not show why: it says that nothing was installed and what to do, and fails. A folder of `files:`, as
+`/tool`, gives the 403; its address without `-f` shows the reason.
 
 `fleetd -check` prints the names of each listener. `fleetd -check -as box-ts:7878` also asks each listener's check by that
 name, says served or refused, and fails when one refuses; `-as` may be given more than once. It starts no fleetd and
