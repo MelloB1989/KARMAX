@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -40,6 +43,9 @@ if [ "$1" = tool ]; then
 	case "$e" in prompt|tool) exit 0 ;; esac
 fi
 mkdir -p "$d" 2>/dev/null || { cat >/dev/null; exit 0; }
+case "$s:$1" in lead-*:prompt|lead-*:tool|lead-*:stop) # when a lead worked (LeadTurns)
+	mkdir -p "$d/.turns" 2>/dev/null && printf '%s %s\n' "$1" "$(date +%s)" >>"$d/.turns/$s" 2>/dev/null ;;
+esac
 t="$d/.$s.$$"
 if [ "$1" = notification ]; then
 	{ printf '%s %s\n' "$1" "$(date +%s)"; cat; } >"$t" 2>/dev/null
@@ -289,10 +295,63 @@ func oneLine(s string) string {
 }
 
 // forgetNote removes a session's note: the session ended.
-func (m *Manager) forgetNote(name string) {
+func (m *Manager) forgetNote(name string) { m.forgetNoteAt(name, time.Now()) }
+
+// lastAlive is when a session that went down with its machine or its tmux server was last seen at work: when its
+// transcript was last written, or now when it has none; and after its last hook, whose turn it ends.
+func (m *Manager) lastAlive(r *record) time.Time {
+	at := time.Now()
+	if fi, err := os.Stat(m.transcriptPath(r.Claude)); err == nil && fi.ModTime().Before(at) {
+		at = fi.ModTime()
+	}
+	if fi, err := os.Stat(m.turnsFile(r.Name)); err == nil && !at.After(fi.ModTime().Add(time.Second)) {
+		at = fi.ModTime().Add(time.Second) // a stop in the second of a turn's start counts as before it
+	}
+	return at
+}
+
+// forgetNoteAt is forgetNote for a session that ended at a time of its own.
+func (m *Manager) forgetNoteAt(name string, at time.Time) {
 	m.forgetWho(name)
 	os.Remove(filepath.Join(m.notesDir(), name))
+	if f, err := os.OpenFile(m.turnsFile(name), os.O_WRONLY|os.O_APPEND, 0); err == nil { // only a lead has one: its turn is over
+		fmt.Fprintf(f, "stop %d\n", at.Unix())
+		f.Close()
+	}
 	m.notes.mu.Lock()
 	delete(m.notes.m, name)
 	m.notes.mu.Unlock()
+}
+
+func (m *Manager) turnsFile(name string) string { return filepath.Join(m.notesDir(), ".turns", name) }
+
+// LeadTurns is when the turns of a project's lead began and ended, as its hooks noted it, from a place in their file on;
+// next is the place to go on from. There are none for a lead that runs as another OS user, who cannot write the desk's
+// notes.
+func (m *Manager) LeadTurns(name string, from int64) (turns []fleetapi.DeskTurn, next int64, _ error) {
+	f, err := os.Open(m.turnsFile(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, from, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return nil, from, err
+	} else if fi.Size() < from { // another file than the last time
+		from = 0
+	}
+	b, err := io.ReadAll(io.NewSectionReader(f, from, 1<<62))
+	if err != nil {
+		return nil, from, err
+	}
+	b = b[:bytes.LastIndexByte(b, '\n')+1] // a line half written is read the next time
+	for l := range strings.Lines(string(b)) {
+		ev, at, _ := strings.Cut(strings.TrimSpace(l), " ")
+		if sec, err := strconv.ParseInt(at, 10, 64); err == nil {
+			turns = append(turns, fleetapi.DeskTurn{At: time.Unix(sec, 0), Event: ev})
+		}
+	}
+	return turns, from + int64(len(b)), nil
 }

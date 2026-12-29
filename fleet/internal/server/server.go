@@ -1036,6 +1036,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
+		if p, ok := leadOf(r); ok {
+			ctx = daemon.LeadWaits(ctx, p)
+		}
 		if reader := q.Get("new"); reader != "" {
 			// Only what this reader has not been handed: their cursor, kept here.
 			if c := callerOf(r); c != nil && scopeOf(r) == guest {
@@ -1044,9 +1047,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			if scopeOf(r) == sandbox {
 				reader, _ = verifiedAgent(r)
 			}
-			return ops.WaitNew(ctx, agent, q.Get("task"), reader)
+			return handed(w, r)(ops.WaitNew(ctx, agent, q.Get("task"), reader))
 		}
-		return ops.Wait(ctx, agent, q.Get("task"), after)
+		return handed(w, r)(ops.Wait(ctx, agent, q.Get("task"), after))
 	})), and(readers, guest)...)
 	route("GET /v1/tasks/{id}", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		if err := own(r, ops, r.PathValue("id")); err != nil {
@@ -1700,6 +1703,31 @@ func ownLent(r *http.Request, ops Ops, task string) error {
 		return forbidden{fmt.Errorf("task %s is on %s, which is no longer lent to this device", task, t.Agent)}
 	}
 	return nil
+}
+
+// handed writes the answer of a wait that must know whether its caller got it (WaitResult.Written).
+func handed(w http.ResponseWriter, r *http.Request) func(daemon.WaitResult, error) (any, error) {
+	return func(res daemon.WaitResult, err error) (any, error) {
+		if err != nil || res.Written == nil {
+			return res, err
+		}
+		ok := false
+		defer func() { res.Written(ok) }()
+		b, err := json.Marshal(res)
+		if err != nil {
+			return nil, err
+		}
+		if r.Context().Err() != nil {
+			return streamed{}, nil
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write(append(b, '\n')); err != nil {
+			return streamed{}, nil
+		}
+		err = http.NewResponseController(w).Flush()
+		ok = (err == nil || errors.Is(err, http.ErrNotSupported)) && r.Context().Err() == nil
+		return streamed{}, nil
+	}
 }
 
 // streamed is a handler's answer when it has written the response itself.

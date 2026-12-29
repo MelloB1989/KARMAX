@@ -15,7 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
-const projectUsage = `project add <id> --repo R [--plan P] [--base B] [--contacts FILE] [--brief FILE] | project contacts <id> <file.json> | project ls [--all] | project show <id> | project import <id> | project dispatch <id> <plan-task> | project close <id> [--now] [--outcome shipped|dropped [--merged a,b] [--reason R]] | project reopen <id> | project lead <id> --restart`
+const projectUsage = `project add <id> --repo R [--plan P] [--base B] [--contacts FILE] [--brief FILE] | project contacts <id> <file.json> | project ls [--all] | project show <id> | project time <id> [--json] | project import <id> | project dispatch <id> <plan-task> | project close <id> [--now] [--outcome shipped|dropped [--merged a,b] [--reason R]] | project reopen <id> | project lead <id> --restart`
 
 // projectCmd is project, threads, block and park: big projects, their links and their agents' threads.
 func projectCmd(cmd string, args []string) error {
@@ -131,6 +131,23 @@ func projectCmd(cmd string, args []string) error {
 				return err
 			}
 			return printProject(os.Stdout, d)
+		})
+	case "time":
+		var asJSON bool
+		_, pos, err := flags("project time", args, func(fs *flag.FlagSet) { fs.BoolVar(&asJSON, "json", false, "") })
+		if err != nil {
+			return err
+		}
+		if err := need(pos, 1, "project time <id> [--json]"); err != nil {
+			return err
+		}
+		return getAndPrint(jsonFlag(asJSON), fleetapi.PathProject+url.PathEscape(pos[0])+"/time", func(raw json.RawMessage) error {
+			var t fleetapi.ProjectTime
+			if err := json.Unmarshal(raw, &t); err != nil {
+				return err
+			}
+			printProjectTime(os.Stdout, t)
+			return nil
 		})
 	case "import":
 		_, pos, err := flags("project import", args, func(*flag.FlagSet) {})

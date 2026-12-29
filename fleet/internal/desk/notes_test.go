@@ -223,3 +223,61 @@ func hook(t *testing.T, d *testDesk, session, event, payload string) {
 		t.Fatalf("%s hook: %v %s", event, err, out)
 	}
 }
+
+// When a lead's turns began and ended is kept, line by line; of any other session nothing is.
+func TestALeadsTurnsAreKept(t *testing.T) {
+	m := &Manager{Notes: t.TempDir()}
+	script := filepath.Join(t.TempDir(), "note.sh")
+	if err := os.WriteFile(script, []byte(hookScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"lead-shop", "api"} {
+		for _, ev := range []string{"prompt", "tool", "stop", "tool", "notification", "stop"} {
+			c := exec.Command("sh", script, ev)
+			c.Env = append(os.Environ(), "FLEET_DESK_SESSION="+s, "FLEET_DESK_NOTES="+m.Notes)
+			c.Stdin = strings.NewReader(`{"prompt":"a secret plan"}`)
+			if out, err := c.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v %s", ev, err, out)
+			}
+		}
+	}
+	events := func(from int64) (string, int64) {
+		t.Helper()
+		got, next, err := m.LeadTurns("lead-shop", from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var evs []string
+		for _, x := range got {
+			if time.Since(x.At) > time.Minute {
+				t.Errorf("at %v", x.At)
+			}
+			evs = append(evs, x.Event)
+		}
+		return strings.Join(evs, " "), next
+	}
+	evs, next := events(0)
+	if evs != "prompt stop tool stop" {
+		t.Errorf("%q", evs)
+	}
+	// Only what is new is read again, and the session's end ends its turn.
+	c := exec.Command("sh", script, "prompt")
+	c.Env = append(os.Environ(), "FLEET_DESK_SESSION=lead-shop", "FLEET_DESK_NOTES="+m.Notes)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	m.forgetNote("lead-shop")
+	m.forgetNote("api")
+	if evs, next = events(next); evs != "prompt stop" {
+		t.Errorf("then %q", evs)
+	}
+	if evs, _ = events(next); evs != "" {
+		t.Errorf("and again %q", evs)
+	}
+	if evs, _ = events(next + 1000); evs != "prompt stop tool stop prompt stop" {
+		t.Errorf("of a shorter file %q", evs)
+	}
+	if got, _, err := m.LeadTurns("api", 0); err != nil || len(got) != 0 {
+		t.Errorf("of a session that is no lead: %v %v", got, err)
+	}
+}

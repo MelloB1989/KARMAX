@@ -253,7 +253,7 @@ func TestALeadsRoutesAreThese(t *testing.T) {
 		"GET /v1/agents/{agent}/model", "GET /v1/inbox", "GET /v1/wait", "GET /v1/tasks/{id}", "GET /v1/guide", "GET /v1/events",
 		"GET /v1/usage", "GET /v1/history", "GET /v1/quota", "GET /v1/requests", "GET /v1/requests/{id}", "POST /v1/requests", "POST /v1/requests/{id}/withdraw", "GET /v1/tasks", "GET /v1/activity", "GET /v1/today", "GET /v1/peek",
 		"GET /v1/archives", "GET /v1/watch", "GET /v1/screens", "GET /v1/skills", "GET /v1/skills/{name}",
-		"GET /v1/projects", "GET /v1/projects/{id}", "POST /v1/projects/{id}/import", "POST /v1/projects/{id}/dispatch",
+		"GET /v1/projects", "GET /v1/projects/{id}", "GET /v1/projects/{id}/time", "POST /v1/projects/{id}/import", "POST /v1/projects/{id}/dispatch",
 		"GET /v1/threads", "POST /v1/threads", "POST /v1/block", "POST /v1/park", "GET /v1/jobs", "POST /v1/jobs",
 		"GET /v1/jobs/{id}", "POST /v1/jobs/{id}/cancel", "GET /v1/artifacts", "GET /v1/merges", "POST /v1/merges",
 		"GET /v1/jobs/{id}/log", "GET /v1/diff", "GET /v1/diff/timeline", "GET /v1/views/file",

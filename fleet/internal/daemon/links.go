@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostlink"
@@ -494,9 +495,12 @@ func agentText(text string) string {
 	return text[:i]
 }
 
-// oneLine keeps a note to its own line: nothing in it starts another.
+// oneLine keeps a note to its own line: nothing in it starts another, whatever a reader takes for the end of a line, and
+// no control or direction character in it changes how the rest is shown.
 func oneLine(s string) string {
-	return strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' }), " ")
+	return strings.Join(strings.FieldsFunc(strings.ToValidUTF8(s, ""), func(r rune) bool {
+		return r != '\t' && unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
+	}), " ")
 }
 
 // staleTip says when a task's branch in its host's checkout is not canonical's,
