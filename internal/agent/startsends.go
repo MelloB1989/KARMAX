@@ -2,6 +2,8 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -133,41 +135,101 @@ func SpokeBeforeStart(st *store.Store, log *zap.Logger, t store.AgentTurn, said 
 	return slices.ContainsFunc(whose, func(w whoseSend) bool { return w == itsOwn || w == nobodySays })
 }
 
-// WithoutOthersSends drops from rows what the ledger of sends has under a turn
-// that is shown to be of something else than t's request, which a process that is
-// gone left open. What cannot be told stays: a send told of once too often is
-// better than one made twice.
-func WithoutOthersSends(st *store.Store, log *zap.Logger, t store.AgentTurn, rows []store.StoredChannelMessage) []store.StoredChannelMessage {
-	if len(rows) == 0 || !comms.SendOnce() {
-		return rows // nothing is written down of whose a send is
-	}
-	ledger, err := store.ReadTwice(func() ([]comms.SendRecord, error) { return comms.Sends(st) })
+// SentForRequest is what went out since t's request began, in the words of the
+// task that goes on with it: own is what is shown to be the request's, perhaps
+// what nothing shows to be its or another's. What is shown to be another's is in
+// neither. Told of once too often is better than sent twice.
+func SentForRequest(st *store.Store, log *zap.Logger, t store.AgentTurn, since time.Time) (own, perhaps []string) {
+	since = since.Truncate(time.Second)
+	all, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return st.ListOutboundSince(since, math.MaxInt) })
+	unread := err != nil
 	if err != nil {
-		log.Warn("could not read whose the sends since a request began are", zap.String("request", t.EventID), zap.Error(err))
-		return rows
+		log.Warn("could not list what a request had sent", zap.String("request", t.EventID), zap.Error(err))
 	}
-	ids, seen := []string{t.EventID}, map[string]bool{"": true, t.EventID: true}
+	rows := slices.DeleteFunc(slices.Clone(all), func(m store.StoredChannelMessage) bool { return !comms.IsAnswerProducer(m.SenderID) })
+	line := func(chat, text string) string {
+		return fmt.Sprintf("sent to %s: %q", chat, strings.ToValidUTF8(truncateStr(text, 120), ""))
+	}
+	var ledger []comms.SendRecord
+	if comms.SendOnce() {
+		if ledger, err = store.ReadTwice(func() ([]comms.SendRecord, error) { return comms.Sends(st) }); err != nil {
+			unread = true
+			log.Warn("could not read whose the sends since a request began are", zap.String("request", t.EventID), zap.Error(err))
+		}
+	}
+
+	batches, err := st.BatchesOf(t.EventID)
+	if err != nil {
+		log.Warn("could not read which lane turns a request was in", zap.String("request", t.EventID), zap.Error(err))
+	}
+	its := append(batches, t.EventID)
+	others := map[string]bool{"": false}
+	maybe := slices.Clone(its)
 	for _, s := range ledger {
-		if seen[s.Turn] {
+		if _, seen := others[s.Turn]; seen || slices.Contains(its, s.Turn) {
 			continue
 		}
-		seen[s.Turn] = true
-		others, err := turnOfAnother(st, t, s.Turn)
+		other, err := turnOfAnother(st, t, s.Turn)
 		if err != nil {
 			log.Warn("could not read what a turn that sent was for", zap.String("turn", s.Turn), zap.Error(err))
 		}
-		if !others {
-			ids = append(ids, s.Turn)
+		if others[s.Turn] = other; !other {
+			maybe = append(maybe, s.Turn)
 		}
 	}
-	whose := judgeSends(st, log, ids, rows, func(time.Time) bool { return false })
-	var out []store.StoredChannelMessage
-	for i, r := range rows {
-		if whose[i] != anotherTurns {
-			out = append(out, r)
+
+	if len(ledger) == 0 { // nothing is written down of whose a send is
+		for _, r := range rows {
+			perhaps = append(perhaps, MaybeSent+line(r.ChannelID, r.Content))
+		}
+	} else {
+		never := func(time.Time) bool { return false }
+		shown, possible := judgeSends(st, log, its, rows, never), judgeSends(st, log, maybe, rows, never)
+		for i, r := range rows {
+			switch {
+			case shown[i] == itsOwn && onLedger(ledger, r):
+				own = append(own, line(r.ChannelID, r.Content))
+			case possible[i] != anotherTurns:
+				perhaps = append(perhaps, MaybeSent+line(r.ChannelID, r.Content))
+			}
 		}
 	}
-	return out
+
+	// What reached its provider and has no row: the process died in between, or
+	// that way of sending leaves none.
+	for _, s := range ledger {
+		mine := slices.Contains(its, s.Turn)
+		if !s.Wire || !mine && (others[s.Turn] || s.At.Before(since)) ||
+			slices.ContainsFunc(all, func(r store.StoredChannelMessage) bool { return sameSend(s, r) }) {
+			continue
+		}
+		switch sent := s.State == comms.SendSent; {
+		case mine && sent:
+			own = append(own, line(s.Target, s.Text))
+		case mine:
+			own = append(own, "may or may not have been sent, look there first: "+strings.TrimPrefix(line(s.Target, s.Text), "sent "))
+		case sent:
+			perhaps = append(perhaps, MaybeSent+line(s.Target, s.Text))
+		default:
+			perhaps = append(perhaps, "may or may not have been sent, by this turn or by something else, look there first: "+strings.TrimPrefix(line(s.Target, s.Text), "sent "))
+		}
+	}
+	if unread {
+		own = append(own, SentUnread)
+	}
+	return own, perhaps
+}
+
+// sameSend reports whether r is the row of the send that s wrote down.
+func sameSend(s comms.SendRecord, r store.StoredChannelMessage) bool {
+	return s.Target == r.ChannelID && strings.TrimSpace(s.Text) == strings.TrimSpace(r.Content) &&
+		!s.At.Before(r.CreatedAt.Add(-ledgerReach)) && !s.At.After(r.CreatedAt.Add(time.Second))
+}
+
+// onLedger reports whether the ledger has the send of r at all: judgeSends takes
+// one it does not have for the turn's own when nothing else was at work.
+func onLedger(ledger []comms.SendRecord, r store.StoredChannelMessage) bool {
+	return slices.ContainsFunc(ledger, func(s comms.SendRecord) bool { return sameSend(s, r) })
 }
 
 // turnOfAnother reports whether the turn the ledger knows by id is shown to have
@@ -194,37 +256,21 @@ func turnOfAnother(st *store.Store, t store.AgentTurn, id string) (bool, error) 
 }
 
 // eventOfAnother reports whether an event is shown to be about something else
-// than request. The end of a delegation is about the request it was started for,
-// also when that was started by the turn that heard of an earlier one's end.
+// than request. The end of a delegation never is: which request it was started
+// for is written down as a guess when several are in flight (delegationOrigin).
 func eventOfAnother(st *store.Store, request, event string) (bool, error) {
-	for seen := map[string]bool{}; !seen[event]; {
-		if event == request {
-			return false, nil
-		}
-		seen[event] = true
-		type found struct {
-			turn store.AgentTurn
-			ok   bool
-		}
-		row, err := store.ReadTwice(func() (f found, err error) {
-			f.turn, f.ok, err = st.AgentTurnByEvent(event)
-			return f, err
-		})
-		if err != nil || !row.ok {
-			return false, err
-		}
-		if row.turn.EventKind != string(bus.EventDelegationDone) {
-			return true, nil
-		}
-		var e bus.Event
-		if err := json.Unmarshal([]byte(row.turn.EventJSON), &e); err != nil {
-			return false, err
-		}
-		if event, _ = e.Payload["origin_request"].(string); event == "" {
-			return false, nil // nothing says what it was started for
-		}
+	if event == request {
+		return false, nil
 	}
-	return false, nil
+	type found struct {
+		turn store.AgentTurn
+		ok   bool
+	}
+	row, err := store.ReadTwice(func() (f found, err error) {
+		f.turn, f.ok, err = st.AgentTurnByEvent(event)
+		return f, err
+	})
+	return err == nil && row.ok && row.turn.EventKind != string(bus.EventDelegationDone), err
 }
 
 // besideBeforeStart says whether something else may have been at work at a time

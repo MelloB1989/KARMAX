@@ -335,6 +335,10 @@ func unfinished(err error) bool { return errors.Is(err, ErrUnfinished) }
 // be read.
 const SentUnread = "perhaps something else: what was sent could not be read, so look before repeating a send"
 
+// MaybeSent begins what a task is told of a send that nothing shows to be of the
+// turn before it.
+const MaybeSent = "perhaps this, which went out meanwhile; nothing shows whether this turn or something else sent it: "
+
 // handOff passes a request whose turn cannot finish it to the task owner.
 // ok is false when there is no owner or it refused; the turn then fails as
 // it would have. said is what the task must know was sent besides.
@@ -355,7 +359,7 @@ func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls
 	done, known := a.doneBy(in, req.Started, &turnFailure{calls: calls, err: cause})
 	done = append(said, done...)
 	for _, s := range a.maybeDone(in, req.Started) {
-		done = append(done, "perhaps this, which went out meanwhile; nothing shows whether this turn or something else sent it: "+s)
+		done = append(done, MaybeSent+s)
 	}
 	if !known {
 		done = append(done, SentUnread)

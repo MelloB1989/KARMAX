@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
-	"slices"
 	"strings"
 	"time"
 
@@ -489,9 +487,24 @@ func toolNames(calls []harness.ToolCall) []string {
 	return out
 }
 
-// maxSentListed is how many sends of an interrupted request its task is told of
-// one by one.
+// maxSentListed is how many sends of a request its task is told of one by one, of
+// those shown to be its own and again of those that may be.
 const maxSentListed = 20
+
+// sentBefore is what the task that goes on with t's request is told was sent since
+// the request began.
+func (rt *KarmaxRuntime) sentBefore(t store.AgentTurn, began time.Time) []string {
+	own, perhaps := agent.SentForRequest(rt.store, rt.log, t, began)
+	var done []string
+	for _, sent := range [][]string{own, perhaps} {
+		if cut := len(sent) - maxSentListed; cut > 0 {
+			done = append(done, fmt.Sprintf("%d earlier sends that are not listed here, only the newest %d are: look before repeating a send", cut, maxSentListed))
+			sent = sent[cut:]
+		}
+		done = append(done, sent...)
+	}
+	return done
+}
 
 // recoverRequest continues a request whose turn the daemon died during and
 // whose caller is gone with it (a workflow's ask, the app's chat): it can only
@@ -502,24 +515,7 @@ func (rt *KarmaxRuntime) recoverRequest(t store.AgentTurn) bool {
 		rt.log.Warn("an interrupted request is unreadable", zap.String("request", t.EventID), zap.Error(err))
 		return false
 	}
-	var done []string
-	sent, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) {
-		return rt.store.ListOutboundSince(req.Started.Truncate(time.Second), math.MaxInt)
-	})
-	sent = slices.DeleteFunc(sent, func(m store.StoredChannelMessage) bool { return !comms.IsAnswerProducer(m.SenderID) })
-	sent = agent.WithoutOthersSends(rt.store, rt.log, t, sent)
-	if cut := len(sent) - maxSentListed; cut > 0 {
-		done = append(done, fmt.Sprintf("%d earlier sends that are not listed here, only the newest %d are: look before repeating a send", cut, maxSentListed))
-		sent = sent[cut:]
-	}
-	for _, m := range sent {
-		done = append(done, fmt.Sprintf("sent to %s: %q", m.ChannelID, clip(m.Content, 120)))
-	}
-	if err != nil {
-		rt.log.Warn("could not list what an interrupted request had sent", zap.String("request", req.ID), zap.Error(err))
-		done = append(done, agent.SentUnread)
-	}
-	res, err := rt.handOff(agent.Handoff{Request: req, Circle: req.Circle, Done: done,
+	res, err := rt.handOff(agent.Handoff{Request: req, Circle: req.Circle, Done: rt.sentBefore(t, req.Started),
 		Why: "KARMAX restarted while the turn was working on it"})
 	if err != nil {
 		rt.log.Error("could not continue an interrupted request as a task", zap.String("request", req.ID), zap.Error(err))

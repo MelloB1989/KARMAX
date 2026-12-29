@@ -107,7 +107,11 @@ func (t *taskCreateTool) Execute(ctx context.Context, in map[string]any) (tools.
 		if task.Title == "" {
 			task.Title = requestTitle(req)
 		}
-		created, _, err = rt.store.TakeOverRequest(task, "the turn handed it over with task.create")
+		const why = "the turn handed it over with task.create"
+		if done := rt.sentBefore(rt.turnOfRequest(req)); len(done) > 0 {
+			task.Progress = handoffProgress(agent.Handoff{Why: why, Done: done})
+		}
+		created, _, err = rt.store.TakeOverRequest(task, why)
 		if err == nil {
 			req.TakenBy(created.ID)
 			rt.kickTasks()
@@ -186,6 +190,19 @@ func (rt *KarmaxRuntime) requestNamed(agentID, id string) *agent.Request {
 	req.Text = req.Asked
 	req.Where = "the operator's own chat"
 	return req
+}
+
+// turnOfRequest is the journalled turn of a request and when it began. A message's
+// request that was read back does not know when (requestNamed); its row does.
+func (rt *KarmaxRuntime) turnOfRequest(req *agent.Request) (store.AgentTurn, time.Time) {
+	row, found, err := rt.store.AgentTurnByEvent(req.ID)
+	if err != nil || !found {
+		return store.AgentTurn{EventID: req.ID, EventKind: req.Kind, AgentID: req.AgentID}, req.Started
+	}
+	if req.Started.IsZero() || row.StartedAt.Before(req.Started) {
+		return row, row.StartedAt
+	}
+	return row, req.Started
 }
 
 type taskListTool struct{ ref *harnessRef }
