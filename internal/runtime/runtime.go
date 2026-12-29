@@ -62,6 +62,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/internal/toolscope"
 	"github.com/MelloB1989/karmax/internal/tracker"
+	"github.com/MelloB1989/karmax/internal/views"
 	"github.com/MelloB1989/karmax/internal/voice"
 	"github.com/MelloB1989/karmax/internal/wasmloop"
 	"github.com/MelloB1989/karmax/internal/webhook"
@@ -696,6 +697,15 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 	toolReg.Register(&builtin.CapabilitiesTool{Registry: toolReg, Store: s, AgentID: ""})
 	toolReg.Register(&builtin.ToolSearchTool{Registry: toolReg})
 	toolReg.Register(&builtin.VoiceCallTool{Voice: voiceReg})
+	viewStore, err := views.Open(filepath.Join(cfg.Karmax.DataDir, "views"))
+	if err != nil {
+		// The rest of KARMAX does not need them; the tools and the routes say so.
+		log.Error("views are off: their folder cannot be opened", zap.Error(err))
+	}
+	toolReg.Register(&builtin.ViewsListTool{Store: viewStore})
+	toolReg.Register(&builtin.ViewsGetTool{Store: viewStore})
+	toolReg.Register(&builtin.ViewsSaveTool{Store: viewStore})
+	toolReg.Register(&builtin.ViewsRemoveTool{Store: viewStore})
 	toolReg.Register(&builtin.CostTool{Store: s, BudgetUSDPerMonth: cfg.Karmax.BudgetUSDPerMonth})
 	toolReg.Register(&builtin.CommsSendTool{
 		SendFunc:         commsMgr.Send,
@@ -1225,6 +1235,7 @@ func New(cfg *config.KarmaxConfig, log *zap.Logger) (*KarmaxRuntime, error) {
 		apiAddr := fmt.Sprintf("%s:%d", cfg.API.Host, cfg.API.Port)
 		apiSrv = api.New(apiAddr, cfg.API.Port, os.Getenv("KARMAX_API_TOKEN"), apiBrowserToken, agentReg, s, sched, memFactory, cfg, log)
 		apiSrv.SetWorkerToken(apiWorkerToken)
+		apiSrv.SetViews(viewStore)
 		if err := apiSrv.SetFleetToken(os.Getenv("KARMAX_FLEET_APPROVALS_TOKEN")); err != nil {
 			log.Error("a fleetd can neither read nor decide the approvals", zap.Error(err))
 		}

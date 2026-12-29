@@ -180,7 +180,8 @@ func (t *ClaudeCodeTool) memoryContext(ctx context.Context, prompt string) strin
 		sb.WriteString("## KARMAX CLI\n" +
 			"You can reach part of KARMAX through its CLI at `" + karmaxBin + "` (talks to the running daemon; auth is picked up from the environment). This session may run only these; any other KARMAX command you read about, in a CLAUDE.md too, is refused:\n" +
 			search +
-			"- `" + karmaxBin + " tool list` and `" + karmaxBin + " tool call browser --json '<input>'` — the shared browser, the one harness tool this session may run.\n" +
+			"- `" + karmaxBin + " tool list` and `" + karmaxBin + " tool call browser --json '<input>'` — the shared browser.\n" +
+			"- `" + karmaxBin + " tool call views.list` and `" + karmaxBin + " tool call views.save --json '<input>'` — a page of your own (HTML and CSS, checked) in the app on the operator's phone, when they should see a plan, a table or a chart. `tool show views.save` of the same CLI has its fields.\n" +
 			"What should be sent, saved or asked goes in your answer.\n")
 	} else {
 		sb.WriteString("## KARMAX CLI — full harness access\n" +

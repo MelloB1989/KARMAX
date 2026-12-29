@@ -74,6 +74,7 @@ var workerTools = func() map[string][]string {
 		operator.whereabouts profile_read proposal.list propose recipe.write reminder.add resources.status review.resolve
 		scheduler.add self.remind sessions.consult shell.exec slack.channels slack.history slack.post slack.user
 		task.create task.list task.progress task.start task.status task.update tools.load tools.search tree_navigate tree_search
+		views.get views.list views.remove views.save
 		whatsapp.monitored whatsapp.read whatsapp.send_media whatsapp.view_media
 		whatsapp_answer_call whatsapp_bulk_send whatsapp_call_status whatsapp_check_numbers whatsapp_create_group
 		whatsapp_delete_message whatsapp_download_media whatsapp_edit_message whatsapp_end_call whatsapp_get_chat
