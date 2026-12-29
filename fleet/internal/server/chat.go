@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/MelloB1989/karmax/fleet/ext/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/attach"
@@ -483,6 +484,12 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		}
 		return out, nil
 	})
+	for _, p := range []string{"GET " + one + devpods.PathAccess, "PUT " + one + devpods.PathAccess, "DELETE " + one + devpods.PathAccess, "POST " + one + devpods.PathAccess + "/{ask}",
+		"GET " + one + devpods.PathBackup, "PUT " + one + devpods.PathBackup} {
+		handle(p, func(_ http.ResponseWriter, r *http.Request, _ chatRights) (any, error) {
+			return nil, noChat(r.PathValue("id")) // only a chat with an agent may have a devpod: agentChats.serve
+		})
+	}
 	handle("GET "+one+fleetapi.PathChatMessages, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		wait, err := intParam(r, "wait")
 		if err != nil {

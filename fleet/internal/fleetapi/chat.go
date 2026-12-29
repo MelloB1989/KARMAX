@@ -1,6 +1,10 @@
 package fleetapi
 
-import "time"
+import (
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/ext/devpods"
+)
 
 // The chat API: Claude Code sessions on fleetd's machine, for people on the
 // tailnet. Who may do what is Tailscale's word and customize.yaml's groups;
@@ -59,6 +63,8 @@ type ChatSession struct {
 	Warning string `json:"warning,omitempty"`
 	// Existing, of a start's answer: per_subject lets no other be, and this one was there.
 	Existing bool `json:"existing,omitempty"`
+
+	Devpod *devpods.State `json:"devpod,omitempty"` // of a chat that runs in one (docs/DEVPODS.md)
 
 	Kind     string        `json:"kind,omitempty"`     // Kind*
 	Settings *ChatSettings `json:"settings,omitempty"` // left out while they are not known
@@ -123,6 +129,8 @@ type ChatProfile struct {
 	About string `json:"about"`
 	Open  int    `json:"open"`
 	Limit int    `json:"limit"`
+	// Devpod says that each of its chats runs in a container of its own (docs/DEVPODS.md).
+	Devpod bool `json:"devpod,omitempty"`
 }
 
 // ChatPatch is PATCH PathChat + "/{id}"'s body: a subject for a chat with a fleet agent that has none.
@@ -134,6 +142,7 @@ type ChatPatch struct {
 type ChatSend struct {
 	Text  string   `json:"text"`
 	Files []string `json:"files,omitempty"` // ids of files (PathFiles); Text may then be empty
+	Fresh bool     `json:"fresh,omitempty"` // of a chat whose devpod is gone: go on from its messages alone
 	ID    string   `json:"id,omitempty"`    // as ChatCreate's, for a session of any kind; one on the host has it in fleetd's memory alone, until that restarts
 	// Queue says that the client knows of messages that wait (ChatSent.Queued). Without it the request
 	// is held for a while, and refused when the message could not go in by then: it goes no more.

@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	api "github.com/MelloB1989/karmax/fleet/ext/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
@@ -1125,6 +1126,17 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	route("POST "+fleetapi.PathQuotaRefresh, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return map[string]bool{"ok": true}, ops.RefreshQuota(r.Context())
 	}, readers...)
+	route("GET "+api.PathList, func(http.ResponseWriter, *http.Request) (any, error) {
+		o, err := opsAs[interface{ DevpodList() (api.List, error) }](ops)
+		if err != nil {
+			return nil, err
+		}
+		l, err := o.DevpodList()
+		if err != nil {
+			return nil, notFound{err}
+		}
+		return l, nil
+	})
 	route("GET /v1/quota", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		qs, err := ops.Quota()
 		if all, lent := lentAgents(r); !all && err == nil {

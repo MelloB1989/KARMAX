@@ -100,7 +100,7 @@ func (e *events) flush() error {
 
 // is sends a status that is another than the last.
 func (e *events) is(s fleetapi.ChatStatus) error {
-	if was := e.status; s.Status == was.Status && s.Why == was.Why && s.Place == was.Place {
+	if was := e.status; s.Status == was.Status && s.Why == was.Why && s.Place == was.Place && samePod(s.Devpod, was.Devpod) {
 		return nil
 	}
 	e.status = s
@@ -226,6 +226,8 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 	defer leave()
 	said, stop := m.Watch(x.ID)
 	defer stop()
+	pod := a.podStream(r, c, x)
+	defer pod.stop()
 	may := func() error {
 		if _, err := chatStill(r); err != nil {
 			return err
@@ -286,7 +288,7 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 		if !there { // it was removed
 			return streamed{}, nil
 		}
-		if e.is(fleetapi.ChatStatus{Status: status, Since: is.StatusSince(status), Why: why, Place: place}) != nil {
+		if e.is(fleetapi.ChatStatus{Status: status, Since: is.StatusSince(status), Why: why, Place: place, Devpod: m.PodState(x.ID)}) != nil || pod.tell(e, is) != nil {
 			return streamed{}, nil
 		}
 		if set.now = a.settings(callerOf(r), m, is); set.now != nil && set.tell(e, set.now.May) != nil {
@@ -308,6 +310,7 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 		}
 		select {
 		case <-changed:
+		case <-pod.more:
 		case <-grew:
 			select {
 			case <-time.After(streamPace):

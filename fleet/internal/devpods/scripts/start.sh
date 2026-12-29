@@ -14,6 +14,7 @@ set -- -p --output-format stream-json --verbose --include-partial-messages --too
 [ -z "$effort" ] || set -- "$@" --effort "$effort"
 [ -z "$prev" ] || set -- "$@" --resume "$prev" --fork-session
 exec 9> "$t.lock"; flock 9
+echo 'echo 900 2>/dev/null > /proc/self/oom_score_adj' > /home/dev/.devpod/bashenv
 : > "$t.out"
 : > "$t.started"
 T=$t S=$secs setsid bash -c '
@@ -22,6 +23,9 @@ T=$t S=$secs setsid bash -c '
   devpod-link login get | (
     exec 3<&0 < "$T.in" > "/home/dev/.devpod/turns/$T.out" 2> "/home/dev/.devpod/turns/$T.err" 9>&-
     cd /home/dev/work
+    # When memory ends, a command goes first (bashenv), then Claude Code, and never devpod-link.
+    echo 300 > /proc/self/oom_score_adj
+    export BASH_ENV=/home/dev/.devpod/bashenv
     CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 exec timeout -k 10 "$S" claude "$@"
   )
   echo $? > "$T.code.part"; mv "$T.code.part" "$T.code"

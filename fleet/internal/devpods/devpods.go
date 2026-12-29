@@ -51,7 +51,9 @@ type Config struct {
 	Max        int // devpods at once
 	PerAccount int
 	Accounts   []string // the only ones to use, all when empty
-	CPU        float64
+	CPU        float64  // at most; CPUShare while the others are busy
+	CPUShare   float64
+	Processes  int
 	MemGB      float64
 	DiskGB     int // 0 is no limit
 	DNS        []string
@@ -85,6 +87,7 @@ type Manager struct {
 	find    bool                 // somebody waits to know which run
 	adopted bool                 // those that ran before fleetd started are known
 	synced  time.Time
+	hub     hub
 	noQuota atomic.Bool
 	wg      sync.WaitGroup
 }
@@ -431,7 +434,7 @@ func (m *Manager) runArgs(p *pod) []string {
 	args := []string{"run", "-d", "--rm", "--init", "--name", name(p.chat), "--hostname", "devpod",
 		"--label", label + "=1", "--label", label + ".chat=" + p.chat, "--label", label + ".account=" + p.account, "--label", label + ".owner=" + p.owner,
 		"--user", linkUser, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ipc", "private", "--cgroupns", "private",
-		"--cpus", n(m.CPU), "--memory", mem, "--memory-swap", mem, "--pids-limit", "1024", "--ulimit", "core=0",
+		"--cpus", n(m.CPU), "--cpu-shares", strconv.Itoa(int(m.CPUShare * 1024)), "--memory", mem, "--memory-swap", mem, "--pids-limit", strconv.Itoa(m.Processes), "--ulimit", "core=0",
 		"--network", network, "--log-driver", "none",
 		"--tmpfs", "/run/devpod:rw,nosuid,nodev,noexec,size=16m,mode=0711,uid=10001,gid=10001"}
 	if m.DiskGB > 0 && !m.noQuota.Load() {

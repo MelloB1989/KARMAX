@@ -142,16 +142,17 @@ func (m *Manager) End(ctx context.Context, chat string) error {
 }
 
 // Export makes the backup of a chat after a turn, in the devpod: fleetd has no copy.
-func (m *Manager) Export(ctx context.Context, chat, session string, most int64) (sum string, err error) {
+func (m *Manager) Export(ctx context.Context, chat, session string, most int64) (sum string, size int64, err error) {
 	b, err := m.in(ctx, nil, chat, exportScript, chat, session, strconv.FormatInt(most, 10))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	sum, _, _ = strings.Cut(strings.TrimSpace(string(b)), " ")
-	if len(sum) != 64 || strings.Trim(sum, "0123456789abcdef") != "" {
-		return "", fmt.Errorf("the devpod said no sum: %.80q", b)
+	sum, n, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
+	size, err = strconv.ParseInt(n, 10, 64)
+	if err != nil || size <= 0 || size > most || len(sum) != 64 || strings.Trim(sum, "0123456789abcdef") != "" {
+		return "", 0, fmt.Errorf("the devpod said no sum and size: %.80q", b)
 	}
-	return sum, nil
+	return sum, size, nil
 }
 
 // Backup writes the backup with a sum out of the devpod, which has the last one.

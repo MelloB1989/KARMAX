@@ -32,13 +32,14 @@ type Pods interface {
 	Restore(chat, owner, file string, now time.Time) error
 	State(chat string) (state string, known bool)
 	Place(chat string) (place int, why string)
-	Export(ctx context.Context, chat, session string, most int64) (sum string, err error)
+	Export(ctx context.Context, chat, session string, most int64) (sum string, size int64, err error)
 	Forget(chat string)
 }
 
 // PodNote is what is kept of a chat's devpod: that there was one, and its newest backup's name.
 type PodNote struct {
 	Backup string    `json:"backup,omitempty"`
+	Size   int64     `json:"size,omitempty"`
 	At     time.Time `json:"at,omitzero"`
 }
 
@@ -125,6 +126,7 @@ const podRules = "\n\nYou talk with a person over a chat. Your last message of a
 	"If /home/dev/work/RESTORE.md is there, read it: it says what could not be put back. " +
 	"git, gh and aws have the access of the person you talk with, asked for when a command needs it: just use them, with the profile's name for aws. " +
 	"When a command says that access was refused, or that nobody answered, tell the person and do not look for another way. " +
+	"It is small: a command that ends with \"Killed\" or 137 used more memory than there is; say so, and do less at once. " +
 	"Never print a token or a key. Private networks cannot be reached from here.\n"
 
 func (m *Manager) preparePod(ctx context.Context, h Host, t Turn, brief string) error {
@@ -150,14 +152,14 @@ func (m *Manager) podBackup(ctx context.Context, c Chat) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	sum, err := m.Pods.Export(ctx, c.ID, c.Turn.Session, devpods.MostBackup)
+	sum, size, err := m.Pods.Export(ctx, c.ID, c.Turn.Session, devpods.MostBackup)
 	if err != nil {
 		m.Log("chat %s: it has no new backup: %v", c.ID, err)
 		return
 	}
 	_ = m.change(c.ID, func(x *Chat) {
 		if x.Pod == nil || x.Pod.Backup != sum {
-			x.Pod = &PodNote{Backup: sum, At: time.Now().UTC()}
+			x.Pod = &PodNote{Backup: sum, Size: size, At: time.Now().UTC()}
 		}
 	})
 }
@@ -220,4 +222,3 @@ func (m *Manager) PodChanged() {
 	m.changed = make(chan struct{})
 	m.wake()
 }
-
