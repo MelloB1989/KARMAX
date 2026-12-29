@@ -526,12 +526,12 @@ func (b *Broker) Access(id string) devpods.Access {
 		out.Open = append(out.Open, a.Ask)
 	}
 	slices.SortFunc(out.Open, func(x, y devpods.Ask) int { return x.Time.Compare(y.Time) })
-	out.Record = append(out.Record, c.record...)
 	for _, g := range c.of.given {
 		if g.chat != id && g.Until.After(b.now()) {
 			out.Record = append(out.Record, g.Record)
 		}
 	}
+	out.Record = append(out.Record, c.record...)
 	slices.SortStableFunc(out.Record, func(x, y devpods.Record) int { return x.Time.Compare(y.Time) })
 	slices.Reverse(out.Record)
 	return out

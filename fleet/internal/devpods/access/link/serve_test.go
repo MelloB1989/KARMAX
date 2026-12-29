@@ -686,7 +686,7 @@ func TestAFurtherChatUsesWhatIsThere(t *testing.T) {
 				w.t.Fatal("asked again for a second chat", r.Refuse)
 			}
 		}
-		if r := w.newest("a2"); r.How != devpods.Shared || r.Kind != "github" || len(w.Access("a2").Record) != 1 {
+		if r := w.newest("a2"); r.How != devpods.Shared || r.Kind != "github" || len(w.Access("a2").Record) != 2 { // it, and a1's answer
 			w.t.Fatalf("%+v", w.Access("a2").Record)
 		}
 		if len(w.Access("a1").Record) != 1 {
