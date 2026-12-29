@@ -233,6 +233,9 @@ func (a *App) hostsChanged() tea.Cmd {
 		cmds = append(cmds, a.reopen())
 	}
 	if d, _ := a.desk(); d != nil {
+		if x, ok := h.find(h.here); ok && x.State == hostbook.StateNeedsSwitch && d.mgr != nil {
+			d.mgr.cut()
+		}
 		cmds = append(cmds, d.tell(fresh, &a.c), d.Update(hostsMsg{}, &a.c))
 	}
 	return tea.Batch(cmds...)

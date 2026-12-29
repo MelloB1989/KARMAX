@@ -1177,8 +1177,12 @@ whom the operator gave `approvals.decide` for them (FLEET-ACCESS.md, Approvals):
   the account you named with `fleetctl hosts add <address> --account <user>`;
   where the system does not say (Windows), it gets none. The same holds for
   fleetctl on the fleet host itself: there the owner of `fleet.yaml` may run
-  fleetd as well, if nobody else can write that file or its folder. A host over ssh is whatever listens on its loopback port there: save
-  one only on a machine whose users you trust. fleetd compares the hash in
+  fleetd as well, if nobody else can write that file or its folder (on Linux
+  the owner's private group may, with only the owner in it). While no interface
+  of the machine has the `listen` address, as with Tailscale down, no token is
+  sent there; for a fleetd on another machine set `FLEETD_URL`. A
+  host over ssh is whatever listens on its loopback port there: save one only
+  on a machine whose users you trust. fleetd compares the hash in
   constant time, and refuses one that is another fleet token's. A plain
   `FLEET_OPERATOR_TOKEN` left in fleetd's env file is no longer read (fleetd
   warns at start): replace it with its hash.

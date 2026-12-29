@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -44,16 +45,21 @@ func accountOf(name string) (int, error) {
 }
 
 // fleetdGuard is guard for fleetctl on a fleet host with nothing saved: base
-// is where fleet.yaml has fleetd listen. An address that is not this
-// machine's is another host's, and is used as it is.
+// is where fleet.yaml has fleetd listen. That is an address of this machine by
+// its meaning: one that no interface has now may be anybody's.
 func fleetdGuard(base string) func(ctx context.Context, token bool) (place, error) {
-	return func(ctx context.Context, _ bool) (place, error) {
+	return func(ctx context.Context, token bool) (place, error) {
 		ip, err := listenIP(ctx, base)
 		if err != nil {
 			return place{}, err
 		}
-		return place{Addr: ip, own: LocalIP(ip), also: yamlOwner(ConfigPath()),
-			fix: fmt.Sprintf("; if fleetd runs as %s, that account has to own %s, and nobody else may be able to write that file or its folder; or set FLEETD_URL=%s", accountHere, ConfigPath(), base)}, nil
+		own := LocalIP(ip)
+		if !own && token {
+			return place{}, &heldBack{StateDenied, fmt.Sprintf("%s has fleetd listen at %s, and no interface of this machine has %s now (is Tailscale down?), so no token is sent there; if fleetd is on another machine, set FLEETD_URL=%s", ConfigPath(), base, ip, base)}
+		}
+		also, open := yamlOwner(ConfigPath())
+		return place{Addr: ip, own: own, also: also,
+			fix: fmt.Sprintf("; if fleetd runs as %s, that account has to own %s, and nobody else may be able to write that file or its folder%s; or set FLEETD_URL=%s", accountHere, ConfigPath(), open, base)}, nil
 	}
 }
 
@@ -89,45 +95,130 @@ func listenIP(ctx context.Context, base string) (netip.Addr, error) {
 
 // yamlOwner is the account that owns fleet.yaml at p, when nobody else (but
 // root, and whoever asks) can put another file in its place; else 0, which
-// allows nobody more.
-func yamlOwner(p string) int {
+// allows nobody more. open says which files and folders others can write, when
+// that is all that is in the way, and what to type.
+func yamlOwner(p string) (uid int, open string) {
 	p, err := filepath.Abs(p)
 	if err != nil {
-		return 0
+		return 0, ""
 	}
 	real, err := filepath.EvalSymlinks(p)
 	if err != nil {
-		return 0
+		return 0, ""
 	}
-	uid, ok := soleOwner(real)
-	if at, ok2 := soleOwner(p); !ok || !ok2 || at != uid {
-		return 0
+	uid, loose, ok := soleOwner(p)
+	at, more, ok2 := soleOwner(real)
+	if !ok || !ok2 || at != uid {
+		return 0, ""
 	}
-	return uid
+	for _, l := range more {
+		if !slices.ContainsFunc(loose, func(o loosePath) bool { return os.SameFile(o.fi, l.fi) }) {
+			loose = append(loose, l)
+		}
+	}
+	if len(loose) == 0 {
+		return uid, ""
+	}
+	var names, theirs []string
+	who := "g-w"
+	for _, l := range loose {
+		names = append(names, l.path)
+		if l.theirs {
+			theirs = append(theirs, "'"+strings.ReplaceAll(l.path, "'", `'\''`)+"'")
+			if l.all {
+				who = "go-w"
+			}
+		}
+	}
+	open = " (others can write " + strings.Join(names, " and ")
+	if len(theirs) > 0 {
+		open += "; type: chmod " + who + " " + strings.Join(theirs, " ")
+	}
+	return 0, open + ")"
 }
 
-func soleOwner(p string) (int, bool) {
+// loosePath is a file or folder that others can write. all: everybody, not
+// only its group. theirs: it is fleet.yaml's owner's or the caller's own, not
+// one that the system shares, as /tmp.
+type loosePath struct {
+	path        string
+	fi          os.FileInfo
+	all, theirs bool
+}
+
+// soleOwner is the account that owns the file p, when each folder above it is
+// that account's too, root's or the caller's; loose are those of them that
+// others can write.
+func soleOwner(p string) (uid int, loose []loosePath, ok bool) {
 	fi, err := os.Stat(p)
-	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 {
-		return 0, false
+	if err != nil || !fi.Mode().IsRegular() {
+		return 0, nil, false
 	}
-	uid, ok := fileOwner(fi)
-	for dir := filepath.Dir(p); ok; dir = filepath.Dir(dir) {
+	uid, ok = fileOwner(fi)
+	if !ok {
+		return 0, nil, false
+	}
+	look := func(at string, fi os.FileInfo, of int) {
+		w := fi.Mode().Perm() & 0o022
+		if w == 0 || w == 0o020 && ownGroup(at, fi, uid) {
+			return
+		}
+		loose = append(loose, loosePath{at, fi, w&0o002 != 0, of == uid || of != 0 && of == os.Geteuid()})
+	}
+	look(p, fi, uid)
+	for dir := filepath.Dir(p); ; dir = filepath.Dir(dir) {
 		fi, err := os.Stat(dir)
 		if err != nil {
-			return 0, false
+			return 0, nil, false
 		}
 		of, known := fileOwner(fi)
 		if !known || of != uid && of != 0 && of != os.Geteuid() {
-			return 0, false
+			return 0, nil, false
 		}
 		// In a sticky folder further up, as /tmp, nobody can rename another's.
-		if fi.Mode().Perm()&0o022 != 0 && (dir == filepath.Dir(p) || fi.Mode()&os.ModeSticky == 0) {
-			return 0, false
+		if dir == filepath.Dir(p) || fi.Mode()&os.ModeSticky == 0 {
+			look(dir, fi, of)
 		}
-		if strings.TrimRight(dir, "/") == "" {
-			return uid, true
+		if dir == filepath.Dir(dir) {
+			return uid, loose, true
 		}
 	}
-	return 0, false
+}
+
+// onlyIn: gid is the first group of the account uid, and that account is the
+// only one in it, by the texts of /etc/passwd and /etc/group. An account or
+// group that they do not list is not known to be alone.
+func onlyIn(passwd, group string, uid, gid int) bool {
+	u, g := strconv.Itoa(uid), strconv.Itoa(gid)
+	names, first := map[string]bool{}, false
+	for line := range strings.Lines(passwd) {
+		f := strings.Split(strings.TrimSpace(line), ":")
+		switch {
+		case strings.HasPrefix(line, "+"):
+			return false // a directory service has more
+		case len(f) < 4:
+		case f[2] == u:
+			names[f[0]] = true
+			first = first || f[3] == g
+		case f[3] == g:
+			return false
+		}
+	}
+	listed := false
+	for line := range strings.Lines(group) {
+		f := strings.Split(strings.TrimSpace(line), ":")
+		if strings.HasPrefix(line, "+") {
+			return false
+		}
+		if len(f) < 4 || f[2] != g {
+			continue
+		}
+		listed = true
+		for _, m := range strings.Split(f[3], ",") {
+			if m = strings.TrimSpace(m); m != "" && !names[m] {
+				return false
+			}
+		}
+	}
+	return first && listed
 }
