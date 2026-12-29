@@ -60,7 +60,8 @@ with `LogsOnly` in its manifest. A page that a session writes into a shell comma
 - The check is `internal/views/check.go`: a list of what is allowed. It never repairs a page. To allow more, add it there,
   an attack on it in `check_test.go`, and a word in the skill.
 - Shadows and filters are in `internal/views/effects.go`: a phone paints them again for every element that has one, so
-  their lengths, their number and the elements they are given to have a limit.
+  their lengths, their number and the elements they are given to have a limit. Filters in each other cost the most, so
+  their functions are added up over the depth.
 - The colours come from the app: `go generate ./internal/views` writes them from `fleet/expo-chat/src/themes.ts` into
   `karmax.css`. A test fails when the two differ, and one when words or marks lose their contrast.
 - An icon is a word in `views.Icons`; the app has the picture. Add it to both.

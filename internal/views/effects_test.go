@@ -144,3 +144,47 @@ func TestATermStandsInAList(t *testing.T) {
 		}
 	}
 }
+
+// Filters in each other are painted once more for each one around them, so
+// what they have together counts, not what each has.
+func TestFiltersInEachOther(t *testing.T) {
+	in := func(n int, class string) string {
+		return strings.Repeat(`<div class="`+class+`">`, n) + "a" + strings.Repeat("</div>", n)
+	}
+	const says = "filters that lie in each other have up to "
+	for name, c := range map[string]struct {
+		html, css string
+		sum       int // 0: allowed
+	}{
+		"four":                     {in(4, "a"), ".a { filter: blur(9px); }", 0},
+		"five":                     {in(5, "a"), ".a { filter: blur(9px); }", 5},
+		"side by side":             {strings.Repeat(in(1, "a"), 40), ".a { filter: blur(9px) blur(9px) blur(9px) blur(9px); }", 0},
+		"after one that is closed": {in(3, "a") + in(4, "a"), ".a { filter: blur(9px); }", 0},
+		"two long ones":            {`<div class="a"><p>b</p><i class="b">a</i></div>`, ".a, .b { filter: blur(1px) blur(1px) blur(1px); }", 6},
+		"far in":                   {`<div class="a">` + in(9, "x") + `<p><b class="b">a</b></p></div>`, ".a { filter: blur(1px) blur(1px); } .b { filter: blur(1px) blur(1px) blur(1px); }", 5},
+		"of two kinds":             {in(2, "a"), ".a { filter: blur(1px); backdrop-filter: blur(1px) blur(1px); }", 6},
+		"a maker's name for one":   {in(2, "a"), ".a { -webkit-backdrop-filter: blur(1px) saturate(2); backdrop-filter: blur(1px) saturate(2); }", 0},
+		"two rules for one":        {in(1, "a b"), ".a { filter: blur(1px) blur(1px) blur(1px); } .b { filter: blur(1px) blur(1px); }", 0},
+		"with styles":              {strings.Repeat(`<div style="filter:blur(1px)">`, 5) + "a" + strings.Repeat("</div>", 5), "", 5},
+		"a style in a rule":        {`<div class="a"><p style="filter:blur(1px)">a</p></div>`, ".a { filter: blur(1px) blur(1px) blur(1px) blur(1px); }", 5},
+		"a box css makes":          {in(1, "a"), ".a { filter: blur(1px) blur(1px); } .a::before { filter: blur(1px) blur(1px) blur(1px); }", 5},
+		"a box in the old way":     {in(1, "a"), ".a { filter: blur(1px) blur(1px); } .a:after { filter: blur(1px) blur(1px) blur(1px); }", 5},
+		"the body around it":       {in(1, "a"), "body { filter: blur(1px) blur(1px); } .a { filter: blur(1px) blur(1px) blur(1px); }", 5},
+		"the page around it":       {in(1, "a"), "html, body { filter: blur(1px) blur(1px); } .a { filter: blur(1px); }", 5},
+		"every one":                {in(3, "a"), "* { filter: blur(1px); }", 5},
+		"every one not something":  {in(3, "a"), ":not(.b) { filter: blur(1px); }", 5},
+		"tag and class":            {in(5, "a"), "p.a { filter: blur(1px); } div.b { filter: blur(1px); }", 0},
+		"none":                     {in(9, "a"), ".a { filter: none; }", 0},
+		"shadows":                  {in(9, "a"), ".a { box-shadow: 0 0 red, 0 0 red; }", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := Check(c.html, c.css)
+			if c.sum == 0 && err != nil {
+				t.Error(err)
+			}
+			if want := fmt.Sprint(says, c.sum, " functions together, and 4 is the most"); c.sum > 0 && (err == nil || !strings.Contains(err.Error(), want)) {
+				t.Errorf("%v, want %q", err, want)
+			}
+		})
+	}
+}

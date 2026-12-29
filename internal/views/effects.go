@@ -2,6 +2,7 @@ package views
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 const (
 	maxEffectPx = 64 // a length in a shadow or a blur
 	maxEffects  = 4  // shadows or functions in one declaration
+	maxNested   = 4  // functions of filters that lie in each other, together
 	maxCarriers = 40 // elements with a shadow or a filter in a view
 )
 
@@ -36,11 +38,29 @@ type inlineStyle struct {
 // elements themselves, and with all that is in them.
 type reach struct{ own, within int }
 
+// filters is what one element has of them, for itself and for the boxes css
+// makes in it (::before): filter and backdrop-filter of each. Of several rules
+// for one of these the browser takes one, so only the longest counts.
+type filters [4]struct {
+	functions int
+	name      string
+	where     func() string
+}
+
+// The page's own elements count from 0; these two are around them.
+const (
+	theHTML = -2
+	theBody = -1
+)
+
 // effects judges the shadows and filters of a page that the other checks have
 // passed: brackets are in pairs, texts are closed, and there is no backslash.
 type effects struct {
 	r        *Refusal
 	names    map[string]reach // by tag and by "." with a class, in small letters
+	els      []element
+	at       map[string][]int // where in els a name stands, by the same names
+	filters  map[int]*filters // by element
 	all      int
 	carriers int
 	full     bool
@@ -56,12 +76,13 @@ type colourUse struct {
 }
 
 func checkEffects(r *Refusal, css string, els []element, styles []inlineStyle) {
-	e := &effects{r: r, names: map[string]reach{}, all: len(els) + 2, notColours: map[string]bool{}} // 2: html and body
+	e := &effects{r: r, names: map[string]reach{}, els: els, at: map[string][]int{}, filters: map[int]*filters{}, all: len(els) + 2, notColours: map[string]bool{}} // 2: html and body
 	for name := range designNotColours() {
 		e.notColours[name] = true
 	}
-	for _, el := range els {
+	for i, el := range els {
 		for _, name := range append([]string{el.tag}, el.classes...) {
+			e.at[name] = append(e.at[name], i)
 			n := e.names[name]
 			e.names[name] = reach{n.own + 1, n.within + el.size}
 		}
@@ -72,8 +93,9 @@ func checkEffects(r *Refusal, css string, els []element, styles []inlineStyle) {
 			return
 		}
 		to := reach{1, els[s.of].size}
-		e.block(blank(s.css), 0, len(s.css), within{style: true, where: s.where, to: func() reach { return to }})
+		e.block(blank(s.css), 0, len(s.css), within{style: true, where: s.where, to: func() reach { return to }, of: s.of})
 	}
+	e.nested()
 	for _, u := range e.uses {
 		if e.notColours[u.name] {
 			r.add(u.where(), "%s takes its colour from %s, which is not one plain colour; write the colour itself, or a variable of the design system like var(--k-accent).", u.property, u.name)
@@ -117,6 +139,8 @@ type within struct {
 	frames bool // in @keyframes
 	where  func(at int) string
 	to     func() reach // the elements of the rule
+	head   string       // the selector of the rule, "" in a style attribute
+	of     int          // the element of a style attribute
 }
 
 // block reads the statements of css from one place to another, as a browser
@@ -164,7 +188,7 @@ func (e *effects) block(css string, from, to int, in within) {
 		case head[0] == '@':
 			inner.frames = in.frames || strings.HasPrefix(strings.ToLower(head), "@keyframes")
 		default:
-			inner.style, inner.nested = true, in.style
+			inner.style, inner.nested, inner.head = true, in.style, head
 			inner.to = sync.OnceValue(func() reach { return e.selected(head) })
 		}
 		e.block(css, start, end, inner)
@@ -240,6 +264,100 @@ func (e *effects) declaration(s string, at int, in within) {
 	if e.carriers += n; e.carriers > maxCarriers && !e.full {
 		e.full = true
 		e.r.add(in.where(at), "with this %s up to %d elements have a shadow or a filter, and %d is the most; give it to fewer, by a class of their own.", name, e.carriers, maxCarriers)
+	}
+	if (property == "filter" || property == "backdrop-filter") && !e.full { // so there are few of them
+		e.note(property, name, len(parts(value)), at, in)
+	}
+}
+
+// note keeps for each element of a rule that it has a filter of so many functions.
+func (e *effects) note(property, name string, functions, at int, in within) {
+	give := func(el int, made bool) {
+		has := e.filters[el]
+		if has == nil {
+			has = &filters{}
+			e.filters[el] = has
+		}
+		slot := &has[0]
+		if property == "backdrop-filter" {
+			slot = &has[1]
+		}
+		if made {
+			slot = &has[2]
+			if property == "backdrop-filter" {
+				slot = &has[3]
+			}
+		}
+		if functions > slot.functions {
+			slot.functions, slot.name, slot.where = functions, name, func() string { return in.where(at) }
+		}
+	}
+	if in.head == "" {
+		give(in.of, false)
+		return
+	}
+	for _, one := range split(strings.ToLower(in.head), ',') {
+		t := targetOf(one)
+		if t.root != "body" && (t.root == "html" || t.names == nil) {
+			give(theHTML, t.made)
+		}
+		if t.root != "html" && (t.root == "body" || t.names == nil) {
+			give(theBody, t.made)
+		}
+		if t.root != "" {
+			continue
+		}
+		if t.names == nil {
+			for i := range e.els {
+				give(i, t.made)
+			}
+			continue
+		}
+		for _, i := range e.at[t.names[0]] {
+			if el := e.els[i]; !slices.ContainsFunc(t.names, func(n string) bool { return n != el.tag && !slices.Contains(el.classes, n) }) {
+				give(i, t.made)
+			}
+		}
+	}
+}
+
+// nested refuses filters that lie in each other when they have too many
+// functions together: a phone paints all that is in an element once more for
+// each filter around it.
+func (e *effects) nested() {
+	if e.full || len(e.filters) == 0 {
+		return
+	}
+	type around struct{ end, functions int }
+	open := []around{{len(e.els), 0}}
+	visit := func(el, end int) bool {
+		has := e.filters[el]
+		if has == nil {
+			return true
+		}
+		outer := open[len(open)-1].functions
+		own := outer + has[0].functions + has[1].functions
+		if sum := own + has[2].functions + has[3].functions; sum > maxNested {
+			for i := len(has) - 1; i >= 0; i-- {
+				if has[i].functions > 0 {
+					e.r.add(has[i].where(), "with this %s, filters that lie in each other have up to %d functions together, and %d is the most; take the filter off the outer or the inner element.", has[i].name, sum, maxNested)
+					return false
+				}
+			}
+		}
+		open = append(open, around{end, own})
+		return true
+	}
+	if !visit(theHTML, len(e.els)) || !visit(theBody, len(e.els)) {
+		return
+	}
+	for i, el := range e.els {
+		for len(open) > 1 && open[len(open)-1].end <= i {
+			open = open[:len(open)-1]
+		}
+		if !visit(i, i+el.size) {
+			return
+		}
 	}
 }
 
@@ -357,40 +475,60 @@ func parts(s string) []string {
 // lastName is a selector's last part that is a tag, classes, or both.
 var lastName = regexp.MustCompile(`^([a-z][a-z0-9-]*)?((?:\.[a-z0-9_\x{80}-\x{10ffff}-]+)*)$`)
 
+// target is what one selector is for, as far as its last part says.
+type target struct {
+	names []string // the tag and the classes it asks for; nil when it can be any element
+	root  string   // html or body, when it is for that one
+	made  bool     // for a box css makes in the element, like ::before
+}
+
+var makesBox = regexp.MustCompile(`::|:(before|after)`)
+
+func targetOf(selector string) (t target) {
+	var flat strings.Builder
+	deep := 0
+	for i := 0; i < len(selector); i++ {
+		switch c := selector[i]; {
+		case c == '(' || c == '[':
+			deep++
+		case c == ')' || c == ']':
+			deep--
+		case deep == 0:
+			flat.WriteByte(c)
+		}
+	}
+	steps := strings.FieldsFunc(flat.String(), func(c rune) bool { return strings.ContainsRune(" \t\r\n>+~|", c) })
+	if len(steps) == 0 {
+		return t
+	}
+	t.made = makesBox.MatchString(steps[len(steps)-1])
+	last, _, _ := strings.Cut(steps[len(steps)-1], ":")
+	m := lastName.FindStringSubmatch(last)
+	if m == nil {
+		return t
+	}
+	if m[1] == "html" || m[1] == "body" {
+		t.root = m[1]
+		return t
+	}
+	for _, class := range strings.Split(m[2], ".")[1:] {
+		t.names = append(t.names, "."+class)
+	}
+	if m[1] != "" {
+		t.names = append(t.names, m[1])
+	}
+	return t
+}
+
 // selected is how many elements a selector can mean at the most: those that
 // have the tag and the classes of its last part, and all where it has none.
 func (e *effects) selected(selector string) reach {
 	var sum reach
 	for _, one := range split(strings.ToLower(selector), ',') {
-		var flat strings.Builder
-		deep := 0
-		for i := 0; i < len(one); i++ {
-			switch c := one[i]; {
-			case c == '(' || c == '[':
-				deep++
-			case c == ')' || c == ']':
-				deep--
-			case deep == 0:
-				flat.WriteByte(c)
-			}
-		}
 		n := reach{e.all, e.all}
-		steps := strings.FieldsFunc(flat.String(), func(c rune) bool { return strings.ContainsRune(" \t\r\n>+~|", c) })
-		if len(steps) > 0 {
-			last, _, _ := strings.Cut(steps[len(steps)-1], ":")
-			if m := lastName.FindStringSubmatch(last); m != nil && m[1] != "html" && m[1] != "body" {
-				names := strings.Split(m[2], ".")[1:]
-				for i := range names {
-					names[i] = "." + names[i]
-				}
-				if m[1] != "" {
-					names = append(names, m[1])
-				}
-				for _, name := range names {
-					has := e.names[name]
-					n = reach{min(n.own, has.own), min(n.within, has.within)}
-				}
-			}
+		for _, name := range targetOf(one).names {
+			has := e.names[name]
+			n = reach{min(n.own, has.own), min(n.within, has.within)}
 		}
 		sum = reach{sum.own + n.own, sum.within + n.within}
 	}
