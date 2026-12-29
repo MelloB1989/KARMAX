@@ -159,7 +159,7 @@ func TestHTTPSIsDialledToTheCheckedAddress(t *testing.T) {
 	next := &http.Transport{Proxy: proxyFor, DialContext: dialTo(&net.Dialer{Timeout: 5 * time.Second}), TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	defer next.CloseIdleConnections()
 	resp, err := (&http.Client{Transport: &carrier{base: base, token: tokA, next: next,
-		here: func(context.Context, bool) (netip.Addr, error) { return netip.MustParseAddr("127.0.0.2"), nil }}}).Get(base.String() + "/v1/x")
+		here: func(context.Context, bool) (place, error) { return place{Addr: netip.MustParseAddr("127.0.0.2")}, nil }}}).Get(base.String() + "/v1/x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestHTTPSIsDialledToTheCheckedAddress(t *testing.T) {
 
 func TestNoAddressNoToken(t *testing.T) {
 	a := newBox(t, nil)
-	c := &Conn{Base: a.URL, Token: tokA, here: func(context.Context, bool) (netip.Addr, error) { return netip.Addr{}, nil }}
+	c := &Conn{Base: a.URL, Token: tokA, here: func(context.Context, bool) (place, error) { return place{Addr: netip.Addr{}}, nil }}
 	if err := c.Do("GET", "/v1/x", nil, nil); err == nil || a.requests() != 0 {
 		t.Fatalf("%v, %d requests", err, a.requests())
 	}
