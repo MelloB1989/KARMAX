@@ -113,7 +113,8 @@ func (f *memberFake) ProjectList(bool) ([]fleetapi.ProjectSummary, error) {
 
 func (f *memberFake) ProjectTime(_ context.Context, id string, _ time.Time) (*fleetapi.ProjectTime, error) {
 	return &fleetapi.ProjectTime{Project: id, Seconds: 60, Tasks: []fleetapi.TimeTask{{Item: "p1", Task: secretWords}},
-		Waits: []fleetapi.TimeWait{{Kind: fleetapi.TimeLeadAnswer, Item: "p1", Task: secretWords, What: "question"}, {Kind: fleetapi.TimeQueued, What: "job " + secretWords}}}, nil
+		Waits: []fleetapi.TimeWait{{Kind: fleetapi.TimeLeadAnswer, Item: "p1", Task: secretWords, What: "question"}, {Kind: fleetapi.TimeQueued, What: "job " + secretWords},
+			{Kind: fleetapi.TimeNotGiven, Item: "p1", What: "failed 3 times: task " + secretWords}}}, nil
 }
 
 func (f *memberFake) ProjectDetail(id string) (*fleetapi.ProjectDetail, error) {
@@ -332,6 +333,7 @@ GET /v1/karmax/notes
 POST /v1/projects
 POST /v1/projects/{id}/import
 POST /v1/projects/{id}/dispatch
+POST /v1/projects/{id}/task
 POST /v1/projects/{id}/close
 POST /v1/projects/{id}/reopen
 POST /v1/projects/{id}/lead

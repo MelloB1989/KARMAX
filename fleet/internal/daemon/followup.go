@@ -78,6 +78,7 @@ func (f *Fleet) followup(ctx context.Context, task, from, text, note string, now
 	err = f.send(ctx, from, t.Agent, msg, task, now)
 	if held := (*Held)(nil); err == nil || errors.As(err, &held) {
 		f.noteAnswer(q, from, text, now) // projectnotes.go
+		f.planTaskReopened(task, now)    // one taken while reported (plantake.go) is at work again
 	}
 	return err
 }

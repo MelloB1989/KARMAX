@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -243,5 +244,105 @@ func TestTheTimeAProjectWasClosedIsNotIdle(t *testing.T) {
 	}
 	if _, parts := timeOf(t, f, minute(100)); parts["closed"] != 70 || parts["nobody"] != 20 {
 		t.Errorf("%v", parts)
+	}
+}
+
+// handOuts files runs of a plan task: when each was given out and closed, and how it ended ("" while it is open).
+type handOut struct {
+	from, to int
+	outcome  string
+}
+
+func handOuts(t *testing.T, f *Fleet, item string, runs ...handOut) {
+	t.Helper()
+	raw := rawLedger(t, f)
+	for i, r := range runs {
+		id := fmt.Sprintf("%s-%d", item, i)
+		if err := f.db.OpenTask(id, "agent-05", "lead-wordcount", minute(r.from)); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.SetTaskPlan(id, "wordcount", "", item); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []struct {
+			at    int
+			state string
+		}{{r.from, ledger.PlanWorking}, {r.to, ledger.PlanReady}} {
+			if s.state == ledger.PlanReady {
+				if r.outcome == "" {
+					continue
+				}
+				if err := f.db.CloseTask(id, minute(r.to), r.outcome, "", ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := raw.Exec(`UPDATE plan_tasks SET state=?, updated=? WHERE project='wordcount' AND id=?`, s.state, minute(s.at).Unix(), item); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// The plan task is ready at 0 and fails to be handed out at 10, 20 and 30: from the third on it waits for the lead and
+// not for an agent, until a run gets through or the lead drops it. None of these is a rework, and nobody worked on them.
+func TestAPlanTaskThatCannotBeHandedOutIsItsOwnPart(t *testing.T) {
+	t.Parallel()
+	failed := []handOut{{10, 11, "undelivered"}, {20, 21, "undelivered"}, {30, 31, "undelivered"}}
+	for name, c := range map[string]struct {
+		runs                              []handOut
+		dropped                           int
+		tries, undelivered                int
+		queued, notGiven, worked, reworks int
+		open                              bool
+		what                              string
+	}{
+		"twice":                {runs: failed[:2], undelivered: 2, queued: 21, notGiven: 79, open: true, what: "failed: the pane is taken"},
+		"once, not counted":    {runs: failed[:1], queued: 11, notGiven: 89, open: true, what: "failed: the pane is taken"},
+		"often, not counted":   {runs: failed, queued: 31, notGiven: 69, open: true},
+		"three times":          {runs: failed, undelivered: 3, queued: 31, notGiven: 69, open: true},
+		"then dropped":         {runs: failed, undelivered: 3, dropped: 60, queued: 31, notGiven: 29},
+		"then given":           {runs: append(failed[:3:3], handOut{50, 0, ""}), queued: 31, notGiven: 19, worked: 50},
+		"given, back, given":   {runs: []handOut{{10, 20, "lost"}, {30, 31, "undelivered"}, {40, 0, ""}}, queued: 30, worked: 70, reworks: 1},
+		"ended with no report": {runs: []handOut{{10, 20, "lost"}, {20, 30, "lost"}, {30, 40, "lost"}}, tries: 3, queued: 10, notGiven: 60, worked: 30, reworks: 2, open: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, _, _, p := wakeFleet(t)
+			raw := rawLedger(t, f)
+			var item string
+			if err := raw.QueryRow(`SELECT id FROM plan_tasks WHERE project='wordcount' AND state='ready' ORDER BY ord LIMIT 1`).Scan(&item); err != nil {
+				t.Fatal(err)
+			}
+			if p.Lead != "lead-wordcount" {
+				t.Fatalf("the lead is %s", p.Lead)
+			}
+			handOuts(t, f, item, c.runs...)
+			if _, err := raw.Exec(`UPDATE plan_tasks SET tries=?, undelivered=?, note='the pane is taken' WHERE project='wordcount' AND id=?`, c.tries, c.undelivered, item); err != nil {
+				t.Fatal(err)
+			}
+			if c.dropped > 0 {
+				if _, err := raw.Exec(`UPDATE plan_tasks SET state='cancelled', updated=? WHERE project='wordcount' AND id=?`, minute(c.dropped).Unix(), item); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pt, parts := timeOf(t, f, minute(100))
+			i := slices.IndexFunc(pt.Tasks, func(k fleetapi.TimeTask) bool { return k.Item == item })
+			if i < 0 {
+				t.Fatalf("%+v", pt.Tasks)
+			}
+			if k := pt.Tasks[i]; k.Queued != int64(c.queued*60) || k.NotGiven != int64(c.notGiven*60) || k.Worked != int64(c.worked*60) || k.Reworks != c.reworks {
+				t.Errorf("%+v", k)
+			}
+			if parts["not_given"] != int64(c.notGiven) {
+				t.Errorf("%v", parts)
+			}
+			w := slices.IndexFunc(pt.Waits, func(w fleetapi.TimeWait) bool { return w.Kind == "not_given" })
+			if (w >= 0) != (c.notGiven > 0) {
+				t.Fatalf("%+v", pt.Waits)
+			}
+			if w >= 0 && (pt.Waits[w].Open != c.open || c.open && pt.Waits[w].What != firstNonEmpty(c.what, "failed 3 times: the pane is taken")) {
+				t.Errorf("%+v", pt.Waits[w])
+			}
+		})
 	}
 }

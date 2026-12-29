@@ -129,6 +129,9 @@ func (r Requests) After(from time.Time, d time.Duration, urgent bool) time.Time 
 	}
 }
 
+// Awake says that t is outside the quiet hours.
+func (r Requests) Awake(t time.Time) bool { return r.After(t, 0, false).Equal(t) }
+
 // Digest is when what is only told goes out next.
 func (r Requests) Digest(now time.Time) time.Time {
 	r = r.Filled()

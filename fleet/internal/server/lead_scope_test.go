@@ -104,6 +104,44 @@ func TestALeadReachesOnlyItsOwnTasks(t *testing.T) {
 	}
 }
 
+// Who says that a task does a plan task's work is the lead of the token, not a name it gives.
+func TestALeadTakesATaskForItsOwnPlan(t *testing.T) {
+	t.Parallel()
+	f := newSightFake()
+	h := Handler(WithKarmaxNotes(f, ""), Tokens{Full: "full", Leads: func(tok string) (string, bool) { return "shop", tok == "lead-token" }}, nil)
+	for project, code := range map[string]int{"shop": 200, "web": 403} {
+		f.calls = nil
+		rec := do(t, h, "POST", "/v1/projects/"+project+"/task", "lead-token", `{"task":"cart","by":"T9","from":"operator"}`)
+		if rec.Code != code || (code == 200) != slices.Equal(f.calls, []string{"take shop cart by T9 from lead-shop"}) {
+			t.Errorf("%s: %d %s %q", project, rec.Code, rec.Body, f.calls)
+		}
+	}
+}
+
+// readFake hears what a lead read back.
+type readFake struct {
+	leadFake
+	read *[]string
+}
+
+func (f readFake) LeadRead(project, task string, _ []ledger.Relay) {
+	*f.read = append(*f.read, project+" "+task)
+}
+
+// A task that its lead reads back is noted as read; anybody else's look is not.
+func TestALeadsResultIsNotedAsRead(t *testing.T) {
+	t.Parallel()
+	f, tok := leadHandler()
+	var read []string
+	h := Handler(WithKarmaxNotes(WithSkills(readFake{leadFake{f}, &read}, nil), ""), tok, nil) // as fleetd wraps it
+	for _, c := range [][2]string{{"full", "T-own"}, {"lead-token", "T-web"}, {"lead-token", "T-own"}} {
+		do(t, h, "GET", "/v1/tasks/"+c[1], c[0], "")
+	}
+	if !slices.Equal(read, []string{"shop T-own"}) {
+		t.Errorf("read %q", read)
+	}
+}
+
 // A lead's lists are its own: its tasks, its inbox.
 func TestALeadsListsAreItsOwn(t *testing.T) {
 	t.Parallel()
@@ -253,7 +291,7 @@ func TestALeadsRoutesAreThese(t *testing.T) {
 		"GET /v1/agents/{agent}/model", "GET /v1/inbox", "GET /v1/wait", "GET /v1/tasks/{id}", "GET /v1/guide", "GET /v1/events",
 		"GET /v1/usage", "GET /v1/history", "GET /v1/quota", "GET /v1/requests", "GET /v1/requests/{id}", "POST /v1/requests", "POST /v1/requests/{id}/withdraw", "GET /v1/tasks", "GET /v1/activity", "GET /v1/today", "GET /v1/peek",
 		"GET /v1/archives", "GET /v1/watch", "GET /v1/screens", "GET /v1/skills", "GET /v1/skills/{name}",
-		"GET /v1/projects", "GET /v1/projects/{id}", "GET /v1/projects/{id}/time", "POST /v1/projects/{id}/import", "POST /v1/projects/{id}/dispatch",
+		"GET /v1/projects", "GET /v1/projects/{id}", "GET /v1/projects/{id}/time", "POST /v1/projects/{id}/import", "POST /v1/projects/{id}/dispatch", "POST /v1/projects/{id}/task",
 		"GET /v1/threads", "POST /v1/threads", "POST /v1/block", "POST /v1/park", "GET /v1/jobs", "POST /v1/jobs",
 		"GET /v1/jobs/{id}", "POST /v1/jobs/{id}/cancel", "GET /v1/artifacts", "GET /v1/merges", "POST /v1/merges",
 		"GET /v1/jobs/{id}/log", "GET /v1/diff", "GET /v1/diff/timeline", "GET /v1/views/file",
@@ -274,6 +312,7 @@ func TestALeadReachesItsOwnProjectOnly(t *testing.T) {
 		{"POST", "/v1/run", `{"brief":"x","project":"web","skills":["go-service"]}`},
 		{"POST", "/v1/projects/web/import", `{}`},
 		{"POST", "/v1/projects/web/dispatch", `{"task":"t1"}`},
+		{"POST", "/v1/projects/web/task", `{"task":"t1","by":"T-web"}`},
 		{"POST", "/v1/merges", `{"project":"web","task":"T-web"}`},
 		{"GET", "/v1/views/file?project=web&path=views/x.yaml", ""},
 	} {

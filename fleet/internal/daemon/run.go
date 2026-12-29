@@ -254,6 +254,9 @@ func (f *Fleet) ineligible(r Row) string {
 	if !r.SignedOut.IsZero() {
 		return fleetapi.SignedOutNote(r.SignedOut)
 	}
+	if !r.SetAside.IsZero() {
+		return fleetapi.SetAsideNote(r.SetAside)
+	}
 	switch reconcile.Phase(r.State) {
 	case reconcile.Disabled:
 		return "disabled (" + r.Reason + ")"
@@ -753,6 +756,9 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 			text += "\n\n" + n // memory's words, not fleetd's: quoted like the brief
 		}
 		err = f.tell(asBrief(ctx, giver), in.From, rep.Agent, text, rep.Task, now)
+	}
+	if errors.Is(err, agent.ErrSignedOut) {
+		f.setAside(ctx, rep.Agent, now) // signedout.go
 	}
 	if in.goesOn(err) {
 		f.passOver(rep.Agent, rep.Task, giver, now)

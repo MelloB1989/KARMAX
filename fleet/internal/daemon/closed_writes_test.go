@@ -48,6 +48,10 @@ func TestAClosedProjectRefusesEveryWrite(t *testing.T) {
 	for name, call := range map[string]func() error{
 		"import":   func() error { return f.ImportPlan(ctx, "shop", t1) },
 		"dispatch": func() error { _, err := f.DispatchPlanTask(ctx, "shop", "checkout", t1); return err },
+		"task": func() error {
+			_, err := f.TakePlanTask(ctx, "shop", "checkout", fleetapi.PlanTaskBy{By: cart.Task}, t1)
+			return err
+		},
 		"merge": func() error {
 			_, err := f.RequestMerge(ctx, fleetapi.MergeRequest{Project: "shop", Task: cart.Task, Queue: true}, t1)
 			return err

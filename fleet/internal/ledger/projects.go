@@ -550,6 +550,39 @@ func (db *DB) SetTaskPlan(task, project, milestone, item string) error {
 	return err
 }
 
+// TaskItem is the plan task a fleet task was filed under, "" for none.
+func (db *DB) TaskItem(task string) (string, error) {
+	var item string
+	err := db.sql.QueryRow(`SELECT COALESCE(item,'') FROM tasks WHERE id=?`, task).Scan(&item)
+	return item, err
+}
+
+// TakeTask gives a plan task that is still as t says a fleet task of its project as its own, with its merges, in the
+// state given; its tries start over. False when the plan task moved meanwhile, or another one has the fleet task.
+func (db *DB) TakeTask(t PlanTask, task, state, note string, now time.Time) (bool, error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE plan_tasks SET state=?, task=?, note=?, session=NULL, tries=0, undelivered=0, retry_at=NULL, updated=?
+		WHERE project=? AND id=? AND state=? AND COALESCE(task,'')=? AND NOT EXISTS (SELECT 1 FROM plan_tasks WHERE task=?)`,
+		state, task, note, now.Unix(), t.Project, t.ID, t.State, t.Task, task)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE tasks SET milestone=?, item=? WHERE id=?`, nullStr(t.Milestone), t.ID, task); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE merges SET item=? WHERE project=? AND task=? AND COALESCE(item,'')=''`, t.ID, t.Project, task); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // OpenTasksOfPlan is the ids of a plan task's fleet tasks still open, oldest first.
 func (db *DB) OpenTasksOfPlan(project, item string) ([]string, error) {
 	rows, err := db.sql.Query(`SELECT id FROM tasks WHERE project=? AND item=? AND closed IS NULL ORDER BY assigned, id`, project, item)

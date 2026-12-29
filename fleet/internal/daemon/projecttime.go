@@ -176,6 +176,45 @@ func (f *Fleet) taskWaits(t ledger.ProjectTask, lead string, runs []stretch) (ou
 	return kept, reworks, nil
 }
 
+// notGiven is since when a plan task could not be handed out: maxTries of its runs in a row did not get to an agent, or
+// ended without a report, and none did better since. Each such time ends as the next run gets through; the last may have a
+// zero end. ts is the project's tasks, oldest first.
+func notGiven(item string, ts []ledger.ProjectTask) []stretch {
+	var out []stretch
+	missed, failed := 0, 0
+	var from time.Time
+	for _, t := range ts {
+		if t.Item != item || t.Assigner == fleetdAgent {
+			continue
+		}
+		if t.Outcome != outcomeUndelivered {
+			if !from.IsZero() {
+				out, from, failed = append(out, stretch{from, t.Assigned}), time.Time{}, 0
+			}
+			missed = 0
+		}
+		switch {
+		case t.Closed.IsZero() || t.Outcome == "parked":
+			continue
+		case t.Outcome == outcomeUndelivered:
+			missed++
+		case t.Outcome == "done":
+			failed = 0
+		default:
+			failed++
+		}
+		if from.IsZero() && (missed >= maxTries || failed >= maxTries) {
+			from = t.Closed
+		}
+	}
+	if !from.IsZero() {
+		out = append(out, stretch{from: from})
+	}
+	return out
+}
+
+const outcomeUndelivered = "undelivered"
+
 // ProjectTime is how long a project took and where the time went.
 func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fleetapi.ProjectTime, error) {
 	p, err := f.db.Project(id)
@@ -194,6 +233,14 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 	tasks, err := f.db.ProjectTasks(id)
 	if err != nil {
 		return nil, err
+	}
+	planned, err := f.db.PlanTasks(id, "")
+	if err != nil {
+		return nil, err
+	}
+	plan := map[string]ledger.PlanTask{}
+	for _, t := range planned {
+		plan[t.ID] = t
 	}
 	people, err := f.db.PersonWaits(id, now)
 	if err != nil {
@@ -225,6 +272,7 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 	}
 	runs := map[string][]stretch{}  // by task
 	ready := map[string][]stretch{} // by plan task
+	stillReady, lastReady := map[string]bool{}, map[string]time.Time{}
 	for _, s := range spans {
 		to, open := end(s.Ended)
 		l := stretch{s.Began, to}
@@ -234,8 +282,8 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 		case ledger.SpanReady:
 			item := s.Ref[len(id)+1:]
 			ready[item] = append(ready[item], l)
-			parts[fleetapi.TimeReady] = append(parts[fleetapi.TimeReady], l)
-			wait(fleetapi.TimeReady, item, "", "", l, open)
+			stillReady[item] = open
+			lastReady[item] = s.Began
 		case ledger.SpanQueued:
 			parts[fleetapi.TimeQueued] = append(parts[fleetapi.TimeQueued], l)
 			wait(fleetapi.TimeQueued, "", "", "job "+s.Ref, l, open)
@@ -265,6 +313,12 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 		if len(runs[t.ID]) == 0 {
 			continue
 		}
+		if t.Outcome == outcomeUndelivered && !t.Closed.IsZero() { // nobody worked on it: it went on waiting for an agent
+			if t.Item != "" {
+				ready[t.Item] = append(ready[t.Item], runs[t.ID]...)
+			}
+			continue
+		}
 		ws, again, err := f.taskWaits(t, leadOf(*p), runs[t.ID])
 		if err != nil {
 			return nil, err
@@ -291,11 +345,55 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 		}
 	}
 	for _, item := range slices.Sorted(maps.Keys(ready)) {
-		at(item, "")
+		r := at(item, "")
+		stuck := notGiven(item, tasks)
+		pt, now := plan[item], len(stuck) > 0 && stuck[len(stuck)-1].to.IsZero()
+		failed, times := couldNotGive(pt, tasks), max(maxTries, pt.Undelivered, pt.Tries)
+		if now {
+			last := &stuck[len(stuck)-1]
+			last.to = whole.to
+			if !failed && pt.Undelivered == 0 && pt.Tries == 0 && lastReady[item].After(last.from) { // it began anew: dispatched by hand, or back in the plan
+				last.to, now = lastReady[item], false
+			}
+		}
+		if !now && failed && stillReady[item] { // fewer times than that
+			from := lastReady[item]
+			if last := lastRun(item, tasks); last != nil && last.Outcome != "done" && !last.Closed.IsZero() {
+				from = last.Closed
+			}
+			stuck, now, times = append(stuck, stretch{from, whole.to}), true, max(1, pt.Undelivered, pt.Tries)
+		}
+		var waited, not []stretch
+		for _, s := range joined(ready[item], whole) {
+			waited = append(waited, without(stuck, s)...)
+			for _, x := range stuck {
+				not = append(not, joined([]stretch{x}, s)...)
+			}
+		}
+		for _, s := range waited {
+			wait(fleetapi.TimeReady, item, "", "", s, stillReady[item] && s.to.Equal(whole.to))
+		}
+		for _, s := range not {
+			open := now && stillReady[item] && s.to.Equal(whole.to)
+			what := fmt.Sprintf("failed %d times", maxTries)
+			if open && times < maxTries {
+				what = "failed"
+			}
+			if now && pt.Note != "" {
+				if what != "failed" {
+					what = fmt.Sprintf("failed %d times", times)
+				}
+				what += ": " + clip(oneLine(pt.Note), 300)
+			}
+			wait(fleetapi.TimeNotGiven, item, "", what, s, open)
+		}
+		parts[fleetapi.TimeReady] = append(parts[fleetapi.TimeReady], waited...)
+		parts[fleetapi.TimeNotGiven] = append(parts[fleetapi.TimeNotGiven], not...)
+		r.Queued, r.NotGiven = seconds(waited), seconds(joined(not, whole))
 	}
 	for _, key := range order {
 		r := rows[key]
-		r.Queued, r.Worked, r.Waited = seconds(joined(ready[r.Item], whole)), seconds(joined(r.worked, whole)), seconds(joined(r.waited, whole))
+		r.Worked, r.Waited = seconds(joined(r.worked, whole)), seconds(joined(r.waited, whole))
 		r.Reworks += max(0, r.runs-1)
 		out.Tasks = append(out.Tasks, r.TimeTask)
 	}
@@ -340,13 +438,16 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 			}
 		}
 	}
+	if len(parts[fleetapi.TimeNotGiven]) > 0 {
+		kinds = slices.Insert(kinds, 2, fleetapi.TimeNotGiven)
+	}
 	if seconds(joined(parts[fleetapi.TimeClosed], whole)) > 0 {
 		kinds = append(kinds, fleetapi.TimeClosed)
 	}
 	noTurns := len(turns) == 0 // the lead may have worked at any time
 	var all []stretch
 	for _, k := range kinds {
-		if k != fleetapi.TimeReady { // a task that waits for an agent is no work
+		if k != fleetapi.TimeReady && k != fleetapi.TimeNotGiven { // a task that waits for an agent is no work
 			all = append(all, parts[k]...)
 		}
 		out.Parts = append(out.Parts, fleetapi.TimePart{Kind: k, Seconds: seconds(joined(parts[k], whole)), Unknown: k == fleetapi.TimeLead && noTurns})

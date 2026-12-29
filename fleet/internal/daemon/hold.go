@@ -19,7 +19,8 @@ type Hold struct {
 	// Until is when the last of them lifts; zero when a window's reset is
 	// not known (no turn has reported it).
 	Until time.Time `json:"until,omitzero"`
-	// SignedOut is since when the account's login does not work; the hold ends when it does.
+	// SignedOut is since when the account's login does not work, or is in doubt since a task could not start for it; the
+	// hold ends when it does.
 	SignedOut time.Time `json:"signed_out,omitzero"`
 }
 
@@ -90,6 +91,9 @@ func (r Row) Hold() Hold {
 	if !r.SignedOut.IsZero() { // its windows are old, and say nothing
 		return Hold{Why: []string{fleetapi.SignedOutNote(r.SignedOut)}, SignedOut: r.SignedOut}
 	}
+	if !r.SetAside.IsZero() {
+		return Hold{Why: []string{fleetapi.SetAsideNote(r.SetAside)}, SignedOut: r.SetAside}
+	}
 	return hold(reconcile.Phase(r.State), r.Cooling, r.Low, r.Reserved, r.FiveHour, r.SevenDay, r.FiveResets, r.SevenResets)
 }
 
@@ -126,7 +130,7 @@ func quotaNews(agent string, old, next reconcile.State, now time.Time) (reconcil
 		default:
 			return next, nil // down, disabled, starting: told when it is back
 		}
-		if !next.UnreachableSince.IsZero() || !next.SignedOut.IsZero() {
+		if !next.UnreachableSince.IsZero() || !next.SignedOut.IsZero() || !next.DeadLogin.Aside.IsZero() {
 			return next, nil
 		}
 		next.QuotaHeld = false

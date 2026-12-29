@@ -40,6 +40,7 @@ type projState struct {
 	handing    map[int64]int                                                              // messages a lead's wait is being given (leadwake.go)
 	waking     map[string]bool                                                            // projects whose lead is being told right now (leadwake.go)
 	wakeAgain  map[string]time.Time                                                       // when a lead that could not be told is tried again
+	idleSince  map[string]time.Time                                                       // since when fleetd sees a lead idle (leadidle.go)
 	closeSeen  map[string]bool                                                            // projects this fleetd's close check has looked at (close.go)
 	closeAsked map[string]bool                                                            // project@question the operator was told holds a done project open
 	wg         sync.WaitGroup
@@ -116,6 +117,9 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 		f.watchLead(ctx, p.ID, now)
 		f.keepLeadTurns(p) // projecttime.go
 		f.closeCheck(ctx, p.ID, now)
+		if cur, err := f.db.Project(p.ID); err == nil { // closeCheck may have closed it
+			f.nudgeLead(ctx, *cur, now)
+		}
 	}
 	f.proj.mu.Lock()
 	due := now.Sub(f.proj.loopAt) >= f.cfg.Projects.LoopCheck
@@ -517,9 +521,16 @@ func (f *Fleet) advanceWith(ctx context.Context, project string, now time.Time, 
 		}
 	}
 	if f.cfg.Projects.Dispatch() {
+		var runs []ledger.ProjectTask
+		if slices.ContainsFunc(v.tasks, func(t ledger.PlanTask) bool { return t.State == ledger.PlanReady && t.Task == "" }) {
+			if runs, err = f.db.ProjectTasks(project); err != nil {
+				f.Log("project %s: its tasks: %v", project, err)
+				return
+			}
+		}
 		for i := range v.tasks {
 			t := &v.tasks[i]
-			if t.State != ledger.PlanReady || t.Task != "" || t.Tries >= maxTries || now.Before(t.RetryAt) {
+			if t.State != ledger.PlanReady || t.Task != "" || t.Tries >= maxTries || now.Before(t.RetryAt) || heldBack(*t, runs) {
 				continue
 			}
 			if !f.take(room) {
@@ -648,6 +659,10 @@ func (f *Fleet) undelivered(ctx context.Context, p ledger.Project, t *ledger.Pla
 		f.casPlan(t, ledger.PlanTaskUpdate{Task: ptr("")}, now)
 		return
 	}
+	if t.Undelivered == 0 && now.Sub(ft.Closed) > maxUndelivered { // from before fleetd counted them, or it was away: heldBack
+		f.casPlan(t, ledger.PlanTaskUpdate{Task: ptr("")}, now)
+		return
+	}
 	n := t.Undelivered + 1
 	retry := now
 	if n >= maxTries {
@@ -657,7 +672,8 @@ func (f *Fleet) undelivered(ctx context.Context, p ledger.Project, t *ledger.Pla
 		return
 	}
 	f.tellLeadOnce(ctx, p, undeliveredKey(t.ID), fmt.Sprintf("plan task %s could not be given to an agent %d times in a row (%s). fleetd goes on trying by itself, less and less often, up to every %s; "+
-		"once the cause is gone, fleetctl project dispatch %s %s runs it at once.", t.ID, n, firstNonEmpty(t.Note, "no note"), Dur(maxUndelivered), p.ID, t.ID), now)
+		"once the cause is gone, fleetctl project dispatch %s %s runs it at once. If its work is done or running as another task, say so, or it is done twice: fleetctl project task %s %s --by <task>",
+		t.ID, n, firstNonEmpty(t.Note, "no note"), Dur(maxUndelivered), p.ID, t.ID, p.ID, t.ID), now)
 }
 
 func undeliveredKey(item string) string { return "undelivered:" + item + ":" }
@@ -673,10 +689,14 @@ func (f *Fleet) noteUndelivered(task string, why error, now time.Time) {
 
 // delivered forgets the runs of a plan task that did not get to an agent, now that one did.
 func (f *Fleet) delivered(p ledger.Project, t *ledger.PlanTask, now time.Time) {
-	if t.Undelivered == 0 {
+	if t.Undelivered == 0 && t.RetryAt.IsZero() {
 		return
 	}
-	f.casPlan(t, ledger.PlanTaskUpdate{Undelivered: ptr(0), RetryAt: &time.Time{}, Note: ptr("")}, now)
+	u := ledger.PlanTaskUpdate{Undelivered: ptr(0), RetryAt: &time.Time{}}
+	if t.Undelivered > 0 || notThrough.MatchString(t.Note) {
+		u.Note = ptr("")
+	}
+	f.casPlan(t, u, now)
 	if err := f.db.ForgetTold(p.ID, undeliveredKey(t.ID), nil); err != nil {
 		f.Log("ledger: told %s: %v", p.ID, err)
 	}
@@ -789,7 +809,11 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 	if err != nil {
 		// A brief that went out and did not get through closed its task as undelivered; planTaskClosed keeps it named
 		// until undelivered knows whether it landed. Anything else never reached an agent: back as it was.
-		if !f.casPlan(t, ledger.PlanTaskUpdate{State: &was.State, Task: &was.Task, Session: &was.Session}, now) {
+		named := was.Task
+		if ft, e := f.db.Task(id); e == nil && was.State == ledger.PlanReady && ft.Outcome == outcomeUndelivered {
+			named = id // no agent could be started on it: undelivered counts it too
+		}
+		if !f.casPlan(t, ledger.PlanTaskUpdate{State: &was.State, Task: &named, Session: &was.Session}, now) {
 			f.noteUndelivered(id, err, now)
 			if cur, e := f.db.PlanTaskOf(id); e == nil && cur != nil {
 				*t = *cur
@@ -1268,7 +1292,7 @@ func (f *Fleet) DispatchPlanTask(ctx context.Context, project, id string, now ti
 	t := &ts[i]
 	switch t.State {
 	case ledger.PlanReady:
-		if !f.casPlan(t, ledger.PlanTaskUpdate{Task: ptr(""), Tries: ptr(0), Undelivered: ptr(0), RetryAt: &time.Time{}}, now) {
+		if !f.casPlan(t, ledger.PlanTaskUpdate{Task: ptr(""), Tries: ptr(0), Undelivered: ptr(0), RetryAt: &now}, now) { // RetryAt: couldNotGive
 			return nil, fmt.Errorf("%w: plan task %s moved; try again", ErrConflict, id)
 		}
 		if err := f.db.ForgetTold(project, undeliveredKey(id), nil); err != nil {

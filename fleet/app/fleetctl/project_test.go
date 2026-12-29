@@ -132,6 +132,23 @@ func TestProjectAddBlockAndParkSendTheirRequests(t *testing.T) {
 	}
 }
 
+// project task names the task that does a plan task's work.
+func TestProjectTaskPostsWhatDoesItsWork(t *testing.T) {
+	f := &fakeFleetd{reply: map[string]string{
+		"/v1/projects/shop/task": mustJSON(t, fleetapi.PlanTask{ID: "cart", State: "review", Task: "T9", Agent: "agent-05"}),
+	}}
+	out, err := fleetctl(t, f, "project", "task", "shop", "cart", "--by", "T9")
+	if err != nil || out != "cart: review, task T9 on agent-05\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+	if f.reqs[0] != `POST /v1/projects/shop/task {"task":"cart","by":"T9","from":"operator"}` {
+		t.Fatalf("request: %s", f.reqs[0])
+	}
+	if _, err := fleetctl(t, f, "project", "task", "shop", "cart"); err == nil {
+		t.Fatal("it went out without --by")
+	}
+}
+
 // project dispatch posts the plan task and prints where it went.
 func TestProjectDispatchPostsThePlanTask(t *testing.T) {
 	f := &fakeFleetd{reply: map[string]string{

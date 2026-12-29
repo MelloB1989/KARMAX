@@ -22,3 +22,11 @@ func TestCloseReportedAfterIsAnHourUnlessSaid(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestRemindLeadsIsOnUnlessSaid(t *testing.T) {
+	for in, want := range map[string]bool{"": true, "tasks: {close_reported_after: 0}\n": true, "tasks: {remind_leads: false}\n": false} {
+		if c, err := Parse([]byte(example + in)); err != nil || c.Tasks.RemindsLeads() != want {
+			t.Errorf("%q: %v", in, err)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 var timeParts = map[string]string{
 	fleetapi.TimeAgents:      "agents at work",
 	fleetapi.TimeReady:       "tasks waiting for an agent",
+	fleetapi.TimeNotGiven:    "tasks that could not be handed out",
 	fleetapi.TimeQueued:      "jobs queued",
 	fleetapi.TimeRunning:     "jobs running",
 	fleetapi.TimeLeadAnswer:  "agents waiting for the lead's answer",
@@ -44,14 +45,18 @@ func shortTime(secs int64) string {
 	}
 }
 
-// printProjectTime writes a project's time in at most 80 columns.
-func printProjectTime(w io.Writer, t fleetapi.ProjectTime) {
+// printProjectTime writes a project's time in at most 80 columns, its times in zone.
+func printProjectTime(w io.Writer, t fleetapi.ProjectTime, zone *time.Location) {
 	const day = "2 Jan 15:04"
 	till := "now"
 	if t.Closed {
-		till = t.To.UTC().Format(day)
+		till = t.To.In(zone).Format(day)
 	}
-	fmt.Fprintf(w, "%s: %s, %s to %s (UTC)\n", cut(t.Project, 40), shortTime(t.Seconds), t.From.UTC().Format(day), till)
+	name := t.From.In(zone).Format("MST")
+	if to := t.To.In(zone).Format("MST"); to != name { // the clocks changed meanwhile
+		name += "/" + to
+	}
+	fmt.Fprintf(w, "%s: %s, %s to %s (%s)\n", cut(t.Project, 32), shortTime(t.Seconds), t.From.In(zone).Format(day), till, name)
 	fmt.Fprint(w, "\nWhere the time went. These overlap: they do not add up to the whole.\n")
 	for _, p := range t.Parts {
 		secs := shortTime(p.Seconds)
@@ -64,10 +69,10 @@ func printProjectTime(w io.Writer, t fleetapi.ProjectTime) {
 		fmt.Fprintf(w, "  %-38s %12s\n", cut(cmp.Or(timeParts[p.Kind], p.Kind), 38), secs)
 	}
 	if t.RecordedFrom != nil {
-		fmt.Fprintf(w, "  Times before %s are partial: fleetd did not keep them yet.\n", t.RecordedFrom.UTC().Format(day))
+		fmt.Fprintf(w, "  Times before %s are partial: fleetd did not keep them yet.\n", t.RecordedFrom.In(zone).Format(day))
 	}
 	if t.AnswersFrom != nil {
-		fmt.Fprintf(w, "  Waits for an answer before %s are partial, and count as\n  work: the messages from before it are deleted.\n", t.AnswersFrom.UTC().Format(day))
+		fmt.Fprintf(w, "  Waits for an answer before %s are partial, and count as\n  work: the messages from before it are deleted.\n", t.AnswersFrom.In(zone).Format(day))
 	}
 	if len(t.Missing) > 0 {
 		fmt.Fprintf(w, "  No times came from: %s\n", cut(strings.Join(t.Missing, ", "), 57))
@@ -81,11 +86,11 @@ func printProjectTime(w io.Writer, t fleetapi.ProjectTime) {
 	if len(t.Waits) > 0 {
 		fmt.Fprint(w, "\nThe longest waits\n")
 		for _, x := range t.Waits {
-			to := x.To.UTC().Format(day)
+			to := x.To.In(zone).Format(day)
 			if x.Open {
 				to = "now"
 			}
-			fmt.Fprintf(w, "  %7s  %-12s to %-12s  %s\n", shortTime(x.Seconds), x.From.UTC().Format(day), to, cut(cmp.Or(timeParts[x.Kind], x.Kind), 38))
+			fmt.Fprintf(w, "  %7s  %-12s to %-12s  %s\n", shortTime(x.Seconds), x.From.In(zone).Format(day), to, cut(cmp.Or(timeParts[x.Kind], x.Kind), 38))
 			if what := strings.TrimSpace(cmp.Or(x.Item, x.Task) + " " + x.What); what != "" {
 				fmt.Fprintf(w, "           %s\n", cut(what, 69))
 			}
