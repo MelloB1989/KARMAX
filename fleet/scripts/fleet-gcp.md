@@ -164,7 +164,9 @@ A VM as above for containers that hold people's own access, with no agents and n
   for an update: a host that is up for a few hours at a time can stay behind. Update it by hand now and then.
 - **No swap and no service account.** The startup script checks all of this at every start, the 5 GB with
   a container it makes and removes. If any of it does not hold, it stops the containers and docker, and `up` and `start`
-  (the wake command) fail with the reason: both wait until the host is ready.
+  (the wake command) fail with the reason: both wait until the host is ready. The account that wakes it needs
+  `compute.instances.getGuestAttributes` for that, besides the permissions in `fleet/docs/build-host-wake.md`. Never give it
+  `compute.instances.setMetadata`: who may set the startup script is root on the host.
 - **`--idle-stop`** counts from the last container's end, so it comes on top of the time after which fleetd ends one.
 
 ## Secrets: what a new runner needs for its agents (no values here)

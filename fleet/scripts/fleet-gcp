@@ -174,13 +174,19 @@ merge_ranges() { printf '%s,%s\n' "$1" "$2" | tr ',' '\n' | awk 'NF && !seen[$0]
 
 guest_attr() { gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path "fleet/$1" --format 'value(value)' 2>/dev/null || true; }
 
-# wait_ready [ID]: until the startup script run for config ID (default: the one the VM's metadata has
-# at the time, which another start may have set) reports fleet/ready ok; failed ends it.
+# wait_ready ID | --since TIME: until the startup script run for config ID, or one that began at TIME
+# or later, reports fleet/ready ok; failed ends it.
 # Each up or reconfigure sets a new fleet-config-id, so the ready of an earlier run never counts.
 wait_ready() {
-  local end=$((SECONDS + wait_secs)) st why n
+  local end=$((SECONDS + wait_secs)) st why n at mine poll=10
+  [ "$1" != --since ] || poll=3 # somebody waits for it
   while :; do
-    if [ "$(guest_attr config)" = "${1:-$(meta_of fleet-config-id)}" ]; then
+    mine=0
+    if [ "$1" = --since ]; then
+      at=$(guest_attr at)
+      [ -z "$at" ] || [[ $at < $2 ]] || mine=1
+    elif [ "$(guest_attr config)" = "$1" ]; then mine=1; fi
+    if [ "$mine" = 1 ]; then
       st=$(guest_attr ready)
       if [ "$st" = ok ]; then
         n=$(guest_attr note)
@@ -193,7 +199,7 @@ wait_ready() {
       fi
     fi
     [ $SECONDS -lt $end ] || die "not ready after ${wait_secs}s: gcloud compute instances get-serial-port-output $name --zone $zone"
-    sleep "${FLEET_GCP_POLL:-10}"
+    sleep "${FLEET_GCP_POLL:-$poll}"
   done
 }
 
@@ -510,13 +516,19 @@ net-down)
 stop) managed; g "${inst[@]}" stop "$name" --zone "$zone" "${proj[@]}" ;;
 start)
   managed
-  if [ "$vm_role" = devpods ]; then
-    # Ready is what its check says, not that it runs. A new config id, as the VM keeps the ready of its last start.
-    st=$(DRY=TERMINATED gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(status)')
-    [ "$st" != TERMINATED ] || g "${inst[@]}" add-metadata "$name" --zone "$zone" "${proj[@]}" --metadata "fleet-config-id=$config_id"
+  # A devpods host is ready when its check says so, not when it runs, and the VM keeps the ready of
+  # its last start: only one that began after this start counts. No metadata is set for it: whoever
+  # may do that is root on the VM, and the account that wakes it must not be.
+  if [ "$vm_role" = devpods ] && [ "$dry" = 0 ]; then
+    out=$(gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/at 2>&1 >/dev/null) || true
+    ! grep -Eqi 'permission|forbidden|not authorized' <<<"$out" || die "this account may not read $name's guest attributes, so not see whether it is ready (compute.instances.getGuestAttributes); not started"
   fi
   start_vm "$vm_role"
-  if [ "$vm_role" = devpods ] && [ "$dry" = 0 ]; then wait_ready; fi
+  if [ "$vm_role" = devpods ] && [ "$dry" = 0 ]; then
+    since=$(gcloud "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(lastStartTimestamp.date(tz=UTC,format="%Y-%m-%dT%H:%M:%S"))')
+    [[ $since =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] || die "could not see when $name was started"
+    wait_ready --since "$since"
+  fi
   ;;
 ls)
   g "${inst[@]}" list "${proj[@]}" --filter 'labels.fleet-managed=true' \

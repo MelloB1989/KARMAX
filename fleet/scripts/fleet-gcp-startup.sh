@@ -5,7 +5,7 @@
 # fleet-mirror-dir, fleet-code, fleet-home, fleet-cache-dir, fleet-job-root, fleet-idle-stop,
 # fleet-ssh-key, fleet-config-id; the user and mirror keys default, fleet-user being the old name of
 # fleet-ssh-user); it reads no secrets and writes none. It reports
-# fleet/config=<fleet-config-id>, then fleet/ready=ok|failed, as guest attributes, which `fleet-gcp up`
+# fleet/at=<when this run began, UTC> and fleet/config=<fleet-config-id>, then fleet/ready=ok|failed, as guest attributes, which `fleet-gcp up`
 # waits for; on failure fleet/error holds the reason, and fleet/note anything left for a person.
 set -eEuo pipefail
 
@@ -20,6 +20,7 @@ die() { log "$*" >&2; trap - ERR; "$on_fail"; report_to error "$*"; report faile
 trap 'failed_line=$LINENO; "$on_fail"; report_to error "a command failed in line $failed_line of the startup script"; report failed' ERR
 report_to boot "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
 report provisioning
+report_to at "$(date -u +%Y-%m-%dT%H:%M:%S)" # after provisioning: who sees it does not see an older ready
 report_to config "$(md fleet-config-id)"
 notes=''
 note() { log "note: $*"; notes+="$*; "; }

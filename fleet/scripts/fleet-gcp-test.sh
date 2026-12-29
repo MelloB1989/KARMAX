@@ -136,6 +136,8 @@ cat >"$t/bin2/gcloud" <<'FAKE'
 #!/bin/sh
 echo "$*" >>"$FAKE_LOG"
 case "$*" in
+  *get-guest-attributes*fleet/at*) [ -z "${FAKE_DENIED-}" ] || { echo "ERROR: Required 'compute.instances.getGuestAttributes' permission" >&2; exit 1; }; echo "${FAKE_AT-}" ;;
+  *"instances describe"*lastStartTimestamp*) echo "${FAKE_SINCE-2026-01-02T03:04:05}" ;;
   *get-guest-attributes*fleet/config*) echo "${FAKE_CONFIG-cfg-1}" ;;
   *get-guest-attributes*fleet/note*) echo "${FAKE_NOTE-}" ;;
   *get-guest-attributes*hostkeys/*) printf 'ecdsa-sha2-nistp256\tAAAAE2ecdsa\nssh-ed25519\tAAAAC3fakehostkey\n' ;;
@@ -668,25 +670,33 @@ POD_FAIL_CMD=docker idle_stays "docker runs and fails"
 POD_FAIL_CMD=docker POD_FAIL="is-active --quiet docker" POD_SHIM=1 idle_stays "docker is down, a container is not"
 POD_FAIL_CMD=docker POD_FAIL="is-active --quiet docker" idle_stops "docker is stopped"
 
-# start of a devpods host waits for ready, under a new config id when the VM was stopped
+# start of a devpods host waits for the ready of this start, and sets no metadata
 mkdir -p "$t/state-pod"
 pod_start() { FAKE_STATE=$t/state-pod FAKE_ROLE=devpods FAKE_TYPE=e2-highmem-4 FLEET_GCP_POLL=0 live start devpods-1; }
 : >"$t/live.log"
-out=$(FAKE_STATUS=TERMINATED FAKE_META=fleet-config-id=cfg-1 FAKE_READY=ok pod_start && echo came-back)
+out=$(FAKE_STATUS=TERMINATED FAKE_AT=2026-01-02T03:04:25 FAKE_READY=ok pod_start && echo came-back)
 has pod-start "$out" "came-back"
-has pod-start "$(cat "$t/live.log")" "add-metadata devpods-1 --zone asia-south1-a --metadata fleet-config-id=cfg-1"
+lacks pod-start "$(cat "$t/live.log")" "add-metadata"
 has pod-start "$(cat "$t/live.log")" "--query-path fleet/ready"
 rm -f "$t/state-pod/status"
-out=$(FAKE_STATUS=TERMINATED FAKE_META=fleet-config-id=cfg-1 pod_start && echo came-back)
+out=$(FAKE_STATUS=TERMINATED FAKE_AT=2026-01-02T03:04:25 pod_start && echo came-back)
 has pod-start-failed "$out" "the startup script failed"
 lacks pod-start-failed "$out" "came-back"
 : >"$t/live.log"; rm -f "$t/state-pod/status"
-out=$(FAKE_STATUS=RUNNING FAKE_META=fleet-config-id=cfg-7 FAKE_CONFIG=cfg-7 FAKE_READY=ok pod_start && echo came-back)
+out=$(FAKE_STATUS=RUNNING FAKE_AT=2026-01-02T03:04:05 FAKE_READY=ok pod_start && echo came-back)
 has pod-start-running "$out" "came-back"
 lacks pod-start-running "$(cat "$t/live.log")" "add-metadata"
 rm -f "$t/state-pod/status"
-out=$(FAKE_STATUS=RUNNING FAKE_META=fleet-config-id=cfg-8 FAKE_CONFIG=cfg-7 FAKE_READY=ok FLEET_GCP_WAIT=1 pod_start)
-has pod-start-stale "$out" "not ready after 1s"
+for at in 2026-01-02T03:04:04 2026-01-01T23:59:59 ''; do
+  rm -f "$t/state-pod/status"
+  out=$(FAKE_STATUS=TERMINATED FAKE_AT=$at FAKE_READY=ok FLEET_GCP_WAIT=1 pod_start)
+  has "pod-start-stale '$at'" "$out" "not ready after 1s"
+done
+: >"$t/live.log"; rm -f "$t/state-pod/status"
+out=$(FAKE_STATUS=TERMINATED FAKE_DENIED=1 FAKE_READY=ok pod_start && echo came-back)
+has pod-start-denied "$out" "compute.instances.getGuestAttributes"
+lacks pod-start-denied "$out" "came-back"
+lacks pod-start-denied "$(cat "$t/live.log")" "instances start"
 : >"$t/live.log"
 FAKE_STATE=$t/state-pod FAKE_ROLE=build FAKE_STATUS=TERMINATED live start build-1 >/dev/null
 lacks start-build-no-wait "$(cat "$t/live.log")" "fleet/ready"
