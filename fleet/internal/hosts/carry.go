@@ -27,6 +27,9 @@ type carrier struct {
 	// an address that a person or a container gave together with its token.
 	here func(ctx context.Context, token bool) (netip.Addr, error)
 	next http.RoundTripper
+	// own: the host is on this machine. proves: next proves each connection
+	// to such a host by itself, see way.
+	own, proves bool
 }
 
 // maxErrorBody is as much of a refusal as is read.
@@ -54,7 +57,11 @@ func (c *carrier) RoundTrip(req *http.Request) (*http.Response, error) {
 	if at.IsValid() && req.URL.Scheme == "http" {
 		sendTo(out, at)
 	}
-	resp, err := c.next.RoundTrip(out)
+	next := c.next
+	if c.own && !c.proves && at.IsValid() {
+		next = proven(next)
+	}
+	resp, err := next.RoundTrip(out)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +220,8 @@ func (c *Conn) carry(next http.RoundTripper) http.RoundTripper {
 	} else if here == nil && c.Tailnet != "" {
 		here = savedGuard(c)
 	}
-	return &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next}
+	_, own := loopback(c.Base)
+	return &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next, own: own && !c.remote, proves: c.way != nil}
 }
 
 // over is the connections that c's requests use: its own, else t.
