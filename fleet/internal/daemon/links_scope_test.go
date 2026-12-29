@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
 // A host with its own copies of the repos gets only a repo directly in the code directory, and only one sync.repos
@@ -211,5 +213,35 @@ func TestAgentBranch(t *testing.T) {
 		if got := f.agentBranch(b); got != want {
 			t.Errorf("agentBranch(%q) = %v", b, got)
 		}
+	}
+}
+
+// A project whose base is an agent's own branch: the branch never goes to a mirror host (not as the mirror's base,
+// not among the named branches), a run there is refused with why rather than started from another base, and the
+// project goes on on the branch's own host.
+func TestAProjectOnAnAgentsBranchStaysHome(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
+	lp := newLinkedPool(t, true)
+	lp.start(t, true)
+	f, canon := lp.f, lp.canon
+	ctx := context.Background()
+	linkGit(t, canon, "branch", "-q", "fleet/agent-01/base")
+	if err := f.db.PutProject(ledger.Project{ID: "p", Repo: "proj", Base: "fleet/agent-01/base", State: ledger.ProjectActive}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.Run(ctx, RunRequest{Brief: "go", Repo: "proj", Project: "p", Agent: "agent-02", From: "karmax", Task: "T1", AdminWork: true}, t0)
+	if !errors.Is(err, ErrBadInput) || !strings.Contains(err.Error(), "fleet/agent-01/base, an agent's own branch") {
+		t.Errorf("run on the mirror host: %v", err)
+	}
+	if got := relays(lp.boxes["agent-02"]); len(got) != 0 {
+		t.Errorf("a brief went: %q", got)
+	}
+	f.remember("pc2", "proj")
+	f.syncHost(ctx, "pc2", f.links.syncers["pc2"])
+	if m := f.links.syncers["pc2"].MirrorPath("proj"); linkGit(t, m, "for-each-ref", "refs/heads/fleet/") != "" {
+		t.Errorf("an agent's branch reached the mirror: %s", linkGit(t, m, "for-each-ref", "refs/heads/"))
+	}
+	if _, err := f.Run(ctx, RunRequest{Brief: "go", Repo: "proj", Project: "p", Agent: "agent-01", From: "karmax", Task: "T2", AdminWork: true}, t0); err != nil {
+		t.Errorf("run on the branch's own host: %v", err)
 	}
 }
