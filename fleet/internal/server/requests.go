@@ -65,6 +65,7 @@ const (
 	mostRequests   = 200              // in one list
 	tellAgainAfter = time.Minute      // an asker who could not be told
 	tellAskerFor   = 15 * time.Minute // then the operator is told instead
+	urgentTurn     = 15 * time.Minute // between the chats of two operators, of what is urgent
 	chatTries      = 300              // of a message that does not get through: at least 15 hours
 	queuedAgain    = 3 * time.Minute
 	mostChatText   = 3000
@@ -297,21 +298,33 @@ func noAccess(all map[string]known, login string) bool {
 // unreached says a request went to nobody who can see it: neither here nor, as far as is known, in a chat.
 func unreached(people []ledger.RequestPerson, all map[string]known) bool {
 	return !slices.ContainsFunc(people, func(p ledger.RequestPerson) bool {
-		return !noAccess(all, p.Login) || p.Chat != ledger.ChatNone && (p.Chat != ledger.ChatDone || p.Error == "")
+		return !noAccess(all, p.Login) || p.Chat != ledger.ChatNone && (p.Chat != ledger.ChatDone && p.Chat != ledger.ChatClosing || p.Error == "")
 	})
 }
 
 // asking is people as a request asks them now: with what goes to their chats.
 func (q *Requests) asking(r ledger.Request, people []ledger.RequestPerson, all map[string]known, now time.Time) []ledger.RequestPerson {
 	out := slices.Clone(people)
+	clock, turn := q.Clock.Filled(), 0
 	for i := range out {
 		p := &out[i]
 		p.At = now
+		// All operators are a group, unless there is but one and nobody was asked before: then it waits for them alone.
+		group := p.Role == operatorRole && (len(people) > 1 || len(r.People) > 0) && clock.ChatGroup != config.ChatGroupNow
 		switch {
 		case q.Chat == nil:
 			if noAccess(all, p.Login) {
 				p.Error = "the fleet does not know them, and requests go to no chats"
 			}
+			continue
+		case !clock.InChat(p.Login, p.Email):
+			if noAccess(all, p.Login) {
+				p.Error = "the fleet does not know them, and requests.chat_to does not name them"
+			}
+			continue
+		case !waits(r.Kind) && !r.Urgent && !noAccess(all, p.Login): // nothing waits for them: their inbox has it
+			continue
+		case group && clock.ChatGroup == config.ChatGroupNever:
 			continue
 		case !mailable(p.Email):
 			p.Error = "no email of theirs is known"
@@ -323,11 +336,26 @@ func (q *Requests) asking(r ledger.Request, people []ledger.RequestPerson, all m
 			continue
 		}
 		p.Due = q.Clock.After(now, 0, r.Urgent)
+		if group {
+			first, step := later(now, q.Clock.After(r.Created, clock.NextAfter, false)), clock.NextAfter
+			if r.Urgent {
+				first, step = now, min(urgentTurn, clock.NextAfter)
+			}
+			p.Due = q.Clock.After(first, time.Duration(turn)*step, r.Urgent)
+			turn++
+		}
 		if waits(r.Kind) && r.Authority == fleetapi.AuthorityFleet && q.Callback != "" {
 			p.Token = newToken()
 		}
 	}
 	return out
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 func newToken() string {
@@ -849,12 +877,19 @@ func (q *Requests) chats(ctx context.Context) error {
 				err = errors.Join(err, q.later(p, e, all, now))
 				continue
 			}
-			if !may {
-				if p.Tries > 0 && p.ChatKey == chatKey(r, p) { // it may be out
-					err = errors.Join(err, q.stands(p, ledger.ChatClosing, "they may not read it any more"))
-					continue
+			if !may || !q.Clock.InChat(p.Login, p.Email) {
+				why := "they may not read it any more"
+				if may {
+					why = "requests.chat_to does not name them any more"
 				}
-				err = errors.Join(err, q.stands(p, ledger.ChatDone, "they may not read it any more"))
+				if p.Tries > 0 && p.ChatKey == chatKey(r, p) { // it may be out
+					err = errors.Join(err, q.stands(p, ledger.ChatClosing, "sending it to their chat did not go through, and "+why))
+				} else {
+					err = errors.Join(err, q.stands(p, ledger.ChatDone, why))
+				}
+				if noAccess(all, p.Login) { // the chat was the only way to them
+					err = errors.Join(err, q.noChat(r, p, all, now))
+				}
 				continue
 			}
 			if r.Kind == fleetapi.RequestUpdate && !r.Urgent {
@@ -882,10 +917,13 @@ func (q *Requests) chats(ctx context.Context) error {
 // chat brings one request to one chat, or says there that it is done.
 func (q *Requests) chat(ctx context.Context, r ledger.Request, p ledger.RequestPerson, all map[string]known, now time.Time) error {
 	if p.Chat == ledger.ChatClosing {
+		if r.State != ledger.RequestOpen && r.State != ledger.RequestTold {
+			p.Error = "" // of a try before. While it is open, it is why they are left out: whoever asked may yet have to be told
+		}
 		if err := q.Chat.Close(ctx, p.ChatKey, howEnded(r, q.N.nameOf)); err != nil && !errors.Is(err, outbound.ErrNoChat) {
 			return q.later(p, err, all, now)
 		}
-		return q.stands(p, ledger.ChatDone, "")
+		return q.stands(p, ledger.ChatDone, p.Error)
 	}
 	// The key is on the ledger, with a try, before anything goes out: what may have gone out is closed later, too.
 	p.ChatKey = chatKey(r, p)
@@ -923,6 +961,9 @@ func chatWords(r ledger.Request) string {
 	s := r.Title
 	if r.Project != "" {
 		s = r.Project + ": " + s
+	}
+	if waits(r.Kind) && r.Authority != fleetapi.AuthorityFleet { // no answer is taken here, so its title and link are enough
+		return cut(s, 600) + "\n\nPlease answer it there, in " + map[string]string{fleetapi.AuthorityGitHub: "GitHub", fleetapi.AuthorityKarmax: "KARMAX"}[r.Authority] + "."
 	}
 	if r.Body != "" {
 		s += "\n\n" + r.Body
@@ -1008,7 +1049,9 @@ func (q *Requests) later(p ledger.RequestPerson, why error, all map[string]known
 		p.Tries++
 	}
 	was := p.Chat
-	p.Error = cut(why.Error(), 300)
+	if p.Chat != ledger.ChatClosing || p.Error == "" {
+		p.Error = cut(why.Error(), 300)
+	}
 	p.Due = now.Add(queuedAgain)
 	if !errors.Is(why, outbound.ErrQueued) {
 		p.Due = now.Add(min(time.Minute<<min(p.Tries, 5), 30*time.Minute))

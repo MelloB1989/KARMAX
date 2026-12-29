@@ -239,6 +239,9 @@ func run(cfgPath string, once bool) error {
 		} else {
 			log.Printf("karmax.asks: %s is not set in %s; approvals go out through notify", a.TokenEnv, cfg.EnvFile)
 		}
+		if !cfg.Requests.InChat(a.Login, "") {
+			log.Printf("karmax.asks: requests.chat_to does not name karmax.asks.login (%q); project approvals go out through notify", a.Login)
+		}
 	}
 	if m := cfg.Memory; m.Reads() {
 		if key := env[m.KeyEnv]; key != "" {

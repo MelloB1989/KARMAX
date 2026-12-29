@@ -648,8 +648,9 @@ func named(asks []store.PeopleAsk, m gchat.Message) []int {
 func open(a store.PeopleAsk) bool { return a.ClosedAt == nil && a.AnswerState == "" }
 
 // bare finds the ask a message may mean that names none: only one in the chat
-// is open to this person, and the message is nothing but one of its choices,
-// or anything at all when it asks for the person's own words.
+// is open to this person, and the message is nothing but one of its choices. One
+// that asks for the person's own words is answered by its code, a quote or in
+// its thread alone: any other message may mean anything, and is not ours.
 func bare(asks []store.PeopleAsk, m gchat.Message) (int, bool) {
 	if m.Sender == "" || m.SenderType == "BOT" || m.QuotedMessage != "" || strings.TrimSpace(m.Text) == "" {
 		return 0, false
@@ -664,21 +665,16 @@ func bare(asks []store.PeopleAsk, m gchat.Message) (int, bool) {
 		}
 		found = i
 	}
-	if found < 0 {
+	if found < 0 || len(choicesOf(asks[found])) == 0 {
 		return 0, false
 	}
 	_, ok := only(asks[found], m.Text)
-	return found, ok || len(choicesOf(asks[found])) == 0
+	return found, ok
 }
 
-// only reads a text that is one choice and nothing else. A question asked in
-// words has yes and no for its choices.
+// only reads a text that is one choice and nothing else.
 func only(a store.PeopleAsk, text string) (Choice, bool) {
-	choices := choicesOf(a)
-	if len(choices) == 0 {
-		choices = []Choice{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}}
-	}
-	c, comment, v := readChoice(choices, a.Code, text, a.Harmless)
+	c, comment, v := readChoice(choicesOf(a), a.Code, text, a.Harmless)
 	return c, v == taken && comment == ""
 }
 
@@ -739,19 +735,12 @@ func (p *People) bareAnswer(ctx context.Context, asks []store.PeopleAsk, a store
 			unsure = true
 		}
 	}
-	c, clear := only(a, m.Text)
-	if a.Harmless && clear && !unsure {
+	c, _ := only(a, m.Text)
+	if a.Harmless && !unsure {
 		return p.answer(a, m)
 	}
 	about := fmt.Sprintf("%q", clip(strings.SplitN(a.Text, "\n", 2)[0], 120))
-	if len(choicesOf(a)) > 0 {
-		return p.note(a, m, fmt.Sprintf("Not recorded yet. To answer %s with %s, please %s", about, c.Label, sendLine(a, c)))
-	}
-	words := strings.TrimSpace(m.Text)
-	if strings.Contains(words, "\n") || len([]rune(words)) > 80 {
-		words = "and your answer"
-	}
-	return p.note(a, m, fmt.Sprintf("Not recorded yet. If that was your answer to %s, please send: %s %s\nIf it was something else, please write it again: it was not passed on.", about, a.Code, words))
+	return p.note(a, m, fmt.Sprintf("Not recorded yet. To answer %s with %s, please %s", about, c.Label, sendLine(a, c)))
 }
 
 // several says to a message about more than one ask that it settles none, in
