@@ -349,7 +349,7 @@ func (f *Fleet) taskForLead(p ledger.Project, t *ledger.Task, merges []ledger.Me
 	if err != nil {
 		return nil, err
 	}
-	i.up = !at.IsZero()
+	i.up = !at.IsZero() || last.Kind == ledger.KindQuestion && f.alone() // no person is told of a question
 	lately, err := f.db.LeadToldLately(p.ID, last.ID, now.Add(-leadIdleFor))
 	i.quiet = i.quiet || lately
 	return i, err

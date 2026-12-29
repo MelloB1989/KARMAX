@@ -190,6 +190,10 @@ func (f *Fleet) Answer(ctx context.Context, task, from, text string, now time.Ti
 // which may answer it with fleetctl answer; one still unanswered a further
 // window later is one phone alert. Both happen once per question.
 func (f *Fleet) escalate(ctx context.Context, now time.Time) {
+	if f.alone() {
+		f.askGivers(ctx, now) // noorch.go
+		return
+	}
 	questions := f.db.ToPassOn
 	if f.cfg.Notifications.QuestionsToPeople() {
 		questions = f.db.Unanswered
@@ -304,36 +308,45 @@ func (f *Fleet) toOrchestrator(ctx context.Context, q ledger.Question, now time.
 // tellAgain tells the session that gave a task once more of a question it has not answered. A lead's session is woken
 // as for a report; an agent gets a message; any other session finds it in its inbox and in its wait on the task.
 func (f *Fleet) tellAgain(ctx context.Context, q ledger.Question, by string, now time.Time) {
+	if !f.tellOf(ctx, q, by, stillWaits(q, now), "still waits for your answer: ", now) {
+		return
+	}
+	f.logErr("ledger: mark retold", f.db.MarkRetold(q.ID, now))
+	f.event(q.Agent, "fleet.retell", "", map[string]string{"task": q.Task, "to": by})
+}
+
+// tellOf tells a session text of a question, a lead that was asked it itself only its first words after line; false when
+// it is to be tried again.
+func (f *Fleet) tellOf(ctx context.Context, q ledger.Question, by, text, line string, now time.Time) bool {
 	project, err := f.leadProject(by)
 	if err != nil {
 		f.Log("retell question %d of %s: %v; trying again next tick", q.ID, q.Task, err)
-		return
+		return false
 	}
 	_, worker := f.cfg.Worker(by)
 	switch p := f.ledProject(project); {
 	case project != "" && p != nil:
 		if q.To != by { // it asked somebody else: the lead has not read a word of it
-			err = f.deliverMsg(ctx, q.Agent, by, stillWaits(q, now), noTask, ledger.KindQuestion, now, true)
+			err = f.deliverMsg(ctx, q.Agent, by, text, noTask, ledger.KindQuestion, now, true)
 		} else if untold, e := f.db.LeadToldLately(p.ID, q.ID, now); e != nil {
 			err = e
 		} else if !untold { // else its session is still to be told the first time
 			err = f.db.AddLeadMail(ledger.LeadMail{Project: p.ID, Relay: q.ID, Own: true, Task: q.Task, Agent: q.Agent, Kind: ledger.KindQuestion,
-				Line: oneLine(firstLine("still waits for your answer: "+f.redactSecrets(q.Text), leadLineMost)), At: now})
+				Line: oneLine(firstLine(line+f.redactSecrets(q.Text), leadLineMost)), At: now})
 		}
 	case worker:
-		err = f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, by, stillWaits(q, now), noTask, "", now, true)
+		err = f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, by, text, noTask, "", now, true)
 	default:
-		if err = f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, by, stillWaits(q, now), q.Task, ledger.KindQuestion, now, true); err == nil {
+		if err = f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, by, text, q.Task, ledger.KindQuestion, now, true); err == nil {
 			f.logErr("ledger: a question told again", f.db.ToldAgain(q, now))
 		}
 	}
 	var held *Held
 	if err != nil && !errors.As(err, &held) && !lost(err) {
 		f.Log("retell question %d of %s: %v; trying again next tick", q.ID, q.Task, err)
-		return
+		return false
 	}
-	f.logErr("ledger: mark retold", f.db.MarkRetold(q.ID, now))
-	f.event(q.Agent, "fleet.retell", "", map[string]string{"task": q.Task, "to": by})
+	return true
 }
 
 // AgentQuestionsToPeople is notifications.agent_questions: people.
@@ -342,6 +355,9 @@ func (f *Fleet) AgentQuestionsToPeople() bool { return f.cfg.Notifications.Quest
 // QuestionsAdrift are the questions that wait for an orchestrator that is off: none is named, or it has not taken them
 // for thresholds.question_escalate. The oldest comes first.
 func (f *Fleet) QuestionsAdrift(now time.Time) ([]ledger.Question, error) {
+	if f.alone() {
+		return nil, nil // nothing waits for one
+	}
 	orch, before := f.cfg.Orchestrator.Name, now
 	if orch != "" {
 		before = now.Add(-f.cfg.Thresholds.QuestionEscalate)

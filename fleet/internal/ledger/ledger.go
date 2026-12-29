@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS relays (
   size INTEGER, delivered INTEGER, text TEXT, error TEXT);
 CREATE TABLE IF NOT EXISTS askers (
   name TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS session_seen (
+  name TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS cursors (
   task TEXT NOT NULL, reader TEXT NOT NULL, seen INTEGER NOT NULL, PRIMARY KEY (task, reader));
 CREATE TABLE IF NOT EXISTS host (
@@ -168,6 +170,9 @@ func migrate(db *sql.DB) error {
 		{"relays", "why", "TEXT"},
 		{"relays", "about", "INTEGER"},
 		{"relays", "retold", "INTEGER"},
+		{"relays", "pressed", "INTEGER"},
+		{"relays", "handed", "INTEGER"},
+		{"relays", "carried", "INTEGER"},
 		{"plan_tasks", "tries", "INTEGER"},
 		{"plan_tasks", "undelivered", "INTEGER"},
 		{"plan_tasks", "retry_at", "INTEGER"},

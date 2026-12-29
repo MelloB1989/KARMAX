@@ -411,6 +411,9 @@ type Host struct {
 // Orchestrator is KARMAX's own harness session, run inside karmax-brain —
 // or, with Native, on fleetd's host itself under that host's Claude login.
 type Orchestrator struct {
+	// None says that this fleet has no orchestrator's session: nothing is kept for one, and Name is "". What an agent asks
+	// stays with whoever gave the work (daemon/noorch.go).
+	None      bool   `yaml:"none"`
 	Name      string `yaml:"name"`
 	Host      string `yaml:"host"`
 	Container string `yaml:"container"`
@@ -819,8 +822,13 @@ func (c *Config) defaults() {
 		or(&a.URL, c.Karmax.APIURL)
 		or(&a.TokenEnv, "KARMAX_FLEET_APPROVALS_TOKEN")
 	}
-	if c.Orchestrator.Name == "" {
-		c.Orchestrator.Name = "karmax"
+	if o := &c.Orchestrator; o.None {
+		o.Native = true // no container and no token of its own
+	} else if o.Name == "" {
+		if o.Native {
+			c.Warnings = append(c.Warnings, `no orchestrator is set up: messages for one are kept for a session named "karmax". Name its session in orchestrator.name, or set orchestrator.none: true if this fleet has none`)
+		}
+		o.Name = "karmax"
 	}
 	if c.Orchestrator.Container == "" {
 		c.Orchestrator.Container = "karmax-brain"
@@ -936,6 +944,9 @@ func (c *Config) validate() error {
 	if p := c.Git.AllowProtocols; p != "" && !gitProtocols.MatchString(p) {
 		return fmt.Errorf("git.allow_protocols %q: want protocol names joined by colons, e.g. ssh:https", p)
 	}
+	if o := c.Orchestrator; o.None && (o.Name != "" || o.TokenEnv != "" || o.KarmaxAgent != "") {
+		return fmt.Errorf("orchestrator: none: true, and yet a name, token_env or karmax_agent: want one or the other")
+	}
 	// A native orchestrator needs no host: its fleetd may start before its runners are declared.
 	if len(c.Hosts) == 0 {
 		if !c.Orchestrator.Native {
@@ -948,7 +959,7 @@ func (c *Config) validate() error {
 			return fmt.Errorf("host %q: exec is empty (want e.g. [docker] or [docker, --context, %s])", name, name)
 		}
 	}
-	if _, ok := c.Hosts[c.Orchestrator.Host]; !ok && len(c.Hosts) > 0 {
+	if _, ok := c.Hosts[c.Orchestrator.Host]; !ok && len(c.Hosts) > 0 && !(c.Orchestrator.None && c.Orchestrator.Host == "") {
 		return fmt.Errorf("orchestrator: unknown host %q", c.Orchestrator.Host)
 	}
 	if !c.Orchestrator.Native {

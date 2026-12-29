@@ -31,6 +31,9 @@ type OrchestratorAnswer struct {
 // AskOfFleet brings the orchestrator what somebody, mostly a project's lead, needs of the fleet itself, and says its
 // name. The answer comes as a message (fleetctl tell). While the orchestrator is away fleetd keeps it.
 func (f *Fleet) AskOfFleet(ctx context.Context, from, project, text string, now time.Time) (string, error) {
+	if f.cfg.Orchestrator.None {
+		return "", errNoOrchestrator
+	}
 	o := f.cfg.Orchestrator.Name
 	if o == "" {
 		return "", fmt.Errorf("%w: this fleet has no orchestrator: ask with fleetctl request operator --kind blocked", ErrBadInput)
@@ -74,6 +77,9 @@ func (f *Fleet) AskOfFleet(ctx context.Context, from, project, text string, now 
 // never run a task has no inbox, so asking gives it one. An answer that comes
 // after the wait ended is still in that inbox (`fleetctl inbox --as <from>`).
 func (f *Fleet) AskOrchestrator(ctx context.Context, from, text string, timeout time.Duration, now time.Time) (OrchestratorAnswer, error) {
+	if f.cfg.Orchestrator.None {
+		return OrchestratorAnswer{}, errNoOrchestrator
+	}
 	o := f.cfg.Orchestrator.Name
 	from, text = strings.TrimSpace(from), strings.TrimSpace(text)
 	switch {
