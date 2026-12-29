@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "fleet": {"command": "/usr/local/bin/devpod-link", "args": ["mcp"]}
+  }
+}

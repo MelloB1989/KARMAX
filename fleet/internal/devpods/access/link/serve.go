@@ -31,6 +31,10 @@ const (
 	awsConfig     = "aws-config"
 
 	mostLogin = 64 << 10
+	// Without fleetd for this long, serve ends and the devpod with it, also in the
+	// middle of a turn: nobody could read its answer, and the devpod would live on
+	// with Claude's login in it.
+	mostAlone = 30 * time.Minute
 	noFleet   = "the devpod has no connection to the fleet now, so nobody can be asked"
 )
 
@@ -48,17 +52,19 @@ type server struct {
 	dir, self string
 	masks     *masks
 
-	mu      sync.Mutex
-	held    map[key]*held
-	flights map[key]*flight
-	login   []byte
-	last    uint64 // the last request's id
-	pipe    net.Conn
-	client  bool        // one is connected, as fleetd said last
-	gone    time.Time   // since when none is
-	absent  *time.Timer // runs then
-	wiped   uint64      // the last wipe that this pipe ordered
-	config  string
+	mu       sync.Mutex
+	held     map[key]*held
+	flights  map[key]*flight
+	login    []byte
+	last     uint64 // the last request's id
+	pipe     net.Conn
+	client   bool          // one is connected, as fleetd said last
+	gone     time.Time     // since when none is
+	absent   *time.Timer   // runs then
+	wiped    uint64        // the last wipe that this pipe ordered
+	alone    *time.Timer   // runs while there is no pipe
+	deserted chan struct{} // closed when it is over
+	config   string
 }
 
 type held struct {
@@ -78,6 +84,8 @@ type flight struct {
 func newServer(dir, self string) *server {
 	s := &server{dir: dir, self: self, masks: newMasks(), held: map[key]*held{}, flights: map[key]*flight{}, gone: time.Now()}
 	s.away()
+	s.deserted = make(chan struct{})
+	s.alone = time.AfterFunc(mostAlone, sync.OnceFunc(func() { close(s.deserted) }))
 	return s
 }
 
@@ -88,6 +96,7 @@ func (s *server) serve(ctx context.Context) error {
 		defer s.mu.Unlock()
 		s.wipe()
 		clear(s.login)
+		s.alone.Stop()
 	}()
 	s.mu.Lock()
 	err := s.writeConfig(nil)
@@ -134,7 +143,11 @@ func (s *server) serve(ctx context.Context) error {
 			}
 		}()
 	}
-	<-ctx.Done()
+	select {
+	case <-ctx.Done():
+	case <-s.deserted:
+		return fmt.Errorf("fleetd was away for %v", mostAlone)
+	}
 	if err := context.Cause(ctx); !errors.Is(err, context.Canceled) {
 		return err
 	}
@@ -304,6 +317,7 @@ func (s *server) attach(conn net.Conn, r io.Reader) {
 		s.refuseAll(noFleet)
 	}
 	s.pipe, s.wiped = conn, 0
+	s.alone.Stop()
 	s.mu.Unlock()
 
 	buf := make([]byte, access.MostLine)
@@ -333,6 +347,7 @@ func (s *server) attach(conn net.Conn, r io.Reader) {
 		s.pipe = nil
 		s.refuseAll(noFleet)
 		s.left(time.Now())
+		s.alone.Reset(mostAlone)
 	}
 }
 
