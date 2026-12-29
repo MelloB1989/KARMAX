@@ -817,6 +817,10 @@ func (f *Fleet) deliverOutbox(ctx context.Context, name string, b Box, msgs []re
 			f.tellLost(ctx, name, m.To, "", err, now)
 			gone = append(gone, m.File)
 			delete(f.outboxAlerted, key)
+		case errors.Is(err, errNoOrchestrator): // the agent's to put right, and no person's
+			gone = append(gone, m.File)
+			delete(f.outboxAlerted, key)
+			f.logErr("telling "+name, f.send(ctx, fleetdAgent, name, own(fmt.Sprintf("[fleetd] Your message to %s was not delivered: %v. It said: %s", m.To, err, clip(m.Text, 600))), noTask, now))
 		case m.To != f.cfg.Orchestrator.Name && !f.inbox(m.To) && f.known(m.To) != nil:
 			gone = append(gone, m.File)
 			delete(f.outboxAlerted, key)
@@ -1821,8 +1825,8 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	if !who.OneLine(from) {
 		return 0, fmt.Errorf("%w: nobody writes as %q", ErrBadInput, from)
 	}
-	if to == "" && f.cfg.Orchestrator.None {
-		return 0, errNoOrchestrator
+	if f.toNobody(from, to, now) {
+		return 0, errNoOrchestrator // noorch.go
 	}
 	to = f.addressee(to)
 	msg := f.seal(text)
@@ -1865,7 +1869,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		if f.inbox(from) && ledger.IsPerson(from) && ledger.IsPerson(to) {
 			return 0, fmt.Errorf("%s does not message %s through the fleet: people read the ledger", from, to)
 		}
-		mail := f.leadMail(from, to, task, kind, string(msg), now) // leadwake.go; a lead's is delivered once its session has it
+		mail := f.leadMailOf(ctx, from, to, task, kind, string(msg), now) // leadwake.go; a lead's is delivered once its session has it
 		if _, err := f.db.AddRelayMail(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, Delivered: mail == nil || !mail.Own, Writer: line, About: aboutOf(ctx)}, mail); err != nil {
 			return 0, err
 		}
@@ -1880,7 +1884,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	// On the ledger before it is sent: a fleetd that dies sending it leaves it
 	// there, and the next one sends it again (resend).
 	r, peer := f.threadMeta(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, ReplyTo: replyTo, Writer: line, About: aboutOf(ctx)}, now) // threads.go
-	id, berr := f.db.BeginRelayMail(r, f.leadMail(from, to, task, kind, string(msg), now))
+	id, berr := f.db.BeginRelayMail(r, f.leadMailOf(ctx, from, to, task, kind, string(msg), now))
 	if berr != nil {
 		f.Log("ledger: relay to %s: %v", to, berr)
 	} else {

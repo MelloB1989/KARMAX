@@ -362,13 +362,14 @@ when it starts, if the orchestrator is native and has no name. `none` goes with 
    answer this: decide it, or ask a person by a request", and again each hour while it is open, at most 6 times. A lead at rest is woken for
    each. The agent is told to go on by its own best judgement and to say what it assumed: a blocked `fleetctl ask` ends with that. The
    question stays open, and a later answer reaches the agent as a message.
-2. When whoever gave the work is gone, the lead of the task's project has the question as well. Without a project it is one request to the
+2. When whoever gave the work is gone, the lead of the task's project has the question as well, and its token may then answer that question,
+   but not steer the task. Without a project it is one request to the
    operators, in the app alone, without a push or a chat; their answer goes to the agent, and the request is withdrawn when the question is
    answered elsewhere. Gone is: a person (no session is behind their task), a lead whose project is closed, an agent whose session of then
    has ended or that is out of reach, a desk session that does not run, and any other session that for `question_escalate` has had no
    `fleetctl wait` open, has not read its inbox, given a task or written anything. Its inbox has the question all the same.
 3. `fleetctl request --kind fleet` is a request of the kind `blocked` to the admins, with the push and the chat of any other, and says so.
-4. Nothing is kept for an orchestrator. What was held for one before stays as it is. Questions that were open before are told once anew.
+4. Nothing is kept for an orchestrator: a message to `karmax` is refused, and its sender hears so. What was held for one before stays as it is. Questions that were open before are told once anew.
    An agent's KARMAX call that needs approval waits for an admin, and a memory suggestion is refused.
 
 ### An idle agent with a task open
