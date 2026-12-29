@@ -20,6 +20,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
@@ -37,6 +38,7 @@ type tailnetCustom struct {
 	self   func(context.Context) (tailnet.Peer, error)
 	record func(Use)
 	queue  *ChatQueue
+	seen   func(ledger.PersonSeen)
 }
 
 // WithLog has every request made with a group's rights recorded, allowed or refused.
@@ -147,10 +149,10 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		}
 		pattern := allow.Pattern(r)
 		named := chatPath(r) || self.named(r) // a page of another name has no group's rights
-		var folder, served string             // of customize.yaml's files:, that the path is in
+		var folder, served, file string       // of customize.yaml's files:, that the path is in
 		if groups != nil {
 			var f custom.Folder
-			folder, f, _, _ = opts.groups[0].folderAt(r.URL.Path)
+			folder, f, file, _ = opts.groups[0].folderAt(r.URL.Path)
 			served = "GET " + f.Path
 		}
 		// lets is the groups that count for this request, and the role they give a device with no tag.
@@ -233,15 +235,33 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			}
 		}
 		r = r.WithContext(context.WithValue(r.Context(), standingKey{}, st))
+		came := func(file string) {
+			if opts.seen == nil || own || crossSite(r) { // fleetd's own machine is nobody's in particular
+				return
+			}
+			p := ledger.PersonSeen{Login: wh.Login, Seen: time.Now(), Client: clientOf(r.Header.Get(fleetapi.ClientHeader))}
+			if file != "" {
+				p.File, p.Fetched = file, p.Seen
+			}
+			opts.seen(p)
+		}
 		if folder != "" && caller(d, grants).getsFiles(folder) {
 			if crossSite(r) {
 				writeErr(w, http.StatusForbidden, errors.New("a request from a web page: fleetd takes none"))
 				return
 			}
-			v, err := live(opts.groups[0].serveFolder(baseURL(r, cfg)))(w, r)
-			answer(w, v, err)
+			cw := &coded{ResponseWriter: w}
+			v, err := live(opts.groups[0].serveFolder(baseURL(r, cfg)))(cw, r)
+			answer(cw, v, err)
+			if file = cmp.Or(file, "install.sh"); r.Method != http.MethodGet || cw.code >= 400 {
+				file = ""
+			} else {
+				file = clip(folder + "/" + file)
+			}
+			came(file)
 			return
 		}
+		came("")
 		api.ServeHTTP(w, r)
 	}))
 	return recovered(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

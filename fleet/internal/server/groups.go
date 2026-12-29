@@ -68,6 +68,8 @@ type Groups struct {
 	// CheckUser, when set, is why no session may run as an OS user. A group has
 	// no rights until its user passed, and none once it does not.
 	CheckUser func(ctx context.Context, user string) error
+	// Tailnet, when set, is who has a device on the tailnet that fleetd's machine sees: the people of a group's domain.
+	Tailnet func(ctx context.Context) ([]tailnet.Who, error)
 
 	mu      sync.Mutex
 	seen    bool

@@ -101,16 +101,35 @@ func (p Peer) Path() string {
 	return ""
 }
 
+// suffix is this tailnet's, from this machine's own name when Tailscale gives none.
+func (s *Status) suffix() string {
+	suffix := plainHost(s.Suffix)
+	if suffix == "" { // this machine is on this tailnet
+		_, suffix, _ = strings.Cut(strings.ToLower(s.Self.DNSName), ".")
+	}
+	return suffix
+}
+
+// People are the owners of the devices, one for each device; a tagged one has
+// none. A device whose DNSName is not of this tailnet is shared from another.
+func (s *Status) People() (out []Who) {
+	suffix := s.suffix()
+	for _, p := range s.all() {
+		if p.Login != "" {
+			out = append(out, Who{Login: p.Login, Node: p.DNSName, StableID: p.ID,
+				Shared: suffix != "" && !strings.HasSuffix(strings.ToLower(p.DNSName), "."+suffix)})
+		}
+	}
+	return out
+}
+
 // Named is every device, this one too, that host means: by its address, its
 // DNSName, or that name without this tailnet's suffix. HostName never counts:
 // a machine gives it to itself, and several can have the same one.
 func (s *Status) Named(host string) (l []Peer) {
 	host = plainHost(host)
 	ip := net.ParseIP(host) != nil
-	suffix := plainHost(s.Suffix)
-	if suffix == "" { // this machine is on this tailnet
-		_, suffix, _ = strings.Cut(strings.ToLower(s.Self.DNSName), ".")
-	}
+	suffix := s.suffix()
 	for _, p := range s.all() {
 		dns := strings.ToLower(p.DNSName)
 		short := suffix != "" && dns == host+"."+suffix

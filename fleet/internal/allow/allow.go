@@ -47,6 +47,7 @@ const (
 	FleetBoard      = "fleet.board"
 	AgentsWatch     = "agents.watch"
 	AgentsSteer     = "agents.steer"
+	PeopleSetup     = "people.setup"
 )
 
 // The limits an entry can set.
@@ -184,6 +185,8 @@ var Table = []API{
 		Routes: with([]string{"GET " + watched, "GET " + watched + "/messages", "GET " + watched + "/stream"}, filesOpen), Limits: []string{Agents, ProjectN, Detail}, Needs: []string{Agents}},
 	{Name: AgentsSteer, Named: true, About: "write to the named agents about their open task, beside agents.watch: who has it makes an agent do things with the agent's rights",
 		Routes: with([]string{"POST " + watched + "/messages", "POST " + watched + "/answer"}, filesAttach), Limits: []string{Agents, ProjectN}, Needs: []string{Agents}},
+	{Name: PeopleSetup, About: "who may chat and how far each is set up: login, groups, client version, the state of their Claude token, when they last came",
+		Routes: []string{"GET /v1/people/setup"}},
 	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
 }
 

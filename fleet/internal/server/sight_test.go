@@ -596,6 +596,7 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/devpods":                         {no, no, no},
 	"GET /v1/claude-tokens":                   {no, no, no},
 	"GET /v1/claude-tokens/me":                {no, no, no},
+	"GET /v1/people/setup":                    {no, no, no}, // an admin's, or people.setup: people_test.go
 }
 
 // aim is what a request asks for by name.

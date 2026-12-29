@@ -65,6 +65,8 @@ Roster and records (fleetd):
                                       people's Claude tokens, never a value, and which agent logs in with whose | make
                                       one the login of an agent | take it back; both from the next render and up on.
                                       From an admin's own computer (docs/CLAUDE-TOKENS.md)
+  people [--json]                     who may chat and how far each is set up: client version, Claude token, last file
+                                      fetched, last seen, open chats; those with something missing first (admins)
   sessions [--json]                   the operator's own Claude Code sessions on fleetd's machine (the desk):
                                       where each is, what it is working on, what it waits for, and
                                       which project a lead leads (full scope)
@@ -676,6 +678,8 @@ func run(cmd string, args []string) error {
 		return quotaCmd(args)
 	case "devpods":
 		return devpodsCmd(args)
+	case "people":
+		return peopleCmd(args)
 	case "claude-tokens":
 		return claudeTokensCmd(args)
 	case "sessions":

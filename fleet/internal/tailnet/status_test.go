@@ -3,6 +3,7 @@ package tailnet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -63,6 +64,14 @@ func TestStatusReadsTheTailnetAndItsPeers(t *testing.T) {
 	}
 	if !s.Trusted(s.Peers[0]) || !s.Trusted(s.Peers[1]) || s.Trusted(s.Peers[2]) {
 		t.Fatal("trust: want build-1 and ci-1, not runner-1")
+	}
+	s.Peers = append(s.Peers, Peer{ID: "nCAROL", DNSName: "carol.tail9999.ts.net", Login: "carol@example.org"})
+	var people []string
+	for _, w := range s.People() { // ci-1 is tagged, carol's is shared from another tailnet
+		people = append(people, fmt.Sprint(w.Login, w.Shared))
+	}
+	if got := strings.Join(people, " "); got != "ram@example.comfalse ram@example.comfalse sam@example.comfalse carol@example.orgtrue" {
+		t.Errorf("people: %s", got)
 	}
 	if ip, _ := s.Peers[2].IPv4(); ip != netip.MustParseAddr("100.64.0.4") {
 		t.Fatalf("runner-1's IPv4 %v", ip)

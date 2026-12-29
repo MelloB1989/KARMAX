@@ -154,6 +154,7 @@ func TestEveryRightCountsOnTheOperatorsTasksOrDoesNot(t *testing.T) {
 		allow.DeskCreate:      false, // a session of one's own; with as_operator the group counts
 		allow.DeskEnd:         false,
 		allow.FilesGet:        false,
+		allow.PeopleSetup:     false,
 	}
 	p := newPeopleRig(t, peopleGroups)
 	p.InPlace = true

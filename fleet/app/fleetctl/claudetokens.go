@@ -38,12 +38,12 @@ func claudeTokensCmd(args []string) error {
 	var did struct{ Agent string }
 	switch {
 	case cmd == "use" && len(pos) == 2:
-		if err := c.do("PUT", claudeTokensPath+"/"+url.PathEscape(pos[0])+"/agent", map[string]string{"agent": pos[1]}, &did); err != nil {
+		if err := c.Do("PUT", claudeTokensPath+"/"+url.PathEscape(pos[0])+"/agent", map[string]string{"agent": pos[1]}, &did); err != nil {
 			return err
 		}
 		fmt.Printf("%s logs in with the token of %s", did.Agent, pos[0])
 	case cmd == "free" && len(pos) == 1:
-		if err := c.do("DELETE", claudeTokensPath+"/"+url.PathEscape(pos[0])+"/agent", nil, &did); err != nil {
+		if err := c.Do("DELETE", claudeTokensPath+"/"+url.PathEscape(pos[0])+"/agent", nil, &did); err != nil {
 			return err
 		}
 		fmt.Printf("%s logs in with its own token_env, or is left out when that is not set,", did.Agent)

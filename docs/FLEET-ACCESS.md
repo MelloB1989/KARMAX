@@ -127,6 +127,7 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 | `notify.send` | `POST /v1/notifications/send`: a message to a person's inbox and phone, under the sender's name | `groups` (whose members they may write to), `day` (messages in 24 hours, one per receiver; 20 unless set) |
 | `agents.watch` | `GET /v1/agents/{slot}/chat`, `/messages`, `/stream`: watch these agents at their work, read only | **`agents`**, `projects`, `detail`: all or words (`all`) |
 | `agents.steer` | `POST /v1/agents/{slot}/chat/messages`, `/answer`: write to these agents about their open task | **`agents`**, `projects` |
+| `people.setup` | `GET /v1/people/setup`: [who is set up](#who-is-set-up), and who is missing | |
 | `files.get` | `GET` and `HEAD` of a folder of `files:` | **`files`** |
 
 Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with its line and limits.
@@ -431,6 +432,27 @@ A right that is lost while the agent works ends the work within about ten second
 Each request made with a group's rights is an event in fleetd's ledger: login, device, API, route, path, status, allowed or
 refused. What was said is never in it. A read, a refusal or a request over the rate is noted once a minute for each login. A route
 that groups cannot be given is noted as `(closed)`.
+
+## Who is set up
+
+`fleetctl people` (`--json`, or `GET /v1/people/setup`) lists everybody who may chat, those with something missing first. It is for
+admins, the operator's token, and a group with `people.setup`; anybody else gets a 403.
+
+```
+WHO               MISSING        CLIENT      TOKEN   LAST FETCH                        LAST SEEN         CHATS  GROUPS
+bela@example.com  visit, client  -           -       never                             never             0      staff
+asha@example.com  -              tool/1.4.0  ok      2026-12-30 09:12 tool/install.sh  2026-12-30 11:40  2      staff
+2 people: 1 set up, 1 with something missing (1 never came, 1 without a client version, 0 without a good token)
+```
+
+- **Who is listed:** the people of each group that can start a chat or write to one: its `logins`, and of its `domain` and `devices`
+  those who have a device on the tailnet that fleetd's machine sees, or who came before. An admin in no such group is not listed.
+- **`MISSING`:** `visit`, they never came; `client`, no client said its version; `token`, their Claude token is `needed`, `refused`
+  or `ended` ([CLAUDE-TOKENS.md](CLAUDE-TOKENS.md)). A token's value is never shown, and `TOKEN` is `-` when the fleet asks for none.
+- A client says what it is with the header `X-Client: name/version`, on any request. It is optional: a client that does not send
+  it works as before, and its person is listed with `client` missing. The word is the client's own; no right depends on it.
+- fleetd keeps one row per login: the last request it let through, the client, and the last file fetched from a folder of `files:`.
+  It writes at most once a minute for each, after the request. What is asked from fleetd's own machine does not count.
 
 ## Approvals
 
