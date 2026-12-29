@@ -222,7 +222,7 @@ func TestImageGitGhAws(t *testing.T) {
 
 func TestImageExpiredRefusedWiped(t *testing.T) {
 	p := newPod(t)
-	soon := time.Now().Add(6 * time.Second)
+	soon := time.Now().Add(20 * time.Second)
 	first := answer(madeUp("first1"))
 	first.Expires = &soon
 	p.reply(first)
@@ -247,10 +247,17 @@ func TestImageExpiredRefusedWiped(t *testing.T) {
 	}
 }
 
-// Claude Code itself, with a model that says what the command told it.
-const turn = `devpod-link login get > /dev/null && ANTHROPIC_BASE_URL=https://model.test CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 timeout 60 \
-	claude -p "who am I on GitHub?" --output-format stream-json --verbose --include-partial-messages --tools Bash \
-	--permission-mode bypassPermissions --setting-sources project --strict-mcp-config 3< <(devpod-link login get) 2>&1 < /dev/null | devpod-link mask --stream-json`
+// turn has Claude Code itself make one call, with a model that then says what the
+// call gave.
+func (p *pod) turn(call string) string {
+	p.t.Helper()
+	_, out := p.as("10002:10002", "CALL "+call, `ANTHROPIC_BASE_URL=https://model.test CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 timeout 60 \
+	claude -p --output-format stream-json --verbose --include-partial-messages --tools Bash,LSP --permission-mode bypassPermissions --setting-sources project \
+	--strict-mcp-config --mcp-config /opt/devpod/mcp.json --plugin-dir /opt/devpod/lsp 3< <(devpod-link login get) 2>&1 | devpod-link mask --stream-json`)
+	return out
+}
+
+const whoAmI = `Bash {"command":"gh api user"}`
 
 func (p *pod) login() {
 	p.t.Helper()
@@ -263,12 +270,12 @@ func TestImageTheModelReadsTheReason(t *testing.T) {
 	p := newPod(t)
 	p.login()
 	p.reply(devpods.Answer{Refuse: "ask me after lunch"})
-	_, out := p.chat(turn)
+	out := p.turn(whoAmI)
 	if !strings.Contains(out, "I was told: ") || !strings.Contains(out, "the person refused: ask me after lunch") {
 		t.Fatal(out)
 	}
 	p.reply(answer(madeUp("first1")))
-	if _, out := p.chat(turn); !strings.Contains(out, "I was told: ") || !strings.Contains(out, "first1") {
+	if out := p.turn(whoAmI); !strings.Contains(out, "I was told: ") || !strings.Contains(out, "first1") {
 		t.Fatal(out)
 	}
 }
@@ -277,8 +284,23 @@ func TestImageClaudeWithAReadOnlyRoot(t *testing.T) {
 	p := newPod(t, "--read-only", "--tmpfs", "/tmp:mode=1777", "--tmpfs", "/home/dev:mode=0700,uid=10002,gid=10002", "--tmpfs", "/home/dev/work:mode=0700,uid=10002,gid=10002")
 	p.login()
 	p.reply(answer(madeUp("first1")))
-	if _, out := p.chat(turn); !strings.Contains(out, "I was told: ") || !strings.Contains(out, "first1") {
+	if out := p.turn(whoAmI); !strings.Contains(out, "I was told: ") || !strings.Contains(out, "first1") {
 		t.Fatal(out)
+	}
+}
+
+func TestImageAsksAndHasLanguageServers(t *testing.T) {
+	p := newPod(t)
+	p.login()
+	if out := p.turn("mcp__fleet__ask " + blue); !strings.Contains(out, "I was told: ") || !strings.Contains(out, `\"asked\"`) {
+		t.Fatal(out)
+	}
+	p.says(0, `echo '{"compilerOptions":{"strict":true}}' > tsconfig.json; echo 'export const blue: number = 1' > a.ts; echo 'package a; const Blue = 1' > a.go; echo 'module a' > go.mod; echo 'blue: int = 1' > a.py`)
+	for file, name := range map[string]string{"a.ts": "blue", "a.go": "Blue", "a.py": "blue"} {
+		out := p.turn(`LSP {"operation":"documentSymbol","filePath":"/home/dev/work/` + file + `","line":1,"character":1}`)
+		if _, told, _ := strings.Cut(out, "I was told: "); !strings.Contains(told, name) {
+			t.Errorf("%s: %.3000s", file, out)
+		}
 	}
 }
 

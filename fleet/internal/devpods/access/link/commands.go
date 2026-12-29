@@ -30,6 +30,7 @@ const usage = `devpod-link: a person's own access in their devpod
   git get | store | erase     git's credential helper, also as git-credential-devpod
   aws <profile>               for credential_process
   get <kind> [name]           the values as JSON
+  mcp                         the tool with which the model asks the person
 As gh, it runs the next gh in PATH with the person's token.`
 
 // maskedSome is mask's exit code when it masked something. Any but this and 0 is
@@ -80,6 +81,8 @@ func (c command) run(as string, args []string) (int, error) {
 		return 0, c.loginSet()
 	case what == "login get":
 		return 0, c.loginGet()
+	case what == "mcp":
+		return 0, c.mcp()
 	case what == "mask":
 		return c.mask("mask")
 	case what == "mask --stream-json":

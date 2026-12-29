@@ -71,7 +71,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if host == "api.github.com":
             if not self.token():
                 return self.say("{}", 401)
-            data = {}
+            data = {"repository": {"id": "R_1", "name": "private", "owner": {"login": "ann"}, "hasWikiEnabled": False, "url": "https://github.com/ann/private", "parent": None}}
             if "pullRequests" in body:
                 data = {"repository": {"pullRequests": {"totalCount": 1, "pageInfo": {"hasNextPage": False, "endCursor": ""}, "nodes": [
                     {"number": 7, "title": "A made-up change", "state": "OPEN", "headRefName": "topic", "isDraft": False, "createdAt": "2026-01-01T00:00:00Z"}]}}}
@@ -86,14 +86,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.model(json.loads(body))
         self.say("{}", 404)
 
-    # The model runs `gh api user` once and then says what it was told.
+    # The model makes the call that the prompt has after "CALL " (a tool, a space,
+    # its input) and then says what it was told.
     def model(self, asked):
         told = [b for m in asked["messages"] if isinstance(m["content"], list) for b in m["content"] if b["type"] == "tool_result"]
         if told:
             block, delta, stop = {"type": "text", "text": ""}, {"type": "text_delta", "text": "I was told: " + json.dumps(told[-1]["content"])}, "end_turn"
         else:
-            block = {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}
-            delta, stop = {"type": "input_json_delta", "partial_json": json.dumps({"command": "gh api user"})}, "tool_use"
+            texts = [m["content"] if isinstance(m["content"], str) else "".join(b.get("text", "") for b in m["content"]) for m in asked["messages"]]
+            call = [line for t in texts for line in t.splitlines() if line.startswith("CALL ")]
+            if not call:
+                return self.say("{}", 400)
+            _, tool, what = call[-1].split(" ", 2)
+            if tool not in [t["name"] for t in asked.get("tools", [])]:
+                tool, what = "Bash", json.dumps({"command": "echo there is no tool " + tool})
+            block = {"type": "tool_use", "id": "toolu_1", "name": tool, "input": {}}
+            delta, stop = {"type": "input_json_delta", "partial_json": what}, "tool_use"
         usage = {"input_tokens": 1, "output_tokens": 1}
         events = [
             {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": asked["model"], "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage}},

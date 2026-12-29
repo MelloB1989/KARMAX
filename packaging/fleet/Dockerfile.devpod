@@ -49,8 +49,10 @@ RUN set -eux; \
     find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 COPY --from=build /out/ /usr/local/bin/
 COPY packaging/fleet/devpod/git /usr/local/bin/git
-# Claude Code's LSP tool: claude --plugin-dir /opt/devpod/lsp
+# For Claude Code: --plugin-dir /opt/devpod/lsp is its LSP tool, and
+# --mcp-config /opt/devpod/mcp.json the tool mcp__fleet__ask.
 COPY packaging/fleet/devpod/lsp /opt/devpod/lsp
+COPY packaging/fleet/devpod/mcp.json /opt/devpod/mcp.json
 # git asks devpod-link; so does gh, which is devpod-link here and then runs
 # /usr/bin/gh. aws and the SDKs read the profiles that it writes.
 RUN set -eux; \
