@@ -1347,6 +1347,11 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		if exit != 0 {
 			state, msg = ledger.JobFailed, fmt.Sprintf("exit %d", exit)
 		}
+		if exit == 128 {
+			if log := logTail(logPath, 4<<10); strings.Contains(log[strings.LastIndexByte(log, '\n')+1:], "not a git repository") {
+				msg += ": not a git repository: a job's copy has no .git, so its command can use no git"
+			}
+		}
 	}
 	if state == ledger.JobTimeout || state == ledger.JobCancelled || state == ledger.JobLost {
 		// Stopped before it ended: the container goes before anything is read back.

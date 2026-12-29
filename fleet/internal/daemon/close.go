@@ -673,6 +673,20 @@ func (f *Fleet) leadSessionNamed(ctx context.Context, p ledger.Project, session 
 	if known != "" && known != session {
 		return fmt.Errorf("%w: the lead of project %s was last seen in session %s, not %s", ErrConflict, p.ID, known, session)
 	}
+	ps, err := f.db.Projects(true)
+	if err != nil {
+		return err
+	}
+	for _, o := range ps {
+		if o.ID != p.ID && o.LeadSession == session {
+			return fmt.Errorf("%w: session %s is of project %s's lead, not of %s's", ErrConflict, session, o.ID, p.ID)
+		}
+	}
+	if err := f.conversationFree(ctx, session, p.Lead); errors.Is(err, ErrConflict) {
+		return err
+	} else if err != nil {
+		return notKnown
+	}
 	switch has, err := lc.Resumable(f.cfg.Leads.User, session); {
 	case err != nil:
 		return fmt.Errorf("%w: %v", notKnown, err)

@@ -469,6 +469,7 @@ func (h *host) Notify(n ext.Notice) error {
 type Asks interface {
 	ExtRequest(from string, r ext.Request) error
 	ExtSettle(from, key string, a ext.Answer) error
+	ExtWaits(from, key string) error
 }
 
 // Ask sets what takes the extensions' requests; until then they are refused.
@@ -488,6 +489,14 @@ func (h *host) Settle(key string, answer ext.Answer) error {
 		return errors.New("this fleetd takes no requests")
 	}
 	return (*a).ExtSettle(h.ext.Name, key, answer)
+}
+
+func (h *host) Waits(key string) error {
+	a := h.all.asks.Load()
+	if a == nil {
+		return errors.New("this fleetd takes no requests")
+	}
+	return (*a).ExtWaits(h.ext.Name, key)
 }
 
 func (h *host) Reads(f func(ctx context.Context, p ext.Person, keys []string) ([]string, error)) {

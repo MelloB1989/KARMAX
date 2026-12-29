@@ -1267,6 +1267,30 @@ func (q *Requests) ExtSettle(from, key string, a ext.Answer) error {
 	return errors.Join(err, e)
 }
 
+// ExtWaits is an extension's Waits.
+func (q *Requests) ExtWaits(from, key string) error {
+	r, err := q.db().RequestByKey("x:" + from + ":" + key)
+	if errors.Is(err, ledger.ErrNoRequest) {
+		return fmt.Errorf("%w: nothing was asked under it", ext.ErrUnknownKey)
+	} else if err != nil {
+		return err
+	}
+	switch {
+	case r.State == ledger.RequestExpired:
+		return fmt.Errorf("%w: nobody answered in time", ext.ErrExpired)
+	case r.State != ledger.RequestOpen || !r.Next.IsZero():
+		return nil
+	}
+	all, err := q.N.people()
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(r.People, func(p ledger.RequestPerson) bool { return all[p.Login].any(ofAdmin) && usesExt(all, p.Login, from) }) {
+		return fmt.Errorf("%w: no operator was asked, and nobody more is", ext.ErrNobodyLeft)
+	}
+	return nil
+}
+
 var surfaceOK = regexp.MustCompile(`^[a-z][a-z0-9-]{0,19}$`)
 
 // surfaceOf is where a request to fleetd says it comes from.

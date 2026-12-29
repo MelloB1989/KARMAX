@@ -108,3 +108,40 @@ func TestAnExtensionExceptsPeople(t *testing.T) {
 		t.Errorf("nobody left: %v", err)
 	}
 }
+
+// An extension learns what no longer reaches anybody: with everybody else excepted, and past the deadline.
+func TestAnExtensionLearnsThatNobodyIsLeft(t *testing.T) {
+	m := newRequestRig(t)
+	x := ext.Request{Notice: ext.Notice{To: []string{"bob@example.org"}, Title: "Merge it?", Key: "a"}, Kind: "approval"}
+	for key, except := range map[string][]string{"a": {"op@example.com"}, "b": nil} {
+		if x.Key, x.Except = key, except; m.q.ExtRequest("releases", x) != nil {
+			t.Fatal(key)
+		}
+	}
+	waits := func(when, key string, want error) {
+		t.Helper()
+		if err := m.q.ExtWaits("releases", key); !errors.Is(err, want) {
+			t.Errorf("%s, %s: %v, want %v", when, key, err, want)
+		}
+	}
+	waits("never asked", "c", ext.ErrUnknownKey)
+	waits("at first", "a", nil)
+	for range 10 {
+		m.at = m.at.Add(61 * time.Minute)
+		m.step()
+	}
+	waits("the operator is excepted", "a", ext.ErrNobodyLeft)
+	waits("the operator was asked", "b", nil)
+	m.at = m.at.Add(15 * 24 * time.Hour)
+	m.step()
+	waits("after its deadline", "a", ext.ErrExpired)
+	waits("after its deadline", "b", ext.ErrExpired)
+	x.Key = "c"
+	if err := m.q.ExtRequest("releases", x); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.q.ExtSettle("releases", "c", ext.Answer{Text: "Done.", By: "bob"}); err != nil {
+		t.Fatal(err)
+	}
+	waits("settled", "c", nil)
+}

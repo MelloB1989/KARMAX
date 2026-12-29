@@ -71,6 +71,22 @@ func TestACloseNamesTheSessionFleetdNeverSaw(t *testing.T) {
 	}
 	refused(f, with(sid), ErrConflict, "last seen in session "+other)
 
+	f, _ = setup(ledger.ProjectActive)
+	for _, state := range []string{ledger.ProjectActive, ledger.ProjectClosed, ledger.ProjectArchived} {
+		if err := f.db.PutProject(ledger.Project{ID: "blog", Repo: "blog", PlanPath: "plan.md", Base: "main", State: state, Created: t0, Updated: t0}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.SetLeadSession("blog", sid); err != nil {
+			t.Fatal(err)
+		}
+		refused(f, with(sid), ErrConflict, "is of project blog's lead")
+	}
+	f, d = setup(ledger.ProjectActive)
+	if _, err := d.fakeDesk.Create(ctx, fleetapi.DeskCreate{Name: "mine", Label: "mine"}); err != nil {
+		t.Fatal(err)
+	}
+	refused(f, with(sid), ErrConflict, "desk session mine runs")
+
 	f, d, _ = doneShop(t) // its lead runs, and fleetd has not noted its session yet
 	d.set(func() { d.session, d.transcript, d.resumable = sid, doneTranscript, true })
 	refused(f, with(other), ErrConflict, "last seen in session "+sid)
