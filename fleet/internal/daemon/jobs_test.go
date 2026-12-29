@@ -170,6 +170,40 @@ func (h *fakeHosts) JobFiles(context.Context, sched.Host, sched.Config) ([]strin
 	return h.jobFiles, nil
 }
 
+// find is a job's container on host, nil when it has none.
+func (h *fakeHosts) find(host, id string) *sched.Container {
+	for i, c := range h.containers[host] {
+		if c.Job == id {
+			return &h.containers[host][i]
+		}
+	}
+	return nil
+}
+
+func (h *fakeHosts) Stop(_ context.Context, host sched.Host, id string) (bool, error) {
+	h.log("stop " + id)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.find(host.Name, id)
+	if c == nil {
+		return false, errors.New("No such container")
+	}
+	was := c.State
+	c.State = "exited"
+	return was == "running", nil
+}
+
+func (h *fakeHosts) Begun(_ context.Context, host sched.Host, _ sched.Config, id string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.find(host.Name, id)
+	return c != nil && c.State != "created", nil
+}
+
+func (h *fakeHosts) Recorded(context.Context, sched.Host, sched.Config, string) (int, bool, error) {
+	return 0, false, nil
+}
+
 func (h *fakeHosts) Kill(_ context.Context, host sched.Host, container string) error {
 	h.log("kill " + container)
 	h.mu.Lock()
@@ -501,7 +535,7 @@ func TestASubmitIsRefusedPastItsLimits(t *testing.T) {
 	}
 }
 
-func TestAJobLeftRunningByAnEarlierFleetdIsFollowedOrLost(t *testing.T) {
+func TestAJobOfAnEarlierFleetdIsFollowedOrQueuedAgain(t *testing.T) {
 	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	running, starting, host := ledger.JobRunning, ledger.JobStarting, "build-1"
@@ -519,7 +553,7 @@ func TestAJobLeftRunningByAnEarlierFleetdIsFollowedOrLost(t *testing.T) {
 	if s := jobState(t, f, "j-run").State; s != ledger.JobDone {
 		t.Errorf("followed job: %s", s)
 	}
-	if s := jobState(t, f, "j-start").State; s != ledger.JobLost {
+	if s := jobState(t, f, "j-start").State; s != ledger.JobQueued {
 		t.Errorf("job that never started: %s", s)
 	}
 }

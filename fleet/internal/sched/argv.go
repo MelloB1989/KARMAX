@@ -165,6 +165,16 @@ func (c Config) ExitArgs(h Host, jobID string) ([]string, error) {
 	return append(c.helper(h, false, bind(dir, dir, true)), "cat", path.Join(dir, "exit")), nil
 }
 
+// RecordArgs is the argv that prints that same exit code when nothing but the record may be left of the job, and an
+// empty line when there is none: an error is then never an answer.
+func (c Config) RecordArgs(h Host, jobID string) ([]string, error) {
+	if err := c.checkHelper(h, jobID); err != nil {
+		return nil, err
+	}
+	return append(c.helper(h, false, bind(c.jobRoot(), c.jobRoot(), true)), "sh", "-c",
+		`if [ -f "$1" ]; then cat "$1"; else echo; fi`, "sh", path.Join(c.JobDir(jobID), "exit")), nil
+}
+
 // RsyncTo is the argv that ships a worktree, uncommitted files included, to
 // the job's src dir on the host: all of it and nothing else, for what may
 // ship was decided when the caller filled it. rsync gets no rule of any kind.

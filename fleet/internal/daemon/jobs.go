@@ -48,6 +48,13 @@ type jobHosts interface {
 	Containers(ctx context.Context, h sched.Host) ([]sched.Container, error)
 	// Kill removes one container.
 	Kill(ctx context.Context, h sched.Host, container string) error
+	// Stop ends a job's container and leaves it there with its log; it reports false when it had ended by itself.
+	Stop(ctx context.Context, h sched.Host, jobID string) (bool, error)
+	// Begun reports whether a job's command ever began. A container that never started is removed, so that it cannot
+	// start any more.
+	Begun(ctx context.Context, h sched.Host, sc sched.Config, jobID string) (bool, error)
+	// Recorded is the exit code that a job left on the host, for one whose container is gone; false when there is none.
+	Recorded(ctx context.Context, h sched.Host, sc sched.Config, jobID string) (int, bool, error)
 	// JobFiles lists the jobs that have a dir or an env file on the host.
 	JobFiles(ctx context.Context, h sched.Host, sc sched.Config) ([]string, error)
 }
@@ -781,8 +788,8 @@ func (f *Fleet) sweepBuildHosts(ctx context.Context, observed map[string][]sched
 // reapJobs acts on sched.Reconcile: containers fleetd has no live job for
 // are removed, jobs past their timeout are stopped, and placed jobs whose
 // container is gone are lost. A job fleetd still runs is its runner's to end;
-// one whose runner is gone (fleetd restarted) but whose container runs is
-// followed again. It returns the jobs still open.
+// one whose runner is gone (fleetd restarted) is followed again when it has a
+// container, and is takeOver's when not. It returns the jobs still open.
 func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[string][]sched.Container, now time.Time) []ledger.Job {
 	s := &f.sched
 	var sj []sched.Job
@@ -791,7 +798,7 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 		sj = append(sj, toSched(j))
 		byID[j.ID] = j
 	}
-	ended := map[string]bool{}
+	ended, given := map[string]bool{}, map[string]string{} // given: why a job without a runner is given up now
 	sc0 := f.schedConfig()
 	s.mu.Lock()
 	acts, misses := sched.Reconcile(sc0, sj, observed, now, s.misses)
@@ -818,6 +825,9 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 		}
 		switch a.Kind {
 		case sched.ActKill:
+			if _, open := byID[a.Job]; live && !open {
+				continue // it has its result, and its runner is cleaning up
+			}
 			f.Log("build host %s: removing container %s of job %s: %s", a.Host, a.Container, a.Job, a.Reason)
 			if err := s.hosts.Kill(ctx, h, a.Container); err != nil {
 				f.Log("build host %s: remove %s: %v", a.Host, a.Container, err)
@@ -833,10 +843,16 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 				cancel(errJobTimedOut)
 				continue
 			}
+			if _, reached := observed[a.Host]; reached {
+				given[a.Job] = a.Reason
+				continue // below, with what its host still has of it
+			}
 			if err := s.hosts.Cleanup(ctx, h, sc, a.Job); err != nil {
 				f.Log("job %s: cleanup on %s: %v", a.Job, a.Host, err)
 			}
-			_ = f.endJob(a.Job, ledger.JobTimeout, nil, a.Reason, now)
+			if f.endJob(a.Job, ledger.JobTimeout, nil, a.Reason, now) == nil {
+				f.event(byID[a.Job].Agent, "fleet.job.timeout", "", map[string]string{"job": a.Job, "error": a.Reason})
+			}
 			ended[a.Job] = true
 		case sched.ActOrphaned:
 			if live {
@@ -854,12 +870,7 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 				}
 				continue
 			}
-			if err := s.hosts.Cleanup(ctx, h, sc, a.Job); err != nil {
-				f.Log("job %s: cleanup on %s: %v", a.Job, a.Host, err)
-			}
-			_ = f.endJob(a.Job, ledger.JobLost, nil, a.Reason, now)
-			f.event(byID[a.Job].Agent, "fleet.job.lost", "", map[string]string{"job": a.Job, "host": a.Host})
-			ended[a.Job] = true
+			given[a.Job] = a.Reason
 		}
 	}
 	var keep []ledger.Job
@@ -905,14 +916,100 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 			f.rerunJob(j, now) // placed again at the next tick
 			continue
 		}
-		// Placed by an earlier fleetd that stopped before its container ran.
-		if h, sc, ok := f.buildHost(j.Host); ok {
-			_ = s.hosts.Cleanup(ctx, h, sc, j.ID)
+		if !f.takeOver(ctx, j, given[j.ID], now) {
+			keep = keep[:len(keep)-1]
 		}
-		_ = f.endJob(j.ID, ledger.JobLost, nil, "fleetd restarted while the job was starting", now)
-		keep = keep[:len(keep)-1]
 	}
 	return keep
+}
+
+// takeOver settles a job that an earlier fleetd left without a runner and that cannot be followed. One that was running
+// and has no container ended while that fleetd cleaned up: its result is what it recorded on the host. One that was
+// starting goes back into the queue, once, but only when its command never began: a command is not run twice. While the
+// host does not say which it is the job stays open, until the reaper gives it up (why). It reports whether the job is
+// still as it was.
+func (f *Fleet) takeOver(ctx context.Context, j ledger.Job, why string, now time.Time) bool {
+	s := &f.sched
+	h, sc, ok := f.buildHost(j.Host)
+	if !ok {
+		return true
+	}
+	ctx, done := context.WithTimeout(ctx, 2*time.Minute)
+	defer done()
+	cleanup := func() error {
+		err := s.hosts.Cleanup(ctx, h, sc, j.ID)
+		if err != nil {
+			f.Log("job %s: cleanup on %s: %v", j.ID, j.Host, err)
+		}
+		return err
+	}
+	end := func(state string, code *int, msg string) {
+		if err := f.endJobIf(j.ID, []string{j.State}, state, code, msg, now); err == nil {
+			f.event(j.Agent, "fleet.job."+state, "", map[string]any{"job": j.ID, "host": j.Host, "exit": code, "error": clip(f.redactSecrets(msg), 300)})
+		} else if !errors.Is(err, ledger.ErrJobMoved) {
+			f.Log("ledger: job %s: %v", j.ID, err)
+			return // its files stay, for the next look
+		}
+		_ = cleanup()
+	}
+	if j.State == ledger.JobRunning {
+		code, ok, err := s.hosts.Recorded(ctx, h, sc, j.ID)
+		switch {
+		case ok:
+			if l, err := f.db.JobArtifacts(j.ID); err == nil && len(l) == 0 {
+				f.collectArtifacts(ctx, j, h, sc)
+			}
+			state, msg := exitResult(code, f.jobLogPath(j.ID))
+			end(state, &code, msg)
+		case err != nil && why == "":
+			f.Log("job %s: its exit code on %s: %v", j.ID, j.Host, err)
+			return true
+		default:
+			end(ledger.JobLost, nil, "its container is gone, and no exit code of it was found: how it ended is not known")
+		}
+		return false
+	}
+	begun, err := s.hosts.Begun(ctx, h, sc, j.ID)
+	if err == nil && !begun {
+		err = cleanup() // what is left of it could still start
+	}
+	switch {
+	case err != nil && why == "":
+		f.Log("job %s: whether its command began on %s: %v", j.ID, j.Host, err)
+		return true
+	case err != nil:
+		end(ledger.JobLost, nil, "fleetd restarted while the job was starting, and its host does not say whether its command began: it was not run again")
+	case begun:
+		end(ledger.JobLost, nil, "fleetd restarted just as the job's command had begun: it was stopped, and not run again")
+	default:
+		ok, err := f.db.RerunJob(j.ID, j.Host, now)
+		if err != nil {
+			f.Log("ledger: job %s: %v", j.ID, err)
+			return true
+		}
+		if !ok {
+			end(ledger.JobLost, nil, "fleetd restarted before the job's command began, and it had been put back in the queue once before")
+			return false
+		}
+		f.Log("job %s: fleetd restarted before its command began; it is queued again", j.ID)
+		f.event(j.Agent, "fleet.job.requeued", "", map[string]string{"job": j.ID, "host": j.Host, "why": "fleetd restarted before its command began"})
+		f.touch()
+	}
+	return false
+}
+
+// exitResult is what a job that ended by itself came to.
+func exitResult(exit int, logPath string) (state, msg string) {
+	if exit == 0 {
+		return ledger.JobDone, ""
+	}
+	msg = fmt.Sprintf("exit %d", exit)
+	if exit == 128 {
+		if log := logTail(logPath, 4<<10); strings.Contains(log[strings.LastIndexByte(log, '\n')+1:], "not a git repository") {
+			msg += ": not a git repository: a job's copy has no .git, so its command can use no git"
+		}
+	}
+	return ledger.JobFailed, msg
 }
 
 // jobStill reports whether a job is as the tick read it: a runner may have ended it or put it back in the queue since.
@@ -1196,8 +1293,8 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		}
 		bg, done := context.WithTimeout(context.Background(), limit)
 		defer done()
-		cleanup(bg)
 		if left {
+			cleanup(bg)
 			f.rerunJob(j, s.clock())
 			return
 		}
@@ -1206,7 +1303,11 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		}
 		if err := f.endJob(j.ID, state, nil, msg, s.clock()); err == nil {
 			f.event(j.Agent, "fleet.job."+state, "", map[string]string{"job": j.ID, "error": clip(f.redactSecrets(msg), 300)})
+		} else if !errors.Is(err, ledger.ErrJobMoved) {
+			f.Log("ledger: job %s: %v", j.ID, err)
+			return
 		}
+		cleanup(bg) // after its result: a stop in between leaves a container to remove, not a job to lose
 	}
 	stopped := func() (string, string, bool) {
 		switch context.Cause(ctx) {
@@ -1282,6 +1383,20 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		f.touch()
 	}
 
+	// A time limit that passed while no fleetd ran: the container is stopped but stays until its log is read.
+	late := attach && j.Timeout > 0 && !j.Started.IsZero() && s.clock().Sub(j.Started) >= j.Timeout
+	overdue := false
+	if late {
+		c, done := context.WithTimeout(ctx, probeTimeout)
+		stopped, err := s.hosts.Stop(c, h, j.ID)
+		done()
+		if err != nil {
+			f.Log("job %s: stop on %s: %v", j.ID, j.Host, err)
+			fail(ledger.JobTimeout, fmt.Sprintf("ran past its %s timeout; what it wrote while fleetd was away could not be read", j.Timeout))
+			return
+		}
+		overdue = stopped // else it had ended by itself, and has its result
+	}
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		fail(ledger.JobFailed, "log: "+err.Error())
 		return
@@ -1296,7 +1411,9 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		io.WriteString(lf, red.Redact("fleet: not shipped (compute.ship_deny): "+strings.Join(skipped, ", "))+"\n")
 	}
 	runCtx, stop := ctx, context.CancelFunc(func() {})
-	if j.Timeout > 0 {
+	if late {
+		runCtx, stop = context.WithTimeout(ctx, 10*time.Minute) // it runs no more: this is for its log
+	} else if j.Timeout > 0 {
 		left := j.Timeout
 		if !j.Started.IsZero() {
 			left -= s.clock().Sub(j.Started)
@@ -1311,7 +1428,7 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 	s.mu.Lock()
 	delete(s.follow, j.ID)
 	s.mu.Unlock()
-	timedOut := errors.Is(context.Cause(runCtx), errJobTimedOut)
+	timedOut := overdue || errors.Is(context.Cause(runCtx), errJobTimedOut)
 	stop()
 	stdout.Flush()
 	stderr.Flush()
@@ -1344,14 +1461,7 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		state, msg = ledger.JobFailed, ferr.Error()
 	default:
 		code = &exit
-		if exit != 0 {
-			state, msg = ledger.JobFailed, fmt.Sprintf("exit %d", exit)
-		}
-		if exit == 128 {
-			if log := logTail(logPath, 4<<10); strings.Contains(log[strings.LastIndexByte(log, '\n')+1:], "not a git repository") {
-				msg += ": not a git repository: a job's copy has no .git, so its command can use no git"
-			}
-		}
+		state, msg = exitResult(exit, logPath)
 	}
 	if state == ledger.JobTimeout || state == ledger.JobCancelled || state == ledger.JobLost {
 		// Stopped before it ended: the container goes before anything is read back.
@@ -1365,14 +1475,14 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 	if code != nil {
 		f.saveCaches(bg, j, h, sc, mounts) // sched saves only after a good install
 	}
-	cleanup(bg)
-	if err := f.endJob(j.ID, state, code, msg, s.clock()); err != nil {
-		if !errors.Is(err, ledger.ErrJobMoved) {
-			f.Log("ledger: job %s: %v", j.ID, err)
-		}
-		return
+	// The result first: a fleetd that stops in between leaves a container to remove, not a job to lose.
+	if err := f.endJob(j.ID, state, code, msg, s.clock()); err == nil {
+		f.event(j.Agent, "fleet.job."+state, "", map[string]any{"job": j.ID, "exit": code})
+	} else if !errors.Is(err, ledger.ErrJobMoved) {
+		f.Log("ledger: job %s: %v", j.ID, err)
+		return // its container stays, and is read again
 	}
-	f.event(j.Agent, "fleet.job."+state, "", map[string]any{"job": j.ID, "exit": code})
+	cleanup(bg)
 }
 
 // redactWriter redacts one stream on its way to w. It holds back what could
