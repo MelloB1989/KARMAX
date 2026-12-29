@@ -27,6 +27,7 @@ type carrier struct {
 	// an address that a person or a container gave together with its token.
 	here func(ctx context.Context, token bool) (netip.Addr, error)
 	next http.RoundTripper
+	stop func() error // why nothing is sent now; nil: never stopped
 	// own: the host is on this machine. proves: next proves each connection
 	// to such a host by itself, see way.
 	own, proves bool
@@ -95,6 +96,11 @@ func (c *carrier) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (c *carrier) may(req *http.Request) (netip.Addr, error) {
+	if c.stop != nil {
+		if err := c.stop(); err != nil {
+			return netip.Addr{}, err
+		}
+	}
 	if !sameOrigin(req.URL, c.base) || req.Host != "" && !strings.EqualFold(req.Host, req.URL.Host) {
 		return netip.Addr{}, errors.New("a request to another address than the host's own is not sent")
 	}
@@ -221,7 +227,7 @@ func (c *Conn) carry(next http.RoundTripper) http.RoundTripper {
 		here = savedGuard(c)
 	}
 	_, own := loopback(c.Base)
-	return &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next, own: own && !c.remote, proves: c.way != nil}
+	return &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next, stop: c.stop, own: own && !c.remote, proves: c.way != nil}
 }
 
 // over is the connections that c's requests use: its own, else t.

@@ -23,10 +23,12 @@ var (
 
 // Follower keeps the TUI on the fleet of the tailnet this machine is on:
 // when the tailnet changes, it moves to that tailnet's fleetd, and every
-// watch in flight starts over there.
+// watch in flight starts over there. With AskFirst it does not move by itself:
+// it says in Held where the machine went, sends nothing, and moves at Follow.
 type Follower struct {
-	TS  tailnet.Statuser
-	say io.Writer // where discovery speaks; nil in the TUI
+	TS       tailnet.Statuser
+	AskFirst bool
+	say      io.Writer // where discovery speaks; nil in the TUI
 
 	mu      sync.Mutex
 	c       *Conn
@@ -39,11 +41,17 @@ type Follower struct {
 	told    chan struct{} // the gen whose none a watch has said
 	notice  string        // a switch, until the TUI takes it
 	paused  bool          // Tailscale is being switched: c has no base, and nothing is sent
+	held    string        // the tailnet this machine is on while c, of another, is kept
+	let     string        // the tailnet that may be moved to
+	turned  chan struct{} // closed when held changes
+	asked   bool          // the move under way is a person's
+	alone   bool          // the last move was nobody's wish
 }
 
 func NewFollower(ts tailnet.Statuser, c *Conn, host string) *Follower {
-	f := &Follower{TS: ts, c: c, host: host, gen: make(chan struct{})}
+	f := &Follower{TS: ts, c: c, host: host, gen: make(chan struct{}), turned: make(chan struct{})}
 	f.watched = f.gen
+	c.stop = f.refusal
 	return f
 }
 
@@ -73,6 +81,9 @@ func (f *Follower) Poll(ctx context.Context) {
 	cur, none, looked, paused := f.c, f.none, f.looked, f.paused
 	f.mu.Unlock()
 	same := st.Tailnet == cur.Tailnet
+	if !f.mayMove(cur, st.Tailnet) {
+		return
+	}
 	if same && paused {
 		return // not moved yet
 	}
@@ -96,6 +107,8 @@ func (f *Follower) Poll(ctx context.Context) {
 		return // a switch began meanwhile: st may be old
 	}
 	f.looked, f.paused = time.Now(), false
+	f.held, f.let = "", ""
+	f.alone, f.asked = !f.asked && !same, false
 	if err != nil {
 		next.Base, next.id = "", "" // the old fleet's is not this tailnet's
 		if f.none == nil || f.c.Tailnet != st.Tailnet {
@@ -121,7 +134,78 @@ func (f *Follower) Pause() {
 	next := *f.c
 	next.Base = ""
 	f.c, f.none, f.path, f.paused = &next, nil, "", true
+	f.held, f.let, f.asked, f.alone = "", "", true, false
 	f.changed()
+}
+
+// mayMove: with AskFirst, a host that is on the screen is left only for the
+// tailnet that Follow named. Until then it is held, and goes on when this
+// machine is back on its tailnet.
+func (f *Follower) mayMove(cur *Conn, on string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.AskFirst || f.paused || cur.Base == "" || f.c != cur {
+		return true
+	}
+	if on == cur.Tailnet {
+		f.let, f.asked = "", false
+		f.hold("")
+		return true
+	}
+	if f.let == on {
+		return true
+	}
+	f.hold(on)
+	return false
+}
+
+// hold sets held; the caller holds mu.
+func (f *Follower) hold(on string) {
+	if f.held == on {
+		return
+	}
+	f.held = on
+	close(f.turned)
+	f.turned = make(chan struct{})
+}
+
+// Held is the tailnet this machine went to while the host of another is
+// kept, "" when none is; turned closes at its next change.
+func (f *Follower) Held() (on string, turned <-chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.held, f.turned
+}
+
+// Follow leaves the held host for the fleet of tailnet on. asked: a person
+// chose it.
+func (f *Follower) Follow(ctx context.Context, on string, asked bool) {
+	f.mu.Lock()
+	if f.held != on || on == "" {
+		f.mu.Unlock()
+		return // it went on, or back, meanwhile
+	}
+	f.let, f.asked = on, asked
+	f.mu.Unlock()
+	f.Poll(ctx)
+}
+
+// Alone: the last move was the tailnet's, and no person's wish.
+func (f *Follower) Alone() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.alone
+}
+
+// refusal is why nothing is sent while a host is held: its address may be
+// another machine's on this tailnet.
+func (f *Follower) refusal() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.held == "" {
+		return nil
+	}
+	return fmt.Errorf("fleetd %s is gone: this machine is on tailnet %s now", f.host, f.held)
 }
 
 // Resume ends a pause: the fleet of the tailnet Tailscale is on now is followed again.
@@ -182,6 +266,9 @@ func (f *Follower) Header() string {
 		return s + " · no fleetd"
 	}
 	s += " · " + f.host
+	if f.held != "" {
+		return s + " · gone: now on " + f.held
+	}
 	if f.path != "" {
 		s += " · " + f.path
 	}

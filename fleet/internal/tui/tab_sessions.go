@@ -116,15 +116,16 @@ type deskTab struct {
 	recent    []string
 	cmds      []string // commands launched from here, newest first (kept)
 	// want is a workspace just made: shown once the desk has it.
-	want   string
-	state  string // where the window's choices are kept ("" nowhere)
-	loaded bool
-	toast  ToastMsg
-	toastT time.Time
-	leads  map[string]string // the Ctx's: each lead's session → its project
-	hosts  *deskHosts        // the Ctx's
-	alone  bool              // the Ctx's DeskOnly
-	prog   string            // the Ctx's program
+	want    string
+	opening int    // sessions asked for, not made yet
+	state   string // where the window's choices are kept ("" nowhere)
+	loaded  bool
+	toast   ToastMsg
+	toastT  time.Time
+	leads   map[string]string // the Ctx's: each lead's session → its project
+	hosts   *deskHosts        // the Ctx's
+	alone   bool              // the Ctx's DeskOnly
+	prog    string            // the Ctx's program
 }
 
 func newSessions() Tab {
@@ -159,7 +160,7 @@ func (d *deskTab) ReportFocus() bool { return true }
 // a session that needs the operator is said wherever they are.
 func (d *deskTab) Background(msg tea.Msg) bool {
 	switch msg.(type) {
-	case deskListMsg, deskRetryMsg, deskPaintMsg, tea.FocusMsg, tea.BlurMsg:
+	case deskListMsg, deskRetryMsg, deskPaintMsg, deskMadeMsg, tea.FocusMsg, tea.BlurMsg:
 		return true
 	}
 	return false
@@ -453,6 +454,7 @@ func (d *deskTab) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 			}
 		}
 	case deskMadeMsg:
+		d.opening = max(0, d.opening-1)
 		cmds = append(cmds, d.made(m))
 	case deskPastedMsg:
 		cmds = append(cmds, d.pasted(m))
@@ -1200,6 +1202,7 @@ func (d *deskTab) shellHere(c *Ctx) tea.Cmd {
 	}
 	req := fleetapi.DeskCreate{Dir: dir, Command: fleetapi.RunShell, Workspace: d.active}
 	cl, gen, server := c.Client, c.FleetGen, d.server()
+	d.opening++
 	return tea.Batch(toastCmd("◌ a shell in "+shortDir(dir)+"…", false), func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		defer cancel()

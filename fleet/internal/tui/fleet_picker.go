@@ -29,7 +29,7 @@ type fleetSwitchedMsg struct {
 
 // canSwitch: there is another fleet to switch to, and this machine may.
 func (a *App) canSwitch() bool {
-	return a.c.Hosts.several() || a.opts.Fleets != nil && len(a.opts.Fleets.List()) > 1
+	return a.c.Hosts.several() || a.opts.Fleets != nil && (a.stayed != "" || len(a.opts.Fleets.List()) > 1)
 }
 
 // openPicker opens the picker on the fleets saved now, with a failure to show.
@@ -41,7 +41,7 @@ func (a *App) openPicker(errText string) {
 	}
 	p := &fleetPicker{rows: a.opts.Fleets.List(), err: errText}
 	for i, r := range p.rows {
-		if r.Current {
+		if r.Current && a.stayed == "" || r.Tailnet == a.stayed {
 			p.cur = i
 		}
 	}
@@ -91,7 +91,7 @@ func (a *App) pickerKey(k string) tea.Cmd {
 			return a.goHost(to.ID, "", true)
 		}
 		to := p.rows[p.cur]
-		if to.Current {
+		if to.Current && a.stayed == "" {
 			a.picker = nil
 			return toast("already on "+to.Tailnet, false)
 		}

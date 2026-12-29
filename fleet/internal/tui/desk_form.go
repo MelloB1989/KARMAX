@@ -564,6 +564,7 @@ func (d *deskTab) launch(c *Ctx) tea.Cmd {
 		}
 	}
 	f.busy, f.err = true, ""
+	d.opening++
 	server, wait := d.server(), callTimeout
 	if req.Branch != "" { // worktrunk makes the worktree first, running the repository's hooks
 		wait = worktreeWait

@@ -92,7 +92,9 @@ func tuiLive(ctx context.Context, opts *tui.Options) error {
 		if ts, err := hosts.Tailscaled(); err == nil {
 			sf, _ := hosts.FleetOn(c.Tailnet)
 			ac.F = hosts.NewFollower(ts, c, sf.Host)
-			opts.Fleet, opts.FleetNotice, opts.Fleets = ac.F.Header, ac.F.TakeNotice, tuiFleets{ac.F}
+			ac.F.AskFirst = true
+			fl := tuiFleets{ac.F}
+			opts.Fleet, opts.FleetNotice, opts.Fleets, opts.Attach = ac.F.Header, ac.F.TakeNotice, fl, fl.attach
 			hosts.TokenNote = ac.F.Tell
 			go ac.F.Run(ctx)
 		}

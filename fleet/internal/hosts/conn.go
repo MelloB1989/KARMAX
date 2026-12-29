@@ -68,7 +68,7 @@ func (c *Conn) TailnetFleet() error {
 // not come along.
 func (c *Conn) use(f Fleet) {
 	if c.book != nil {
-		*c = Conn{Agent: c.Agent, Timeout: c.Timeout, Looked: c.Looked}
+		*c = Conn{Agent: c.Agent, Timeout: c.Timeout, Looked: c.Looked, stop: c.stop}
 	}
 	c.Base, c.Tailnet, c.Host, c.Reached, c.id = f.URL, f.Tailnet, f.Host, f.Reached, f.ID
 	c.bare = false
@@ -160,7 +160,8 @@ type Conn struct {
 	// here, when set, is the carrier's: it checks before each request that this
 	// is the host that Base was saved for.
 	here func(ctx context.Context, token bool) (netip.Addr, error)
-	id   string // its host in the book; "" when it is not known to be one
+	stop func() error // a follower's: why nothing is sent there now
+	id   string       // its host in the book; "" when it is not known to be one
 	// bare: Base came from a link, or was saved for no known tailnet. No token
 	// or key of this machine's goes there.
 	bare bool

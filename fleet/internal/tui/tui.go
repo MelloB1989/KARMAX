@@ -104,6 +104,14 @@ type Fleets interface {
 	List() []FleetChoice         // nil where switching is not allowed; read on each use
 	// Switch returns once tailnet's fleet answers whoami, or why not (with the command to run).
 	Switch(ctx context.Context, tailnet string) error
+	// Held is the tailnet this machine went to while the followed fleet, of
+	// another, is still shown; "" when none is. The channel closes when that
+	// changes. Nothing is sent meanwhile.
+	Held() (tailnet string, turned <-chan struct{})
+	// Follow leaves the shown fleet for that of the held tailnet.
+	Follow(ctx context.Context, tailnet string)
+	// Alone: the last change of fleet was no person's wish.
+	Alone() bool
 }
 
 // FleetBinder is a Client that follows the tailnet: OnFleet is one for the

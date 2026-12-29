@@ -111,6 +111,10 @@ type App struct {
 	extOn     map[string]bool    // the extensions the followed fleet has for this person
 	extTold   map[string]bool    // "<fleet>/<extension>" whose missing screen was told
 	switching string             // the tailnet a switch is pending for
+	stayed    string             // the tailnet not followed, for something was open
+	following bool               // the fleet of another tailnet is on its way
+	landed    bool               // it is here, and no key was pressed yet
+	attached  bool               // a session has the whole terminal
 	nameAsked int                // FleetGen+1 of the fleet last asked for its name
 }
 
@@ -140,15 +144,19 @@ func newApp(ctx context.Context, opts Options) *App {
 		if a.opts.Attach == nil {
 			return toast("ssh is not available in this build", true)
 		}
+		a.attached = true
 		return tea.Exec(a.opts.Attach(worker, mode), func(err error) tea.Msg {
 			if err != nil {
-				return ToastMsg{Text: worker + ": " + err.Error(), Err: true}
+				return attachedMsg{ToastMsg{Text: worker + ": " + err.Error(), Err: true}}
 			}
-			return ToastMsg{Text: "back from " + worker}
+			return attachedMsg{ToastMsg{Text: "back from " + worker}}
 		})
 	}
 	return a
 }
+
+// attachedMsg: the session that had the whole terminal gave it back.
+type attachedMsg struct{ say ToastMsg }
 
 // toast is a command that shows text in the footer.
 func toast(text string, isErr bool) tea.Cmd {
@@ -156,7 +164,7 @@ func toast(text string, isErr bool) tea.Cmd {
 }
 
 func (a *App) Init() tea.Cmd {
-	wait := tea.Batch(a.waitFleet(), a.waitHosts())
+	wait := tea.Batch(a.waitFleet(), a.waitTurn(), a.waitHosts())
 	a.onFleet()
 	cmds := []tea.Cmd{tea.RequestBackgroundColor, a.watch(0), a.askExts(), wait}
 	if a.inProj {
@@ -360,6 +368,9 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	}
+	if cmd, dropped := a.waitsForKey(msg); dropped {
+		return a, cmd
+	}
 	if a.moving() {
 		switch m := msg.(type) {
 		case tea.KeyPressMsg:
@@ -376,6 +387,15 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
 	case FleetChangedMsg:
 		return a, a.fleetChanged()
+
+	case tailnetMsg:
+		wait := a.waitTurn() // first, so a change in between is seen
+		return a, tea.Batch(wait, a.tailnetTurned())
+
+	case attachedMsg:
+		turned := a.tailnetTurned() // while the session still counts as open
+		a.attached = false
+		return a, tea.Batch(func() tea.Msg { return m.say }, turned)
 
 	case fleetSwitchedMsg:
 		return a, a.switched(m)
@@ -575,7 +595,7 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 func (a *App) View() tea.View {
 	began := time.Now()
 	a.c.Motion.Draw()
-	frame := a.render()
+	frame := a.landedLine(a.render())
 	if a.c.Motion.On() {
 		frame = a.passing(frame)
 		a.last, a.cost = frame, time.Since(began)
