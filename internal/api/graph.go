@@ -162,18 +162,26 @@ func (s *Server) graphLinkResponse(ctx context.Context, entriesBlock string) str
 	return resp
 }
 
-func (s *Server) graphNodes(entries []store.StoredMemoryEntry) []map[string]any {
+func (s *Server) graphNodes(ns string, entries []store.StoredMemoryEntry) []map[string]any {
+	filed := s.mem.For("", ns).As(memory.TheOperator).Filed(entries)
 	nodes := make([]map[string]any, 0, len(entries))
-	for _, e := range entries {
+	for i, e := range entries {
 		if isJunkMemory(e.Content) {
 			continue
 		}
-		nodes = append(nodes, map[string]any{
+		n := map[string]any{
 			"id":       e.ID,
 			"title":    graphTitle(e.Content),
 			"content":  e.Content,
 			"category": categoryFromContent(e.Content),
-		})
+		}
+		if filed[i].At != "" {
+			n["at"] = filed[i].At
+		}
+		if filed[i].Subject != "" {
+			n["subject"] = filed[i].Subject
+		}
+		nodes = append(nodes, n)
 	}
 	return nodes
 }
@@ -229,7 +237,7 @@ func (s *Server) handleMemoryGraph(w http.ResponseWriter, r *http.Request) {
 		links = []store.MemoryLink{}
 	}
 	total, _ := s.store.CountMemoryEntries(ns)
-	nodes := s.graphNodes(entries)
+	nodes := s.graphNodes(ns, entries)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodes": nodes,
 		"links": links,
@@ -280,14 +288,14 @@ func (s *Server) handleRebuildGraph(w http.ResponseWriter, r *http.Request) {
 		if existing == nil {
 			existing = []store.MemoryLink{}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"nodes": s.graphNodes(entries), "links": existing, "total": total, "note": "link generation unavailable; kept existing links"})
+		writeJSON(w, http.StatusOK, map[string]any{"nodes": s.graphNodes(ns, entries), "links": existing, "total": total, "note": "link generation unavailable; kept existing links"})
 		return
 	}
 	if err := s.store.ReplaceMemoryLinks(links); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"nodes": s.graphNodes(entries), "links": links, "total": total})
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": s.graphNodes(ns, entries), "links": links, "total": total})
 }
 
 // startGraphMaintainer keeps memory_links fresh. The links used to be generated
