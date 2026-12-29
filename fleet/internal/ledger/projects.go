@@ -126,6 +126,7 @@ type PlanTask struct {
 	Note      string   `json:"note,omitempty"`
 	Skills    []string `json:"skills,omitempty"` // from the project's skills library, besides fleet
 	Kind      string   `json:"kind,omitempty"`   // what the fleet's rules know the work as
+	Branch    string   `json:"branch,omitempty"` // the existing branch its work goes on with
 	Tries     int      `json:"tries,omitempty"`  // runs that ended without a report since the last one that did
 	// Undelivered counts the runs in a row whose brief or skills did not get to an agent; none is tried before RetryAt.
 	Undelivered int       `json:"undelivered,omitempty"`
@@ -265,11 +266,11 @@ func (db *DB) ImportPlan(project string, p Plan, now time.Time) error {
 		if t.State == "" {
 			t.State = PlanPlanned
 		}
-		if _, err := tx.Exec(`INSERT INTO plan_tasks(project, id, milestone, ord, title, brief, repo, compute, skills, kind, state, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+		if _, err := tx.Exec(`INSERT INTO plan_tasks(project, id, milestone, ord, title, brief, repo, compute, skills, kind, branch, state, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(project, id) DO UPDATE SET milestone=excluded.milestone, ord=excluded.ord, title=excluded.title,
-			brief=excluded.brief, repo=excluded.repo, compute=excluded.compute, skills=excluded.skills, kind=excluded.kind,
+			brief=excluded.brief, repo=excluded.repo, compute=excluded.compute, skills=excluded.skills, kind=excluded.kind, branch=excluded.branch,
 			state=CASE WHEN plan_tasks.state=? THEN ? ELSE plan_tasks.state END, updated=excluded.updated`,
-			project, t.ID, t.Milestone, t.Ord, t.Title, nullStr(t.Brief), nullStr(t.Repo), nullStr(t.Compute), nullStr(strings.Join(t.Skills, ",")), nullStr(t.Kind), t.State, now.Unix(),
+			project, t.ID, t.Milestone, t.Ord, t.Title, nullStr(t.Brief), nullStr(t.Repo), nullStr(t.Compute), nullStr(strings.Join(t.Skills, ",")), nullStr(t.Kind), nullStr(t.Branch), t.State, now.Unix(),
 			PlanCancelled, PlanPlanned); err != nil {
 			return err
 		}
@@ -336,7 +337,7 @@ func (db *DB) SetMilestoneState(project, id, state string, now time.Time) error 
 }
 
 const planTaskCols = `project, id, milestone, ord, title, COALESCE(brief,''), COALESCE(repo,''), COALESCE(compute,''), state,
-	COALESCE(task,''), COALESCE(session,''), COALESCE(handoff,''), COALESCE(note,''), COALESCE(skills,''), COALESCE(kind,''), COALESCE(tries,0), COALESCE(undelivered,0), retry_at, updated`
+	COALESCE(task,''), COALESCE(session,''), COALESCE(handoff,''), COALESCE(note,''), COALESCE(skills,''), COALESCE(kind,''), COALESCE(branch,''), COALESCE(tries,0), COALESCE(undelivered,0), retry_at, updated`
 
 func scanPlanTask(row interface{ Scan(...any) error }) (PlanTask, error) {
 	var t PlanTask
@@ -344,7 +345,7 @@ func scanPlanTask(row interface{ Scan(...any) error }) (PlanTask, error) {
 	var retry sql.NullInt64
 	var skills string
 	err := row.Scan(&t.Project, &t.ID, &t.Milestone, &t.Ord, &t.Title, &t.Brief, &t.Repo, &t.Compute, &t.State,
-		&t.Task, &t.Session, &t.Handoff, &t.Note, &skills, &t.Kind, &t.Tries, &t.Undelivered, &retry, &up)
+		&t.Task, &t.Session, &t.Handoff, &t.Note, &skills, &t.Kind, &t.Branch, &t.Tries, &t.Undelivered, &retry, &up)
 	t.Updated, t.RetryAt = time.Unix(up, 0), fromUnix(retry)
 	if skills != "" {
 		t.Skills = strings.Split(skills, ",")
