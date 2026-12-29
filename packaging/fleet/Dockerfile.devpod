@@ -61,7 +61,8 @@ RUN set -eux; \
     git config --system url."https://github.com/".insteadOf git@github.com:; \
     git config --system --add url."https://github.com/".insteadOf ssh://git@github.com/; \
     git config --system init.defaultBranch main; \
-    claude --version; /usr/bin/gh --version; aws --version; node --version; /usr/local/go/bin/go version; python3 --version; gopls version; tsc --version; du -xsh /usr/local/* /usr/lib /usr/share
+    claude --version; /usr/bin/gh --version; aws --version; node --version; /usr/local/go/bin/go version; python3 --version; gopls version; tsc --version; du -xsh /usr/local/* /usr/lib /usr/share; \
+    rm -rf /tmp/* /root/.cache /root/.config /root/.local
 ENV PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/go/bin LANG=C.UTF-8 CGO_ENABLED=0 \
     GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
     AWS_CONFIG_FILE=/run/devpod/aws-config AWS_EC2_METADATA_DISABLED=true AWS_PAGER= \
