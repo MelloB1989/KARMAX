@@ -734,4 +734,9 @@ func TestALeadHearsThatItsRepoCannotBeRead(t *testing.T) {
 	if got := r.f.leadBases(context.Background(), ledger.Project{ID: "shop", Repo: "shop", Base: "main"}); !strings.Contains(got, "Repo shop could not be refreshed") {
 		t.Errorf("the lead is told %q", got)
 	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := r.f.leadBases(gone, ledger.Project{ID: "shop", Repo: "shop", Base: "main"}); !strings.Contains(got, "fetch it yourself before you plan") {
+		t.Errorf("the lead is told %q when there is no time to ask", got)
+	}
 }
