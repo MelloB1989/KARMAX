@@ -289,7 +289,7 @@ func TestALeadsRoutesAreThese(t *testing.T) {
 		"GET /v1", "GET /v1/whoami", "GET /v1/status", "POST /v1/tell", "POST /v1/assign", "POST /v1/run", "GET /v1/pick", "POST /v1/done",
 		"POST /v1/tasks/{id}/followup", "POST /v1/tasks/{id}/cancel", "POST /v1/tasks/{id}/answer", "POST /v1/tasks/{id}/brief",
 		"GET /v1/agents/{agent}/model", "GET /v1/inbox", "GET /v1/wait", "GET /v1/tasks/{id}", "GET /v1/guide", "GET /v1/events",
-		"GET /v1/usage", "GET /v1/history", "GET /v1/quota", "GET /v1/requests", "GET /v1/requests/{id}", "POST /v1/requests", "POST /v1/requests/{id}/withdraw", "GET /v1/tasks", "GET /v1/activity", "GET /v1/today", "GET /v1/peek",
+		"GET /v1/usage", "GET /v1/history", "GET /v1/quota", "GET /v1/requests", "GET /v1/requests/{id}", "POST /v1/requests", "POST /v1/requests/{id}/withdraw", "POST /v1/requests/{id}/change", "GET /v1/tasks", "GET /v1/activity", "GET /v1/today", "GET /v1/peek",
 		"GET /v1/archives", "GET /v1/watch", "GET /v1/screens", "GET /v1/skills", "GET /v1/skills/{name}",
 		"GET /v1/projects", "GET /v1/projects/{id}", "GET /v1/projects/{id}/time", "POST /v1/projects/{id}/import", "POST /v1/projects/{id}/dispatch", "POST /v1/projects/{id}/task",
 		"GET /v1/threads", "POST /v1/threads", "POST /v1/block", "POST /v1/park", "GET /v1/jobs", "POST /v1/jobs",

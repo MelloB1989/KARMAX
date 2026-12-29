@@ -1030,6 +1030,7 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/requests":                                  {itself, no, no, ""}, // requests_test.go: for its own project alone
 	"POST /v1/requests/{id}/answer":                      {no, itself, no, ""},
 	"POST /v1/requests/{id}/withdraw":                    {itself, no, no, ""},
+	"POST /v1/requests/{id}/change":                      {itself, no, no, ""},
 	"POST /v1/requests/{id}/chat":                        {no, no, no, ""},
 	"PUT /v1/projects/{id}/contacts":                     {no, no, no, "project"},
 	"POST /v1/access":                                    {no, no, no, ""},

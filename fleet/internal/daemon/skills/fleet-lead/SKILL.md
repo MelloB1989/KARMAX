@@ -322,6 +322,14 @@ one when nobody answers, and brings you the answer as a message. Go on with
 other work meanwhile, and do not ask twice: `fleetctl request ls` shows what is
 open.
 
+**You never halt while there is work:**
+
+- A question to a person goes out as a request, never only as a sentence in this session: nobody reads that.
+- Name what hangs on it (`--holds <plan task>,<plan task>`), and go on with everything that does not.
+- Never end a turn with "I wait" while a task could be dispatched, planned, read or queued.
+- When everything hangs on people, say so in one line each: what, on whom, since when. Then end the turn.
+- fleetd reminds people, by day, until they answer: do not write to them again yourself.
+
 A question or a choice for a person **always** goes out this way, with a
 `--choice id=label` for each choice, `--suggest <id> --why "<one line>"` for the
 one you recommend, and in `--body` what waits for it. They may answer in their own
@@ -337,6 +345,7 @@ question, and a choice with an id like approve, reject, merge or deploy too.
     fleetctl request approver --kind approval --about specs/top.md@<sha> --link <url> "Approve the spec of m2?"
     fleetctl request owner --kind update "m1 is merged"      # told once a day
     fleetctl request withdraw <id>                           # no answer is needed any more
+    fleetctl request change <id> --to approver               # ask somebody else, or: change <id> "<other words>"
 
 What you need of the fleet itself is not for the people of your project, nor for
 the operator: one more build host, a test sign-in, an agent that is broken or

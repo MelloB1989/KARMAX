@@ -695,14 +695,17 @@ func (q *Requests) after(r ledger.Request, all map[string]known, now time.Time) 
 			return []ledger.RequestPerson{x}, cmp.Or(x.Name, x.Login), next, nil
 		}
 	}
-	if now.Before(last) && !unreached(r.People, all) { // with nobody reached there is nobody to wait for
-		return nil, "", last, nil
-	}
 	from, _, isExt := extKey(r.KeyOf())
 	for _, p := range operators(all) {
 		if !asked(p.Login) && !excepted(r, p.Login, p.Email) && (!isExt || usesExt(all, p.Login, from)) {
 			people = append(people, p)
 		}
+	}
+	if now.Before(last) && !unreached(r.People, all) { // with nobody reached there is nobody to wait for
+		if len(people) == 0 && q.hasOperator(r, all) {
+			return nil, "", time.Time{}, nil // all of them were asked: they are reminded (reminders.go)
+		}
+		return nil, "", last, nil
 	}
 	return people, "the operators", time.Time{}, nil
 }

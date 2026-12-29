@@ -507,11 +507,12 @@ is needed. It has a title, a body and a link alone, and is not in the list of re
 
 | Route | |
 |---|---|
-| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason, danger, suggested, why}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent, except}`. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for all admins. The same `key` of the same asker is one request. When it says something else while the first waits, or has another `about.version` after it ended, it takes the first one's place under a new id, and people are asked again. What cannot be undone (delete, deploy, send, pay, merge) is asked with the kind `approval`, never as a `question`, which a plain "yes" in a chat answers: a question is a 400 when a choice has `danger: true`, or an id that decides something: `approve`, `reject`, `deny`, `pass`, `fail`, `override`, `sign_off`, `deploy`, `merge`, `delete`, `pay` or `send`, in any case, with `-` or `_`; or a label (the id, when it has none) that says so in any form of the words approve, sign off, pass, override, deploy, release, merge, delete, reject, pay or send ("Deploy now", "Approved"). The title and the body may have these words. The same holds for the kind `blocked`: it asks for help, not for a decision. `suggested: true` marks the choice that who asks would take, at most one, and `why` says why in one line of at most 160 characters: people see it in the app's data and in their chat, and nothing is ever chosen for it |
+| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason, danger, suggested, why}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent, production, holds, except}`. `holds` are the plan tasks of the project that wait for the answer; `production` is for what is `urgent` too: its reminders come at night as well. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for all admins. The same `key` of the same asker is one request. When it says something else while the first waits, or has another `about.version` after it ended, it takes the first one's place under a new id, and people are asked again. What cannot be undone (delete, deploy, send, pay, merge) is asked with the kind `approval`, never as a `question`, which a plain "yes" in a chat answers: a question is a 400 when a choice has `danger: true`, or an id that decides something: `approve`, `reject`, `deny`, `pass`, `fail`, `override`, `sign_off`, `deploy`, `merge`, `delete`, `pay` or `send`, in any case, with `-` or `_`; or a label (the id, when it has none) that says so in any form of the words approve, sign off, pass, override, deploy, release, merge, delete, reject, pay or send ("Deploy now", "Approved"). The title and the body may have these words. The same holds for the kind `blocked`: it asks for help, not for a decision. `suggested: true` marks the choice that who asks would take, at most one, and `why` says why in one line of at most 160 characters: people see it in the app's data and in their chat, and nothing is ever chosen for it |
 | `GET /v1/requests` | `{items}`: `state=open` or `closed`, `project`; the 200 newest. A person sees those they were asked, a lead its project's, a token of the operator's side all |
 | `GET /v1/requests/{id}` | one; 404 for somebody else's too |
-| `POST /v1/requests/{id}/answer` | `{choice, text, surface, version}`: the item. With `words: true` in the item `text` alone is an answer, in the person's own words, beside the choices: so for a `question` and for `blocked`. An `approval`, `uat` or `review` takes one of its choices, and `text` only as the reason (400). 409 with `{error, item}` when somebody was first or `version` is not the item's any more; the same answer again is 200. 403 for who is not asked, and for all with the `authority` `github` or `karmax`: that is decided there |
+| `POST /v1/requests/{id}/answer` | `{choice, text, surface, version}`: the item. With `words: true` in the item `text` alone is an answer, in the person's own words, beside the choices: so for a `question` and for `blocked`. An `approval`, `uat` or `review` takes one of its choices, and `text` only as the reason (400). 409 with `{error, item}` when somebody was first or `version` is not the item's any more; the same answer again is 200. 403 for who is not asked, and for all with the `authority` `github` or `karmax`: that is decided there. But one with `github` (not an extension's) has the one choice `answered_there`, "Already answered on GitHub": it ends the request, and whoever asked is told to look there |
 | `POST /v1/requests/{id}/withdraw` | nobody has to answer any more: whoever may ask |
+| `POST /v1/requests/{id}/change` | `{to, title, body, holds}`: what is given is another now, the rest stays. It is a new request in the place of the open one, under a new id, and people are asked anew. A lead changes its own; 409 when it is over |
 | `POST /v1/requests/{id}/chat` | KARMAX's, on `karmax.asks.callback_listen`: an answer from one person's own chat, with the token of that message |
 | `PUT /v1/projects/{id}/contacts` | `[{role, name, login, github, email, ask_about, order}]`, all of them anew: the full token and admins |
 
@@ -528,6 +529,13 @@ asked is refused. At night the clock stands still, and no request goes to a chat
 problems in production. `blocked` waits for the morning like the rest, and is then the first to go out.
 Updates are in the inbox at once, and go to phones and chats once a day, all in one.
 
+**Reminders.** When everybody was asked who can be and nobody answered, all of them are asked again by the same ways, every `remind`
+(3 hours; what is `urgent` every hour), and only outside the quiet hours, but for `production`. So it is with what holds work: `question`,
+`blocked`, `approval` and `uat`, and a `review` that names what it `holds`. A person gets one message for all of theirs that are due (what is due
+within half of its pause goes along): what waits, since when, and what stands still by it. A request is brought to mind 4 times in a day at most, and once it was, only each
+morning. An answer anywhere, a withdrawal or the deadline ends it for everybody; what a reminder in the inbox has of it goes too. An inbox has one
+reminder at a time. What is decided on GitHub is answered there: whoever did so says it with one choice, in the reminder or in the app.
+
 ```yaml
 requests:                   # all optional
   next_after: 1h
@@ -536,6 +544,7 @@ requests:                   # all optional
   quiet_to: "08:00"
   zone: Asia/Kolkata        # fleetd's own unless set
   digest_at: "09:00"
+  remind: 3h                # between the reminders of what holds work and nobody answered; 1h to 168h
   expire: 336h              # of a request that names no deadline; at most 696h
   chat: true                # to people's own chats too, through KARMAX (needs karmax.asks); off unless set
   chat_to: [ada@example.com]  # logins of the only people whose chats get requests; everybody unless set

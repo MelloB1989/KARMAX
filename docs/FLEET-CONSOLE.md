@@ -265,6 +265,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/requests` | full | `fleetctl request` | ask a contact of a project, or a person; a lead for its own project. The kind `fleet` goes to the orchestrator alone |
 | `POST /v1/requests/{id}/answer` | full, guest, group | `fleetctl request answer`, your own client | answer one: only who was asked |
 | `POST /v1/requests/{id}/withdraw` | full | `fleetctl request withdraw` | nobody has to answer it any more |
+| `POST /v1/requests/{id}/change` | full | `fleetctl request change` | an open one with other words, or for somebody else: a new request in its place |
 | `POST /v1/requests/{id}/chat` | callback | KARMAX | an answer from a person's own chat |
 | `PUT /v1/projects/{id}/contacts` | full | `fleetctl project contacts` | who is asked about a project |
 | `POST /v1/notifications/send` | full, group | `app.notify` of KARMAX | send a message to a person (`to`: login, email or name) or a `group`; says for each whether it went to devices or is in the inbox alone, and sends nothing when nobody or several people fit |
@@ -500,10 +501,16 @@ with `fleetctl result`.
 
 Nothing is said while the lead works, while a build of its own or a merge's checks run, or while the project is paused.
 A command it left running keeps it from being told for 2 hours at most; then it is told once that the command still
-runs. An unanswered question of the lead to a person holds back what waits for the answer (the task it names, or what
-had come in when it asked) for 4 hours, not counting the quiet hours. What the lead was told in the last 10 minutes is
+runs. An unanswered question of the lead to a person holds back what waits for the answer (the task it names, the plan tasks
+that its request `holds`, and what depends on these; one that names nothing holds back nothing) for 4 hours, not counting the quiet hours. What the lead was told in the last 10 minutes is
 left out. The lead is told at any hour; the operator outside the quiet hours of `requests` (21:00 to 08:00 in its
-`zone`), else in the morning. This is a lead's only reminder; `tasks: {remind_leads: false}` switches it off.
+`zone`), else in the morning. `tasks: {remind_leads: false}` switches it off, with the two that follow.
+
+A lead at rest for a minute whose project has open work that no agent, no job and no person has is asked "what is the next
+step?", with what is open, and once more 15 minutes later; about the same state again after 12 hours at the earliest. One
+that waits for a person is told in the same way which parts do not wait. When everything hangs on people it hears nothing
+of this, but once a day at most, by day, when its oldest request is 4 hours old: which of its requests are not answered,
+since when, and how to end, change or re-address them.
 
 From the friction log (`superpowers/fleet-friction.md`), the commands that make delegating cheap:
 

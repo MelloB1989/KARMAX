@@ -16,11 +16,10 @@ import (
 )
 
 const (
-	remindUrgent   = time.Hour        // between the reminders of what is urgent
-	remindMost     = 4                // in a day, of one request; from then on once each morning
-	remindTogether = 30 * time.Minute // what is due this soon goes along
-	remindLater    = 5 * time.Minute  // when it cannot be said now who may read it
-	remindLines    = 10               // of one message
+	remindUrgent = time.Hour       // between the reminders of what is urgent
+	remindMost   = 4               // in a day, of one request; from then on once each morning
+	remindLater  = 5 * time.Minute // when it cannot be said now who may read it
+	remindLines  = 10              // of one message
 )
 
 // What is decided on GitHub is answered there. This one choice says here that it was: it ends the request, and whoever
@@ -53,13 +52,18 @@ func (q *Requests) remindAt(r ledger.Request, now time.Time) time.Time {
 	return q.remindAfter(r, last, now)
 }
 
-// remindAfter is a pause after from, not before now, and in no quiet hours unless it is about production.
-func (q *Requests) remindAfter(r ledger.Request, from, now time.Time) time.Time {
+// remindStep is the pause between the reminders of r. What is due within half of it goes along with others.
+func (q *Requests) remindStep(r ledger.Request) time.Duration {
 	step := q.Clock.Filled().Remind
 	if r.Urgent {
 		step = min(step, remindUrgent)
 	}
-	return q.Clock.After(later(now, from.Add(step)), 0, r.Urgent && r.Production)
+	return step
+}
+
+// remindAfter is a pause after from, not before now, and in no quiet hours unless it is about production.
+func (q *Requests) remindAfter(r ledger.Request, from, now time.Time) time.Time {
+	return q.Clock.After(later(now, from.Add(q.remindStep(r))), 0, r.Urgent && r.Production)
 }
 
 // reminded is what a round at now writes on a request.
@@ -80,7 +84,7 @@ func (q *Requests) reminded(r ledger.Request, now time.Time) ledger.Reminded {
 // message for all of theirs. The round is on the ledger before anything goes out.
 func (q *Requests) remind(ctx context.Context) error {
 	now := q.now()
-	l, err := q.db().RemindRequests(now.Add(remindTogether))
+	l, err := q.db().RemindRequests(now.Add(q.Clock.Filled().Remind / 2))
 	if err != nil || len(l) == 0 {
 		return err
 	}
@@ -92,8 +96,11 @@ func (q *Requests) remind(ctx context.Context) error {
 			err = errors.Join(err, q.db().SetRemind(r.ID, time.Time{}))
 		case at.IsZero():
 			err = errors.Join(err, q.db().SetRemind(r.ID, q.remindAt(r, now)))
-		case !at.After(now) && q.Clock.After(now, 0, r.Urgent && r.Production).After(now): // fleetd was away in between
-			err = errors.Join(err, q.db().SetRemind(r.ID, q.Clock.After(now, 0, false)))
+		case q.Clock.After(now, 0, r.Urgent && r.Production).After(now):
+			if !at.After(now) { // fleetd was away in between
+				err = errors.Join(err, q.db().SetRemind(r.ID, q.Clock.After(now, 0, false)))
+			}
+		case at.After(now.Add(q.remindStep(r) / 2)):
 		default:
 			due = due || !at.After(now)
 			round = append(round, r)

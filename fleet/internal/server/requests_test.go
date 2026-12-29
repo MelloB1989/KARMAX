@@ -999,8 +999,8 @@ func TestAnItemSaysWhetherItsReaderMayAnswer(t *testing.T) {
 			t.Errorf("%s: %s", kind, got)
 		}
 	}
-	if got := said(adaIP, m.ask(`{"to":"owner","kind":"review","title":"x","authority":"github"}`).Request); got != "open false" {
-		t.Errorf("decided in GitHub: %s", got)
+	if got := said(adaIP, m.ask(`{"to":"owner","kind":"review","title":"x","authority":"github"}`).Request); got != "open true" {
+		t.Errorf("decided in GitHub, where it can be said that it was: %s", got)
 	}
 	r := m.ask(approve)
 	if r.Answerable == nil || *r.Answerable {
