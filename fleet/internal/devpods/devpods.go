@@ -277,9 +277,11 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 		if !p.busy && dead[chat] {
 			if p.state == "" { // nothing was made for it
 				m.forget(p)
-				continue
+			} else if !now.Before(p.next) {
+				p.next = now.Add(syncEvery) // when its machine does not answer
+				m.do(p, func() { _ = m.destroy(ctx, chat) })
 			}
-			m.do(p, func() { _ = m.destroy(ctx, chat) })
+			continue // what is on its way out keeps nobody waiting
 		}
 		if p.account != "" {
 			open[p.account]++
@@ -380,7 +382,10 @@ func (m *Manager) make(ctx context.Context, p *pod) (err error) {
 	if err := m.adopt(ctx, p); err != nil {
 		return err
 	}
-	if p.since != (time.Time{}) { // it ran all along: fleetd was started anew
+	m.mu.Lock()
+	ran, backup := !p.since.IsZero(), p.backup
+	m.mu.Unlock()
+	if ran { // it ran all along: fleetd was started anew
 		return nil
 	}
 	defer func() {
@@ -411,8 +416,8 @@ func (m *Manager) make(ctx context.Context, p *pod) (err error) {
 		return err
 	}
 	m.link(ctx, p)
-	if p.backup != "" {
-		f, err := os.Open(p.backup)
+	if backup != "" {
+		f, err := os.Open(backup)
 		if err != nil {
 			return err
 		}
@@ -420,8 +425,10 @@ func (m *Manager) make(ctx context.Context, p *pod) (err error) {
 		if _, err := m.in(ctx, f, p.chat, importScript); err != nil {
 			return fmt.Errorf("its backup: %w", err)
 		}
-		os.Remove(p.backup)
+		os.Remove(backup)
+		m.mu.Lock()
 		p.backup = ""
+		m.mu.Unlock()
 	}
 	return nil
 }

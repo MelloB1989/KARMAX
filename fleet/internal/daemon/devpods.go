@@ -64,6 +64,13 @@ func (f *Fleet) SetDevpods(chats *agentchat.Manager, login func(tokenEnv string)
 		}
 		return ""
 	}
+	agents := chats.Host
+	chats.Host = func(agent string) agentchat.Host {
+		if agent == agentchat.PodAgent {
+			return m
+		}
+		return agents(agent)
+	}
 	chats.Pods, f.devpods = m, m
 	return nil
 }

@@ -1254,6 +1254,9 @@ func (m *Manager) clean(ctx context.Context, c Chat) {
 	if len(left) == len(c.Used) {
 		return
 	}
+	if m.Pods != nil && !c.Ended.IsZero() && slices.Contains(c.Used, PodAgent) && !slices.Contains(left, PodAgent) {
+		m.Pods.Forget(c.ID)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	x := *m.chats[c.ID]
