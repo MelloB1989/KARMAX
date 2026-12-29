@@ -289,7 +289,7 @@ func Run(ctx context.Context, o Options) error {
 		go groups.Run(ctx)
 		go groups.EndOrphans(ctx, m)
 		h := server.Tailnet(api, o.Tailscale, f, &config.Tailnet{Listen: addr}, server.WithGroups(groups), server.WithHost(self),
-			server.WithLog(f.AccessUsed), server.WithQueue(queue))
+			server.WithLog(f.AccessUsed), server.WithQueue(queue), server.WithAskAgain(o.follow))
 		open <- serve(tln, outside(h), "tailnet")
 		queue.Run(ctx)
 	}()

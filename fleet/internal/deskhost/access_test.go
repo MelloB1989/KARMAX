@@ -235,6 +235,22 @@ func TestWhatIsOpenEndsWithTheRight(t *testing.T) {
 		"the host signed out": func(r *rig) {
 			r.ts.set(func(f *fakeTailscale) { f.status.Running = false })
 		},
+		"the device got a tag": func(r *rig) {
+			r.ts.set(func(f *fakeTailscale) { w := laptop(); w.Login = ""; f.who[laptopIP] = w })
+		},
+		"the device is another person's": func(r *rig) {
+			r.ts.set(func(f *fakeTailscale) { w := laptop(); w.Login = grace; f.who[laptopIP] = w })
+		},
+		"the address is another device's": func(r *rig) {
+			r.ts.set(func(f *fakeTailscale) {
+				w := laptop()
+				w.StableID, w.Shared = "n-other", true
+				f.who[laptopIP] = w
+			})
+		},
+		"the device left the tailnet": func(r *rig) {
+			r.ts.set(func(f *fakeTailscale) { delete(f.who, laptopIP) })
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
