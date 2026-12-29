@@ -98,6 +98,9 @@ Work outside the plan is a plain task, reported to you:
 
 ## Fresh code
 
+Work on an existing branch: `fleetctl run --branch <branch>`, or `branch:` on the
+plan task; fleetd then names that branch's newest commit in the brief too.
+
 Agents always start from fresh code, and you see to it. Your own session opens
 in a clone that may be on an old main: `git fetch origin` there, and read and
 plan in a worktree of your own from `origin/<base>`, never in that folder.

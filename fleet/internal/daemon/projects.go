@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -606,7 +605,7 @@ func (f *Fleet) undeliveredRun(ctx context.Context, p ledger.Project, t *ledger.
 	if f.idle(ft.Agent) {
 		from := leadOf(p)
 		in := RunRequest{Brief: f.planBrief(ctx, p, t, t.Handoff), Repo: firstNonEmpty(t.Repo, p.Repo), From: from, Task: ft.ID,
-			AdminWork: true, Project: p.ID, Milestone: t.Milestone, Item: t.ID, Skills: t.Skills}
+			AdminWork: true, Project: p.ID, Milestone: t.Milestone, Item: t.ID, Skills: t.Skills, resumed: t.Handoff != ""}
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 		defer cancel()
 		_, err := f.retried(dctx, in, RunReply{Task: ft.ID, Agent: ft.Agent}, f.OperatorAssigner(from), now)
@@ -778,7 +777,8 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 	defer cancel()
 	rep, err := f.Run(dctx, RunRequest{Brief: f.planBrief(dctx, p, &was, firstNonEmpty(handoff, was.Handoff)), Repo: firstNonEmpty(t.Repo, p.Repo), From: leadOf(p),
-		Task: id, AdminWork: true, Project: p.ID, Milestone: was.Milestone, Item: was.ID, Skills: was.Skills, Kind: was.Kind}, now)
+		Task: id, AdminWork: true, Project: p.ID, Milestone: was.Milestone, Item: was.ID, Skills: was.Skills, Kind: was.Kind, Branch: was.Branch,
+		resumed: firstNonEmpty(handoff, was.Handoff) != ""}, now)
 	if err != nil {
 		// A brief that went out and did not get through closed its task as undelivered; planTaskClosed keeps it named
 		// until undelivered knows whether it landed. Anything else never reached an agent: back as it was.
@@ -1081,7 +1081,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	from, repo := leadOf(p), firstNonEmpty(t.Repo, p.Repo)
 	was := *t
 	id := TaskID(p.ID+" "+t.ID, now)
-	if _, err := f.freshen(dctx, repo, p.ID, cmp.Or(f.fresh.hold, FreshHold)); err != nil { // before a slot is held for it
+	if _, _, err := f.freshStart(dctx, repo, p.ID, t.Branch); err != nil && !errors.Is(err, errNoBranch) { // before a slot is held for it
 		return false, err
 	}
 	// The pick passes over a slot whose sibling holds another skill of one of these names, as Run's does.
@@ -1118,6 +1118,9 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	if err == nil {
 		err = f.db.SetTaskRepo(id, repo)
 	}
+	if err == nil {
+		err = f.db.SetTaskStart(id, t.Branch)
+	}
 	if err == nil && len(f.cfg.Skills.Library) > 0 && !f.Sandbox(agent) {
 		err = f.db.SetTaskKind(id, t.Kind)
 	}
@@ -1151,7 +1154,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 		f.unreserve(t, was, agent, id, false, false, now)
 		return false, nil
 	}
-	note, err := f.handout(dctx, agent, repo, p.ID, id, from, now) // fresh.go: the repo and its host's mirror are current before it carries on
+	note, err := f.handout(dctx, agent, repo, p.ID, id, from, false, now) // fresh.go: the repo and its host's mirror are current before it carries on
 	if err != nil {
 		f.Log("project %s: resume %s on %s: %v", p.ID, t.ID, agent, err)
 		f.unreserve(t, was, agent, id, false, false, now)
