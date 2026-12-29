@@ -38,6 +38,13 @@ const maskedSome = 3
 
 // Run is the program: args as in os.Args. It gives the exit code.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// No core file has a value in it, also where the machine pipes them to a
+	// program, which a limit of 0 does not stop. Another process of the same user
+	// cannot read the memory either.
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_DUMPABLE, 0, 0); errno != 0 {
+		fmt.Fprintln(stderr, "devpod-link: core files cannot be turned off:", errno)
+		return 1
+	}
 	dir := os.Getenv("DEVPOD_DIR")
 	if dir == "" {
 		dir = "/run/devpod"
