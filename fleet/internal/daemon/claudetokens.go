@@ -30,6 +30,7 @@ const (
 	claudeTokenEnding  = 30 * 24 * time.Hour
 	claudeTokenEvery   = 6 * time.Hour    // between two checks of one token
 	claudeTokenAgain   = 10 * time.Minute // after a check that said nothing
+	claudeTokenBack    = 24 * time.Hour   // so long a refused one is checked every claudeTokenAgain: the refusal may be an outage
 	claudeTokenConfirm = time.Minute      // a refusal is believed when the next check is refused too
 	claudeTokenTries   = 6                // of one person, in claudeTokenWindow
 	claudeTokenWindow  = 10 * time.Minute
@@ -387,7 +388,11 @@ func (f *Fleet) checkClaudeTokens(now time.Time) {
 			due, set := k.next[t.Login]
 			k.mu.Unlock()
 			if !set {
-				if due = t.Checked.Add(claudeTokenEvery); t.Org == "" && !claudeOrg(f.cfg.ClaudeTokens, "") {
+				due = t.Checked.Add(claudeTokenEvery)
+				if !t.Refused.IsZero() && now.Sub(t.Refused) < claudeTokenBack {
+					due = t.Checked.Add(claudeTokenAgain)
+				}
+				if t.Org == "" && !claudeOrg(f.cfg.ClaudeTokens, "") {
 					due = t.Checked // taken before orgs were named, and Anthropic did not say whose it is
 				}
 			}

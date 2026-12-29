@@ -176,8 +176,12 @@ func TestTheStatesOfAClaudeToken(t *testing.T) {
 	if got := r.state(t, who, at); got != ClaudeTokenRefused || r.ownToken(who) != devpods.OwnNo {
 		t.Errorf("two refusals: %s", got)
 	}
-	r.a.says(nil) // Anthropic takes it again: a check finds that too
-	at = at.Add(claudeTokenEvery)
+	n = r.a.count()
+	if r.check(at.Add(claudeTokenAgain - time.Second)); r.a.count() != n {
+		t.Error("checked too soon")
+	}
+	r.a.says(nil) // Anthropic takes it again: a check finds that soon
+	at = at.Add(claudeTokenAgain)
 	r.check(at)
 	if got := r.state(t, who, at); got != ClaudeTokenOK {
 		t.Errorf("taken again: %s", got)

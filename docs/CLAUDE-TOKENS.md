@@ -71,7 +71,7 @@ Refusals have a text in `error` and, where a client must know them apart, a word
   gives it out, to admins neither. Each use is filed in the ledger before the token is opened (`claude_token_uses`: when, whose, for
   which task, what for). In messages and logs it is blanked, as `[secret:claude-token]`.
 - fleetd checks each token every 6 hours, and at once when a turn failed on it. It is `refused` when two checks in a row, a minute
-  or more apart, are refused; no answer changes nothing. Later checks go on, so one that is taken again is `ok` again.
+  or more apart, are refused; no answer changes nothing. A refused one is checked every 10 minutes for a day, then every 6 hours, so one that is taken again is `ok` again.
 - A devpod with its person's token is no part of `per_account`, and never waits for an account of the fleet. When the token's limit
   is reached, or it is refused or ended, the devpod goes on with an account of the fleet, as it does when one of those runs out,
   and goes back to the token when that can be used again (after a limit: tried again half an hour later).
@@ -79,9 +79,16 @@ Refusals have a text in `error` and, where a client must know them apart, a word
 - `DELETE` ends all use at once: the token is gone from the ledger, and a devpod that had it is destroyed, with the files in it. When
   its machine does not answer, that is done as soon as it does.
 
-**What it does not do.** Who chats in a devpod can read the login in it, so a person can read their own token there; nobody else is
-in it. A token that was removed or replaced is still good at Anthropic until its owner deletes it at claude.ai, and fleetd no longer
+- What runs in a devpod can read the login in it, so only its owner writes in its chats ([DEVPODS.md](DEVPODS.md)). A devpod from before
+  that rule may have what somebody else left in it: end those that run (`fleetctl devpods end`) before you set `claude_tokens`.
+
+**What it does not do.** A person can read their own token in their devpod. Who runs fleetd or the devpods' machine can get at it too. A token that was removed or replaced is still good at Anthropic until its owner deletes it at claude.ai, and fleetd no longer
 knows it, so it is not blanked any more.
+
+**Before you go back to a fleetd without this,** see whose tokens there are with `GET /v1/claude-tokens` and `DELETE` each, from an
+admin's own computer: that also ends the devpods that have one. The older fleetd does not blank these values in messages and logs, has no
+route to remove them, and leaves them in the devpods that have them. `GET /v1/devpods` must then show no `account` that begins with
+`person:`; end those that do first. The sealed values of tokens that were not deleted stay in the ledger.
 
 # Shared work
 
