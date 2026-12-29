@@ -1,0 +1,8 @@
+.k-page { gap: 52px; padding-top: 44px; }
+.k-display { font-size: min(calc(52px * var(--k-t)), 15.5vw); margin-top: 10px; }
+.book h2 { font-size: min(calc(30px * var(--k-t)), 10vw); line-height: 1.12; letter-spacing: -.034em; margin: 0; text-wrap: balance; }
+.book .by { color: var(--k-quiet); margin: 6px 0 12px; }
+.book > p:last-child { font-size: var(--k-size-lg); line-height: 1.5; color: var(--k-muted); text-wrap: pretty; }
+.now h2 { margin-top: 8px; color: var(--k-accent); }
+.now blockquote { margin-top: 18px; }
+.done { margin-top: 6px; font-size: var(--k-size-lg); line-height: 1.6; color: var(--k-quiet); }

@@ -1,0 +1,3 @@
+h1 { font-size: var(--k-size-3xl); letter-spacing: -.035em; line-height: 1.08; }
+.k-plot { height: 210px; margin-top: 34px; }
+.half { font-size: min(var(--k-size-3xl), 13vw); margin-top: 6px; }
