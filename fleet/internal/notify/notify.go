@@ -499,10 +499,16 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 		return 0, failed
 	}
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if !slices.ContainsFunc(devices, func(d ledger.NotifyDevice) bool {
+		j := slices.IndexFunc(devices, func(d ledger.NotifyDevice) bool {
 			return d.Token == msgs[i].To && d.StableID == of[i].ID && d.Shared == of[i].Shared
-		}) {
+		})
+		if j < 0 {
 			msgs, shown, of = slices.Delete(msgs, i, i+1), slices.Delete(shown, i, i+1), slices.Delete(of, i, i+1)
+			continue
+		}
+		// The device's mark as it is now, after push() made the data: each message goes to the one token alone.
+		if dm := devices[j].Mark; dm != "" {
+			msgs[i].Data["mark"] = dm
 		}
 	}
 	sends = slices.DeleteFunc(sends, func(n ledger.Notification) bool {
@@ -655,6 +661,9 @@ var tokenIn = regexp.MustCompile(`Expo(nent)?PushToken[^\s"',]*`)
 
 var tokenOK = regexp.MustCompile(`^Expo(nent)?PushToken\[[A-Za-z0-9_-]{8,200}\]$`)
 
+// markOK is a phone's mark for this fleetd: it is put into pushes as it is, so it is letters and digits alone.
+var markOK = regexp.MustCompile(`^[A-Za-z0-9]{1,64}$`)
+
 // Register has a device get its login's notifications.
 func (s *Service) Register(of Device, in fleetapi.NotifyRegister) (fleetapi.NotifyDevice, error) {
 	switch {
@@ -662,11 +671,13 @@ func (s *Service) Register(of Device, in fleetapi.NotifyRegister) (fleetapi.Noti
 		return fleetapi.NotifyDevice{}, fmt.Errorf("%w: token: want an Expo push token", ErrBad)
 	case in.Platform != "ios" && in.Platform != "android":
 		return fleetapi.NotifyDevice{}, fmt.Errorf("%w: platform %q: want ios or android", ErrBad, clip(in.Platform, 20))
+	case in.Mark != "" && !markOK.MatchString(in.Mark): // not said back: it is the phone's
+		return fleetapi.NotifyDevice{}, fmt.Errorf("%w: mark: want 1 to 64 letters or digits", ErrBad)
 	}
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	id, err := s.DB.PutNotifyDevice(ledger.NotifyDevice{ID: hex.EncodeToString(b), Login: of.Login, StableID: of.ID, Shared: of.Shared, Token: in.Token, Platform: in.Platform,
-		Version: clip(oneLine(in.Version), 40)}, mostDevices, s.now())
+		Version: clip(oneLine(in.Version), 40), Mark: in.Mark}, mostDevices, s.now())
 	if err != nil {
 		return fleetapi.NotifyDevice{}, err
 	}
@@ -678,6 +689,7 @@ func (s *Service) Register(of Device, in fleetapi.NotifyRegister) (fleetapi.Noti
 	if i < 0 {
 		return fleetapi.NotifyDevice{}, errors.New("the device was registered for somebody else meanwhile")
 	}
+	l[i].Mark = in.Mark // the app knows from it that this fleetd puts it in pushes; the list of devices never has it
 	return l[i], nil
 }
 
