@@ -45,6 +45,9 @@ func TestSwitchOffIsAsTheBase(t *testing.T) {
 	}
 }
 
+// withoutLineID is the id of a written line, which the base did not send.
+var withoutLineID = regexp.MustCompile(`,"uuid":"[0-9a-f-]{36}"`)
+
 // offBaseDump is how sessions start, resume and are kept: the arguments and what
 // is on their input, over two starts of KARMAX.
 func offBaseDump(t *testing.T) string {
@@ -80,7 +83,7 @@ func offBaseDump(t *testing.T) string {
 		out.WriteString(strings.Join(keys, ""))
 	}
 	ids := map[string]string{}
-	return regexp.MustCompile(`/tmp/[^\s"]*|[0-9a-f]{8}-[0-9a-f-]{27}`).ReplaceAllStringFunc(out.String(), func(s string) string {
+	return regexp.MustCompile(`/tmp/[^\s"]*|[0-9a-f]{8}-[0-9a-f-]{27}`).ReplaceAllStringFunc(withoutLineID.ReplaceAllString(out.String(), ""), func(s string) string {
 		if strings.HasPrefix(s, "/") {
 			return "~"
 		}
