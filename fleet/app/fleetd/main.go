@@ -628,6 +628,7 @@ func run(cfgPath string, once bool) error {
 		go f.WatchQuestions(ctx, dk)
 	}
 	tick(ctx)
+	go f.RunLeadWakes(ctx) // what a restart left untold goes out now
 	if m := f.AgentChats(); m != nil {
 		go m.Run(ctx) // once the first look has said which agents are up
 	}

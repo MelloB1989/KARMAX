@@ -477,6 +477,13 @@ off and stays off until reload. A software GL renderer (the header names it) wil
 
 ## Working with the fleet as a lead
 
+A lead need not look for word from its agents: a report, a question or a block of an agent on its project's work is
+told to its session by fleetd, one line each with how to read the whole text, 20 seconds after the first so that
+several come as one message. A progress note wakes nobody and comes with the next of the others. What a
+`fleetctl wait` of the lead itself hands over is not told again. A message to a lead counts as delivered only once
+its session has it, or its wait. While the session cannot be reached fleetd keeps the message and tries again, and
+after 15 minutes tells the operator once.
+
 From the friction log (`superpowers/fleet-friction.md`), the commands that make delegating cheap:
 
 - **`fleetctl give <agent> --task <id> "<brief>"`** records the task and delivers the brief in one command. The
