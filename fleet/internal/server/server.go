@@ -1136,7 +1136,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			return nil, notFound{err}
 		}
 		return l, nil
-	})
+	}, full)
 	route("DELETE "+api.PathList+"/{chat}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		o, err := opsAs[interface {
 			EndDevpod(ctx context.Context, chat, by string) error
@@ -1154,7 +1154,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, nil
-	})
+	}, full)
 	route("GET /v1/quota", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		qs, err := ops.Quota()
 		if all, lent := lentAgents(r); !all && err == nil {

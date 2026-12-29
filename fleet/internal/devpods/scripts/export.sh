@@ -33,8 +33,9 @@ while IFS= read -r -d '' g; do
   if [ -z "$head" ]; then leave "$at" "it has no commit"; continue; fi
   if [ -n "$(git rev-list -n 1 --branches HEAD --not --remotes)" ]; then
     # A bundle is compressed, so the mask is asked about what is in it.
-    git log -p --binary --text --format=raw --branches HEAD --not --remotes > "$o/log"
-    if masked "$o/log" /dev/null; then
+    if ! git log -p --binary --text --format=raw --branches HEAD --not --remotes > "$o/log"; then
+      leave "$at" "its unpushed commits could not be read"
+    elif masked "$o/log" /dev/null; then
       git bundle create -q "$o/git/$n.bundle" --branches HEAD --not --remotes || leave "$at" "its commits could not be bundled"
     else leave "$at" "its unpushed commits have a value in them that was handed over"; fi
   fi

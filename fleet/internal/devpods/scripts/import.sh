@@ -28,7 +28,7 @@ jq -c '.git[]' manifest.json | while IFS= read -r g; do
     say "$at (from ${url:-nowhere}, at $head${branch:+ on $branch}): $1. Its unpushed commits and changes, if it had any, are restore/$n.bundle and restore/$n.diff."
   }
   case $url in https://*|ssh://*|git@*) ;; *) keep "it has no remote to clone it from"; continue ;; esac
-  timeout 300 git clone -q -- "$url" "$to" < /dev/null || { keep "it could not be cloned"; continue; }
+  timeout 300 git clone -q --filter=blob:none -- "$url" "$to" < /dev/null || { keep "it could not be cloned"; continue; }
   cd "$to"
   if [ -e "$b" ]; then
     git fetch -q "$b" '+refs/heads/*:refs/devpod/*' HEAD || { keep "its commits could not be put back"; continue; }

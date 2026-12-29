@@ -8,8 +8,9 @@ cat > prompt.part
 [ ! -e "$t.started" ] || exit 0
 mv prompt.part "$t.in"
 set -- -p --output-format stream-json --verbose --include-partial-messages --tools "$tools" --permission-mode bypassPermissions \
-  --disallowedTools AskUserQuestion,EnterPlanMode --setting-sources project --strict-mcp-config \
+  --disallowedTools AskUserQuestion,EnterPlanMode --setting-sources project --strict-mcp-config --mcp-config '{"mcpServers":{"fleet":{"command":"devpod-link","args":["mcp"]}}}' \
   --session-id "$new" --append-system-prompt-file /home/dev/.devpod/brief.md
+[ ! -d /opt/devpod/lsp ] || set -- "$@" --plugin-dir /opt/devpod/lsp
 [ -z "$model" ] || set -- "$@" --model "$model"
 [ -z "$effort" ] || set -- "$@" --effort "$effort"
 [ -z "$prev" ] || set -- "$@" --resume "$prev" --fork-session

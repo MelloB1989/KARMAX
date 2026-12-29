@@ -113,6 +113,23 @@ func (m *Manager) Tail(ctx context.Context, chat, turn string, w io.Writer) erro
 	return err
 }
 
+const wroteScript = `cd /home/dev/.devpod/turns && [ -e "$1.started" ] || exit 1
+devpod-link mask --stream-json < "$1.out"; r=$?
+[ $r = 0 ] || [ $r = 3 ] || exit 1
+`
+
+// Wrote is all that a turn wrote until now, as Tail gives it, without waiting for more.
+func (m *Manager) Wrote(ctx context.Context, chat, turn string, w io.Writer) error {
+	if _, err := w.Write([]byte("\n")); err != nil {
+		return err
+	}
+	res, err := m.Docker.Stream(ctx, append(slices.Clone(m.Exec), inArgv(chat, wroteScript, turn)...), bytes.NewReader(nil), w)
+	if err == nil && res.Exit != 0 {
+		err = fmt.Errorf("reading a turn ended with %d: %.200s", res.Exit, res.Stderr)
+	}
+	return err
+}
+
 // Stop ends a turn: what it said until then is there.
 func (m *Manager) Stop(ctx context.Context, chat, turn string) error {
 	_, err := m.in(ctx, nil, chat, stopScript, turn)

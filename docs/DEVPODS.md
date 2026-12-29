@@ -13,7 +13,7 @@ read it. So give such a profile to your own team alone. The login is masked in t
 Everything that is not here is as in [FLEET-CHAT-API.md](FLEET-CHAT-API.md): start, write, stream, end. The JSON types are the Go
 package `fleet/ext/devpods`. `S=$F/v1/chat/sessions/agent-0123` below.
 
-These routes answer the login that owns the chat and nobody else, an admin neither (404). They are refused on a device
+These routes answer the login that owns the chat and nobody else (404), but that an admin may `GET` the access: names, never a value. They are refused on a device
 that is shared from another tailnet (403). An error is `{"error": "…"}`.
 
 ## The chat
@@ -26,7 +26,7 @@ that is shared from another tailnet (403). An error is `{"error": "…"}`.
 | `none` | not made yet: the first message makes it |
 | `starting` | its machine is woken (this may take 2 to 3 minutes), or it is made |
 | `running` | |
-| `gone` | destroyed, after 30 minutes without a turn and without a client that is connected for access, or lost: see Resume |
+| `gone` | destroyed, after 30 minutes without a turn (a connected client does not keep it), ended by an admin, or lost: see Resume |
 
 When no devpod or no account is free a message waits: status `queued`, with `place` (1 is next).
 
@@ -120,3 +120,51 @@ While the devpod is `running` there is nothing to resume. When it is `gone`:
 ## For operators
 
 `GET /v1/devpods` (admins) is `{"devpods":[{"chat","owner","state","account","use","since","last"}],"waiting":0}`.
+`DELETE /v1/devpods/{chat}` (admins) destroys a chat's devpod and nothing else: the chat goes on when its owner gives back
+the backup. It is in the record as `ended`, with the admin's login.
+
+# Set-up
+
+1. Have a machine of its own with docker, best with overlay2 on xfs mounted with `pquota` (docker then enforces `disk_gb`;
+   elsewhere fleetd looks every 30 seconds, and destroys a devpod that is over it). Nothing else of the fleet runs there: fleetd
+   removes every container labelled `karmax.devpod` that it does not know, so two fleets cannot share one.
+2. Build the image there: `packaging/fleet/Dockerfile.devpod`.
+3. In `fleet.yaml`:
+
+```yaml
+build_hosts:
+  devpods-1: {exec: [docker, --context, devpods-1], disabled: true, wake: [...]}   # disabled: no job of an agent runs there
+devpods:
+  host: devpods-1          # without it the fleet has no devpods
+  image: fleet-devpod:latest
+  # max: 12                # at once; the next chat waits
+  # per_account: 2         # on one Claude account at once
+  # accounts: []           # the only accounts to use; default all of the agents'
+  # cpu: 2                 # at most; cpu_share: 0.5 is what one has while the others are busy
+  # mem_gb: 2
+  # disk_gb: 5
+  # processes: 256
+  # dns: [1.1.1.1, 8.8.8.8]   # public addresses: private ones cannot be reached from a devpod
+```
+
+4. In `customize.yaml`, a profile, and the group that may use it:
+
+```yaml
+profiles:
+  dev: {about: "A chat with your own access", devpod: true, brief: dev.md}   # idle: 30m, keep: 90d
+```
+
+Such a profile has no `agents`, `repos`, `tools` or `commands`: Claude Code has all its tools, and the devpod is the bound.
+
+# Security
+
+- A devpod has its own PID, network, mount and IPC namespace, no capabilities, no way to gain privileges, no docker socket, no
+  volume and no port. fleetd reaches it by `docker exec` alone; it has no address, port or token of fleetd's.
+- In it two users are at work. `devpod-link` holds what was handed over, in memory, wipes it and masks what leaves. Claude Code and
+  all it runs is another user, that can neither stop that program nor read its memory. When `devpod-link` ends the devpod ends.
+- Its network reaches the internet, and no private address, not its machine and no other devpod. The rules are set
+  before each start: a devpod whose rules cannot be set is not started.
+- What a turn says, the stream and the backup go through the mask in the devpod. When that fails nothing leaves.
+- A command in the devpod does get the values it asked for: that is what they are for. So whoever chats there, and
+  whatever the model reads there, can use what the person allowed, for as long as it lasts. The mask is against leaks by accident, not
+  against somebody who writes a value in another form.
