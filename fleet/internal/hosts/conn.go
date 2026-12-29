@@ -27,11 +27,14 @@ func (c *Conn) TailnetFleet() error {
 		if err != nil {
 			return err
 		}
+		if why := b.lost(f.byID(f.Chosen)); why != "" {
+			NoteToken(why)
+		}
 		n.Timeout, n.Agent = c.Timeout, c.Agent
 		*c = *n
 		return nil
 	}
-	st, err := CurrentTailnet(false)
+	st, err := CurrentTailnet(true)
 	if err != nil {
 		if f, ok := LastFleet(); ok {
 			c.use(f)
@@ -43,12 +46,17 @@ func (c *Conn) TailnetFleet() error {
 		}
 		if f, ok := FleetWithURL(c.Base); ok {
 			c.Tailnet, c.Host, c.id = f.Tailnet, f.Host, f.ID
+		} else {
+			c.bare = true
 		}
 		return nil
 	}
 	f, err := FleetFor(st, os.Stderr, true)
 	if err != nil {
 		return err
+	}
+	if why := Lost(st, f); why != "" {
+		NoteToken(why)
 	}
 	_ = MigrateSingleFiles()
 	SaveLast(f.Tailnet)
@@ -63,6 +71,7 @@ func (c *Conn) use(f Fleet) {
 		*c = Conn{Agent: c.Agent, Timeout: c.Timeout, Looked: c.Looked}
 	}
 	c.Base, c.Tailnet, c.Host, c.Reached, c.id = f.URL, f.Tailnet, f.Host, f.Reached, f.ID
+	c.bare = false
 }
 
 // moved: the tailnet's saved fleetd did not answer at all, so look for it
@@ -77,7 +86,13 @@ func (c *Conn) moved(err error) bool {
 	if serr != nil || st.Tailnet != c.Tailnet {
 		return false
 	}
-	f, derr := DiscoverFleet(st, os.Stderr, Fleet{URL: c.Base, Host: c.Host}, true)
+	was := Fleet{URL: c.Base}
+	for _, o := range AllFleets() {
+		if o.Tailnet == c.Tailnet && o.URL == c.Base {
+			was.Device = o.Device
+		}
+	}
+	f, derr := DiscoverFleet(st, os.Stderr, was, true)
 	if derr != nil {
 		return false
 	}
@@ -99,6 +114,10 @@ func (c *Conn) reachedNow() {
 	}
 	TouchFleet(c.Tailnet, c.Reached)
 }
+
+// LinkConn is a way to an address that a link or a file named. It carries no
+// token or key of this machine's.
+func LinkConn(base string) *Conn { return &Conn{Base: base, bare: true} }
 
 // Open sends a request that streams: no overall timeout (a transfer takes as
 // long as it takes), and the body is sent as it is read. A failing status is
@@ -146,6 +165,9 @@ type Conn struct {
 	// is the host that Base was saved for.
 	here func(ctx context.Context, token bool) (netip.Addr, error)
 	id   string // its host in the book; "" when it is not known to be one
+	// bare: Base came from a link, or was saved for no known tailnet. No token
+	// or key of this machine's goes there.
+	bare bool
 	// What a Book sets: the connections to use, itself, and whether the host
 	// is another machine though its address is a loopback one.
 	way    http.RoundTripper
@@ -224,6 +246,12 @@ func (c *Conn) FleetOperatorToken() (string, error) {
 		return "", nil
 	}
 	names := strings.TrimSpace(os.Getenv(OperatorTokenTailnetEnv))
+	if c.bare {
+		if env != "" {
+			NoteToken(fmt.Sprintf("%s is not sent to %s: no saved host of a tailnet is there", OperatorTokenEnv, c.Base))
+		}
+		return "", nil
+	}
 	if c.Tailnet == "" && (names == "" || env == "") { // FLEETD_URL's, a fleet host's, or a saved server on no known tailnet
 		yaml, _ := HasFleetYAML()
 		given := os.Getenv("FLEETD_URL") != ""

@@ -118,6 +118,7 @@ func fleetsCmd(args []string) error {
 		r.Dir, _ = hosts.HostDir(f.ID)
 		if st != nil && st.Tailnet == f.Tailnet {
 			r.Current, r.Path = true, hosts.PathTo(st, f.URL, f.Host)
+			r.Why = hosts.Lost(st, f)
 		}
 		rows = append(rows, r)
 	}
@@ -140,7 +141,8 @@ type fleetRow struct {
 	hosts.Fleet
 	Path    string `json:"path,omitempty"`
 	Current bool   `json:"current"`
-	Dir     string `json:"dir"` // its own files: operator.token, the TUI's choices
+	Why     string `json:"why,omitempty"` // Tailscale knows no device there: what to do
+	Dir     string `json:"dir"`           // its own files: operator.token, the TUI's choices
 }
 
 func printFleets(w io.Writer, rows []fleetRow, now time.Time) {
@@ -160,4 +162,9 @@ func printFleets(w io.Writer, rows []fleetRow, now time.Time) {
 		fmt.Fprintf(tw, "%s %s\t%s\t%s\t%s\t%s\t%s\n", mark, r.Tailnet, name, r.Host, r.URL, path, seenAgo(r.Reached, now))
 	}
 	_ = tw.Flush()
+	for _, r := range rows {
+		if r.Why != "" {
+			fmt.Fprintf(w, "%s: %s\n", r.Tailnet, r.Why)
+		}
+	}
 }

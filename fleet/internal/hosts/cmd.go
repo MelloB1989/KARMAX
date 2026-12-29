@@ -92,6 +92,9 @@ func Cmd(ctx context.Context, args []string, out io.Writer) error {
 			did = "saved already, and now up to date"
 		}
 		fmt.Fprintf(out, "%s: %s (%s), which knows you as %s\n", did, st.Name, where(st.Host), st.Scope)
+		if st.Why != "" {
+			fmt.Fprintln(out, st.Why)
+		}
 		return nil
 	}
 	h, err := b.Find(pos[0])
@@ -117,6 +120,9 @@ func Cmd(ctx context.Context, args []string, out io.Writer) error {
 			}
 		} else if st.State == StateUp {
 			fmt.Fprintf(out, "%s is up (%s), and knows you as %s\n", st.Name, where(st.Host), st.Scope)
+			if st.Why != "" {
+				fmt.Fprintln(out, st.Why)
+			}
 		}
 		if st.State != StateUp {
 			return fmt.Errorf("%s is %s: %s", st.Name, stateWord(st.State), st.Why)

@@ -1,6 +1,7 @@
 package hosts
 
 import (
+	"cmp"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -46,6 +47,7 @@ type device struct {
 	id, name, ip string
 	owner        int // 0: this machine's owner
 	offline      bool
+	host, dns    string // its own name for itself, and Tailscale's full one; from name when empty
 }
 
 // fakeTailscale is a LocalAPI whose tailnet and devices the test changes.
@@ -53,6 +55,7 @@ type fakeTailscale struct {
 	mu    sync.Mutex
 	on    string
 	nets  map[string][]device
+	self  string // this machine's own name for itself, "laptop" when empty
 	asked int
 }
 
@@ -91,13 +94,13 @@ func (f *fakeTailscale) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Online                bool
 		UserID                int
 	}
-	st := map[string]any{"BackendState": "Running", "CurrentTailnet": map[string]string{"Name": on},
-		"Self": peer{ID: "self", HostName: "laptop", DNSName: "laptop." + on + ".", TailscaleIPs: []string{"100.64.9.9"}, Online: true, UserID: 1},
+	st := map[string]any{"BackendState": "Running", "CurrentTailnet": map[string]string{"Name": on, "MagicDNSSuffix": on},
+		"Self": peer{ID: "self", HostName: cmp.Or(f.self, "laptop"), DNSName: "laptop." + on + ".", TailscaleIPs: []string{"100.64.9.9"}, Online: true, UserID: 1},
 		"User": map[string]any{"1": map[string]string{"LoginName": "ada@example.com"}, "2": map[string]string{"LoginName": "grace@example.com"}}}
 	if r.URL.Query().Get("peers") != "false" {
 		m := map[string]peer{}
 		for _, d := range devices {
-			m["nodekey:"+d.id] = peer{ID: d.id, HostName: d.name, DNSName: d.name + "." + on + ".", TailscaleIPs: []string{d.ip}, Online: !d.offline, UserID: 1 + d.owner}
+			m["nodekey:"+d.id] = peer{ID: d.id, HostName: cmp.Or(d.host, d.name), DNSName: cmp.Or(d.dns, d.name+"."+on) + ".", TailscaleIPs: []string{d.ip}, Online: !d.offline, UserID: 1 + d.owner}
 		}
 		st["Peer"] = m
 	}

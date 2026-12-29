@@ -232,7 +232,7 @@ func (m *Many) ask(ctx context.Context, w *watched, t http.RoundTripper) (answer
 	if st.State != StateUp {
 		return false, &heldBack{st.State, st.Why}
 	}
-	m.seen(w, func(d *HostDesk) { d.State, d.Why, d.Scope, d.Has = StateUp, "", st.Scope, st.Has })
+	m.seen(w, func(d *HostDesk) { d.State, d.Why, d.Scope, d.Has = StateUp, m.b.lost(&w.rec), st.Scope, st.Has })
 	since, gap := "", pollGap
 	for {
 		began := time.Now()

@@ -56,6 +56,8 @@ type record struct {
 	Shared bool `json:"shared,omitempty"`
 	// unsure: Shared, but fleets.json cannot be read, so the folder may be another's by now.
 	unsure bool
+	// left: the folder that it was taken over with changed hosts in an older fleetctl.
+	left bool
 }
 
 // bookFile is hosts.json.
@@ -163,6 +165,10 @@ func (b *Book) load() (f bookFile, changed bool, err error) {
 				h.ID = id // every process that takes it over makes the same one
 			}
 		}
+	}
+	for i := range f.Hosts {
+		h := &f.Hosts[i]
+		h.left = h.Old != "" && !h.Shared && slices.Contains(f.Apart, h.Tailnet)
 	}
 	return f, changed, nil
 }
@@ -489,5 +495,13 @@ func (b *Book) token(h *record) (string, error) {
 		NoteToken(fmt.Sprintf("the token kept for %s is not used: %s cannot be read, so whose it is now is not known", h.Name, filepath.Join(b.dir, fleetsJSON)))
 		return "", nil
 	}
-	return ReadOperatorToken(filepath.Join(b.folder(h), TokenFile))
+	own := filepath.Join(b.folder(h), TokenFile)
+	tok, err := ReadOperatorToken(own)
+	if tok == "" && err == nil && h.left {
+		file := filepath.Join(b.dir, "fleets", FleetKey(h.Tailnet), TokenFile)
+		if _, err := os.Stat(file); err == nil {
+			NoteToken(fmt.Sprintf("the token in %s is not used for %s: an older fleetctl moved that folder to another host, so whose it is is not known; if it is this host's, copy it to %s", file, h.Name, own))
+		}
+	}
+	return tok, err
 }
