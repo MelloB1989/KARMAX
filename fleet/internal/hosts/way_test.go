@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
 // desk answers what a check and a list ask for; with a token it wants it.
@@ -417,4 +418,40 @@ func TestUseAndCurrent(t *testing.T) {
 			t.Fatalf("a command without --host goes to %s: %v", c.Base, err)
 		}
 	}
+}
+
+// A follower that starts on one saved host and moves to a tailnet's takes nothing along.
+func TestAFollowerLeavesTheTokenBehind(t *testing.T) {
+	b := emptyBook(t)
+	here, there := newBox(t, desk(tokA, "")), newBox(t, desk("", ""))
+	put(t, filepath.Join(os.Getenv("HOME"), fleetdToken), tokA)
+	st, err := b.Add(soon(t), Host{URL: here.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTailscale(t, netA, map[string][]device{netA: nil})
+	if err := SaveFleet(Fleet{Tailnet: netA, URL: there.URL, Host: "box-b", Reached: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := b.Conn(st.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := NewFollower(mustTailscaled(t), c, "")
+	f.Poll(soon(t))
+	if _, err := (&API{C: c, F: f}).Desk(soon(t), 0); err != nil {
+		t.Fatal(err)
+	}
+	if there.requests() == 0 || there.saw("Bearer") {
+		t.Fatalf("%d requests, %q", there.requests(), there.tokens())
+	}
+}
+
+func mustTailscaled(t *testing.T) tailnet.Statuser {
+	t.Helper()
+	ts, err := Tailscaled()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ts
 }

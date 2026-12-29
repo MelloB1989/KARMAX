@@ -55,8 +55,12 @@ func (c *Conn) TailnetFleet() error {
 	return nil
 }
 
-// use points c at f.
+// use points c at f. What a Book bound to another host, its token first, does
+// not come along.
 func (c *Conn) use(f Fleet) {
+	if c.book != nil {
+		*c = Conn{Agent: c.Agent, Timeout: c.Timeout, Looked: c.Looked}
+	}
 	c.Base, c.Tailnet, c.Host, c.Reached, c.id = f.URL, f.Tailnet, f.Host, f.Reached, f.ID
 }
 
