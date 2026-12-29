@@ -41,6 +41,17 @@ func ownPod(c *Caller, x agentchat.Chat) bool {
 	return c != nil && c.Login != "" && strings.EqualFold(c.Login, x.Owner)
 }
 
+// maySteer is nil when a caller who may use a chat may also write in it,
+// answer, stop an answer and change it. In a devpod only its owner may, and no
+// other right counts: what runs there can read the owner's logins. Others see
+// the chat, and end it. m's lock may be held (Send, Answer), so nothing here may take it.
+func (a agentChats) maySteer(c *Caller, m *agentchat.Manager, x agentchat.Chat) error {
+	if ownPod(c, x) || x.Pod == nil && !m.Config().Profiles[x.Profile].Devpod {
+		return nil
+	}
+	return forbidden{errors.New("only its owner writes in this chat or changes it: it runs in their devpod. You may see it and end it")}
+}
+
 var errSharedDevice = errors.New("a device that is shared from another tailnet has no part in a devpod's access and backups")
 
 // devpod answers the routes of docs/DEVPODS.md; done is false for any other.

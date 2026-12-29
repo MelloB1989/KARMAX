@@ -171,6 +171,11 @@ func (a agentChats) sessions(ctx context.Context, d ChatDesk, c chatRights, ss .
 func (a agentChats) kind(c *Caller, m *agentchat.Manager, x agentchat.Chat) fleetapi.ChatSession {
 	v := a.view(m, x)
 	v.Kind, v.Settings = fleetapi.KindAgent, a.settings(c, m, x)
+	if a.maySteer(c, m, x) != nil {
+		v.Can = slices.DeleteFunc(v.Can, func(can string) bool {
+			return can == fleetapi.CanSend || can == fleetapi.CanAnswer || can == fleetapi.CanStop
+		})
+	}
 	if y, err := m.LastMessage(v.ID); err == nil && y.Role != "" {
 		v.Last = lastWords(fleetapi.ChatMessage{Role: y.Role, Text: y.Text, Time: y.At})
 	}

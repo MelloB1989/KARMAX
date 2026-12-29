@@ -118,7 +118,11 @@ func podBackup(chat, session string) []byte {
 }
 
 func newPodRig(t *testing.T) (*memberRig, *agentchat.Manager, podOps, *podDocker) {
-	m := newMemberRig(t, podGroups)
+	return newPodRigWith(t, podGroups, nil)
+}
+
+func newPodRigWith(t *testing.T, groups string, set func(*devpods.Manager)) (*memberRig, *agentchat.Manager, podOps, *podDocker) {
+	m := newMemberRig(t, groups)
 	db, err := ledger.Open(filepath.Join(t.TempDir(), "l.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +134,9 @@ func newPodRig(t *testing.T) (*memberRig, *agentchat.Manager, podOps, *podDocker
 	pods := &devpods.Manager{Config: devpods.Config{Exec: []string{"docker"}, Image: "i", Max: 2, PerAccount: 2, CPU: 1, CPUShare: 1, MemGB: 1, Processes: 64},
 		Docker: d, Awake: func(context.Context) bool { return true }, Rooms: func() []accounts.Account { return []accounts.Account{{Name: "a1", WeekRoom: 5}} },
 		Login: func(string) string { return "login" }, Live: man.PodLive, Changed: man.PodChanged, Broker: b, Log: t.Logf}
+	if set != nil { // before it runs
+		set(pods)
+	}
 	b.Notify, b.Owner = pods.Notify, func(chat string) string { c, _ := man.Get(chat); return strings.ToLower(c.Owner) }
 	man.Pods, man.Host = pods, func(string) agentchat.Host { return pods }
 	if err := man.Load(); err != nil {

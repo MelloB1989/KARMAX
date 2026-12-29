@@ -423,6 +423,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	f.probeDue(now)
 	f.checkLogins(now)       // signedout.go
 	f.checkClaudeTokens(now) // claudetokens.go
+	f.checkLeftOut(now)      // claudelogins.go
 	var wg sync.WaitGroup
 	for i, name := range names {
 		wg.Add(1)

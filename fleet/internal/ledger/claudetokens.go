@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS claude_tokens (
 CREATE TABLE IF NOT EXISTS claude_token_uses (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, login TEXT NOT NULL, task TEXT NOT NULL, via TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS claude_token_uses_login ON claude_token_uses(login, id);
+CREATE TABLE IF NOT EXISTS claude_logins (
+  agent TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE, by_login TEXT NOT NULL, at INTEGER NOT NULL);
 `
 
 // ErrNoClaudeToken is a person without a token.
@@ -158,6 +160,46 @@ func (db *DB) ClaudeTokenUses(login string, limit int) ([]ClaudeTokenUse, error)
 		}
 		u.At = fromNanos(at)
 		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// ClaudeLogin is an agent that logs in with a person's own token: one agent for a token, and one token for an agent.
+type ClaudeLogin struct {
+	Agent, Login, By string
+	At               time.Time
+}
+
+// PutClaudeLogin files that an agent has a person's token; the same again changes nothing.
+func (db *DB) PutClaudeLogin(l ClaudeLogin) error {
+	_, err := db.sql.Exec(`INSERT INTO claude_logins(agent, login, by_login, at) VALUES(?,?,?,?)
+		ON CONFLICT(agent) DO UPDATE SET by_login=excluded.by_login, at=excluded.at WHERE login=excluded.login`,
+		l.Agent, loginKey(l.Login), l.By, nanos(l.At))
+	return err
+}
+
+// RemoveClaudeLogin forgets which agent has a person's token.
+func (db *DB) RemoveClaudeLogin(login string) error {
+	_, err := db.sql.Exec(`DELETE FROM claude_logins WHERE login=?`, loginKey(login))
+	return err
+}
+
+// ClaudeLogins is every agent with a person's token.
+func (db *DB) ClaudeLogins() ([]ClaudeLogin, error) {
+	rows, err := db.sql.Query(`SELECT agent, login, by_login, at FROM claude_logins ORDER BY agent`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ClaudeLogin
+	for rows.Next() {
+		var l ClaudeLogin
+		var at int64
+		if err := rows.Scan(&l.Agent, &l.Login, &l.By, &at); err != nil {
+			return nil, err
+		}
+		l.At = fromNanos(at)
+		out = append(out, l)
 	}
 	return out, rows.Err()
 }

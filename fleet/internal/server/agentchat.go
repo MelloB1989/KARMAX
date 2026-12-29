@@ -390,6 +390,11 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		return nil, err
 	}
 	messages := strings.HasSuffix(r.URL.Path, fleetapi.PathChatMessages)
+	if r.Method != http.MethodGet && r.Method != http.MethodDelete && !strings.HasSuffix(r.URL.Path, fleetapi.PathChatRead) {
+		if err := a.maySteer(c, m, x); err != nil {
+			return nil, err
+		}
+	}
 	switch {
 	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatRead):
 		return a.readUpto(w, r, m)
@@ -457,6 +462,9 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 		c, err := a.now(r)
 		if err == nil && !a.may(c, m, x) {
 			err = noChat(x.ID)
+		}
+		if err == nil {
+			err = a.maySteer(c, m, x)
 		}
 		return err
 	}

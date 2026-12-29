@@ -62,6 +62,10 @@ Roster and records (fleetd):
                                       access handed over when a command there needs it (docs/DEVPODS.md)
   devpods ls [--json] | end <id>      every devpod: who, state, account, its use, since (admins) | end a chat
                                       and destroy its devpod
+  claude-tokens [ls] [--json] | use <login> <agent> | free <login>
+                                      people's Claude tokens, never a value, and which agent logs in with whose | make
+                                      one the login of an agent | take it back; both from the next render and up on.
+                                      From an admin's own computer (docs/CLAUDE-TOKENS.md)
   sessions [--json]                   the operator's own Claude Code sessions on fleetd's machine (the desk):
                                       where each is, what it is working on, what it waits for, and
                                       which project a lead leads (full scope)
@@ -757,6 +761,8 @@ func run(cmd string, args []string) error {
 		return quotaCmd(args)
 	case "devpods":
 		return devpodsCmd(args)
+	case "claude-tokens":
+		return claudeTokensCmd(args)
 	case "sessions":
 		return sessionsCmd(args)
 	case "skills":
@@ -1728,7 +1734,7 @@ func renderCurrent(cfg *config.Config, yamlPath string) error {
 	if rendered.IsZero() {
 		return nil // never rendered: up says so itself
 	}
-	for _, src := range []string{yamlPath, cfg.EnvFile} {
+	for _, src := range []string{yamlPath, cfg.EnvFile, hostctl.LoginDir(cfg)} {
 		if st, err := os.Stat(src); err == nil && st.ModTime().After(rendered) {
 			return fmt.Errorf("%s changed after the last render: run fleetctl render, then fleetctl up", src)
 		}

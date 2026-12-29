@@ -23,6 +23,8 @@ type ClaudeTokenOps interface {
 	ClaudeTokenList(now time.Time) (daemon.ClaudeTokenList, error)
 	PutClaudeToken(ctx context.Context, login, value, account string, poolTold bool, now time.Time) (daemon.ClaudeTokenInfo, error)
 	RemoveClaudeToken(ctx context.Context, login, by string) error
+	GiveClaudeToken(login, agent, by string, now time.Time) error
+	TakeClaudeToken(login, by string) (agent string, err error)
 }
 
 const (
@@ -150,6 +152,41 @@ func claudeTokenRoutes(route func(string, func(http.ResponseWriter, *http.Reques
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, nil
+	}, full)
+	route("PUT "+pathClaudeTokens+"/{login}/agent", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		c, err := tokenAdmin(r)
+		if err != nil {
+			return nil, err
+		}
+		o, err := opsAs[ClaudeTokenOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		var in struct {
+			Agent string `json:"agent"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, mostClaudeToken)).Decode(&in) != nil || in.Agent == "" {
+			return nil, &daemon.ClaudeTokenError{Status: http.StatusBadRequest, Text: "want agent, an agent's name"}
+		}
+		if err := o.GiveClaudeToken(r.PathValue("login"), in.Agent, c.Login, time.Now()); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "agent": in.Agent}, nil
+	}, full)
+	route("DELETE "+pathClaudeTokens+"/{login}/agent", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		c, err := tokenAdmin(r)
+		if err != nil {
+			return nil, err
+		}
+		o, err := opsAs[ClaudeTokenOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		agent, err := o.TakeClaudeToken(r.PathValue("login"), c.Login)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "agent": agent}, nil
 	}, full)
 }
 

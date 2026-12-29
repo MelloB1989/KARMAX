@@ -47,6 +47,9 @@ func (a agentChats) answer(w http.ResponseWriter, r *http.Request, m *agentchat.
 		if err == nil && !a.may(c, m, x) {
 			err = noChat(x.ID)
 		}
+		if err == nil {
+			err = a.maySteer(c, m, x)
+		}
 		return err
 	}); err != nil {
 		return nil, err

@@ -6,7 +6,9 @@ in any, and nothing stays there. It has its owner's own short-lived access (GitH
 needs it, and a backup of its session goes to that machine after each turn.
 
 **Known and accepted:** Claude's login, one of the fleet's own accounts, is inside the devpod, and who chats there can
-read it. So give such a profile to your own team alone. The login is masked in the stream, the ledger and the backup.
+read it. So give such a profile to your own team alone.
+Only its owner writes in a devpod's chat, answers, stops an answer or changes the chat. Admins and `sessions: all` see it and end it,
+and are refused the rest (403). The login is masked in the stream, the ledger and the backup.
 
 ## Limits
 

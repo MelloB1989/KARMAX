@@ -615,7 +615,7 @@ func (f *Fleet) loginWorked(ctx context.Context, name string, now time.Time) {
 	f.mu.Unlock()
 	f.loginBack(ctx, w.Account, func(d *reconcile.DeadLogin) {
 		if mine(d.On) {
-			*d = reconcile.DeadLogin{AsideBack: d.AsideBack}
+			*d = reconcile.DeadLogin{AsideBack: d.AsideBack, Gone: d.Gone}
 		}
 	}, now)
 	f.asideUnsure(ctx, w.Account, now)

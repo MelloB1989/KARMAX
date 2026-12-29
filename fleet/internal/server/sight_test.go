@@ -1080,6 +1080,8 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"DELETE /v1/devpods/{owner}":                         {no, no, no, ""},
 	"PUT /v1/claude-tokens/me":                           {no, no, no, ""},
 	"DELETE /v1/claude-tokens/{login}":                   {no, no, no, ""},
+	"PUT /v1/claude-tokens/{login}/agent":                {no, no, no, ""},
+	"DELETE /v1/claude-tokens/{login}/agent":             {no, no, no, ""},
 	"POST /v1/merges/cancel":                             {no, no, no, ""},
 	"DELETE /v1/chat/sessions/{id}/messages/{message}":   {no, no, no, ""},
 	"POST /v1/chat/sessions/{id}/messages/{message}/out": {no, no, no, ""},

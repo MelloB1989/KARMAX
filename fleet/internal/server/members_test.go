@@ -246,6 +246,8 @@ GET /v1/devpods
 DELETE /v1/devpods/{owner}
 GET /v1/claude-tokens
 DELETE /v1/claude-tokens/{login}
+PUT /v1/claude-tokens/{login}/agent
+DELETE /v1/claude-tokens/{login}/agent
 POST /v1/done
 POST /v1/tasks/{id}/brief
 PUT /v1/agents/{agent}/files
