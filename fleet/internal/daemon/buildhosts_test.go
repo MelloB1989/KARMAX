@@ -62,14 +62,14 @@ func (h *comeAndGo) Cleanup(ctx context.Context, host sched.Host, sc sched.Confi
 	return h.fakeHosts.Cleanup(ctx, host, sc, id)
 }
 
-func (h *comeAndGo) Start(ctx context.Context, host sched.Host, sc sched.Config, j sched.Job, image string, ms []sched.CacheMount, env []byte) error {
+func (h *comeAndGo) Start(ctx context.Context, host sched.Host, sc sched.Config, j sched.Job, image string, ms []sched.CacheMount, env []byte, handed func() error) error {
 	if err := h.gone(host.Name); err != nil {
 		return err
 	}
 	h.dmu.Lock()
 	h.startOn = append(h.startOn, j.ID+"@"+host.Name)
 	h.dmu.Unlock()
-	return h.fakeHosts.Start(ctx, host, sc, j, image, ms, env)
+	return h.fakeHosts.Start(ctx, host, sc, j, image, ms, env, handed)
 }
 
 func (h *comeAndGo) Follow(ctx context.Context, host sched.Host, sc sched.Config, id string, w, e io.Writer) (int, error) {

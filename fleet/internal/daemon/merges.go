@@ -562,6 +562,9 @@ func (f *Fleet) startChecks(ctx context.Context, p *ledger.Project, m *ledger.Me
 		f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GateFailed), CIJob: ptr(""), Checked: &commit, Error: &why}, now)
 		f.removeTrees(m)
 	}
+	if commit == m.Head && len(f.cfg.Skills.Library) == 0 && m.Note != "" { // of checks that ran before
+		f.setMerge(m, ledger.MergeUpdate{Note: ptr("")}, now)
+	}
 	if commit == m.Head && len(f.cfg.Skills.Library) > 0 { // what the task made; a merge with the moved base is the jobs' to check
 		v, missed, err := f.mergeRules(ctx, m, now) // rules.go
 		if err != nil {
@@ -655,6 +658,42 @@ func untested(j *ledger.Job) string {
 	return j.State + ": " + j.Error
 }
 
+// passedWithout says without which test, or perhaps without one, a check ended 0, for the host holds files back for their
+// names; "" when it had them all.
+func passedWithout(j *ledger.Job) string {
+	if j.State != ledger.JobDone || j.ExitCode == nil || *j.ExitCode != 0 {
+		return ""
+	}
+	return withoutTest(*j) // rules.go
+}
+
+// checksPassed opens the checks' gate, and notes on the merge each check that ran on other files than the commit's.
+func (f *Fleet) checksPassed(m *ledger.Merge, now time.Time) {
+	note := m.Note
+	for _, id := range jobIDs(m.CIJob) {
+		j, err := f.db.GetJob(id)
+		if err != nil {
+			f.Log("merge %d: check job %s: %v", m.ID, id, err)
+			continue
+		}
+		if j.Clean == nil || *j.Clean {
+			continue
+		}
+		why := fmt.Sprintf("check %q passed on files that are not all those of %s", j.Cmd, shortSHA(m.Checked))
+		if n := max(j.HeldCount, len(j.Held)); n > 0 {
+			why += fmt.Sprintf(" (%d held back for their names: %s)", n, clip(strings.Join(j.Held, ", "), 300))
+		}
+		if !strings.Contains(note, why) {
+			note = strings.TrimPrefix(note+"; "+why, "; ")
+		}
+	}
+	u := ledger.MergeUpdate{CI: ptr(ledger.GatePassed)}
+	if note != m.Note {
+		u.Note = &note
+	}
+	f.setMerge(m, u, now)
+}
+
 func untestedKey(m *ledger.Merge) string { return fmt.Sprintf("merge:%d:again:", m.ID) }
 
 // untestedJobs is a merge's check jobs that ended without testing anything, by their place in CIJob.
@@ -675,6 +714,10 @@ func (f *Fleet) untestedState(m *ledger.Merge) untestedJobs {
 		if err != nil {
 			f.Log("merge %d: check job %s: %v", m.ID, id, err)
 			continue // the next tick looks again
+		}
+		if why := passedWithout(j); why != "" && !u.spent { // it would run without it again
+			u.spent, u.why = true, fmt.Sprintf("check %q passed %s (job %s)", j.Cmd, why, j.ID)
+			continue
 		}
 		why := untested(j)
 		if why == "" {
@@ -1057,7 +1100,7 @@ func (f *Fleet) readGates(m *ledger.Merge, now time.Time) gates {
 		ci, why := f.checksState(m)
 		switch ci {
 		case ledger.GatePassed:
-			f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GatePassed)}, now)
+			f.checksPassed(m, now)
 		case ledger.GateFailed:
 			f.cancelChecks(m, now)
 			f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GateFailed), Error: &why}, now)
@@ -1194,7 +1237,8 @@ func (f *Fleet) askedVerdict(task string) time.Time {
 }
 
 // checksState is the CI gate from its jobs: passed when every one exited 0, failed at the first that did not. One that
-// ended without testing anything leaves it pending: checkAgain queues it again.
+// ended without testing anything leaves it pending: checkAgain queues it again. So does one that passed without a test of
+// the commit: that one waits for the lead.
 func (f *Fleet) checksState(m *ledger.Merge) (string, string) {
 	ids := jobIDs(m.CIJob)
 	if len(ids) == 0 {
@@ -1209,7 +1253,7 @@ func (f *Fleet) checksState(m *ledger.Merge) (string, string) {
 			continue
 		}
 		switch {
-		case !j.Done() || untested(j) != "":
+		case !j.Done() || untested(j) != "" || passedWithout(j) != "":
 			state = ledger.GatePending
 		case j.State == ledger.JobTimeout:
 			return ledger.GateFailed, fmt.Sprintf("check %q did not end in time on %s: it was stopped by its timeout (%s); its log: fleetctl job log %s", j.Cmd, shortSHA(m.Checked), firstNonEmpty(j.Error, j.State), j.ID)
@@ -1407,7 +1451,7 @@ func (f *Fleet) recheckDone(ctx context.Context, p *ledger.Project, m *ledger.Me
 		f.settleMerge(ctx, p, m.ID, now)
 		return
 	}
-	f.setMerge(m, ledger.MergeUpdate{CI: ptr(ledger.GatePassed)}, now)
+	f.checksPassed(m, now)
 	rl := f.repoLock(m.Repo)
 	if !rl.TryLock() {
 		return

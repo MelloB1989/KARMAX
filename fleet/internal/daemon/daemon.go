@@ -223,6 +223,7 @@ type Fleet struct {
 	dockerEndpoint     func(ctx context.Context, exec []string) (string, error) // machines.go
 	sshAddr            func(ctx context.Context, target string) string
 	logsTail           time.Duration // how long a job's log may go on after the job has ended
+	stopLook           time.Duration // how long after a failure fleetd may hear that it was a stop of itself (stopsNow)
 	snaps              snapState
 	merges             mergeState
 	bg                 bgState // the passes running beside the tick (big.go)
@@ -269,7 +270,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 	}
 	f := &Fleet{cfg: cfg, db: db, box: known, push: push, notify: notify,
 		locks: map[string]*sync.Mutex{}, states: map[string]reconcile.State{}, quotas: quotas, dead: map[string]reconcile.DeadLogin{}, logins: map[string]*loginWatch{}, Log: func(string, ...any) {}, startLog: log.Printf,
-		waitEvery: 500 * time.Millisecond, hostPoll: time.Second, hostLook: 10 * time.Second, logsTail: time.Minute, downWait: 5 * time.Second,
+		waitEvery: 500 * time.Millisecond, hostPoll: time.Second, hostLook: 10 * time.Second, logsTail: time.Minute, stopLook: 2 * time.Second, downWait: 5 * time.Second,
 		dockerEndpoint: dockerEndpoint, sshAddr: sshAddr, git: runGit, relayBackoff: []time.Duration{5 * time.Second, 15 * time.Second},
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},

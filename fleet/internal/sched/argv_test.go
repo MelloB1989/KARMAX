@@ -363,6 +363,16 @@ func TestEnvFileAndCleanup(t *testing.T) {
 	if _, err := cfg.ExitArgs(h, "../x"); err == nil {
 		t.Error("bad id accepted")
 	}
+	rec, err := cfg.RecordArgs(h, "j1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := strings.Join(rec, " "); !strings.HasSuffix(s, "sh /var/lib/fleet/jobs/j1/exit") || !strings.Contains(s, "dst=/var/lib/fleet/jobs,readonly") {
+		t.Errorf("record %s", s)
+	}
+	if _, err := cfg.RecordArgs(h, "../x"); err == nil {
+		t.Error("bad id accepted")
+	}
 }
 
 func TestOrphans(t *testing.T) {

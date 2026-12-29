@@ -506,7 +506,7 @@ func tarName(s string) (string, error) {
 // local reports whether a clean relative path stays inside its root.
 func local(p string) bool { return p != ".." && !strings.HasPrefix(p, "../") && !path.IsAbs(p) }
 
-func (d *dockerHosts) Start(ctx context.Context, h sched.Host, sc sched.Config, j sched.Job, image string, mounts []sched.CacheMount, env []byte) error {
+func (d *dockerHosts) Start(ctx context.Context, h sched.Host, sc sched.Config, j sched.Job, image string, mounts []sched.CacheMount, env []byte, handed func() error) error {
 	ctx, cancel := context.WithTimeout(ctx, d.f.cfg.Compute.StartTimeout)
 	defer cancel()
 	if len(env) > 0 {
@@ -531,6 +531,9 @@ func (d *dockerHosts) Start(ctx context.Context, h sched.Host, sc sched.Config, 
 	argv, err := sc.RunArgs(h, j, image, sc.JobDir(j.ID), ms)
 	if err != nil {
 		return err
+	}
+	if err := handed(); err != nil {
+		return fmt.Errorf("not given to docker: %w", err)
 	}
 	_, err = run(ctx, argv, nil)
 	return err
@@ -647,6 +650,34 @@ func (d *dockerHosts) Evict(ctx context.Context, h sched.Host, sc sched.Config, 
 	}
 	_, err = run(ctx, argv, nil)
 	return err
+}
+
+func (d *dockerHosts) Recorded(ctx context.Context, h sched.Host, sc sched.Config, jobID string) (int, bool, error) {
+	argv, err := sc.RecordArgs(h, jobID)
+	if err != nil {
+		return 0, false, err
+	}
+	out, err := run(ctx, argv, nil)
+	if err != nil {
+		return 0, false, err
+	}
+	rec := strings.TrimSpace(string(out))
+	if rec == "" {
+		return 0, false, nil
+	}
+	code, err := strconv.Atoi(rec)
+	if err != nil {
+		return 0, false, fmt.Errorf("the job's exit record says %q", clip(rec, 100))
+	}
+	return code, true, nil
+}
+
+func (d *dockerHosts) Stop(ctx context.Context, h sched.Host, jobID string) (bool, error) {
+	_, err := run(ctx, append(slices.Clone(h.Exec), "kill", sched.ContainerName(jobID)), nil)
+	if err != nil && strings.Contains(err.Error(), "is not running") {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (d *dockerHosts) Cleanup(ctx context.Context, h sched.Host, sc sched.Config, jobID string) error {

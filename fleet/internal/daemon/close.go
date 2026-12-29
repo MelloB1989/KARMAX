@@ -563,7 +563,7 @@ func (f *Fleet) closeByHand(ctx context.Context, id string, in fleetapi.ProjectC
 	default:
 		return fmt.Errorf("%w: project %s is %s", ErrConflict, id, p.State)
 	}
-	if in.Outcome != "" || in.Reason != "" || in.Merged != nil {
+	if in.Outcome != "" || in.Reason != "" || in.Merged != nil || in.LeadSession != "" {
 		return f.closeWithOutcome(ctx, *p, in, now)
 	}
 	f.settleMilestones(id, now)
@@ -634,11 +634,66 @@ func (f *Fleet) closeWithOutcome(ctx context.Context, p ledger.Project, in fleet
 			return fmt.Errorf("%w: project %s's lead is in a turn: try again when it is idle, or close it with --now", ErrConflict, p.ID)
 		}
 	}
-	ok, err := f.db.CloseProjectAs(p.ID, in.Outcome, reason, merged, leadNames(p), now)
+	if err := f.leadSessionNamed(ctx, p, in.LeadSession); err != nil {
+		return err
+	}
+	ok, err := f.db.CloseProjectAs(p.ID, in.Outcome, reason, in.LeadSession, merged, leadNames(p), now)
 	if ok && err == nil {
 		f.event(p.Lead, "fleet.project_outcome", "", map[string]string{"project": p.ID, "outcome": in.Outcome, "reason": reason, "merged": strings.Join(merged, ",")})
 	}
 	return f.closed(ctx, p, ok, err, now)
+}
+
+// leadSessionNamed says why session, which a close names as the lead's ("" names none), cannot be taken for it: fleetd
+// knows another, or there is no transcript of it to keep.
+func (f *Fleet) leadSessionNamed(ctx context.Context, p ledger.Project, session string) error {
+	if session == "" {
+		return nil
+	}
+	if !resumeID.MatchString(session) {
+		return fmt.Errorf("%w: lead_session %q is no session id", ErrBadInput, session)
+	}
+	notKnown := fmt.Errorf("%w: whether session %s is of project %s's lead is not known now: try again", ErrConflict, session, p.ID)
+	lc, ok := f.leadDesk().(leadCloser)
+	if !ok {
+		return notKnown
+	}
+	known := p.LeadSession
+	switch s, foreign, err := f.leadSession(ctx, p); {
+	case err != nil || s != nil && s.Unseen:
+		return notKnown
+	case foreign != "":
+		return fmt.Errorf("%w: %s", ErrConflict, foreign)
+	case s != nil:
+		known = firstNonEmpty(s.Claude, known)
+		if known == "" {
+			return notKnown // it runs, and has not said in which session yet
+		}
+	}
+	if known != "" && known != session {
+		return fmt.Errorf("%w: the lead of project %s was last seen in session %s, not %s", ErrConflict, p.ID, known, session)
+	}
+	ps, err := f.db.Projects(true)
+	if err != nil {
+		return err
+	}
+	for _, o := range ps {
+		if o.ID != p.ID && o.LeadSession == session {
+			return fmt.Errorf("%w: session %s is of project %s's lead, not of %s's", ErrConflict, session, o.ID, p.ID)
+		}
+	}
+	if err := f.conversationFree(ctx, session, p.Lead); errors.Is(err, ErrConflict) {
+		return err
+	} else if err != nil {
+		return notKnown
+	}
+	switch has, err := lc.Resumable(f.cfg.Leads.User, session); {
+	case err != nil:
+		return fmt.Errorf("%w: %v", notKnown, err)
+	case !has:
+		return fmt.Errorf("%w: session %s has no transcript", ErrBadInput, session)
+	}
+	return nil
 }
 
 // leadNames are the names a project's lead goes by: its desk session's, and leadName, which its token acts as.

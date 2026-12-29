@@ -30,6 +30,7 @@ type fakeHosts struct {
 	shipped    []string          // what the last Ship unpacked
 	env        map[string]string // each job's env file, as Start got it
 	say        string            // Follow writes this to the log too
+	exit       int               // Follow ends with it, when it is not 0
 	jobFiles   []string          // what JobFiles finds
 	fetchMax   int64             // the last Fetch's maxBytes
 	fetchMaxes []int64           // every Fetch's maxBytes
@@ -79,7 +80,10 @@ func (h *fakeHosts) Ship(ctx context.Context, agent, dir string, host sched.Host
 	return shipped{Skipped: u.Skipped}, nil
 }
 
-func (h *fakeHosts) Start(_ context.Context, host sched.Host, sc sched.Config, j sched.Job, _ string, _ []sched.CacheMount, env []byte) error {
+func (h *fakeHosts) Start(_ context.Context, host sched.Host, sc sched.Config, j sched.Job, _ string, _ []sched.CacheMount, env []byte, handed func() error) error {
+	if err := handed(); err != nil {
+		return err
+	}
 	h.log("start " + j.ID + " " + strings.Join(j.Cmd, " "))
 	h.mu.Lock()
 	if h.env == nil {
@@ -102,6 +106,9 @@ func (h *fakeHosts) Follow(ctx context.Context, host sched.Host, _ sched.Config,
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.exit != 0 {
+		return h.exit, nil
+	}
 	for _, c := range h.calls {
 		if strings.HasPrefix(c, "start "+id+" ") && strings.Contains(c, "fail") {
 			return 3, nil
@@ -166,6 +173,33 @@ func (h *fakeHosts) JobFiles(context.Context, sched.Host, sched.Config) ([]strin
 	return h.jobFiles, nil
 }
 
+// find is a job's container on host, nil when it has none.
+func (h *fakeHosts) find(host, id string) *sched.Container {
+	for i, c := range h.containers[host] {
+		if c.Job == id {
+			return &h.containers[host][i]
+		}
+	}
+	return nil
+}
+
+func (h *fakeHosts) Stop(_ context.Context, host sched.Host, id string) (bool, error) {
+	h.log("stop " + id)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.find(host.Name, id)
+	if c == nil {
+		return false, errors.New("No such container")
+	}
+	was := c.State
+	c.State = "exited"
+	return was == "running", nil
+}
+
+func (h *fakeHosts) Recorded(context.Context, sched.Host, sched.Config, string) (int, bool, error) {
+	return 0, false, nil
+}
+
 func (h *fakeHosts) Kill(_ context.Context, host sched.Host, container string) error {
 	h.log("kill " + container)
 	h.mu.Lock()
@@ -199,7 +233,7 @@ func jobFleet(t *testing.T, edit func(*config.Config)) (*Fleet, *fakeHosts, *out
 	if err := os.WriteFile(filepath.Join(hosts.src, "main.go"), []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f.sched.hosts = hosts
+	f.sched.hosts, f.stopLook = hosts, time.Millisecond
 	f.sched.clock = func() time.Time { return t0 }
 	if err := f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0); err != nil {
 		t.Fatal(err)
@@ -264,6 +298,35 @@ func TestAJobIsQueuedPlacedRunAndDone(t *testing.T) {
 	board, err := f.JobBoard(fleetapi.JobQuery{Project: "shop"})
 	if err != nil || len(board.Hosts) != 1 || !board.Hosts[0].Reachable || len(board.Jobs) != 1 {
 		t.Fatalf("board: %+v %v", board, err)
+	}
+}
+
+// Git's 128 for want of a .git reads like a failed test: the job says what it was, and stays failed.
+func TestAJobThatRanGitSaysTheCopyHasNone(t *testing.T) {
+	t.Parallel()
+	const git = "fatal: not a git repository (or any of the parent directories): .git\n"
+	for name, c := range map[string]struct {
+		exit int
+		say  string
+		want bool
+	}{
+		"git at the end":     {128, "15 passed\n" + git, true},
+		"another 128":        {128, git + "fatal: bad revision\n", false},
+		"another exit":       {1, git, false},
+		"git did not matter": {0, git, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, hosts, _ := jobFleet(t, nil)
+			hosts.exit, hosts.say = c.exit, c.say
+			j := submit(t, f, fleetapi.JobRequest{Cmd: "make test && git status --short"}, t0)
+			f.tickJobs(context.Background(), t0.Add(time.Second))
+			f.sched.wg.Wait()
+			got := jobState(t, f, j.ID)
+			if (got.State == ledger.JobFailed) != (c.exit != 0) || got.ExitCode == nil || *got.ExitCode != c.exit || strings.Contains(got.Error, "has no .git") != c.want {
+				t.Errorf("%+v", got)
+			}
+		})
 	}
 }
 
@@ -468,7 +531,7 @@ func TestASubmitIsRefusedPastItsLimits(t *testing.T) {
 	}
 }
 
-func TestAJobLeftRunningByAnEarlierFleetdIsFollowedOrLost(t *testing.T) {
+func TestAJobOfAnEarlierFleetdIsFollowedOrLost(t *testing.T) {
 	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	running, starting, host := ledger.JobRunning, ledger.JobStarting, "build-1"
@@ -486,7 +549,7 @@ func TestAJobLeftRunningByAnEarlierFleetdIsFollowedOrLost(t *testing.T) {
 	if s := jobState(t, f, "j-run").State; s != ledger.JobDone {
 		t.Errorf("followed job: %s", s)
 	}
-	if s := jobState(t, f, "j-start").State; s != ledger.JobLost {
-		t.Errorf("job that never started: %s", s)
+	if s := jobState(t, f, "j-start"); s.State != ledger.JobLost || !strings.Contains(s.Error, "may have run") {
+		t.Errorf("job that may have run: %+v", s)
 	}
 }

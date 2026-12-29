@@ -1360,7 +1360,7 @@ func (f *Fleet) projectDetail(ctx context.Context, id string) (*fleetapi.Project
 	counts, _ := f.db.PeerCounts(id)
 	s := fleetapi.ProjectSummary{ID: p.ID, Repo: p.Repo, Base: p.Base, Lead: p.Lead, LeadState: f.leadState(ctx, p.Lead), State: p.State,
 		PlanCommit: p.PlanCommit, Milestones: []fleetapi.MilestoneSummary{}, Counts: map[string]int{}, Agents: []string{}, Updated: p.Updated,
-		CloseAt: p.CloseAt, ClosedAt: p.ClosedAt, Outcome: p.Outcome, CloseReason: p.CloseReason}
+		CloseAt: p.CloseAt, ClosedAt: p.ClosedAt, Outcome: p.Outcome, CloseReason: p.CloseReason, LeadSession: p.LeadSession}
 	if p.State == ledger.ProjectClosed {
 		s.LeadState = fleetapi.LeadArchived
 		if a, err := f.db.LeadArchiveOf(id); err == nil && a != nil {

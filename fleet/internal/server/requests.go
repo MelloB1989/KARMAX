@@ -146,6 +146,15 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 			return bad("%s of %d bytes: at most %d", x.name, len(x.s), x.most)
 		}
 	}
+	if len(in.Except) > maxExcept {
+		return bad("except has %d people: at most %d", len(in.Except), maxExcept)
+	}
+	for _, x := range in.Except {
+		if x = strings.ToLower(strings.TrimSpace(x)); x == "" || len(x) > 300 || !who.OneLine(x) {
+			return bad("except %q: want a login or an email", cut(x, 60))
+		}
+		r.Except = append(r.Except, x)
+	}
 	if !waits(in.Kind) {
 		if len(in.Choices) > 0 || !in.Deadline.IsZero() {
 			return bad("a request of the kind %s waits for no answer: it has no choices and no deadline", in.Kind)
@@ -185,6 +194,19 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 		return bad("deadline %s: want one from now to %s", r.Deadline.Format(time.RFC3339), config.MostExpire)
 	}
 	return r, nil
+}
+
+// maxExcept bounds a request's Except.
+const maxExcept = 100
+
+// excepted says somebody is never asked r.
+func excepted(r ledger.Request, login, email string) bool {
+	return slices.ContainsFunc(r.Except, func(x string) bool { return strings.EqualFold(x, login) || strings.EqualFold(x, email) })
+}
+
+// askable are those of people who may be asked r.
+func askable(r ledger.Request, people []ledger.RequestPerson) []ledger.RequestPerson {
+	return slices.DeleteFunc(people, func(p ledger.RequestPerson) bool { return excepted(r, p.Login, p.Email) })
 }
 
 // lineOf are the contacts whom a request to one of them goes to, in order: those of its role, their backup, and who
@@ -425,9 +447,18 @@ func (q *Requests) add(in fleetapi.RequestAdd, asker string) (*ledger.Request, b
 			people, role = []ledger.RequestPerson{{Login: l[0].Login, Email: cmp.Or(l[0].Email, l[0].Login), Name: l[0].Name}}, ""
 		}
 	} else {
-		people = []ledger.RequestPerson{askedAs(lineOf(contacts, role, r.Topic, r.Kind)[0], all)}
+		for _, c := range lineOf(contacts, role, r.Topic, r.Kind) {
+			if people = askable(r, []ledger.RequestPerson{askedAs(c, all)}); len(people) > 0 {
+				break
+			}
+		}
+		if len(people) == 0 { // every contact is excepted
+			people = operators(all)
+		}
 	}
-	if len(people) == 0 {
+	if people = askable(r, people); len(people) == 0 && len(r.Except) > 0 {
+		return nil, false, badRequest{errors.New("nobody is left to ask: everybody it could go to is in except")}
+	} else if len(people) == 0 {
 		return nil, false, badRequest{errors.New("the fleet knows no operator to ask")}
 	}
 	r.Role = role
@@ -459,7 +490,9 @@ func (q *Requests) askNext(r ledger.Request, all map[string]known, now time.Time
 // hasOperator says there is an operator to ask in the end.
 func (q *Requests) hasOperator(r ledger.Request, all map[string]known) bool {
 	from, _, isExt := extKey(r.KeyOf())
-	return slices.ContainsFunc(operators(all), func(p ledger.RequestPerson) bool { return !isExt || usesExt(all, p.Login, from) })
+	return slices.ContainsFunc(operators(all), func(p ledger.RequestPerson) bool {
+		return !excepted(r, p.Login, p.Email) && (!isExt || usesExt(all, p.Login, from))
+	})
 }
 
 // after is who is asked next of a request, what they are together, and when the ones after them are.
@@ -482,6 +515,9 @@ func (q *Requests) after(r ledger.Request, all map[string]known, now time.Time) 
 				next = last
 			}
 			x := askedAs(c, all)
+			if excepted(r, x.Login, x.Email) {
+				continue
+			}
 			return []ledger.RequestPerson{x}, cmp.Or(x.Name, x.Login), next, nil
 		}
 	}
@@ -490,7 +526,7 @@ func (q *Requests) after(r ledger.Request, all map[string]known, now time.Time) 
 	}
 	from, _, isExt := extKey(r.KeyOf())
 	for _, p := range operators(all) {
-		if !asked(p.Login) && (!isExt || usesExt(all, p.Login, from)) {
+		if !asked(p.Login) && !excepted(r, p.Login, p.Email) && (!isExt || usesExt(all, p.Login, from)) {
 			people = append(people, p)
 		}
 	}
@@ -745,7 +781,7 @@ func (q *Requests) unheard(r ledger.Request, all map[string]known) string {
 		}
 		out = append(out, fmt.Sprintf("Next: %s, at %s.", name, r.Next.Format("2006-01-02 15:04 MST")))
 	case !q.hasOperator(r, all):
-		out = append(out, "The fleet knows no operator to ask: nobody more is asked, and it stays open until "+r.Deadline.Format("2006-01-02 15:04 MST")+".")
+		out = append(out, "The fleet knows no operator whom it may ask: nobody more is asked, and it stays open until "+r.Deadline.Format("2006-01-02 15:04 MST")+".")
 	}
 	return strings.Join(out, " ")
 }
@@ -1137,7 +1173,7 @@ func (q *Requests) extRequest(from string, x ext.Request) error {
 	if x.Key == "" {
 		return errors.New("a request needs a key")
 	}
-	in := fleetapi.RequestAdd{Project: x.Project, Topic: x.Topic, Kind: x.Kind, Title: x.Title, Body: x.Body, Link: x.Link, Authority: x.Authority, Deadline: x.Deadline, Urgent: x.Urgent}
+	in := fleetapi.RequestAdd{Project: x.Project, Topic: x.Topic, Kind: x.Kind, Title: x.Title, Body: x.Body, Link: x.Link, Authority: x.Authority, Deadline: x.Deadline, Urgent: x.Urgent, Except: x.Except}
 	for _, c := range x.Choices {
 		in.Choices = append(in.Choices, fleetapi.RequestChoice(c))
 	}
@@ -1167,7 +1203,7 @@ func (q *Requests) extRequest(from string, x ext.Request) error {
 	var people []ledger.RequestPerson
 	for _, login := range x.To {
 		login = strings.ToLower(login)
-		if k := all[login]; usesExt(all, login, from) {
+		if k := all[login]; usesExt(all, login, from) && !excepted(r, login, k.Email) {
 			people = append(people, ledger.RequestPerson{Login: login, Email: cmp.Or(k.Email, login), Name: k.Name})
 		}
 	}
@@ -1184,14 +1220,14 @@ func (q *Requests) extRequest(from string, x ext.Request) error {
 		}
 		if len(people) == 0 {
 			for _, c := range lineOf(p.Contacts, r.Role, r.Topic, r.Kind) {
-				if usesExt(all, c.ID(), from) {
-					people = append(people, askedAs(c, all))
+				if x := askedAs(c, all); usesExt(all, c.ID(), from) && !excepted(r, x.Login, x.Email) {
+					people = append(people, x)
 					break
 				}
 			}
 		}
 		if len(people) == 0 { // nobody of the project is left
-			people = slices.DeleteFunc(operators(all), func(p ledger.RequestPerson) bool { return !usesExt(all, p.Login, from) })
+			people = slices.DeleteFunc(askable(r, operators(all)), func(p ledger.RequestPerson) bool { return !usesExt(all, p.Login, from) })
 		}
 	}
 	if len(people) == 0 {
@@ -1229,6 +1265,30 @@ func (q *Requests) ExtSettle(from, key string, a ext.Answer) error {
 	_, e = q.db().CloseRequest(r.ID, state, ledger.RequestAnswer{Choice: one(a.Choice), Words: cut(notify.Text(q.clean(a.Text)), maxAnswer),
 		By: one(a.By), Surface: one(a.Surface)}, false, q.now())
 	return errors.Join(err, e)
+}
+
+// ExtWaits is an extension's Waits.
+func (q *Requests) ExtWaits(from, key string) error {
+	r, err := q.db().RequestByKey("x:" + from + ":" + key)
+	if errors.Is(err, ledger.ErrNoRequest) {
+		return fmt.Errorf("%w: nothing was asked under it", ext.ErrUnknownKey)
+	} else if err != nil {
+		return err
+	}
+	switch {
+	case r.State == ledger.RequestExpired:
+		return fmt.Errorf("%w: nobody answered in time", ext.ErrExpired)
+	case r.State != ledger.RequestOpen || !r.Next.IsZero():
+		return nil
+	}
+	all, err := q.N.people()
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(r.People, func(p ledger.RequestPerson) bool { return all[p.Login].any(ofAdmin) && usesExt(all, p.Login, from) }) {
+		return fmt.Errorf("%w: no operator was asked, and nobody more is", ext.ErrNobodyLeft)
+	}
+	return nil
 }
 
 var surfaceOK = regexp.MustCompile(`^[a-z][a-z0-9-]{0,19}$`)

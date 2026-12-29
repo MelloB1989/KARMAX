@@ -109,6 +109,7 @@ type RequestAdd struct {
 	Authority string          `json:"authority,omitempty"` // default fleet
 	Deadline  time.Time       `json:"deadline,omitzero"`
 	Urgent    bool            `json:"urgent,omitempty"` // its clock runs at night too
+	Except    []string        `json:"except,omitempty"` // logins or emails of those who are never asked, now or later
 }
 
 // RequestAnswer is how a request ended.
