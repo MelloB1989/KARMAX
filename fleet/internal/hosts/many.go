@@ -285,6 +285,7 @@ func (c *Conn) list(ctx context.Context, since string) (*fleetapi.DeskList, erro
 	if len(l.Sessions) > maxSessions {
 		return nil, fmt.Errorf("it lists more than %d sessions", maxSessions)
 	}
+	cleanList(&l)
 	return &l, nil
 }
 
@@ -317,6 +318,7 @@ func (m *Many) set(w *watched, do func(d *HostDesk)) {
 	defer m.mu.Unlock()
 	was := w.desk
 	do(&w.desk)
+	w.desk.Why, w.desk.Scope = Plain(w.desk.Why), Plain(w.desk.Scope)
 	if d := w.desk; d.State != was.State || d.Why != was.Why || d.Scope != was.Scope || d.Desk != was.Desk || !maps.Equal(d.Has, was.Has) {
 		m.tell()
 	}

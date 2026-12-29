@@ -36,6 +36,18 @@ func (a *App) waitFleet() tea.Cmd {
 // onFleet binds the tabs to the followed fleet: its name, its state files, and a
 // client for it alone. waitFleet goes first, so a change in between is seen.
 func (a *App) onFleet() {
+	if h := a.c.Hosts; h != nil && h.moved {
+		a.c.Client = a.opts.Client
+		p := HostPlace{}
+		if a.opts.HostPlace != nil {
+			p = a.opts.HostPlace(h.here)
+		}
+		a.c.DeskState, a.c.FilesState, a.c.Local = p.DeskState, p.FilesState, p.Local
+		if a.opts.Name != nil {
+			a.c.Name = a.opts.Name()
+		}
+		return
+	}
 	if a.opts.Fleets == nil {
 		return
 	}
@@ -64,9 +76,155 @@ func (a *App) refreshName() tea.Cmd {
 	return func() tea.Msg { return nameMsg{gen, ask(ctx)} }
 }
 
-// fleetChanged ends the old fleet's work and starts every tab over on the new one.
+// fleetChanged starts over on the fleet followed now, and waits for the next change.
 func (a *App) fleetChanged() tea.Cmd {
 	wait := a.waitFleet()
+	a.stayed, a.following = "", false
+	a.landed = a.landed || a.opts.Fleets != nil && a.opts.Fleets.Alone()
+	return tea.Batch(wait, a.startOver(nil), a.tailnetTurned())
+}
+
+// tailnetMsg: the tailnet of this machine is another than that of the fleet
+// shown, or is that one again.
+type tailnetMsg struct{}
+
+// waitTurn waits for the next one.
+func (a *App) waitTurn() tea.Cmd {
+	if a.opts.Fleets == nil {
+		return nil
+	}
+	_, turned := a.opts.Fleets.Held()
+	ctx := a.ctx
+	return func() tea.Msg {
+		select {
+		case <-turned:
+			return tailnetMsg{}
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// tailnetTurned decides what a change of tailnet does. With something open
+// the fleet stays on the screen until the person leaves it with F; else the
+// new tailnet's is followed, and no key acts until it is there.
+func (a *App) tailnetTurned() tea.Cmd {
+	if a.opts.Fleets == nil {
+		return nil
+	}
+	held, _ := a.opts.Fleets.Held()
+	switch {
+	case held == "":
+		back := a.stayed != ""
+		a.stayed, a.following = "", false
+		if back {
+			return toast("back on the tailnet of "+a.fleetName()+": it goes on", false)
+		}
+		return nil
+	case a.stayed != "" || a.switching != "":
+		return nil
+	case !a.landed && a.open(): // landed: what is open there is not the person's doing
+		return a.stay(held)
+	}
+	a.following = true
+	fl, ctx := a.opts.Fleets, a.ctx
+	return func() tea.Msg { fl.Follow(ctx, held); return nil }
+}
+
+// stay keeps the fleet shown, and says once that its host is gone.
+func (a *App) stay(held string) tea.Cmd {
+	a.stayed = held
+	if d, _ := a.desk(); d != nil && d.mgr != nil {
+		d.mgr.cut()
+	}
+	if a.picker != nil {
+		a.openPicker(a.picker.err)
+	}
+	return toast("the host is gone: now on tailnet "+oneLine(held)+" · only F leaves it", true)
+}
+
+// fleetName is the followed fleet as the header has it.
+func (a *App) fleetName() string {
+	if a.opts.Fleet == nil {
+		return a.c.name()
+	}
+	return a.opts.Fleet()
+}
+
+// open: a session, a form, a question or the list of F is open, in any tab,
+// or a session is being opened.
+func (a *App) open() bool {
+	if a.picker != nil || a.attached {
+		return true
+	}
+	for _, t := range a.allTabs() {
+		if t.Capturing() {
+			return true
+		}
+		switch t := t.(type) {
+		case *deskTab:
+			if t.sessionOpen() {
+				return true
+			}
+		case *archiveTab:
+			if t.confirm != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sessionOpen: one is typed in, being opened, or shown in a pane.
+func (d *deskTab) sessionOpen() bool {
+	if d.mode == typeMode || d.opening > 0 {
+		return true
+	}
+	if d.mgr == nil || d.viewedAt.IsZero() { // warmed, and never looked at
+		return false
+	}
+	d.mgr.mu.Lock()
+	defer d.mgr.mu.Unlock()
+	return len(d.mgr.terms) > 0
+}
+
+// waitsForKey: the fleet on the screen changed by itself, or is about to.
+// What the person does was meant for the other one, until they press ⏎.
+func (a *App) waitsForKey(msg tea.Msg) (cmd tea.Cmd, dropped bool) {
+	if !a.following && !a.landed {
+		return nil, false
+	}
+	switch m := msg.(type) {
+	case tea.KeyPressMsg:
+		switch {
+		case m.String() == "ctrl+c":
+			return tea.Quit, true
+		case a.landed && m.String() == "enter":
+			a.landed = false
+		}
+		return nil, true
+	case tea.PasteMsg, tea.MouseClickMsg, tea.MouseReleaseMsg, tea.MouseWheelMsg, tea.MouseMotionMsg:
+		return nil, true
+	}
+	return nil, false
+}
+
+// landedLine takes the last line of a frame while a key is waited for.
+func (a *App) landedLine(frame string) string {
+	if !a.following && !a.landed || a.booting || a.w <= 0 {
+		return frame
+	}
+	s := "this machine is on another tailnet now: going to its fleet…"
+	if a.landed {
+		s = "⏎ goes on · the tailnet changed: now on " + oneLine(a.fleetName())
+	}
+	i := strings.LastIndexByte(frame, '\n')
+	return frame[:i+1] + Fit(paint(a.c.Theme.Amber, "▲ "+s), a.w)
+}
+
+// startOver ends the old fleet's work and starts every tab over on the new one.
+// arrive, when it is not nil, sets up the new desk.
+func (a *App) startOver(arrive func(d *deskTab) tea.Cmd) tea.Cmd {
 	a.fleetStop()
 	a.c.FleetCtx, a.fleetStop = context.WithCancel(a.ctx)
 	a.c.FleetGen++
@@ -75,6 +233,7 @@ func (a *App) fleetChanged() tea.Cmd {
 		d.mgr.close()
 	}
 	a.onFleet()
+	a.c.DeskOnly = a.alone()
 
 	a.tabs = a.fleetTabs()
 	old := a.proj
@@ -93,7 +252,11 @@ func (a *App) fleetChanged() tea.Cmd {
 		a.openPicker(a.picker.err)
 	}
 
-	cmds := []tea.Cmd{wait, a.watch(0), a.askExts(), a.current().Update(tea.WindowSizeMsg{Width: a.w, Height: a.h}, &a.c)}
+	var cmds []tea.Cmd
+	if d, _ := a.desk(); d != nil && arrive != nil {
+		cmds = append(cmds, arrive(d))
+	}
+	cmds = append(cmds, a.watch(0), a.askExts(), a.current().Update(tea.WindowSizeMsg{Width: a.w, Height: a.h}, &a.c))
 	if a.inProj {
 		cmds = append(cmds, a.proj.start(&a.c))
 	}
@@ -145,6 +308,14 @@ func (a *App) fromOldFleet(msg tea.Msg) bool {
 	case extListMsg:
 		return m.gen != a.c.FleetGen
 	case extTickMsg:
+		return m.gen != a.c.FleetGen
+	case deskDoneMsg:
+		return m.gen != a.c.FleetGen
+	case deskMadeMsg:
+		return m.gen != a.c.FleetGen
+	case deskPastedMsg:
+		return m.gen != a.c.FleetGen
+	case dirsMsg:
 		return m.gen != a.c.FleetGen
 	case ToastMsg:
 		return m.Err && strings.Contains(m.Text, ErrFleetChanged.Error())

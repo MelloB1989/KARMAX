@@ -198,9 +198,48 @@ jobs:
           name: karmax_windows_amd64
           path: karmax_windows_amd64.zip
 
+  # ------------------------------------------------------------ fleetdesk ----
+  # A program of the module in fleet/, without CGO: each system's two builds
+  # come from one runner, macOS's from a Mac for its signature.
+  build-fleetdesk:
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - { os: linux, runner: ubuntu-latest }
+          - { os: darwin, runner: macos-14 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: fleet/go.mod
+          cache-dependency-path: fleet/go.sum
+      - name: Build
+        env:
+          VERSION: ${{ github.event.inputs.version || github.ref_name }}
+          FLEETDESK_SIGN: ${{ matrix.os == 'darwin' && format('{0}/packaging/fleetdesk/sign-macos.sh', github.workspace) || '' }}
+          MACOS_CERTIFICATE: ${{ matrix.os == 'darwin' && secrets.MACOS_CERTIFICATE || '' }}
+          MACOS_CERTIFICATE_PWD: ${{ matrix.os == 'darwin' && secrets.MACOS_CERTIFICATE_PWD || '' }}
+          MACOS_SIGN_IDENTITY: ${{ matrix.os == 'darwin' && secrets.MACOS_SIGN_IDENTITY || '' }}
+          MACOS_NOTARY_KEY: ${{ matrix.os == 'darwin' && secrets.MACOS_NOTARY_KEY || '' }}
+          MACOS_NOTARY_KEY_ID: ${{ matrix.os == 'darwin' && secrets.MACOS_NOTARY_KEY_ID || '' }}
+          MACOS_NOTARY_ISSUER_ID: ${{ matrix.os == 'darwin' && secrets.MACOS_NOTARY_ISSUER_ID || '' }}
+        run: |
+          for arch in amd64 arm64; do
+            fleet/scripts/fleetdesk-dist.sh ${{ matrix.os }} "$arch" "$VERSION" out
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fleetdesk_${{ matrix.os }}
+          path: out/*.tar.gz
+
   # -------------------------------------------------------------- Release ----
   release:
-    needs: [build-linux, build-macos, build-windows]
+    needs: [build-linux, build-macos, build-windows, build-fleetdesk]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -213,6 +252,7 @@ jobs:
           find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} release/ \;
           cp packaging/bootstrap/install.sh  release/install.sh
           cp packaging/bootstrap/install.ps1 release/install.ps1
+          cp packaging/fleetdesk/install.sh  release/fleetdesk-install.sh
           ( cd release && sha256sum ./* > checksums.txt )
           ls -la release
       - name: Create / update GitHub Release

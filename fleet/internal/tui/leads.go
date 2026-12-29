@@ -36,7 +36,7 @@ func leadsOf(list []fleetapi.ProjectSummary) map[string]string {
 // askLeads asks for the projects list as snapshots and desk changes come,
 // for an admin: one at a time, no more often than the project view polls.
 func (a *App) askLeads() tea.Cmd {
-	if a.leadsOut || a.me().Role != fleetapi.RoleAdmin || a.c.Now.Before(a.leadsAt) {
+	if a.c.DeskOnly || a.leadsOut || a.me().Role != fleetapi.RoleAdmin || a.c.Now.Before(a.leadsAt) {
 		return nil
 	}
 	a.leadsOut, a.leadsAt = true, a.c.Now.Add(projectEvery)

@@ -111,6 +111,10 @@ type App struct {
 	extOn     map[string]bool    // the extensions the followed fleet has for this person
 	extTold   map[string]bool    // "<fleet>/<extension>" whose missing screen was told
 	switching string             // the tailnet a switch is pending for
+	stayed    string             // the tailnet not followed, for something was open
+	following bool               // the fleet of another tailnet is on its way
+	landed    bool               // it is here, and no key was pressed yet
+	attached  bool               // a session has the whole terminal
 	nameAsked int                // FleetGen+1 of the fleet last asked for its name
 }
 
@@ -120,12 +124,14 @@ func newApp(ctx context.Context, opts Options) *App {
 	}
 	a := &App{opts: opts, ctx: ctx, proj: newProjState(), booting: !opts.NoAnim && !opts.NoSplash}
 	a.c = Ctx{Client: opts.Client, Theme: NewTheme(true), Now: opts.Now(), NoAnim: opts.NoAnim, Motion: motion.New(!opts.NoAnim), Working: &Samples{},
-		Clipboard: opts.Clipboard, Local: opts.Local, DeskState: opts.DeskState, FilesState: opts.FilesState}
+		Clipboard: opts.Clipboard, Local: opts.Local, DeskState: opts.DeskState, FilesState: opts.FilesState,
+		Hosts: newDeskHosts(opts.Hosts), DeskOnly: opts.DeskOnly, Program: opts.Program}
 	if opts.Name != nil {
 		a.c.Name = opts.Name()
 	}
 	a.logo = a.c.name()
 	a.tabs = a.fleetTabs()
+	a.c.DeskOnly = a.alone()
 	a.c.FleetCtx, a.fleetStop = context.WithCancel(ctx)
 	a.proj.now = opts.Now
 	if a.booting {
@@ -138,15 +144,19 @@ func newApp(ctx context.Context, opts Options) *App {
 		if a.opts.Attach == nil {
 			return toast("ssh is not available in this build", true)
 		}
+		a.attached = true
 		return tea.Exec(a.opts.Attach(worker, mode), func(err error) tea.Msg {
 			if err != nil {
-				return ToastMsg{Text: worker + ": " + err.Error(), Err: true}
+				return attachedMsg{ToastMsg{Text: worker + ": " + err.Error(), Err: true}}
 			}
-			return ToastMsg{Text: "back from " + worker}
+			return attachedMsg{ToastMsg{Text: "back from " + worker}}
 		})
 	}
 	return a
 }
+
+// attachedMsg: the session that had the whole terminal gave it back.
+type attachedMsg struct{ say ToastMsg }
 
 // toast is a command that shows text in the footer.
 func toast(text string, isErr bool) tea.Cmd {
@@ -154,7 +164,7 @@ func toast(text string, isErr bool) tea.Cmd {
 }
 
 func (a *App) Init() tea.Cmd {
-	wait := a.waitFleet()
+	wait := tea.Batch(a.waitFleet(), a.waitTurn(), a.waitHosts())
 	a.onFleet()
 	cmds := []tea.Cmd{tea.RequestBackgroundColor, a.watch(0), a.askExts(), wait}
 	if a.inProj {
@@ -168,6 +178,9 @@ func (a *App) Init() tea.Cmd {
 
 // watch is one long poll for a snapshot newer than since.
 func (a *App) watch(since uint64) tea.Cmd {
+	if a.c.DeskOnly {
+		return nil // the desk asks for itself
+	}
 	cl, ctx, gen := a.opts.Client, a.c.onFleet(), a.c.FleetGen
 	return func() tea.Msg {
 		s, err := cl.Watch(ctx, since)
@@ -202,7 +215,7 @@ func (a *App) openProject(id string) {
 
 // toggleProject switches between the fleet view and the project view.
 func (a *App) toggleProject() tea.Cmd {
-	if a.extOnly() {
+	if a.extOnly() || a.c.DeskOnly {
 		return nil // no project of the fleet is theirs to see
 	}
 	a.inProj = !a.inProj
@@ -218,7 +231,15 @@ func (a *App) toggleProject() tea.Cmd {
 
 // me is the caller as the last snapshot says; zero before the first.
 func (a *App) me() fleetapi.Me {
+	if a.c.DeskOnly {
+		return fleetapi.Me{Role: fleetapi.RoleAdmin} // a host lets nobody else at its desk, and says so itself
+	}
 	if a.c.Snap == nil {
+		if h := a.c.Hosts; h.several() {
+			if x, _ := h.find(h.here); x.Scope == "full" {
+				return fleetapi.Me{Role: fleetapi.RoleAdmin} // the host said so, before its first snapshot
+			}
+		}
 		return fleetapi.Me{}
 	}
 	return a.c.Snap.Me
@@ -282,6 +303,10 @@ func (a *App) shownIndex() int {
 // animating: sprites move while there is a fleet to draw and animation is on;
 // the project view has none.
 func (a *App) animating() bool {
+	if a.c.DeskOnly && !a.opts.NoAnim && !a.booting {
+		d, _ := a.desk()
+		return d.working()
+	}
 	if a.opts.NoAnim || a.booting || a.c.Snap == nil || a.inProj {
 		return false
 	}
@@ -338,14 +363,51 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if a.fromOldFleet(msg) {
+		if m, ok := msg.(deskDoneMsg); ok && m.err != nil && !errors.Is(m.err, ErrFleetChanged) {
+			return a, toast(m.err.Error(), true) // what was asked of the host left failed: that is still to be known
+		}
 		return a, nil
+	}
+	if cmd, dropped := a.waitsForKey(msg); dropped {
+		return a, cmd
+	}
+	if a.moving() {
+		switch m := msg.(type) {
+		case tea.KeyPressMsg:
+			if m.String() == "ctrl+c" {
+				return a, tea.Quit
+			}
+			if a.picker == nil {
+				return a, nil
+			}
+		case tea.PasteMsg, tea.MouseClickMsg, tea.MouseWheelMsg, tea.MouseMotionMsg:
+			return a, nil
+		}
 	}
 	switch m := msg.(type) {
 	case FleetChangedMsg:
 		return a, a.fleetChanged()
 
+	case tailnetMsg:
+		wait := a.waitTurn() // first, so a change in between is seen
+		return a, tea.Batch(wait, a.tailnetTurned())
+
+	case attachedMsg:
+		turned := a.tailnetTurned() // while the session still counts as open
+		a.attached = false
+		return a, tea.Batch(func() tea.Msg { return m.say }, turned)
+
 	case fleetSwitchedMsg:
 		return a, a.switched(m)
+
+	case hostsMsg:
+		return a, a.hostsChanged()
+
+	case goHostMsg:
+		return a, a.goHost(m.id, m.session, false)
+
+	case hostUsedMsg:
+		return a, a.hostUsed(m)
 
 	case tea.WindowSizeMsg:
 		a.w, a.h = m.Width, m.Height
@@ -533,14 +595,14 @@ func (a *App) key(m tea.KeyPressMsg) tea.Cmd {
 func (a *App) View() tea.View {
 	began := time.Now()
 	a.c.Motion.Draw()
-	frame := a.render()
+	frame := a.landedLine(a.render())
 	if a.c.Motion.On() {
 		frame = a.passing(frame)
 		a.last, a.cost = frame, time.Since(began)
 	}
 	v := tea.NewView(frame)
 	v.AltScreen = true
-	v.WindowTitle = a.c.name() + " ▸ fleetctl"
+	v.WindowTitle = a.c.name() + " ▸ " + a.c.program()
 	if a.fullscreen() {
 		tab := a.current()
 		if t, ok := tab.(cursorer); ok && !a.help && a.picker == nil {
@@ -675,6 +737,9 @@ func (a *App) top(w int) string {
 		if f := a.opts.Fleet(); f != "" {
 			fleet = lipgloss.NewStyle().Foreground(t.Cyan).Render(f)
 		}
+	}
+	if h := a.c.Hosts; h.several() {
+		fleet = lipgloss.NewStyle().Foreground(t.Cyan).Render(h.nameOf(h.here))
 	}
 	if a.switching != "" {
 		fleet = paint(t.Amber, "switching to "+oneLine(a.switching)+"…")
@@ -868,15 +933,19 @@ func (a *App) helpView(w, h int) string {
 	row := func(k, d string) string {
 		return "  " + lipgloss.NewStyle().Foreground(t.Amber).Bold(true).Render(Fit(k, 12)) + lipgloss.NewStyle().Foreground(t.Text).Render(d)
 	}
-	lines := []string{t.Gradient(a.c.name(), true) + t.Muted.Render(" ▸ ") + t.Strong.Render("fleetctl") + t.Muted.Render("  made by MelloB · "+a.opts.Version), "",
-		t.Title.Render("Everywhere"),
-		row(fmt.Sprintf("1–%s, tab", tabNum(min(len(a.visible())-1, 9))), "switch tabs (shift+tab goes back)"),
-		row("P", "the project view (on a lead's session, its project); P again comes back"),
-		row("p", "in the project view, back to the project list"),
-		row("L", "in the project view, its lead's session on the desk"),
-		row("?", "this help; any key closes it"),
-		row("q, ctrl+c", "quit")}
-	if a.canSwitch() {
+	lines := []string{t.Gradient(a.c.name(), true) + t.Muted.Render(" ▸ ") + t.Strong.Render(a.c.program()) + t.Muted.Render("  made by MelloB · "+a.opts.Version), "",
+		t.Title.Render("Everywhere")}
+	if !a.c.DeskOnly {
+		lines = append(lines, row(fmt.Sprintf("1–%s, tab", tabNum(min(len(a.visible())-1, 9))), "switch tabs (shift+tab goes back)"),
+			row("P", "the project view (on a lead's session, its project); P again comes back"),
+			row("p", "in the project view, back to the project list"),
+			row("L", "in the project view, its lead's session on the desk"))
+	}
+	lines = append(lines, row("?", "this help; any key closes it"),
+		row("q, ctrl+c", "quit"))
+	if a.c.Hosts.several() {
+		lines = append(lines, row("F", "the hosts: go to another one"))
+	} else if a.canSwitch() {
 		lines = append(lines, row("F", "switch fleets: another tailnet's (Tailscale switches)"))
 	}
 	lines = append(lines, "", t.Title.Render(a.current().Title()))

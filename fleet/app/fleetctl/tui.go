@@ -49,8 +49,7 @@ func tuiCmd(args []string) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	opts := tui.Options{Version: server.Version, NoAnim: noAnim || os.Getenv("NO_COLOR") != "",
-		NoSplash: os.Getenv("FLEETCTL_NO_SPLASH") != "", Attach: AttachCommand}
+	opts := tuiOptions(noAnim)
 	if demo {
 		role := fleetapi.RoleAdmin
 		if guest {
@@ -59,43 +58,61 @@ func tuiCmd(args []string) error {
 		f := fleetapi.NewFake(role, time.Now)
 		go stepEvery(ctx, f, 2*time.Second)
 		opts.Client, opts.Attach = f, demoAttach // its agents are made up: no session to join
-	} else {
-		c, err := newClient()
-		if err != nil {
-			return err
-		}
-		ac := &hosts.API{C: c, From: sessionName()}
-		hosts.TokenNote = func(string) {} // the screen is the TUI's
-		if c.Tailnet != "" {
-			if ts, err := hosts.Tailscaled(); err == nil {
-				sf, _ := hosts.FleetOn(c.Tailnet)
-				ac.F = hosts.NewFollower(ts, c, sf.Host)
-				opts.Fleet, opts.FleetNotice, opts.Fleets = ac.F.Header, ac.F.TakeNotice, tuiFleets{ac.F}
-				hosts.TokenNote = ac.F.Tell
-				go ac.F.Run(ctx)
-			}
-		}
-		opts.Client = ac
-		now := func() *hosts.Conn {
-			if ac.F != nil {
-				return ac.F.Client()
-			}
-			return c
-		}
-		opts.Screens, opts.Ext = screen.All(), tuiExts{ac}
-		opts.Name = func() string { return shownName(now()) }
-		opts.RefreshName = func(ctx context.Context) string { return refreshName(ctx, now()) }
-		opts.DeskState, opts.FilesState = c.StatePaths()
-		opts.Clipboard = clipboard.Bridge()
-		opts.Local = c.OnThisMachine() && os.Getenv("FLEET_DESK_UPLOAD") != "1"
-	}
-	if dir, err := os.UserConfigDir(); err == nil {
-		opts.SplashState = filepath.Join(dir, "fleetctl", "splash")
+	} else if err := tuiLive(ctx, &opts); err != nil {
+		return err
 	}
 	if project.set {
 		return tui.RunProject(ctx, opts, project.id)
 	}
 	return tui.Run(ctx, opts)
+}
+
+func tuiOptions(noAnim bool) tui.Options {
+	opts := tui.Options{Version: server.Version, NoAnim: noAnim || os.Getenv("NO_COLOR") != "",
+		NoSplash: os.Getenv("FLEETCTL_NO_SPLASH") != "", Attach: AttachCommand}
+	if dir, err := os.UserConfigDir(); err == nil {
+		opts.SplashState = filepath.Join(dir, "fleetctl", "splash")
+	}
+	return opts
+}
+
+// tuiLive puts opts on the saved hosts where there are several, else on the
+// fleetd that every command talks to.
+func tuiLive(ctx context.Context, opts *tui.Options) error {
+	if b := severalHosts(); b != nil {
+		return tuiHosts(ctx, opts, b)
+	}
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	ac := &hosts.API{C: c, From: sessionName()}
+	hosts.TokenNote = func(string) {} // the screen is the TUI's
+	if c.Tailnet != "" {
+		if ts, err := hosts.Tailscaled(); err == nil {
+			sf, _ := hosts.FleetOn(c.Tailnet)
+			ac.F = hosts.NewFollower(ts, c, sf.Host)
+			ac.F.AskFirst = true
+			fl := tuiFleets{ac.F}
+			opts.Fleet, opts.FleetNotice, opts.Fleets, opts.Attach = ac.F.Header, ac.F.TakeNotice, fl, fl.attach
+			hosts.TokenNote = ac.F.Tell
+			go ac.F.Run(ctx)
+		}
+	}
+	opts.Client = ac
+	now := func() *hosts.Conn {
+		if ac.F != nil {
+			return ac.F.Client()
+		}
+		return c
+	}
+	opts.Screens, opts.Ext = screen.All(), tuiExts{func() *hosts.API { return ac }}
+	opts.Name = func() string { return shownName(now()) }
+	opts.RefreshName = func(ctx context.Context) string { return refreshName(ctx, now()) }
+	opts.DeskState, opts.FilesState = c.StatePaths()
+	opts.Clipboard = clipboard.Bridge()
+	opts.Local = c.OnThisMachine() && os.Getenv("FLEET_DESK_UPLOAD") != "1"
+	return nil
 }
 
 // projectFlag is --project, alone (pick one) or with a project's id.
