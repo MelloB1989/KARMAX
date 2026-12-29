@@ -1,0 +1,220 @@
+package agentchat
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/ext/devpods"
+	"github.com/MelloB1989/karmax/fleet/internal/custom"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+)
+
+// Chats of a profile with devpod: true (docs/DEVPODS.md): each has a container
+// of its own in place of an agent's, which is destroyed when it sleeps. fleetd
+// keeps its messages and nothing else: its session goes on from the backup
+// that its owner's client has, or not at all.
+
+// PodAgent stands for the agent in such a chat's turns. No agent has this
+// name, so nothing of an agent's is ever looked for by it.
+const PodAgent = "devpod"
+
+// Pods is what has the devpods (internal/devpods). It never calls the manager
+// back while it holds a lock of its own.
+type Pods interface {
+	Host
+	// Need asks for a chat's devpod and says whether it can take a turn now.
+	Need(chat, owner string, now time.Time) bool
+	// Find looks for those that run, when that is not known yet.
+	Find()
+	Restore(chat, owner, file string, now time.Time) error
+	State(chat string) (state string, known bool)
+	Place(chat string) (place int, why string)
+	Export(ctx context.Context, chat, session string, most int64) (sum string, err error)
+	Forget(chat string)
+}
+
+// PodNote is what is kept of a chat's devpod: that there was one, and its newest backup's name.
+type PodNote struct {
+	Backup string    `json:"backup,omitempty"`
+	At     time.Time `json:"at,omitzero"`
+}
+
+// ErrNoSession, beside ErrUnready, is a session to go on from that is not there.
+var ErrNoSession = errors.New("the session to go on from is not in the container")
+
+// PodState is a chat's devpod's, for its owner; nil for a chat of another profile.
+func (m *Manager) PodState(id string) *devpods.State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.chats[id]
+	if c == nil || m.Pods == nil || !m.Config().Profiles[c.Profile].Devpod {
+		return nil
+	}
+	return m.podState(c)
+}
+
+// podState is PodState with m.mu held.
+func (m *Manager) podState(c *Chat) *devpods.State {
+	state, known := m.Pods.State(c.ID)
+	switch {
+	case state != "":
+		return &devpods.State{State: state}
+	case c.Pod == nil:
+		return &devpods.State{State: devpods.None}
+	case !known && c.On == PodAgent:
+		return &devpods.State{State: devpods.Starting}
+	}
+	return &devpods.State{State: devpods.Lost, Backup: c.Pod.Backup}
+}
+
+// podFor is PodAgent when a chat that waits has its devpod, and asks for it when not. m.mu is held.
+func (m *Manager) podFor(c *Chat, p custom.Profile, now time.Time) string {
+	if !p.Devpod || m.Pods == nil {
+		return ""
+	}
+	if state, known := m.Pods.State(c.ID); state == "" && c.Pod != nil {
+		if !known {
+			m.Pods.Find()
+			return ""
+		}
+		if place, _ := m.Pods.Place(c.ID); place == 0 {
+			return "" // it is gone: its owner sends the backup, or says to begin without
+		}
+	}
+	if !m.Pods.Need(c.ID, c.Owner, now) {
+		return ""
+	}
+	if c.Pod == nil {
+		c.Pod = &PodNote{}
+	}
+	return PodAgent
+}
+
+const podGone = "its devpod is gone: send its backup, or a message with \"fresh\" to go on without"
+
+// podStatus is what a chat that waits waits for. m.mu is held.
+func (m *Manager) podStatus(c *Chat) (status string, place int, why string) {
+	if m.Pods == nil {
+		return fleetapi.ChatPaused, 0, "this fleet has no devpods now (fleet.yaml devpods)"
+	}
+	place, why = m.Pods.Place(c.ID)
+	switch s := m.podState(c); {
+	case place > 0:
+		return fleetapi.ChatQueued, place, cmp.Or(why, c.again())
+	case s.State == devpods.Lost:
+		return fleetapi.ChatPaused, 0, podGone
+	}
+	return fleetapi.ChatStarting, 0, cmp.Or(why, c.again())
+}
+
+// podHas says of a turn that did not start whether its devpod has the session to go on from.
+func (m *Manager) podHas(c Chat, err error) bool {
+	return c.Turn.Agent == PodAgent && !errors.Is(err, ErrNoSession)
+}
+
+// podRules end the brief of a chat in a devpod, in place of rules.
+const podRules = "\n\nYou talk with a person over a chat. Your last message of a turn is what they read first. " +
+	"You are in a temporary container of this chat's own, in /home/dev/work: clone what you need there. " +
+	"It is destroyed when the chat is idle, and made again from a backup of this session and of the git checkouts below /home/dev/work: commits that are not pushed and changes that are not ignored come back, other files do not. " +
+	"If /home/dev/work/RESTORE.md is there, read it: it says what could not be put back. " +
+	"git, gh and aws have the access of the person you talk with, asked for when a command needs it: just use them, with the profile's name for aws. " +
+	"When a command says that access was refused, or that nobody answered, tell the person and do not look for another way. " +
+	"Never print a token or a key. Private networks cannot be reached from here.\n"
+
+func (m *Manager) preparePod(ctx context.Context, h Host, t Turn, brief string) error {
+	f, err := os.CreateTemp("", "fleet-chat-*.tar")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if err := errors.Join(oneFile(f, "brief.md", brief+podRules), oneFile(f, "profile.sum", t.Files)); err != nil {
+		return err
+	}
+	if _, err := f.Seek(0, 0); err != nil {
+		return err
+	}
+	return h.Prepare(ctx, t.Chat, t.UID, f)
+}
+
+// podBackup makes a chat's backup after its turn, before the next one begins.
+func (m *Manager) podBackup(ctx context.Context, c Chat) {
+	if c.Turn.Agent != PodAgent || m.Pods == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	sum, err := m.Pods.Export(ctx, c.ID, c.Turn.Session, devpods.MostBackup)
+	if err != nil {
+		m.Log("chat %s: it has no new backup: %v", c.ID, err)
+		return
+	}
+	_ = m.change(c.ID, func(x *Chat) {
+		if x.Pod == nil || x.Pod.Backup != sum {
+			x.Pod = &PodNote{Backup: sum, At: time.Now().UTC()}
+		}
+	})
+}
+
+// ErrNotGone is a backup for a chat whose devpod is not gone.
+var ErrNotGone = errors.New("a backup is taken when the chat's devpod is gone")
+
+// PodRestore has a new devpod made from a backup of a session. The file is taken when there is no error.
+func (m *Manager) PodRestore(id, session, file string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.chats[id]
+	if c == nil || !c.Ended.IsZero() {
+		return ErrEnded
+	}
+	if c.Pod == nil || c.Turn != nil || m.busy[id] || m.podState(c).State != devpods.Lost {
+		return ErrNotGone
+	}
+	if err := m.Pods.Restore(c.ID, c.Owner, file, now); err != nil {
+		return err
+	}
+	x := *c
+	if x.Session != session { // an older one: what was said since is told from the messages
+		x.Session = ""
+	}
+	x.On, x.Agent, x.Used = PodAgent, PodAgent, []string{PodAgent}
+	x.Fresh, x.Asleep, x.Quiet, x.Tries, x.After = false, time.Time{}, now.UTC(), 0, time.Time{}
+	return m.save(x)
+}
+
+// PodFresh lets a chat whose devpod is gone go on from its messages alone.
+func (m *Manager) PodFresh(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.chats[id]
+	if c == nil || !c.Ended.IsZero() {
+		return ErrEnded
+	}
+	if c.Pod == nil || c.Turn != nil || m.podState(c).State != devpods.Lost {
+		return nil
+	}
+	x := *c
+	x.Pod, x.Session, x.On, x.Tries, x.After = nil, "", "", 0, time.Time{}
+	return m.save(x)
+}
+
+// PodLive says a chat may have a devpod.
+func (m *Manager) PodLive(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.chats[id]
+	return c != nil && c.Ended.IsZero() && (c.Turn != nil || c.waits() || c.Asleep.IsZero())
+}
+
+// PodChanged has the chats and those who watch them looked at anew.
+func (m *Manager) PodChanged() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	close(m.changed)
+	m.changed = make(chan struct{})
+	m.wake()
+}
+

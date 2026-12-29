@@ -12,6 +12,9 @@ import (
 
 // agents are those a profile runs on, the one with the most room first when ranked.
 func (m *Manager) agents(p custom.Profile, ranked bool) []string {
+	if p.Devpod {
+		return nil // podFor
+	}
 	if !p.Keeps() || m.Pool == nil {
 		return p.Agents
 	}
