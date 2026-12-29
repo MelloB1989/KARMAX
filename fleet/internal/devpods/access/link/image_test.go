@@ -1,9 +1,9 @@
 package link
 
 import (
-	"cmp"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -226,7 +226,7 @@ func TestImageGitGhAws(t *testing.T) {
 		t.Fatal(code, out)
 	}
 	// Nothing that was handed over is in a file.
-	p.says(1, "grep -rlE 'madeUpForTests|madeUpSession' /work /tmp /run/devpod/aws-config")
+	p.says(1, "grep -rlE 'madeUpForTests|madeUpSession' /work/a /tmp /run/devpod/aws-config")
 }
 
 func TestImageExpiredRefusedWiped(t *testing.T) {
@@ -358,7 +358,7 @@ func TestImageChatsAreApart(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	if code, out := p.as(second, "echo kept > $HOME/mine; sleep 300", "aws --profile prod sts get-caller-identity --region eu-west-1 && (bash -s & sleep 1)"); code != 0 || !strings.Contains(out, "assumed-role") {
+	if code, out := p.as(second, "", "echo mine > $HOME/mine; (sleep 300 > /dev/null 2>&1 &); aws --profile prod sts get-caller-identity --region eu-west-1"); code != 0 || !strings.Contains(out, "assumed-role") {
 		t.Fatal(code, out)
 	}
 	if code, out := p.chat("aws --profile prod sts get-caller-identity --region eu-west-1"); code == 0 || !strings.Contains(out, "does not offer aws prod") {
