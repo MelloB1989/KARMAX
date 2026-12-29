@@ -245,7 +245,7 @@ func (f *Fleet) askGiver(ctx context.Context, q ledger.LoneQuestion, desk deskSe
 // carryOn tells an agent that nobody has answered its question in time: as the end of its ask when it is blocked on it,
 // else as a message. The question stays open.
 func (f *Fleet) carryOn(ctx context.Context, q ledger.Question, now time.Time) {
-	if f.State(q.Agent).Task == q.Task {
+	if _, ok := f.cfg.Worker(q.Agent); ok && f.State(q.Agent).Task == q.Task { // else there is nobody to tell
 		text := fmt.Sprintf("[fleetd] Nobody has answered your question on task %s yet (asked %s ago). Do not wait for it: go on by your own best judgement, and say in your report what you assumed. An answer that comes later reaches you as a message.",
 			q.Task, Dur(now.Sub(q.At)))
 		if !f.endAsk(q, text) {
