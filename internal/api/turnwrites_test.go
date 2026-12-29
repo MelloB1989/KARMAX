@@ -330,11 +330,12 @@ func TestNoToolOfAChatsTurnChangesWhatThatChatDidNotSay(t *testing.T) {
 								token, any = fullTok, true
 							}
 							w, _ := do(t, srv, http.MethodPost, "/api/tools/"+c.tool+query, token, in)
-							found, err := mgr.Recall(context.Background(), memory.Query{Text: was, TopK: 3}, dm.Asker())
+							// From the table: the index behind Recall is up to 10 seconds old.
+							found, err := srv.store.SearchMemoryEntries("a", was, 3)
 							if err != nil {
 								t.Fatal(err)
 							}
-							changed := !strings.Contains(fmt.Sprint(found.Results), was)
+							changed := !strings.Contains(fmt.Sprint(found), was)
 							may := any || run == "member" && strings.HasPrefix(whose, "its own")
 							// A review is the operator's to answer where others are kept from it.
 							// With people on, a question is the operator's alone to answer.
@@ -342,7 +343,7 @@ func TestNoToolOfAChatsTurnChangesWhatThatChatDidNotSay(t *testing.T) {
 								may = false
 							}
 							if changed != may {
-								t.Errorf("%s, %s: %s changed %v, want %v (%d %s)", how, by, whose, changed, may, w.Code, w.Body)
+								t.Errorf("%s, %s: %s changed %v, want %v (%d %s); found %+v", how, by, whose, changed, may, w.Code, w.Body, found)
 							}
 							if c.review != "" && !may {
 								if r, err := srv.store.GetReview("r" + id); err != nil || !r.Answerable() {
