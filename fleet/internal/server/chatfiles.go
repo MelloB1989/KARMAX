@@ -529,6 +529,9 @@ func chatFileRoutes(route func(string, func(http.ResponseWriter, *http.Request) 
 		if x.m != nil {
 			out.Files = x.m.Limits()
 		}
+		if deskOf(x.ops) != nil && mayTerminal(r, x.ops) == nil {
+			out.Terminals = 1
+		}
 		return out, nil
 	}), tailscale)
 }

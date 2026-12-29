@@ -1,4 +1,4 @@
-package hosts
+package sockowner
 
 import (
 	"net/netip"
@@ -10,7 +10,7 @@ func connOwner(local, remote netip.AddrPort) (int, error) {
 	if remote.Addr().Is6() {
 		files = files[1:]
 	}
-	err := error(errNotYet)
+	err := error(ErrNotYet)
 	for _, p := range files {
 		b, rerr := os.ReadFile(p)
 		if os.IsNotExist(rerr) {

@@ -90,6 +90,10 @@ type FileLimits struct {
 type About struct {
 	Version string      `json:"version"`
 	Files   *FileLimits `json:"files,omitempty"`
+	// Terminals is 1 when the caller may open terminals here (C1), absent otherwise.
+	Terminals int `json:"terminals,omitempty"`
+	// LAN is 1 for an admin device when the host listens on its local network (GET PathLAN).
+	LAN int `json:"lan,omitempty"`
 }
 
 // FileSession is a desk session's key file, ~/.fleet-files/<session>.json.

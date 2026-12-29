@@ -152,6 +152,13 @@ type Desk struct {
 	// QuestionAlert is how long a session's question may stay open before the operator is told, once; 5m unless set,
 	// 0 never.
 	QuestionAlert *Wait `yaml:"question_alert"`
+	// Terminals is whether a desk session that is not plainly Claude Code (a
+	// login shell, or any other command) may be opened, watched, typed into
+	// or ended through the API: absent, over Tailscale and on the host itself
+	// as before; false, on no route; true, also over the local network (lan:).
+	// Only admin devices and, on the host itself, the operator's or the
+	// orchestrator's token from fleetd's own account or root ever may.
+	Terminals *bool `yaml:"terminals"`
 }
 
 // Wait is a duration whose 0 may be written bare.

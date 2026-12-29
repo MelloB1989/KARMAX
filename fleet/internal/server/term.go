@@ -58,6 +58,23 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := maySee(r, ops, subject{Screen: worker}); err != nil {
 			return nil, err
 		}
+		record := ops.RecordTerm
+		if name, isDesk := fleetapi.DeskName(worker); isDesk && deskOf(ops) != nil {
+			if err := gateSession(r, ops, deskOf(ops), name); err != nil { // a terminal: the gate (terminals.go)
+				return nil, err
+			}
+			if s, _ := deskSession(r.Context(), deskOf(ops), name); isTerminal(s) {
+				release, err := terminalsOf(ops).t.held(terminalDevice(r))
+				if err != nil {
+					return nil, err
+				}
+				defer release()
+				record = func(ev term.Event) { recordTerminal(r, ops, ev) }
+				ctx, cancel := whileTerminal(r.Context(), r, ops)
+				defer cancel()
+				r = r.WithContext(ctx)
+			}
+		}
 		tg, ok := terminal(ops, worker)
 		if !ok {
 			return nil, notFound{fmt.Errorf("no agent named %q", worker)}
@@ -99,13 +116,13 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		ctx, cancel := whileSeen(r.Context(), r, ops, subject{Screen: worker})
 		defer cancel()
 		started := time.Now()
-		ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
+		record(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
 		res := runTerm(ctx, conn, tg, mode, cols, rows, lease, typist(r, ops, worker))
 		if res.Released { // an admin took the keyboard: the holder watches on
 			conn.Frame(fleetapi.TermFrame{Type: fleetapi.FrameReleased, Worker: worker, Mode: fleetapi.TermWatch, Holder: locks.Holder(worker)})
-			ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: "released"})
+			record(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: "released"})
 			started, mode = time.Now(), fleetapi.TermWatch
-			ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
+			record(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
 			res = runTerm(ctx, conn, tg, mode, cols, rows, nil, nil)
 		}
 		why := how(res)
@@ -116,7 +133,7 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			}
 			conn.Frame(fleetapi.TermFrame{Type: fleetapi.FrameError, Worker: worker, Mode: mode, Error: over.Error()})
 		}
-		ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: why})
+		record(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: why})
 		return streamed{}, nil
 	}), and(fullOnly, guest)...)
 }

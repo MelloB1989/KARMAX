@@ -58,7 +58,7 @@ func cleanWorkspace(w *fleetapi.DeskWorkspace) {
 // cleanSession leaves Text: it is a screen, with its colours and lines.
 func cleanSession(x *fleetapi.DeskSession) {
 	for _, s := range []*string{&x.Name, &x.Dir, &x.Command, &x.Claude, &x.Workspace, &x.Label, &x.Title, &x.Status,
-		&x.Cwd, &x.Branch, &x.Peer, &x.User, &x.Owner, &x.Run, &x.Error} {
+		&x.Cwd, &x.Branch, &x.Peer, &x.User, &x.Owner, &x.Run, &x.Error, &x.Kind} {
 		*s = Plain(*s)
 	}
 	if x.Note != nil {

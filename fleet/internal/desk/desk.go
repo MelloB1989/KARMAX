@@ -721,10 +721,19 @@ func (m *Manager) list(ctx context.Context, lines int) (fleetapi.DeskList, error
 	return out, nil
 }
 
+// kindOf is a session's kind by its command (fleetapi.IsTerminal): the same
+// for a session started today and one kept in desk.json from before.
+func kindOf(command string) string {
+	if fleetapi.IsTerminal(command) {
+		return fleetapi.DeskKindTerminal
+	}
+	return ""
+}
+
 func (r record) view() fleetapi.DeskSession {
 	return fleetapi.DeskSession{Name: r.Name, Dir: r.Dir, Command: r.Command, Order: r.Order, Created: r.Created,
 		Claude: r.Claude, Restored: r.Restored, Error: r.Error, Workspace: r.Workspace, Label: r.Label,
-		User: r.User, Owner: r.Owner, OwnerDevice: r.Device, Groups: r.Groups}
+		User: r.User, Owner: r.Owner, OwnerDevice: r.Device, Groups: r.Groups, Kind: kindOf(r.Command)}
 }
 
 // Tell delivers text to the Claude Code running in a session, as a message

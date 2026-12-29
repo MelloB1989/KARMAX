@@ -447,7 +447,8 @@ func run(cfgPath string, once bool) error {
 			return (&agent.Agent{Name: "desk", C: target.Container{}, User: user}).Relay(ctx, to, from, text)
 		}
 		dk.AtHost = f.AtHost
-		ops = server.WithDesk(f, dk)
+		// The gate of terminals (desk.terminals): a desk session that is not plainly Claude Code.
+		ops = server.WithTerminals(server.WithDesk(f, dk), cfg.Desk.Terminals)
 		f.SetLeadDesk(dk) // project leads run on the desk
 	}
 	if cfg.Skills.On() {

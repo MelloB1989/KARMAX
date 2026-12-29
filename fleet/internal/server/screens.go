@@ -67,6 +67,9 @@ func screensRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			if seen.see(subject{Screen: wk}) != nil {
 				continue // not even whether it exists
 			}
+			if name, isDesk := fleetapi.DeskName(wk); isDesk && deskOf(ops) != nil && gateSession(r, ops, deskOf(ops), name) != nil {
+				continue // a terminal's text is the terminal gate's (terminals.go)
+			}
 			tg, ok := ops.Terminal(wk)
 			if !ok {
 				out.Screens = append(out.Screens, fleetapi.Screen{Worker: wk, Error: "no such worker"})

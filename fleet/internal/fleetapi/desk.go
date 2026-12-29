@@ -129,6 +129,9 @@ type DeskSession struct {
 	// OwnerDevice and Groups are the device and the groups Owner started it from and by, for fleetd alone.
 	OwnerDevice string   `json:"-"`
 	Groups      []string `json:"-"`
+	// Kind is DeskKindTerminal for a session that is not plainly Claude Code
+	// (IsTerminal of its Command), "" for Claude Code.
+	Kind string `json:"kind,omitempty"`
 	// Run is what has its terminal now, in a word ("claude", "agy", RunShell): what a restart brings back.
 	Run string `json:"run,omitempty"`
 	// Unseen: tmux did not answer, so whether it runs is not known (Error says why).
@@ -249,4 +252,39 @@ type DeskWorkspaceUpdate struct {
 type DeskPasted struct {
 	Path string `json:"path"`
 	Size int64  `json:"size"`
+}
+
+// DeskKindTerminal is DeskSession.Kind of a terminal: a login shell of
+// fleetd's account, or any command that is not plainly Claude Code.
+const DeskKindTerminal = "terminal"
+
+// IsTerminal says that a desk session started with command is a terminal:
+// everything but Claude Code with plain words and flags ("claude", "claude
+// --model opus"). A sign that a shell reads ("claude; bash", "claude
+// $(id)", a line break, a quote) makes it one, as does any other program.
+// It is the one decision; the desk and the API both ask it.
+func IsTerminal(command string) bool {
+	words := strings.Split(command, " ")
+	if words[0] != "claude" {
+		return true
+	}
+	for _, w := range words[1:] {
+		if w == "" || !plainWord(w) {
+			return true
+		}
+	}
+	return false
+}
+
+// plainWord is a word or flag that no shell reads anything into.
+func plainWord(w string) bool {
+	for _, c := range w {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.ContainsRune("-_.,:=@/+%", c):
+		default:
+			return false
+		}
+	}
+	return true
 }

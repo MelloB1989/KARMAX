@@ -271,6 +271,11 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			return caller(d, grants), nil
 		})
 		st.every = opts.askEvery
+		first := wh // again may replace wh, with the same device and person
+		st.still = func() error {
+			_, err := stillThere(context.Background(), who, r.RemoteAddr, first)
+			return err
+		}
 		st.notice = func() {
 			for _, g := range groups {
 				g.now()

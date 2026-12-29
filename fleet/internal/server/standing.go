@@ -18,7 +18,8 @@ type standing struct {
 	changed func() <-chan struct{}  // the fleet's: closed when anyone's rights change
 	again   func() (*Caller, error) // who the caller is now, nil for a lead; an error when what the request rests on is gone
 
-	notice func() // when set, has what changed since be told to changed now, for a right about to be used
+	notice func()       // when set, has what changed since be told to changed now, for a right about to be used
+	still  func() error // when set, asks Tailscale again whether the device is still there and the same person's (a terminal's, terminals.go)
 
 	readFor, readEvery time.Duration // how long rights that cannot be read are tried again, and how often
 	every              time.Duration // follow reads the rights this often though nobody's changed; 0 does not
