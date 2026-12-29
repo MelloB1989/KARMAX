@@ -1,0 +1,350 @@
+/*
+ * The design system of a view: a page that a session makes and the phone shows.
+ *
+ * Tone makes depth, never a line: page, surface, raised. A page has one glow at
+ * most, one large number, and much room. Colour says something or is not there.
+ * Everything here starts with k-. Sizes grow with the phone's text size, which
+ * the app sets as --k-text-scale; nothing has a height that words must fit in.
+ * gallery.html shows every part, examples/ whole pages.
+ */
+
+/* colours: made by go generate ./internal/views, do not edit */
+:root {
+  color-scheme: dark;
+  --k-bg: #140B14; --k-surface: #1E1220; --k-raised: #2A1A2E; --k-well: #1A0F1C; --k-text: #FCF3F8;
+  --k-muted: #C4A6BB; --k-quiet: #A98BA1; --k-line: #43294A; --k-accent: #F0569B; --k-accent-soft: #4A1A38;
+  --k-on-accent: #1A0711; --k-live: #FF9CC4; --k-done: #4FD69C; --k-waiting: #FFC24B; --k-broken: #FF6B4A;
+  --k-c1: #E0488C; --k-c2: #3E8FE0; --k-c3: #C98A1E; --k-c4: #9A6BEA; --k-c5: #1F9E7A;
+  --k-c6: #D4603C; --k-glow-1: #C2185B; --k-glow-2: #8E3FA8; --k-glow-a: .62;
+}
+[data-mode=light] {
+  color-scheme: light;
+  --k-bg: #FBF3F8; --k-surface: #F5E4EE; --k-raised: #FFFFFF; --k-well: #F3DFEA; --k-text: #2A0F20;
+  --k-muted: #7A5069; --k-quiet: #7E5A74; --k-line: #EBCFDF; --k-accent: #B0165F; --k-accent-soft: #FBDCEA;
+  --k-on-accent: #FFFFFF; --k-live: #8D4A86; --k-done: #0E7548; --k-waiting: #855700; --k-broken: #BD3412;
+  --k-c1: #C22A72; --k-c2: #2A78D6; --k-c3: #B87A00; --k-c4: #7A4FD0; --k-c5: #0E8A66;
+  --k-c6: #D0552A; --k-glow-1: #FF8FBE; --k-glow-2: #C9A6FF; --k-glow-a: .6;
+}
+[data-scheme=dusk][data-mode=dark] {
+  color-scheme: dark;
+  --k-bg: #130B18; --k-surface: #1D1226; --k-raised: #291A36; --k-well: #190F20; --k-text: #FDF4F8;
+  --k-muted: #C3A8C6; --k-quiet: #A890AE; --k-line: #42294F; --k-accent: #FF6A9A; --k-accent-soft: #4C1C3A;
+  --k-on-accent: #1C0710; --k-live: #FFB27A; --k-done: #55D39A; --k-waiting: #FFD84D; --k-broken: #FF5630;
+  --k-c1: #E8507F; --k-c2: #3E8FE0; --k-c3: #D0791F; --k-c4: #9A6BEA; --k-c5: #1F9E7A;
+  --k-c6: #BC9418; --k-glow-1: #D9583A; --k-glow-2: #8A2F7E; --k-glow-a: .56;
+}
+[data-scheme=dusk][data-mode=light] {
+  color-scheme: light;
+  --k-bg: #FDF5F7; --k-surface: #F9E6EA; --k-raised: #FFFFFF; --k-well: #F7E1E7; --k-text: #2B1022;
+  --k-muted: #7B5167; --k-quiet: #7F5B70; --k-line: #EFD2DA; --k-accent: #B31A5C; --k-accent-soft: #FDDDE6;
+  --k-on-accent: #FFFFFF; --k-live: #8F4A2C; --k-done: #0E7548; --k-waiting: #6E6600; --k-broken: #B83200;
+  --k-c1: #C42560; --k-c2: #2A78D6; --k-c3: #B8620A; --k-c4: #7A4FD0; --k-c5: #0E8A66;
+  --k-c6: #A08000; --k-glow-1: #FFB27A; --k-glow-2: #FF8FB4; --k-glow-a: .6;
+}
+[data-scheme=ember][data-mode=dark] {
+  color-scheme: dark;
+  --k-bg: #120C08; --k-surface: #1D140E; --k-raised: #2A1D14; --k-well: #18100A; --k-text: #FFF6EE;
+  --k-muted: #C9AE98; --k-quiet: #AE917E; --k-line: #47321F; --k-accent: #FF8A3D; --k-accent-soft: #4F2810;
+  --k-on-accent: #1C0C02; --k-live: #FFC9A3; --k-done: #5AD08F; --k-waiting: #F3E94A; --k-broken: #FF5A78;
+  --k-c1: #D9641C; --k-c2: #3E8FE0; --k-c3: #D8548F; --k-c4: #9A6BEA; --k-c5: #1F9E7A;
+  --k-c6: #B98A12; --k-glow-1: #D2560F; --k-glow-2: #9A2440; --k-glow-a: .54;
+}
+[data-scheme=ember][data-mode=light] {
+  color-scheme: light;
+  --k-bg: #FFF7F0; --k-surface: #FBE8D8; --k-raised: #FFFFFF; --k-well: #F9E6D6; --k-text: #2A1608;
+  --k-muted: #7A5A43; --k-quiet: #7D5F4B; --k-line: #F0D3BC; --k-accent: #B5430A; --k-accent-soft: #FFE2CC;
+  --k-on-accent: #FFFFFF; --k-live: #7D563A; --k-done: #0E7548; --k-waiting: #676500; --k-broken: #B0124F;
+  --k-c1: #C2500E; --k-c2: #2A78D6; --k-c3: #C03A7C; --k-c4: #7A4FD0; --k-c5: #0E8A66;
+  --k-c6: #A87C00; --k-glow-1: #FFB06B; --k-glow-2: #FF9A8A; --k-glow-a: .58;
+}
+[data-scheme=aurora][data-mode=dark] {
+  color-scheme: dark;
+  --k-bg: #070A16; --k-surface: #0F1429; --k-raised: #171E3C; --k-well: #0C1022; --k-text: #F4F6FF;
+  --k-muted: #A3ADCE; --k-quiet: #8D98BC; --k-line: #252E55; --k-accent: #7C9BFF; --k-accent-soft: #22306A;
+  --k-on-accent: #060A18; --k-live: #4FE3D2; --k-done: #3FDB94; --k-waiting: #FFB938; --k-broken: #FF7568;
+  --k-c1: #5C7FF0; --k-c2: #C98A1E; --k-c3: #D6558F; --k-c4: #9A6BEA; --k-c5: #1F9E7A;
+  --k-c6: #D4603C; --k-glow-1: #2B55D9; --k-glow-2: #127F88; --k-glow-a: .6;
+}
+[data-scheme=aurora][data-mode=light] {
+  color-scheme: light;
+  --k-bg: #F4F6FF; --k-surface: #E6EBFF; --k-raised: #FFFFFF; --k-well: #E3E9FD; --k-text: #0D1330;
+  --k-muted: #505A80; --k-quiet: #59638A; --k-line: #D5DCF7; --k-accent: #2B4BEE; --k-accent-soft: #DDE5FF;
+  --k-on-accent: #FFFFFF; --k-live: #00716B; --k-done: #0C7A47; --k-waiting: #8F5600; --k-broken: #C0301F;
+  --k-c1: #2F55E8; --k-c2: #B87A00; --k-c3: #C22A72; --k-c4: #7A4FD0; --k-c5: #0E8A66;
+  --k-c6: #C8502A; --k-glow-1: #8FB0FF; --k-glow-2: #8FE6DC; --k-glow-a: .62;
+}
+/* end of colours */
+
+:root {
+  --k-font: Geist, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --k-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --k-t: var(--k-text-scale, 1);
+  --k-size-2xs: calc(11px * var(--k-t)); --k-size-xs: calc(13px * var(--k-t)); --k-size-sm: calc(14px * var(--k-t));
+  --k-size-base: calc(15px * var(--k-t)); --k-size-md: calc(16px * var(--k-t)); --k-size-lg: calc(18px * var(--k-t));
+  --k-size-xl: calc(21px * var(--k-t)); --k-size-2xl: calc(28px * var(--k-t)); --k-size-3xl: calc(36px * var(--k-t));
+  --k-size-4xl: calc(44px * var(--k-t));
+  --k-space-1: 4px; --k-space-2: 8px; --k-space-3: 12px; --k-space-4: 16px; --k-space-5: 20px; --k-space-6: 24px;
+  --k-space-7: 28px; --k-space-8: 32px; --k-space-9: 36px; --k-space-10: 40px; --k-space-11: 44px; --k-space-12: 48px;
+  --k-space-13: 52px; --k-space-14: 56px; --k-space-15: 60px; --k-space-16: 64px;
+  --k-radius-sm: 4px; --k-radius-md: 8px; --k-radius-lg: 12px; --k-radius-xl: 16px; --k-radius-2xl: 20px; --k-radius-full: 999px;
+}
+
+/* The page */
+*, *::before, *::after { box-sizing: border-box; margin: 0; }
+body {
+  background: var(--k-bg); color: var(--k-text); font: 400 var(--k-size-base)/1.5 var(--k-font);
+  -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: none; text-size-adjust: none;
+  overflow-wrap: break-word; overflow-x: clip;
+}
+.k-page {
+  position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr); gap: 40px;
+  max-width: 680px; margin: 0 auto; padding: 28px var(--k-space-5) 56px;
+}
+@media (max-width: 350px) { .k-page { padding-inline: var(--k-space-4); } }
+@media (min-width: 720px) { .k-page { padding-block: 56px 80px; gap: 52px; } }
+
+/* One light behind the head of a page. Put it first in k-page; a second is not shown. */
+.k-glow {
+  position: absolute; z-index: -1; inset: -60px calc(50% - 50vw) auto; height: 420px; pointer-events: none; opacity: var(--k-glow-a);
+  background: radial-gradient(58% 60% at 78% 22%, var(--k-glow-1), transparent 100%), radial-gradient(60% 62% at 18% 8%, var(--k-glow-2), transparent 100%);
+  -webkit-mask-image: linear-gradient(#000 20%, transparent); mask-image: linear-gradient(#000 20%, transparent);
+}
+.k-glow:not(:first-child), .k-page * .k-glow { display: none; }
+
+/* Type */
+h1 { font-size: var(--k-size-2xl); line-height: 1.14; letter-spacing: -.025em; font-weight: 600; text-wrap: balance; }
+h2 { font-size: var(--k-size-lg); line-height: 1.3; letter-spacing: -.012em; font-weight: 600; }
+h3 { font-size: var(--k-size-md); line-height: 1.35; letter-spacing: -.008em; font-weight: 600; }
+h2:not(:last-child) { margin-bottom: 14px; }
+h2 + .k-note { margin: -10px 0 16px; }
+b, strong { font-weight: 600; }
+em { font-style: normal; color: var(--k-accent); }
+i { font-style: normal; }
+small { font-size: var(--k-size-xs); }
+code, kbd, samp, pre { font-family: var(--k-mono); font-size: .92em; }
+pre { white-space: pre-wrap; background: var(--k-surface); border-radius: var(--k-radius-xl); padding: var(--k-space-4); font-size: var(--k-size-xs); }
+mark { background: var(--k-accent-soft); color: inherit; border-radius: var(--k-radius-sm); padding: 0 .2em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+hr { border: 0; height: var(--k-space-2); }
+img { display: block; max-width: 100%; height: auto; border-radius: var(--k-radius-2xl); }
+svg { display: block; max-width: 100%; }
+ul, ol { padding-left: 1.25em; }
+li::marker { color: var(--k-quiet); }
+blockquote { font-size: var(--k-size-xl); line-height: 1.36; letter-spacing: -.014em; text-wrap: pretty; }
+summary { font-weight: 500; }
+.k-eyebrow { font-size: var(--k-size-xs); font-weight: 500; color: var(--k-muted); }
+.k-eyebrow + h1 { margin-top: var(--k-space-1); }
+.k-display { font-size: min(var(--k-size-4xl), 13.5vw); line-height: 1.04; letter-spacing: -.038em; font-weight: 600; text-wrap: balance; }
+.k-eyebrow + .k-display { margin-top: var(--k-space-2); }
+.k-lead { font-size: var(--k-size-lg); line-height: 1.5; letter-spacing: -.008em; color: var(--k-muted); text-wrap: pretty; }
+h1 + .k-lead, .k-display + .k-lead { margin-top: var(--k-space-3); }
+.k-text { display: grid; gap: .9em; font-size: var(--k-size-md); line-height: 1.6; text-wrap: pretty; }
+.k-note { color: var(--k-muted); }
+.k-quiet { color: var(--k-quiet); }
+.k-small { font-size: var(--k-size-xs); color: var(--k-muted); }
+.k-mono { font-family: var(--k-mono); }
+.k-center { text-align: center; }
+
+/* Large numbers, the unit in a small */
+.k-number {
+  font-size: min(calc(64px * var(--k-t)), 19vw); line-height: 1; font-weight: 500; letter-spacing: -.05em;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.k-number small { font-size: .42em; letter-spacing: -.02em; color: var(--k-muted); margin: 0 .34em 0 .22em; }
+.k-number + .k-note { margin-top: var(--k-space-3); }
+header > .k-number { margin-top: var(--k-space-9); }
+.k-up, .k-down, .k-same { font-variant-numeric: tabular-nums; font-weight: 500; }
+.k-up { color: var(--k-done); }
+.k-down { color: var(--k-broken); }
+.k-up::before { content: "↑ "; }
+.k-down::before { content: "↓ "; }
+
+/* Room */
+.k-card { background: var(--k-raised); border-radius: var(--k-radius-2xl); padding: var(--k-space-5); }
+.k-card.k-soft { background: var(--k-surface); }
+.k-card.k-lit { background: var(--k-accent-soft); }
+.k-card > :last-child { margin-bottom: 0; }
+.k-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(150px * var(--k-t))), 1fr)); gap: var(--k-space-3); }
+.k-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--k-space-3); }
+.k-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-2) var(--k-space-4); }
+.k-between { justify-content: space-between; align-items: baseline; }
+.k-top { margin-top: var(--k-space-6); }
+.k-scroll { overflow-x: auto; }
+
+/* A card with one number. The number stands at the foot, so that neighbours line up. */
+.k-stat { display: flex; flex-direction: column; }
+.k-stat > strong {
+  font-size: var(--k-size-2xl); font-weight: 500; letter-spacing: -.035em; line-height: 1.1; font-variant-numeric: tabular-nums;
+  margin-top: auto; padding-top: 18px;
+}
+.k-stat > strong small { font-size: .56em; color: var(--k-muted); margin: 0 .24em 0 .12em; letter-spacing: 0; font-weight: 500; }
+.k-stat > strong + p { font-size: var(--k-size-xs); color: var(--k-muted); margin-top: 3px; }
+
+/* Facts: a dl with a div for each dt and dd */
+.k-facts { display: grid; gap: var(--k-space-3); }
+.k-facts > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 var(--k-space-4); }
+.k-facts dt { color: var(--k-muted); font-size: var(--k-size-sm); }
+.k-facts dd { font-weight: 500; font-variant-numeric: tabular-nums; margin-left: auto; text-align: right; }
+
+/* Lists: in each li a k-tick or k-mark, a div with b and p, and a k-end; the first and the last can be left out */
+.k-list { list-style: none; padding: 0; }
+.k-list.k-card { padding: 6px 0; }
+.k-list > li { display: flex; flex-wrap: wrap; gap: 0 14px; align-items: center; padding: 13px 0; }
+.k-list.k-card > li { padding-inline: var(--k-space-5); }
+.k-list > li > div { flex: 1 1 calc(96px * var(--k-t)); min-width: 0; }
+.k-card > .k-list:last-child > li:last-child { padding-bottom: 0; }
+.k-list b { font-weight: 500; font-size: var(--k-size-md); line-height: 1.4; letter-spacing: -.008em; }
+.k-list p { font-size: var(--k-size-sm); color: var(--k-muted); text-wrap: pretty; }
+.k-list .k-off b { color: var(--k-quiet); font-weight: 400; }
+.k-end { margin-left: auto; color: var(--k-quiet); font-size: var(--k-size-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.k-list > li > .k-badge:last-child { margin-left: auto; }
+.k-end.k-strong { color: var(--k-text); font-size: var(--k-size-md); font-weight: 500; letter-spacing: -.01em; }
+.k-tick { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--k-radius-md); background: var(--k-well); }
+.k-tick.k-done, .k-off > .k-tick { background: color-mix(in srgb, var(--k-done) 22%, var(--k-raised)); }
+.k-tick.k-done::after, .k-off > .k-tick::after {
+  content: ""; width: 10px; height: 6px; margin-top: -3px; border: solid var(--k-done); border-width: 0 0 2px 2px; border-radius: 1px; transform: rotate(-45deg);
+}
+.k-mark {
+  flex: none; display: grid; place-items: center; width: calc(40px * var(--k-t)); height: calc(40px * var(--k-t)); border-radius: var(--k-radius-lg);
+  background: color-mix(in srgb, var(--k-c, var(--k-c1)) 20%, var(--k-raised)); font-size: var(--k-size-sm); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+
+/* Tables: words left, numbers right (k-num). No lines: room parts the rows, and k-on lifts one out. */
+.k-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: min(var(--k-size-base), 5.4vw); line-height: 1.4; }
+.k-table .k-badge { font-size: min(var(--k-size-2xs), 4vw); }
+.k-table caption { text-align: left; font-size: var(--k-size-xs); color: var(--k-muted); padding-bottom: var(--k-space-2); }
+.k-table th { text-align: left; font-weight: 500; font-size: min(var(--k-size-xs), 5vw); color: var(--k-muted); vertical-align: bottom; }
+.k-table th, .k-table td { padding: 11px 6px; }
+.k-table td { vertical-align: baseline; }
+.k-table tr > :first-child { padding-left: 0; }
+.k-table tr > :last-child { padding-right: 0; }
+.k-table tbody th { font-size: min(var(--k-size-md), 5.6vw); color: var(--k-text); letter-spacing: -.008em; vertical-align: baseline; }
+.k-table small { display: block; font-size: min(var(--k-size-xs), 5vw); color: var(--k-muted); font-weight: 400; letter-spacing: 0; }
+.k-table .k-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.k-table .k-on > * { background: var(--k-well); }
+.k-table .k-on > :first-child { border-radius: var(--k-radius-lg) 0 0 var(--k-radius-lg); box-shadow: -10px 0 0 var(--k-well); }
+.k-table .k-on > :last-child { border-radius: 0 var(--k-radius-lg) var(--k-radius-lg) 0; box-shadow: 10px 0 0 var(--k-well); }
+.k-table tfoot th, .k-table tfoot td { font-weight: 600; font-size: min(var(--k-size-md), 5.6vw); color: var(--k-text); padding-top: 18px; padding-bottom: 0; }
+
+/* Timelines: in each li a time, a b, a k-end or badge, and a p. The end goes below the words when they need the room. */
+.k-timeline { --k-time: calc(46px * var(--k-t)); --k-pad: var(--k-space-4); list-style: none; padding: 0; display: grid; gap: var(--k-space-1); }
+.k-timeline > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--k-space-3); padding: 13px var(--k-pad) 13px calc(var(--k-pad) + var(--k-time) + var(--k-space-3)); border-radius: var(--k-radius-xl); }
+.k-timeline time { flex: 0 0 var(--k-time); margin-left: calc(-1 * var(--k-time) - var(--k-space-3)); color: var(--k-quiet); font-size: var(--k-size-sm); font-variant-numeric: tabular-nums; }
+.k-timeline b { flex: 1 1 calc(118px * var(--k-t)); min-width: 0; font-weight: 500; font-size: var(--k-size-md); line-height: 1.4; letter-spacing: -.008em; }
+.k-timeline p { flex: 1 0 100%; color: var(--k-muted); font-size: var(--k-size-sm); text-wrap: pretty; }
+.k-timeline > li > .k-end { margin-left: 0; }
+.k-timeline > li > .k-badge { margin-block: 2px; }
+.k-timeline .k-past b { color: var(--k-quiet); font-weight: 400; }
+.k-timeline .k-now { background: var(--k-raised); padding-block: 18px; }
+.k-timeline .k-now time { color: var(--k-accent); font-weight: 600; }
+.k-timeline .k-now b { font-weight: 600; font-size: var(--k-size-lg); }
+@media (max-width: 350px) { .k-timeline { --k-pad: var(--k-space-3); } }
+
+/* Badges. A state has its word with it: colour alone says nothing to many. */
+.k-badge {
+  --k-tone: var(--k-accent); display: inline-block; padding: 3px 9px; border-radius: var(--k-radius-full); white-space: nowrap;
+  font-size: var(--k-size-2xs); line-height: 1.5; font-weight: 600; font-style: normal;
+  color: color-mix(in srgb, var(--k-tone) 76%, var(--k-text)); background: color-mix(in srgb, var(--k-tone) 18%, var(--k-raised));
+}
+.k-badge.k-live { --k-tone: var(--k-live); }
+.k-badge.k-done { --k-tone: var(--k-done); }
+.k-badge.k-waiting { --k-tone: var(--k-waiting); }
+.k-badge.k-broken { --k-tone: var(--k-broken); }
+.k-badge.k-plain { color: var(--k-muted); background: var(--k-well); }
+.k-badge.k-full { color: var(--k-on-accent); background: var(--k-accent); }
+
+/* Progress, --v from 0 to 100 */
+.k-progress { height: 8px; border-radius: var(--k-radius-full); background: color-mix(in srgb, var(--k-text) 11%, transparent); overflow: hidden; }
+.k-progress::before {
+  content: ""; display: block; height: 100%; width: calc(min(var(--v), 100) * 1%); border-radius: inherit; background: var(--k-c, var(--k-c1));
+}
+
+/* Charts. A colour is given as style="--k-c:var(--k-c2)", a value as --v. Take c1 to c6 in order. */
+.k-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: var(--k-size-xs); color: var(--k-muted); }
+.k-legend > span::before, .k-key::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 3px; background: var(--k-c, var(--k-c1)); margin-right: 7px;
+}
+.k-scale, .k-axis { display: flex; font-size: var(--k-size-2xs); color: var(--k-muted); font-variant-numeric: tabular-nums; margin-top: var(--k-space-2); }
+.k-scale { justify-content: space-between; }
+.k-axis > * { flex: 1 1 0; min-width: 0; text-align: center; }
+.k-axis .k-on { color: var(--k-text); font-weight: 600; }
+.k-scale + .k-legend, .k-axis + .k-legend, .k-parts + .k-legend { margin-top: var(--k-space-4); }
+
+/* Upright bars, with a k-axis of as many words below */
+.k-bars, .k-columns { display: flex; height: 120px; }
+.k-bars.k-low, .k-columns.k-low { height: 84px; }
+.k-bars > i { flex: 1 1 0; display: flex; align-items: flex-end; justify-content: center; }
+.k-bars > i::before {
+  content: ""; width: min(100% - 4px, 22px); height: calc(var(--v) * 1%); min-height: 3px; border-radius: 5px 5px 2px 2px;
+  background: color-mix(in srgb, var(--k-c, var(--k-c1)) 38%, var(--k-raised));
+}
+.k-bars > i.k-on::before, .k-bars.k-all > i::before { background: var(--k-c, var(--k-c1)); }
+
+/* Stacked columns: a div for each column, in it an i for each part; the parts of the highest add up to 96 or less */
+.k-columns > div { flex: 1 1 0; display: flex; flex-direction: column-reverse; align-items: center; gap: 2px; }
+.k-columns i { width: min(100% - 4px, 22px); height: calc(var(--v) * 1%); border-radius: 2px; background: var(--k-c, var(--k-c1)); }
+.k-columns i:last-child { border-radius: 5px 5px 2px 2px; }
+
+/* One bar in parts, --v being any share */
+.k-parts { display: flex; gap: 3px; height: 40px; }
+.k-parts.k-low { height: 14px; }
+.k-parts > i { flex: var(--v) 1 0; min-width: 2px; border-radius: 6px; background: var(--k-c, var(--k-c1)); }
+.k-parts.k-low > i { border-radius: var(--k-radius-sm); }
+.k-parts > i.k-free { background: color-mix(in srgb, var(--k-text) 11%, transparent); }
+.k-parts > i.k-free.k-on { background: var(--k-accent-soft); }
+
+/* Lying bars with their words: --v on the li, in it a b and a k-end */
+.k-rank { list-style: none; padding: 0; display: grid; gap: var(--k-space-4); }
+.k-rank > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px var(--k-space-3); }
+.k-rank b { flex: 1 1 auto; font-weight: 500; }
+.k-rank .k-end { color: var(--k-text); font-size: var(--k-size-sm); font-weight: 500; }
+.k-rank > li::after { content: ""; order: 1; flex: 0 0 100%; height: 8px; border-radius: var(--k-radius-full); background: color-mix(in srgb, var(--k-text) 8%, transparent); }
+.k-rank > li::before {
+  content: ""; order: 2; flex: 0 0 calc(var(--v) * 1%); height: 8px; margin-top: -14px; border-radius: var(--k-radius-full); background: var(--k-c, var(--k-c1));
+}
+
+/* Lines: an svg with preserveAspectRatio none, in it paths. The drawing stretches, its strokes do not; a k-dot with
+   the path M90 12h0 is a round point. */
+.k-plot { width: 100%; height: 160px; overflow: visible; }
+.k-plot.k-low { height: 56px; }
+.k-stroke, .k-dot, .k-guide { fill: none; stroke: var(--k-c, var(--k-c1)); stroke-width: 2.5px; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.k-stroke.k-dash { stroke-dasharray: 1 6; }
+.k-dot { stroke-width: 11px; }
+.k-guide { stroke: color-mix(in srgb, var(--k-text) 11%, transparent); stroke-width: 1px; }
+.k-area { fill: var(--k-c, var(--k-c1)); opacity: .16; }
+
+/* A ring: an svg with two circles, the second with pathLength 100 and stroke-dasharray 72 100 for 72 percent */
+.k-ring { width: 84px; height: 84px; transform: rotate(-90deg); }
+.k-ring circle { fill: none; stroke-width: 9px; stroke: color-mix(in srgb, var(--k-c, var(--k-c1)) 24%, var(--k-raised)); }
+.k-ring circle + circle { stroke: var(--k-c, var(--k-c1)); stroke-linecap: round; }
+
+/* Days in a field, seven to a row, --v from 0 to 100 */
+.k-heat { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.k-heat > i {
+  display: grid; place-items: center; aspect-ratio: 1.35; border-radius: var(--k-radius-md); font-size: var(--k-size-2xs); font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--k-c, var(--k-c1)) calc(var(--v, 0) * 1%), var(--k-ground, var(--k-surface)));
+}
+.k-card > .k-heat { --k-ground: var(--k-well); }
+.k-heat > i.k-on { box-shadow: 0 0 0 2px var(--k-raised), 0 0 0 4px var(--k-text); }
+
+/* Nothing there yet: a b and a p */
+.k-empty { background: var(--k-surface); border-radius: var(--k-radius-2xl); padding: 44px 28px; text-align: center; }
+.k-empty::before {
+  content: ""; display: block; width: 44px; height: 44px; margin: 0 auto 18px; border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, var(--k-accent), var(--k-accent-soft) 72%);
+}
+.k-empty b { font-size: var(--k-size-lg); letter-spacing: -.012em; }
+.k-empty p { color: var(--k-muted); max-width: 30ch; margin: 4px auto 0; text-wrap: balance; }
+
+/* Space between a head and what follows it, where a chart comes straight after words */
+p + .k-parts, p + .k-plot, p + .k-bars, p + .k-columns, p + .k-ring, p + .k-heat, p + .k-progress { margin-top: var(--k-space-4); }
+header > p + .k-parts, header > p + .k-plot { margin-top: var(--k-space-7); }
+.k-plot + .k-legend, .k-heat + .k-legend, .k-bars + .k-legend { margin-top: var(--k-space-4); }
+
+/* A phone that is set to less motion: a view's own animations go to their last
+   picture at once, for one that only stopped could leave a part unseen. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important;
+    transition: none !important;
+  }
+}

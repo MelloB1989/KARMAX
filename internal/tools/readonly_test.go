@@ -19,6 +19,8 @@ import (
 var readOnlyTools = map[string]string{
 	"memory.retrieve":      "searches the memory stores; writes nothing back and counts no use (internal/agent/memory_retrieve.go)",
 	"tools.search":         "searches the tool registry by name and description (internal/tools/builtin/toolsearch.go)",
+	"views.list":           "lists the views kept for the app (internal/tools/builtin/views.go)",
+	"views.get":            "reads one view's html and css (internal/tools/builtin/views.go)",
 	"task.list":            "lists task rows from the store (internal/runtime/tasktools.go)",
 	"proposal.list":        "lists approval proposals from the store (internal/runtime/proposaltool.go)",
 	"sessions.list":        "lists the sessions on the desk; sends nothing to them (internal/runtime/voicesessions.go)",

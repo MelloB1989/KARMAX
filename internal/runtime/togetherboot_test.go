@@ -103,6 +103,15 @@ func TestEverythingOffIsAsIntegrationWas(t *testing.T) {
 			}
 			continue
 		}
+		if route == "GET /api/views" {
+			if !strings.HasSuffix(answer, `"views":[]}`) {
+				t.Errorf("with all off, %s answers %s, want no views", route, answer)
+			}
+			continue
+		}
+		if route == "GET /api/views/design.css" {
+			continue // the same for everybody, whatever is on
+		}
 		if route != "GET /api/jev" && strings.HasPrefix(answer, "2") && !strings.Contains(answer, `"mode":"off"`) {
 			t.Errorf("with all off, %s works: %s", route, answer)
 		}
@@ -141,6 +150,8 @@ var mergedRoutes = []string{
 	"POST /api/work/install/take", // work API; off with KARMAX_WORK
 	"POST /api/work/routes/mark",  // routing review; off with KARMAX_WORK
 	"POST /api/work/settle",       // routing-3: where an unsure event belongs; off with KARMAX_WORK
+	// The views for the app, read only, behind appAuth: an empty list, and the stylesheet.
+	"GET /api/views", "GET /api/views/design.css", "GET /api/views/{id}",
 }
 
 func minus(a, b []string) []string {

@@ -1,0 +1,17 @@
+.top { text-align: center; }
+.dial { display: grid; place-items: center; margin: 8px 0 30px; }
+.dial > * { grid-area: 1 / 1; }
+.dial .k-ring { width: 216px; height: 216px; }
+.dial circle { stroke-width: 6px; }
+.dial .k-number { font-size: min(calc(72px * var(--k-t)), 84px); }
+.dial .k-note { margin-top: 4px; font-size: min(var(--k-size-base), 18px); }
+.days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; margin-bottom: 12px; }
+.days > div { padding: 10px 0 12px; border-radius: 16px; }
+.days span { display: block; color: var(--k-muted); font-size: var(--k-size-2xs); }
+.days b { display: block; font-size: var(--k-size-xl); font-weight: 500; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.days .k-past b { color: var(--k-quiet); }
+.days .now { background: var(--k-accent); }
+.days .now > * { color: var(--k-on-accent); }
+.today .k-note { margin: 6px 0 18px; }
+.today .k-legend { margin-top: 12px; }
+.tall { height: 150px; }

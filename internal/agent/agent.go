@@ -1707,10 +1707,7 @@ func (a *Agent) handleTurn(in turnInput) error {
 			if commsSendShellCall(tc) {
 				sentViaComms = true
 			}
-			a.bus.Publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
-				"tool":  canonical,
-				"input": tc.Input,
-			}).By(bus.CauseRecord))
+			a.toolCalled(canonical, tc.Input)
 		}
 
 		// Delivery plumbing (not routing): if the model produced a reply but
@@ -2299,9 +2296,7 @@ func (a *Agent) ChatDetailedWithheld(ctx context.Context, text string, lent []to
 	}
 
 	for _, tc := range toolCalls {
-		a.bus.Publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
-			"tool": tools.CanonicalName(tc.Name), "input": tc.Input,
-		}).By(bus.CauseRecord))
+		a.toolCalled(tools.CanonicalName(tc.Name), tc.Input)
 	}
 
 	// Keep memory updated on every interaction.
@@ -2342,6 +2337,21 @@ func (a *Agent) ToolManifests() []tools.ToolManifest {
 	return out
 }
 
+// toolCalled publishes that a turn called the tool of this name, with as much
+// of the input as the tool lets into the event log.
+func (a *Agent) toolCalled(name string, input map[string]any) {
+	a.mu.RLock()
+	toolset := a.allTools
+	a.mu.RUnlock()
+	for _, t := range toolset {
+		if m := t.Manifest(); tools.CanonicalName(m.Name) == tools.CanonicalName(name) {
+			input = tools.InputForLog(m, input)
+			break
+		}
+	}
+	a.publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{"tool": name, "input": input}).By(bus.CauseRecord))
+}
+
 // ExecuteTool invokes one of the agent's tools by name (dotted or canonical
 // form) with the given input — the same call the main model would make. Used by
 // the HTTP API so the CLI (and delegated harnesses shelling out to it) can do
@@ -2364,7 +2374,7 @@ func (a *Agent) ExecuteTool(ctx context.Context, name string, input map[string]a
 			}
 			a.bus.Publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
 				"tool":   t.Manifest().Name,
-				"input":  input,
+				"input":  tools.InputForLog(t.Manifest(), input),
 				"source": "api",
 			}).By(bus.CauseRecord))
 			return a.executeRecorded(ctx, t, input)
@@ -2606,9 +2616,7 @@ func (a *Agent) handleEventLegacy(ctx context.Context, b *turnBatch, evt bus.Eve
 	}
 
 	for _, tc := range toolCalls {
-		a.bus.Publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
-			"tool": tools.CanonicalName(tc.Name), "input": tc.Input,
-		}).By(bus.CauseRecord))
+		a.toolCalled(tools.CanonicalName(tc.Name), tc.Input)
 	}
 
 	// No auto-reply — LLM handles it via comms_send tool. But in a lane the

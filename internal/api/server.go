@@ -35,6 +35,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/sessiontoken"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/views"
 	"github.com/MelloB1989/karmax/internal/work"
 	"github.com/MelloB1989/karmax/pkg/connectorkit"
 	"github.com/google/uuid"
@@ -78,6 +79,9 @@ type Server struct {
 	cfg            *config.KarmaxConfig
 	log            *zap.Logger
 	httpSrv        *http.Server
+	views          *views.Store
+	viewWaits      chan struct{} // one for each request that waits for a view to change
+	stopping       chan struct{} // closed when the server shuts down
 	mdns           *mdnsAd
 	runLoop        func(name string) (bool, error)                                                                                          // injected: run a loopkit loop by name
 	listLoops      func() []LoopInfo                                                                                                        // injected: the daemon's ACTIVE loops
@@ -244,7 +248,8 @@ func (s *Server) SetChatCommand(fn func(message string) (reply string, handled b
 // API without also being able to drive every connector.
 func New(addr string, port int, token string, browserToken string, agents *agent.Registry, s *store.Store, sched *scheduler.Scheduler, mem *memory.ManagerFactory, cfg *config.KarmaxConfig, log *zap.Logger) *Server {
 	srv := &Server{addr: addr, port: port, token: strings.TrimSpace(token), browserToken: strings.TrimSpace(browserToken), agents: agents, store: s, scheduler: sched, mem: mem, cfg: cfg, log: log,
-		registryCache: loopregistry.NewIndexCache(5 * time.Minute), devices: newDeviceState(), startedAt: time.Now()}
+		registryCache: loopregistry.NewIndexCache(5 * time.Minute), devices: newDeviceState(), startedAt: time.Now(),
+		viewWaits: make(chan struct{}, maxViewWaits), stopping: make(chan struct{})}
 
 	// Routes wrapped in appAuth (and chatAuth) are the ones a paired phone's
 	// device token may use (see device.go); auth alone refuses that token.
@@ -339,6 +344,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 	srv.registerDeviceRoutes(mux)
 	srv.registerAskRoutes(mux)
 	srv.registerWorkRoutes(mux)
+	srv.registerViewRoutes(mux)
 	mux.HandleFunc("GET /api/jev", srv.auth(srv.handleJev))
 
 	srv.httpSrv = &http.Server{
@@ -346,6 +352,7 @@ func New(addr string, port int, token string, browserToken string, agents *agent
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	srv.httpSrv.RegisterOnShutdown(sync.OnceFunc(func() { close(srv.stopping) }))
 	return srv
 }
 
@@ -434,6 +441,11 @@ func isMemorySearch(r *http.Request) bool {
 // checked this way is exactly the mistake a second token exists to prevent.
 var browserScopedTools = map[string]bool{
 	"browser": true,
+	// Every session may show the operator a page. The store checks it, and it
+	// reaches nobody else. With this token it changes only what it saved
+	// (views.OnlyOwn). Reading one back and removing one are not here.
+	tools.CanonicalName("views.list"): true,
+	tools.CanonicalName("views.save"): true,
 }
 
 // scopeAllowsTool reports whether a caller granted scope may invoke the
@@ -671,7 +683,7 @@ func scopeFromContext(ctx context.Context) toolScope {
 // sessionTokenRefusal is what a browser-scoped token hears on a route it may
 // not use. The caller is a model that will read it, so it says what the token
 // is for.
-const sessionTokenRefusal = "a session KARMAX started may only search memory and use the browser tool; this needs the operator"
+const sessionTokenRefusal = "a session KARMAX started may only search memory, use the browser tool, and list and save views; this needs the operator"
 
 // auth wraps a handler with bearer-token authentication when a token is set,
 // and tags the request context with which of the two tokens (if either)
@@ -2121,6 +2133,10 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 		ctx = memory.WithLowPriority(ctx)
 	}
 
+	ctx = views.WithCaller(ctx, callerName(ctx))
+	if scopeFromContext(ctx) == scopeBrowserOnly {
+		ctx = views.OnlyOwn(ctx)
+	}
 	res, err := executeAgentTool(ctx, ag, name, input)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
