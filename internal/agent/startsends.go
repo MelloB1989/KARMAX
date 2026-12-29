@@ -138,8 +138,10 @@ func SpokeBeforeStart(st *store.Store, log *zap.Logger, t store.AgentTurn, said 
 // SentForRequest is what went out since t's request began, in the words of the
 // task that goes on with it: own is what is shown to be the request's, perhaps
 // what nothing shows to be its or another's. What is shown to be another's is in
-// neither. Told of once too often is better than sent twice.
-func SentForRequest(st *store.Store, log *zap.Logger, t store.AgentTurn, since time.Time) (own, perhaps []string) {
+// neither. Told of once too often is better than sent twice. posts are the loops'
+// and the daemon's own that may be the request's in the same way (a job it ran
+// may have sent them): apart, for most of them are not.
+func SentForRequest(st *store.Store, log *zap.Logger, t store.AgentTurn, since time.Time) (own, perhaps, posts []string) {
 	since = since.Truncate(time.Second)
 	all, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) { return st.ListOutboundSince(since, math.MaxInt) })
 	unread := err != nil
@@ -147,6 +149,9 @@ func SentForRequest(st *store.Store, log *zap.Logger, t store.AgentTurn, since t
 		log.Warn("could not list what a request had sent", zap.String("request", t.EventID), zap.Error(err))
 	}
 	rows := slices.DeleteFunc(slices.Clone(all), func(m store.StoredChannelMessage) bool { return !comms.IsAnswerProducer(m.SenderID) })
+	automatic := slices.DeleteFunc(slices.Clone(all), func(m store.StoredChannelMessage) bool {
+		return comms.IsAnswerProducer(m.SenderID) || strings.TrimSpace(m.Content) == ackMessage
+	})
 	line := func(chat, text string) string {
 		return fmt.Sprintf("sent to %s: %q", chat, strings.ToValidUTF8(truncateStr(text, 120), ""))
 	}
@@ -182,6 +187,9 @@ func SentForRequest(st *store.Store, log *zap.Logger, t store.AgentTurn, since t
 		for _, r := range rows {
 			perhaps = append(perhaps, MaybeSent+line(r.ChannelID, r.Content))
 		}
+		for _, r := range automatic {
+			posts = append(posts, MaybeSent+line(r.ChannelID, r.Content))
+		}
 	} else {
 		never := func(time.Time) bool { return false }
 		shown, possible := judgeSends(st, log, its, rows, never), judgeSends(st, log, maybe, rows, never)
@@ -191,6 +199,11 @@ func SentForRequest(st *store.Store, log *zap.Logger, t store.AgentTurn, since t
 				own = append(own, line(r.ChannelID, r.Content))
 			case possible[i] != anotherTurns:
 				perhaps = append(perhaps, MaybeSent+line(r.ChannelID, r.Content))
+			}
+		}
+		for i, whose := range judgeSends(st, log, maybe, automatic, never) {
+			if whose != anotherTurns {
+				posts = append(posts, MaybeSent+line(automatic[i].ChannelID, automatic[i].Content))
 			}
 		}
 	}
@@ -217,7 +230,7 @@ func SentForRequest(st *store.Store, log *zap.Logger, t store.AgentTurn, since t
 	if unread {
 		own = append(own, SentUnread)
 	}
-	return own, perhaps
+	return own, perhaps, posts
 }
 
 // sameSend reports whether r is the row of the send that s wrote down.

@@ -20,8 +20,10 @@ import (
 )
 
 // A delegation the app's chat starts while the agent is on another request is
-// the chat's own, and one the agent's session starts then is that request's.
-func TestADelegationOfTheAppsChatIsItsOwnRequests(t *testing.T) {
+// the chat's own, and one the agent's session starts then is that request's. So
+// it is with where a task reports: a private result never goes to the chat of
+// another person whose request the agent happens to be on.
+func TestWhatTheAppsChatStartsIsItsOwnRequests(t *testing.T) {
 	rt := sessionRuntime(t)
 	envs, gate := t.TempDir(), filepath.Join(t.TempDir(), "go")
 	script := "#!/bin/bash\ncase \" $* \" in *\" stream-json \"*) ;; *) echo answered; exit 0;; esac\n" +
@@ -35,7 +37,8 @@ func TestADelegationOfTheAppsChatIsItsOwnRequests(t *testing.T) {
 	b := bus.NewLog(rt.store, "test", zap.NewNop())
 	rt.bus, rt.agents, rt.loopDefaultAgent = b, agent.NewRegistry(b, rt.store, zap.NewNop()), "a"
 	a, err := rt.agents.Register(agent.AgentDef{ID: "a", Name: "A", Provider: "none", Model: "none"}, rt.memory.For("a", ""),
-		[]tools.Tool{&builtin.ClaudeCodeTool{Store: rt.store, DataDir: rt.cfg.Karmax.DataDir}}, nil)
+		[]tools.Tool{&builtin.ClaudeCodeTool{Store: rt.store, DataDir: rt.cfg.Karmax.DataDir},
+			&taskCreateTool{ref: &harnessRef{rt: rt}, agentID: "a"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +73,7 @@ func TestADelegationOfTheAppsChatIsItsOwnRequests(t *testing.T) {
 		}
 	})
 	other := agent.NewRequest("req-other", agent.RequestAsk)
+	other.ChannelID, other.Target = "wa-1", "somebody-else"
 	go func() {
 		defer func() { ended <- struct{}{} }()
 		_, _ = a.Chat(agent.WithRequest(t.Context(), other), "send the invoice")
@@ -128,5 +132,32 @@ func TestADelegationOfTheAppsChatIsItsOwnRequests(t *testing.T) {
 	}
 	if got := requestOf(agents, "look up the invoice"); got != other.ID {
 		t.Errorf("the agent's delegation is recorded under %q, want %q", got, other.ID)
+	}
+	reportsTo := func(token, goal string) string {
+		t.Helper()
+		req, _ := http.NewRequest("POST", ts.URL+"/api/tools/task.create?agent=a", strings.NewReader(`{"goal":"`+goal+`"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if body, _ := io.ReadAll(res.Body); res.StatusCode != http.StatusOK || !strings.Contains(string(body), `"ok":true`) {
+			t.Fatalf("%s: %d %s", goal, res.StatusCode, body)
+		}
+		var channel, target string
+		if err := rt.store.DB().QueryRow(`SELECT channel_id, target FROM tasks WHERE goal = ?`, goal).Scan(&channel, &target); err != nil {
+			t.Fatal(err)
+		}
+		return channel + "/" + target
+	}
+	if got := reportsTo(chats, "sum up my salary"); got != "/" {
+		t.Errorf("the chat's task reports to %q, want the operator", got)
+	}
+	if got := reportsTo(madeUpWorker, "sum up my taxes"); got != "/" {
+		t.Errorf("a task of a caller with no request reports to %q, want the operator", got)
+	}
+	if got := reportsTo(agents, "find the invoice"); got != "wa-1/somebody-else" {
+		t.Errorf("the task of the agent's turn reports to %q, want its request's chat", got)
 	}
 }

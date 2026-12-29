@@ -81,10 +81,15 @@ func (t *taskCreateTool) Execute(ctx context.Context, in map[string]any) (tools.
 	}
 
 	// The request this turn is answering: the one named, or the one the
-	// agent is on. Its origin is where the task reports, unless told
-	// otherwise — which is what "defaults to this conversation" means.
+	// calling turn is on. Its origin is where the task reports, unless told
+	// otherwise — which is what "defaults to this conversation" means. A call
+	// that shows no request reports to the operator, never to whichever chat
+	// the agent happens to be answering.
 	requestID, _ := in["request"].(string)
-	req := rt.requestNamed(t.agentID, strings.TrimSpace(requestID))
+	req := agent.CallersRequest(ctx)
+	if id := strings.TrimSpace(requestID); id != "" {
+		req = rt.requestNamed(t.agentID, id)
+	}
 	if req != nil {
 		if task.ChannelID == "" && task.Target == "" {
 			task.ChannelID, task.Target = req.ChannelID, req.Target
@@ -148,8 +153,8 @@ func (t *taskCreateTool) Execute(ctx context.Context, in map[string]any) (tools.
 	return tools.SuccessResult(out), nil
 }
 
-// requestNamed is the request id names — read from the turn journal — or,
-// with no id, the request the agent is working on right now.
+// requestNamed is the request id names: the one the agent is working on right
+// now, or one read from the turn journal.
 func (rt *KarmaxRuntime) requestNamed(agentID, id string) *agent.Request {
 	var current *agent.Request
 	if rt.agents != nil {
@@ -164,7 +169,7 @@ func (rt *KarmaxRuntime) requestNamed(agentID, id string) *agent.Request {
 			}
 		}
 	}
-	if id == "" || (current != nil && current.ID == id) {
+	if current != nil && current.ID == id {
 		return current
 	}
 	row, found, err := rt.store.AgentTurnByEvent(id)

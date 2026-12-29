@@ -125,6 +125,7 @@ func requestGoal(req *agent.Request) string {
 const (
 	handedOverStart = "Taken over from the turn that started it ("
 	handedOverList  = " That turn had already done:\n"
+	handedOverDoubt = "Do not say that a line with \"perhaps\" or \"may or may not\" was done unless you have checked it.\n"
 	handedOverEnd   = "Check what those left behind before redoing any of it."
 )
 
@@ -155,7 +156,7 @@ func handoffProgress(h agent.Handoff) string {
 		for _, d := range h.Done {
 			b.WriteString("- " + d + "\n")
 		}
-		b.WriteString(handedOverEnd)
+		b.WriteString(handedOverDoubt + handedOverEnd)
 	} else {
 		b.WriteString(" It had done nothing yet that KARMAX can see.")
 	}
@@ -491,18 +492,25 @@ func toolNames(calls []harness.ToolCall) []string {
 // those shown to be its own and again of those that may be.
 const maxSentListed = 20
 
+// maxPostsListed is how many of the loops' and the daemon's own posts it is told of
+// after those.
+const maxPostsListed = 5
+
 // sentBefore is what the task that goes on with t's request is told was sent since
 // the request began.
 func (rt *KarmaxRuntime) sentBefore(t store.AgentTurn, began time.Time) []string {
-	own, perhaps := agent.SentForRequest(rt.store, rt.log, t, began)
+	own, perhaps, posts := agent.SentForRequest(rt.store, rt.log, t, began)
 	var done []string
-	for _, sent := range [][]string{own, perhaps} {
-		if cut := len(sent) - maxSentListed; cut > 0 {
-			done = append(done, fmt.Sprintf("%d earlier sends that are not listed here, only the newest %d are: look before repeating a send", cut, maxSentListed))
+	list := func(sent []string, most int) {
+		if cut := len(sent) - most; cut > 0 {
+			done = append(done, fmt.Sprintf("%d earlier sends that are not listed here, only the newest %d are: look before repeating a send", cut, most))
 			sent = sent[cut:]
 		}
 		done = append(done, sent...)
 	}
+	list(own, maxSentListed)
+	list(perhaps, maxSentListed)
+	list(posts, maxPostsListed)
 	return done
 }
 

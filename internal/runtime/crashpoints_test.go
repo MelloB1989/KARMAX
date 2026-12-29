@@ -405,7 +405,7 @@ func wentOut(t *testing.T, rt *KarmaxRuntime, n int, producer, chat, text, turn 
 }
 
 // The messages of others do not crowd out what a request had sent itself, and
-// are not told as its own.
+// are not told as its own. Of the loops' posts it is told the newest few, last.
 func TestATaskIsToldOfItsOwnRequestsSendsAmongManyOthers(t *testing.T) {
 	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
 	for _, c := range []struct{ kind, turn string }{
@@ -444,10 +444,49 @@ func TestATaskIsToldOfItsOwnRequestsSendsAmongManyOthers(t *testing.T) {
 					t.Errorf("told that perhaps it sent %q is %v, want %v: %s", text, perhaps, want, task.Progress)
 				}
 			}
-			if strings.Contains(task.Progress, "other answer") || strings.Contains(task.Progress, "loop post") {
+			if strings.Contains(task.Progress, "other answer") {
 				t.Errorf("told of others' messages: %s", task.Progress)
 			}
+			if n := strings.Count(task.Progress, agent.MaybeSent+"sent to a-list: \"loop post"); n != maxPostsListed {
+				t.Errorf("told of %d loop posts, want %d: %s", n, maxPostsListed, task.Progress)
+			}
+			if strings.Index(task.Progress, "loop post") < strings.Index(task.Progress, "sent by nobody knows whom") {
+				t.Errorf("the loops' posts come before the rest: %s", task.Progress)
+			}
+			if !strings.Contains(handedOver(task.Progress), handedOverDoubt) {
+				t.Errorf("not told to check before it says so: %s", task.Progress)
+			}
 		})
+	}
+}
+
+// What a loop or the daemon posted is told as perhaps the request's, unless its
+// turn is shown to be about something else.
+func TestATaskIsToldOfAutomaticPosts(t *testing.T) {
+	for _, once := range []string{"1", "0"} {
+		t.Setenv("KARMAX_COMMS_SEND_ONCE", once)
+		for _, producer := range []string{comms.ProducerLoop, comms.ProducerNotice, comms.ProducerStatus, comms.ProducerSystem} {
+			t.Run(producer+once, func(t *testing.T) {
+				rt := sessionRuntime(t)
+				row := interruptedRequest(t, rt, "req-posts", agent.RequestChat)
+				journalledTurn(t, rt, "evt-other", bus.EventCommsMessage, nil)
+				wentOut(t, rt, 1, producer, "a-client", "the invoice of the job", "")
+				wentOut(t, rt, 2, producer, "a-client", "the answer to another", "evt-other")
+				if !rt.recoverRequest(row) {
+					t.Fatal("no task goes on with the request")
+				}
+				task, _, err := rt.store.GetTaskForRequest("req-posts")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(task.Progress, "- "+agent.MaybeSent+`sent to a-client: "the invoice of the job"`) {
+					t.Errorf("not told of the post: %s", task.Progress)
+				}
+				if once == "1" && strings.Contains(task.Progress, "the answer to another") {
+					t.Errorf("told of another's post: %s", task.Progress)
+				}
+			})
+		}
 	}
 }
 

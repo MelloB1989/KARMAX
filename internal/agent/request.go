@@ -255,6 +255,16 @@ func (a *Agent) CurrentRequest() *Request {
 // request's own.
 type callersRequestKey struct{}
 
+// CallersRequest is the request that the turn making a call with ctx works on, or
+// nil. The one the agent is on is no answer when ctx has none: it may be another
+// person's.
+func CallersRequest(ctx context.Context) *Request {
+	if req, known := ctx.Value(callersRequestKey{}).(*Request); known {
+		return req
+	}
+	return RequestFrom(ctx)
+}
+
 // delegationOrigin is the request a delegation started with ctx serves: that of
 // the session that starts it, or, when that is not known, the one the agent's
 // thinking is on.
