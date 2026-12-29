@@ -218,6 +218,7 @@ func migrate(db *sql.DB) error {
 		{"requests", "holds", "TEXT NOT NULL DEFAULT ''"},
 		{"requests", "production", "INTEGER NOT NULL DEFAULT 0"},
 		{"people_seen", "shared", "INTEGER NOT NULL DEFAULT 0"},
+		{"notify_devices", "mark", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, a := range adds {
 		var n int

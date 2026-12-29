@@ -27,6 +27,7 @@ type carrier struct {
 	// an address that a person or a container gave together with its token.
 	here func(ctx context.Context, token bool) (place, error)
 	next http.RoundTripper
+	stop func() error // why nothing is sent now; nil: never stopped
 	// remote: a loopback address is another machine's, at the far end of ssh.
 	// single: next has connections to this host only, see way.
 	remote, single bool
@@ -107,6 +108,11 @@ func (c *carrier) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (c *carrier) may(req *http.Request) (place, error) {
+	if c.stop != nil {
+		if err := c.stop(); err != nil {
+			return place{}, err
+		}
+	}
 	if !sameOrigin(req.URL, c.base) || req.Host != "" && !strings.EqualFold(req.Host, req.URL.Host) {
 		return place{}, errors.New("a request to another address than the host's own is not sent")
 	}
@@ -248,7 +254,7 @@ func (c *Conn) carry(next http.RoundTripper) http.RoundTripper {
 	} else if here == nil && c.Fleetd {
 		here = fleetdGuard(c.Base)
 	}
-	return &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next, remote: c.remote, single: c.way != nil}
+	return &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next, stop: c.stop, remote: c.remote, single: c.way != nil}
 }
 
 // over is the connections that c's requests use: its own, else t.

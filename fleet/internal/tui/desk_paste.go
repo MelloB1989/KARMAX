@@ -35,6 +35,20 @@ type deskPastedMsg struct {
 	names   []string
 	bytes   int64
 	err     error
+	gen     int // the FleetGen it was sent under
+}
+
+// pasteOf marks a paste with the fleet it goes to.
+func pasteOf(c *Ctx, send tea.Cmd) tea.Cmd {
+	gen := c.FleetGen
+	return func() tea.Msg {
+		m := send()
+		if p, ok := m.(deskPastedMsg); ok {
+			p.gen = gen
+			return p
+		}
+		return m
+	}
 }
 
 // localPaths is the pasted text as paths of files and folders here, as a
