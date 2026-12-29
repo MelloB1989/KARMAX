@@ -649,6 +649,55 @@ func (d *dockerHosts) Evict(ctx context.Context, h sched.Host, sc sched.Config, 
 	return err
 }
 
+func (d *dockerHosts) Recorded(ctx context.Context, h sched.Host, sc sched.Config, jobID string) (int, bool, error) {
+	argv, err := sc.RecordArgs(h, jobID)
+	if err != nil {
+		return 0, false, err
+	}
+	out, err := run(ctx, argv, nil)
+	if err != nil {
+		return 0, false, err
+	}
+	rec := strings.TrimSpace(string(out))
+	if rec == "" {
+		return 0, false, nil
+	}
+	code, err := strconv.Atoi(rec)
+	if err != nil {
+		return 0, false, fmt.Errorf("the job's exit record says %q", clip(rec, 100))
+	}
+	return code, true, nil
+}
+
+func (d *dockerHosts) Begun(ctx context.Context, h sched.Host, sc sched.Config, jobID string) (bool, error) {
+	out, err := run(ctx, sched.InspectArgs(h, jobID), nil)
+	if err == nil {
+		st, _, err := sched.ParseInspect(string(out))
+		if err != nil {
+			return false, err
+		}
+		if st != "created" {
+			return true, nil
+		}
+		// Without -f docker refuses one that started since.
+		if _, err := run(ctx, append(slices.Clone(h.Exec), "rm", sched.ContainerName(jobID)), nil); err != nil {
+			return false, err
+		}
+	} else if !strings.Contains(err.Error(), "No such") {
+		return false, err
+	}
+	_, ended, err := d.Recorded(ctx, h, sc, jobID)
+	return ended, err
+}
+
+func (d *dockerHosts) Stop(ctx context.Context, h sched.Host, jobID string) (bool, error) {
+	_, err := run(ctx, append(slices.Clone(h.Exec), "kill", sched.ContainerName(jobID)), nil)
+	if err != nil && strings.Contains(err.Error(), "is not running") {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (d *dockerHosts) Cleanup(ctx context.Context, h sched.Host, sc sched.Config, jobID string) error {
 	argvs, err := sc.CleanupArgs(h, jobID)
 	if err != nil {
