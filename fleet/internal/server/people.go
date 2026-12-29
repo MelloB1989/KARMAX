@@ -105,7 +105,7 @@ func peopleSetup(ctx context.Context, ops Ops, now time.Time) (*fleetapi.PeopleS
 	seen := map[string]ledger.PersonSeen{}
 	for _, p := range came {
 		seen[p.Login] = p
-		known = append(known, tailnet.Who{Login: p.Login})
+		known = append(known, tailnet.Who{Login: p.Login, Shared: p.Shared}) // a visit from a shared device is of no domain
 	}
 	if g.Tailnet != nil {
 		on, err := g.Tailnet(ctx)

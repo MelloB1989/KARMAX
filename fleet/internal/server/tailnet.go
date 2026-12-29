@@ -239,7 +239,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			if opts.seen == nil || own || crossSite(r) { // fleetd's own machine is nobody's in particular
 				return
 			}
-			p := ledger.PersonSeen{Login: wh.Login, Seen: time.Now(), Client: clientOf(r.Header.Get(fleetapi.ClientHeader))}
+			p := ledger.PersonSeen{Login: wh.Login, Seen: time.Now(), Client: clientOf(r.Header.Get(fleetapi.ClientHeader)), Shared: wh.Shared}
 			if file != "" {
 				p.File, p.Fetched = file, p.Seen
 			}

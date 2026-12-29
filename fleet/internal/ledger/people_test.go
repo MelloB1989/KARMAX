@@ -38,3 +38,61 @@ func TestPeopleSeen(t *testing.T) {
 		t.Errorf("%+v %v", got, err)
 	}
 }
+
+// A person is of no domain while each visit came from a shared device, and a ledger from before the column opens.
+func TestPeopleSeenShared(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(`INSERT INTO people_seen(login, seen, client, file, fetched) VALUES('old@example.org', 1, '', '', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(`ALTER TABLE people_seen DROP COLUMN shared`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if db, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	at := time.Unix(1790000000, 0).UTC()
+	if err := db.SeePeople([]PersonSeen{
+		{Login: "carol@example.org", Seen: at, Shared: true},
+		{Login: "dana@example.org", Seen: at, Shared: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SeePeople([]PersonSeen{
+		{Login: "carol@example.org", Seen: at.Add(time.Hour), Shared: true},
+		{Login: "dana@example.org", Seen: at.Add(time.Hour)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.PeopleSeen()
+	want := []PersonSeen{{Login: "carol@example.org", Seen: at.Add(time.Hour), Shared: true}, {Login: "dana@example.org", Seen: at.Add(time.Hour)},
+		{Login: "old@example.org", Seen: time.Unix(0, 1).UTC()}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// SeePeople writes all or none.
+func TestSeePeopleIsOneTransaction(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.sql.Exec(`CREATE TRIGGER full BEFORE INSERT ON people_seen WHEN NEW.login = 'bob@example.org' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(1790000000, 0).UTC()
+	if err := db.SeePeople([]PersonSeen{{Login: "ada@example.com", Seen: at}, {Login: "bob@example.org", Seen: at}}); err == nil {
+		t.Fatal("no error")
+	}
+	if got, err := db.PeopleSeen(); err != nil || len(got) != 0 {
+		t.Errorf("%+v %v", got, err)
+	}
+}

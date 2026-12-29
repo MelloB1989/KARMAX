@@ -219,3 +219,16 @@ func TestAClientsWord(t *testing.T) {
 		}
 	}
 }
+
+// A person who came from a device shared from another tailnet, let in by another group's logins, is not of the domain's group.
+func TestASharedVisitIsOfNoDomain(t *testing.T) {
+	t.Parallel()
+	m, _ := newSetupRig(t, strings.Replace(setupGroups, "\nprofiles:", "\n  viewers:\n    logins: [carol@example.org]\n    allow: [{api: tasks.view}]\nprofiles:", 1), "")
+	m.g.Tailnet = func(context.Context) ([]tailnet.Who, error) {
+		return []tailnet.Who{{Login: "carol@example.org", Node: "carol.tail9999.ts.net", StableID: "nCAROL", Shared: true}}, nil
+	}
+	m.codes(sharedIP, map[string]int{"GET /v1/tasks": 200, "POST /v1/chat": 403})
+	if _, by := m.setup(); by["carol@example.org"].Login != "" {
+		t.Errorf("listed after a visit from a shared device: %+v", by["carol@example.org"])
+	}
+}
