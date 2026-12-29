@@ -55,6 +55,7 @@ type Fleet struct {
 	ID      string `json:"-"` // of its host in the book
 	Device  string `json:"-"` // Tailscale's ID of the device that answered, "" when not known
 	Trusted bool   `json:"-"` // that device is this person's own, or tagged
+	Named   bool   `json:"-"` // the person named this address now: whatever device is there is what they mean
 }
 
 func (h *record) fleet() Fleet {
@@ -171,7 +172,7 @@ func (b *Book) put(f *bookFile, fl Fleet) (*record, error) {
 	h := f.withDevice(fl.Tailnet, fl.Device)
 	if h == nil {
 		h = f.at(fl.Tailnet, fl.URL)
-		if h != nil && h.Device != "" && fl.Device != "" && !fl.Trusted {
+		if h != nil && h.Device != "" && fl.Device != "" && fl.Named && !fl.Trusted {
 			// Another's device has the address now. It is another host, and gets no token.
 			if err := b.drop(f, h); err != nil {
 				return nil, err
@@ -189,7 +190,10 @@ func (b *Book) put(f *bookFile, fl Fleet) (*record, error) {
 		h = f.add(fl)
 	} else {
 		h.URL, h.Machine = fl.URL, fl.Host
-		h.Label, h.Profile, h.Device = cmp.Or(fl.Label, h.Label), cmp.Or(fl.Profile, h.Profile), cmp.Or(fl.Device, h.Device)
+		h.Label, h.Profile = cmp.Or(fl.Label, h.Label), cmp.Or(fl.Profile, h.Profile)
+		if fl.Device != "" && (h.Device == "" || fl.Named) { // else another device waits for the person's word, see itself
+			h.Device, h.Unconfirmed = fl.Device, false
+		}
 		if !fl.Reached.IsZero() {
 			h.Seen = fl.Reached
 		}
@@ -354,6 +358,9 @@ func WriteWhole(p string, b []byte, mode os.FileMode) error {
 	_, err = tmp.Write(b)
 	if err == nil {
 		err = tmp.Chmod(mode)
+	}
+	if err == nil {
+		err = tmp.Sync() // before the rename, or a power cut could leave an empty file
 	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr

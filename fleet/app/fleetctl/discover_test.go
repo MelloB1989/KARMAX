@@ -105,6 +105,7 @@ func newSwitchingTailscaled(t *testing.T, nets map[string][]fakePeer, on string)
 		on, peers := f.on, f.nets[f.on]
 		f.mu.Unlock()
 		type peer struct {
+			ID                string
 			HostName, DNSName string
 			TailscaleIPs      []string
 			Online            bool
@@ -116,12 +117,12 @@ func newSwitchingTailscaled(t *testing.T, nets map[string][]fakePeer, on string)
 			"3": {"LoginName": "tagged-devices"}}
 		st := map[string]any{"BackendState": "Running",
 			"CurrentTailnet": map[string]string{"Name": on, "MagicDNSSuffix": "ts.example.net"},
-			"Self":           peer{HostName: "laptop", DNSName: "laptop.ts.example.net.", TailscaleIPs: []string{"100.64.9.9"}, Online: true, UserID: 1},
+			"Self":           peer{ID: "n-laptop", HostName: "laptop", DNSName: "laptop.ts.example.net.", TailscaleIPs: []string{"100.64.9.9"}, Online: true, UserID: 1},
 			"User":           users}
 		if r.URL.Query().Get("peers") != "false" {
 			m := map[string]peer{}
 			for _, p := range peers {
-				q := peer{HostName: p.name, DNSName: p.name + ".ts.example.net.", TailscaleIPs: []string{p.ip},
+				q := peer{ID: "n-" + p.name, HostName: p.name, DNSName: p.name + ".ts.example.net.", TailscaleIPs: []string{p.ip},
 					Online: !p.offline, CurAddr: p.curAddr, Relay: p.relay, UserID: 1}
 				switch {
 				case p.tagged:

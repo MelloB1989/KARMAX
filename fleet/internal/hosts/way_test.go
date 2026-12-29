@@ -212,8 +212,9 @@ func TestTwoHostsAtOnceEachGetTheirOwnToken(t *testing.T) {
 	}
 }
 
-// named makes the box reachable as a name on the made-up tailnet: the
-// proxy that stands for Tailscale's userspace mode dials it.
+// onTailnetAs makes boxes reachable at addresses of the made-up tailnet: the
+// proxy that stands for Tailscale's userspace mode dials them. It is asked
+// for an address, never for a name.
 func onTailnetAs(t *testing.T, names map[string]*box) {
 	t.Helper()
 	p := newBox(t, func(w http.ResponseWriter, r *http.Request) {
@@ -256,7 +257,7 @@ func TestAnotherDeviceAtASavedAddress(t *testing.T) {
 	said := quiet(t)
 	a := newBox(t, desk("", ""))
 	ts := newTailscale(t, netA, map[string][]device{netA: {{id: "n1", name: "box-a", ip: "100.64.0.1"}}})
-	onTailnetAs(t, map[string]*box{"box-a." + netA + ":7878": a})
+	onTailnetAs(t, map[string]*box{"100.64.0.1:7878": a, "100.64.0.2:7878": a, "100.64.0.3:7878": a, "100.64.0.4:7878": a})
 	st, err := b.Add(soon(t), Host{URL: "box-a." + netA})
 	if err != nil || st.State != StateUp || st.URL != atA || st.Tailnet != netA || st.Name != "box-a" {
 		t.Fatalf("%+v, %v", st, err)
@@ -272,10 +273,16 @@ func TestAnotherDeviceAtASavedAddress(t *testing.T) {
 	if len(*said) != 1 || !strings.Contains((*said)[0], "box-a") {
 		t.Fatalf("said %q", *said)
 	}
+	// With no device there, nothing is sent, not even without a token.
+	n := a.requests()
+	ts.set(netA, []device{}...)
+	time.Sleep(seenFor)
+	if st := b.Check(soon(t), st.ID); st.State != StateOff || a.requests() != n || !strings.Contains(st.Why, "not on the tailnet") {
+		t.Fatalf("%+v, %d requests", st, a.requests()-n)
+	}
 	// Another person's is not.
 	ts.set(netA, device{id: "n3", name: "box-a", ip: "100.64.0.3", owner: 1})
 	time.Sleep(seenFor)
-	n := a.requests()
 	if st := b.Check(soon(t), st.ID); st.State != StateDenied || a.requests() != n || !strings.Contains(st.Why, "hosts add "+atA) {
 		t.Fatalf("%+v, %d requests", st, a.requests()-n)
 	}
@@ -307,7 +314,7 @@ func TestATailnetHostNeedsItsTailnet(t *testing.T) {
 	b := emptyBook(t)
 	a := newBox(t, desk("", ""))
 	ts := newTailscale(t, netA, map[string][]device{netA: {{id: "n1", name: "box-a", ip: "100.64.0.1"}}, netB: nil})
-	onTailnetAs(t, map[string]*box{"box-a." + netA + ":7878": a})
+	onTailnetAs(t, map[string]*box{"100.64.0.1:7878": a, "100.64.0.2:7878": a, "100.64.0.3:7878": a, "100.64.0.4:7878": a})
 	st, err := b.Add(soon(t), Host{URL: atA, Name: "desk-a"})
 	if err != nil || st.Name != "desk-a" {
 		t.Fatalf("%+v, %v", st, err)
@@ -391,7 +398,7 @@ func TestUseAndCurrent(t *testing.T) {
 	b := emptyBook(t)
 	x, y, z := newBox(t, desk("", "")), newBox(t, desk("", "")), newBox(t, desk(tokA, ""))
 	newTailscale(t, netA, map[string][]device{netA: {{id: "n1", name: "box-a", ip: "100.64.0.1"}, {id: "n2", name: "box-b", ip: "100.64.0.2"}}})
-	onTailnetAs(t, map[string]*box{"box-a." + netA + ":7878": x, "box-b." + netA + ":7878": y})
+	onTailnetAs(t, map[string]*box{"100.64.0.1:7878": x, "100.64.0.2:7878": y})
 	put(t, filepath.Join(os.Getenv("HOME"), fleetdToken), tokA)
 	var ids []string
 	for _, h := range []Host{{URL: "box-a." + netA}, {URL: "box-b." + netA}, {URL: z.URL, Name: "here"}} {

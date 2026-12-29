@@ -275,7 +275,7 @@ func TestAHostIsItsDevice(t *testing.T) {
 	b := open(t)
 	save := func(url, dev string, trusted bool) Host {
 		t.Helper()
-		if err := SaveFleet(Fleet{Tailnet: netA, URL: url, Host: "box-a", Device: dev, Trusted: trusted}); err != nil {
+		if err := SaveFleet(Fleet{Tailnet: netA, URL: url, Host: "box-a", Device: dev, Trusted: trusted, Named: true}); err != nil {
 			t.Fatal(err)
 		}
 		f, _ := FleetOn(netA)

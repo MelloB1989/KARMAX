@@ -308,7 +308,7 @@ func TestWatchHoldsBackOnAnotherTailnet(t *testing.T) {
 		}
 		desk("", "")(w, r)
 	})
-	onTailnetAs(t, map[string]*box{"box-a." + netA + ":7878": x})
+	onTailnetAs(t, map[string]*box{"100.64.0.1:7878": x})
 	if _, err := b.Add(soon(t), Host{URL: atA, Name: "x"}); err != nil {
 		t.Fatal(err)
 	}
