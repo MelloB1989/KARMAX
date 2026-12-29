@@ -233,6 +233,9 @@ const (
 // errNoBranch is a branch that a task was to go on with and its repo's source does not have.
 var errNoBranch = fmt.Errorf("%w: the repo's source has no such branch", ErrBadInput)
 
+// noSuchRef says that a fetch failed because the source does not have the branch.
+func noSuchRef(err error) bool { return strings.Contains(err.Error(), "couldn't find remote ref") }
+
 // freshRef holds a base in fleetd's clone as this file fetches it; the merge pipeline never reads it.
 func freshRef(base string) string { return "refs/fleet/fresh/" + base }
 
@@ -368,12 +371,12 @@ func (f *Fleet) freshen(ctx context.Context, repo, project, branch string, hold 
 			r = f.unreadSince(repo, err)
 		} else {
 			f.wasRead(repo)
-			r = f.fetchFresh(pctx, k.rem, k.bad, repo, k.base, hold, bounded)
+			r = f.fetchFresh(pctx, k.rem, k.bad, repo, k.base, hold, bounded, branch != "")
 		}
 		if r.err == nil {
 			return named(&baseAt{repo: repo, base: k.base, sha: r.SHA, at: r.At}), nil
 		}
-		if branch != "" && strings.Contains(r.err.Error(), "couldn't find remote ref") {
+		if branch != "" && noSuchRef(r.err) {
 			return nil, fmt.Errorf("%w: %s of %s", errNoBranch, branch, repo)
 		}
 		if f.stopping() {
@@ -494,7 +497,7 @@ func (f *Fleet) freshenAll(repo string) {
 		if err != nil {
 			return // the base's fetch says so
 		}
-		if r := f.fetchFresh(ctx, rem, nil, repo, everyBranch, 0, false); r.err != nil {
+		if r := f.fetchFresh(ctx, rem, nil, repo, everyBranch, 0, false, false); r.err != nil {
 			f.Log("repo %s: its other branches were not all refreshed: %s", repo, reason(r.err))
 		}
 	})
@@ -573,7 +576,7 @@ func (f *Fleet) fromSource(ctx context.Context, repo string) map[string]bool {
 // fetchFresh is one fetch of a repo's base, shared by all who ask meanwhile; its answer serves for freshReuse, a failure
 // for freshAgain. It takes at most freshLimit; brief callers do not wait on a source that fails, unless it has for hold:
 // their task would go out on the old copy, so the newest try decides.
-func (f *Fleet) fetchFresh(ctx context.Context, rem remote, bad error, repo, base string, hold time.Duration, brief bool) freshRepo {
+func (f *Fleet) fetchFresh(ctx context.Context, rem remote, bad error, repo, base string, hold time.Duration, brief, named bool) freshRepo {
 	s, key := &f.fresh, repo+" "+base
 	limit, again := cmp.Or(s.limit, freshLimit), cmp.Or(s.again, freshAgain)
 	if base == everyBranch {
@@ -587,8 +590,9 @@ func (f *Fleet) fetchFresh(ctx context.Context, rem remote, bad error, repo, bas
 		s.repos[key] = r
 	}
 	if r.running == nil {
-		if r.SHA != "" && r.err == nil && time.Since(r.At) < cmp.Or(s.reuse, freshReuse) ||
-			r.err != nil && time.Since(r.tried) < again {
+		// A named branch is often pushed right before its task: what was there, or was not, a moment ago does not serve.
+		young := r.SHA != "" && r.err == nil && !named && time.Since(r.At) < cmp.Or(s.reuse, freshReuse)
+		if young || r.err != nil && !(named && noSuchRef(r.err)) && time.Since(r.tried) < again {
 			defer s.mu.Unlock()
 			return *r
 		}

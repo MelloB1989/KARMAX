@@ -745,10 +745,10 @@ func TestALeadHearsThatItsRepoCannotBeRead(t *testing.T) {
 }
 
 // A dispatch has a fixed time for all its steps. Whatever part of them hangs, for as long as tasks have waited already, the
-// brief goes out within it and with time to spare. 1/40 of the real times; the longest source there is still answers late.
+// brief goes out within it and with time to spare. 1/15 of the real times, as git itself runs at its own speed; the longest source there is still answers late.
 func TestADispatchEndsInTimeWhateverHangs(t *testing.T) {
 	t.Parallel()
-	const scale = 40
+	const scale = 15
 	for _, hangs := range [][]string{{"reading"}, {"fetch"}, {"reading", "fetch"}, {"slow reading", "fetch"}, {"slow reading"}} {
 		t.Run(strings.Join(hangs, " and "), func(t *testing.T) {
 			t.Parallel()
@@ -966,7 +966,6 @@ func TestAForcePushedBranchReachesTheHost(t *testing.T) {
 	linkGit(t, other, "push", "-q", "origin", "topic")
 	f.cfg.Sync.Fresh, f.merges.fileRemotes = nil, true
 	f.cfg.Sync.Sources = map[string]string{"proj": source}
-	f.fresh.reuse = time.Nanosecond
 	t.Cleanup(f.Settle)
 	m := f.links.syncers["pc2"].MirrorPath("proj")
 	run := func(task string) string {
@@ -1028,7 +1027,7 @@ func (r *freshRig) pushTopic(t *testing.T, name string) string {
 	t.Helper()
 	gitIn(t, r.other, "checkout", "--quiet", "--detach", "origin/main")
 	gitIn(t, r.other, "commit", "--quiet", "--allow-empty", "-m", name+time.Now().String()) // never the commit of a branch of that name before
-	gitIn(t, r.other, "push", "--quiet", "origin", "HEAD:refs/heads/"+name)
+	gitIn(t, r.other, "push", "--quiet", "--force", "origin", "HEAD:refs/heads/"+name)
 	return gitIn(t, r.other, "rev-parse", "HEAD")
 }
 
@@ -1094,7 +1093,6 @@ func TestABranchThatIsGoneBlocksNoBegunWork(t *testing.T) {
 func TestAnOldBranchInTheWayOfAName(t *testing.T) {
 	t.Parallel()
 	r := newFreshRig(t)
-	r.f.fresh.reuse = time.Nanosecond
 	run := func(agent, branch, sha, old string) {
 		t.Helper()
 		if _, err := r.f.Run(context.Background(), RunRequest{Brief: "go", Repo: "shop", Branch: branch, Agent: agent, From: "karmax", Task: "T-" + agent}, t0); err != nil {
@@ -1151,5 +1149,44 @@ func TestAnAgentsBranchOfAnotherHostIsRefused(t *testing.T) {
 	note, err := f.handout(ctx, "agent-02", "proj", "", "T3", "karmax", false, t0)
 	if err != nil || !strings.Contains(note, "cannot get to this host") || !strings.Contains(note, "base main is at commit") {
 		t.Errorf("begun work: %q, %v", note, err)
+	}
+}
+
+// Push, then run: a named branch is asked for each time, also when it was fetched, or was not there, a moment ago. Two who
+// ask at the same moment share the fetch.
+func TestANamedBranchIsAskedForEachTime(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	ctx := context.Background()
+	r.f.fresh.again = time.Minute
+	run := func(agent string) error {
+		_, err := r.f.Run(ctx, RunRequest{Brief: "go", Repo: "shop", Branch: "topic", Agent: agent, From: "karmax", Task: "T-" + agent}, t0)
+		return err
+	}
+	if err := run("agent-01"); !errors.Is(err, errNoBranch) {
+		t.Fatalf("a branch that is not there: %v", err)
+	}
+	for _, agent := range []string{"agent-02", "agent-03"} {
+		sha := r.pushTopic(t, "topic")
+		if err := run(agent); err != nil {
+			t.Fatal(err)
+		}
+		if got := relays(r.boxes[agent]); len(got) != 1 || !strings.Contains(got[0], "branch topic is at commit "+sha+", fetched") {
+			t.Errorf("brief = %q, want commit %s", got, sha)
+		}
+	}
+	before := r.count()
+	r.set(func(context.Context) error { time.Sleep(500 * time.Millisecond); return nil })
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			if b, err := r.f.freshen(ctx, "shop", "", "topic", 0); err != nil || b.why != "" {
+				t.Errorf("%+v, %v", b, err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := r.count() - before; n != 1 {
+		t.Errorf("%d fetches for two at once, want 1", n)
 	}
 }

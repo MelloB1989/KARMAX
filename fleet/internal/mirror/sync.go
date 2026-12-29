@@ -161,10 +161,11 @@ type Syncer struct {
 
 	once      sync.Once
 	sem       chan struct{}
-	ready     map[string]bool // repos whose mirror exists and is configured
-	bad       map[string]bool // checkouts already reported as not a checkout
-	onlyFirst bool            // the round under way is SyncFirst\'s; the lock guards it
-	next      [ways]*round    // the round to come, out and back
+	ready     map[string]bool   // repos whose mirror exists and is configured
+	bad       map[string]bool   // checkouts already reported as not a checkout
+	onlyFirst bool              // the round under way is SyncFirst's; the lock guards it
+	ended     map[string]string // repo → the last ref beside the first ones that a round pushed; the lock guards it
+	next      [ways]*round      // the round to come, out and back
 	nextM     sync.Mutex
 	okMu      sync.Mutex
 	ok        map[string]string // repos whose checkout last had its base: origin's tip

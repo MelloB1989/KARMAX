@@ -101,3 +101,33 @@ func TestABriefWaitsForNoOtherBranches(t *testing.T) {
 		count(want)
 	}
 }
+
+// More names than a round takes that the mirror refuses: the branches behind them get there all the same.
+func TestRefusedNamesStarveNoOthers(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
+	s, canon, _ := fixture(t)
+	ctx, m := context.Background(), s.MirrorPath("proj")
+	if _, err := s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	a := gitIn(t, canon, "rev-parse", "HEAD")
+	gitIn(t, m, "update-ref", heads+"a", a) // in the way of each a/...
+	refs := ""
+	for i := range maxMore + 50 {
+		refs += fmt.Sprintf("create %sa/%03d %s\n", origin, i, a)
+	}
+	for i := range 100 {
+		refs += fmt.Sprintf("create %sb%03d %s\n", origin, i, a)
+	}
+	if _, err := s.gitIn(ctx, canon, refs, "update-ref", "--stdin"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := s.Out(ctx, "proj"); err == nil {
+			t.Fatal("the mirror took a/... beside a")
+		}
+	}
+	if got := strings.Fields(gitIn(t, m, "for-each-ref", "--format=%(refname)", heads+"b*")); len(got) != 100 {
+		t.Errorf("%d of the 100 good branches are there after 3 rounds", len(got))
+	}
+}

@@ -77,7 +77,8 @@ func (s *Syncer) firstAll(ctx context.Context, limit time.Duration, repos []stri
 	return s.outAll(ctx, limit, repos)
 }
 
-// turn is what of a mirror's updates this round pushes, the first ones first.
+// turn is what of a mirror's updates this round pushes, the first ones first. The others go by name from where the last
+// round ended, so that names the mirror refuses do not keep the rest from it.
 func (s *Syncer) turn(repo, base string, ups []Update) []Update {
 	first := map[string]bool{heads + base: true}
 	if s.Named != nil {
@@ -96,7 +97,17 @@ func (s *Syncer) turn(repo, base string, ups []Update) []Update {
 	if s.onlyFirst {
 		return now
 	}
-	return append(now, more[:min(len(more), maxMore)]...)
+	if len(more) <= maxMore {
+		return append(now, more...)
+	}
+	slices.SortFunc(more, func(a, b Update) int { return strings.Compare(a.Ref, b.Ref) })
+	at := max(0, slices.IndexFunc(more, func(u Update) bool { return u.Ref > s.ended[repo] }))
+	more = append(more[at:len(more):len(more)], more[:at]...)[:maxMore]
+	if s.ended == nil {
+		s.ended = map[string]string{}
+	}
+	s.ended[repo] = more[maxMore-1].Ref
+	return append(now, more...)
 }
 
 // SyncBack is Back of repos in one round; see share.
