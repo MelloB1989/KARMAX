@@ -205,3 +205,43 @@ func TestWithoutAListAllIsAsBefore(t *testing.T) {
 		t.Errorf("without a list:\n%s\nwith all in it:\n%s", a, b)
 	}
 }
+
+// A request that asks nobody more: its asker hears that nobody can answer it, once.
+func TestWhoAskedHearsThatNoneOfTheNamedIsAnAdmin(t *testing.T) {
+	m := newRequestRig(t)
+	eightAdmins(m)
+	r := m.ask(fmt.Sprintf(toOperators, "a"))
+	m.pass(6*time.Hour, nil)
+	if x := m.request(r.Request); !x.Next.IsZero() {
+		t.Fatalf("somebody is asked yet, at %s", x.Next)
+	}
+	m.told.told = nil
+	m.q.Clock.Operators = []string{"gone@example.net"}
+	m.again()
+	m.pass(12*time.Hour, nil)
+	if l := m.told.told; len(l) != 1 || !strings.Contains(l[0], "knows no operator whom it may ask") {
+		t.Errorf("told %q", l)
+	}
+	if n := len(m.request(r.Request).People); n != 8 {
+		t.Errorf("%d are left", n)
+	}
+}
+
+// The named were not asked before the list, and a contact is left on the request: they are asked all the same.
+func TestTheNamedAreAskedBesideAContactWhoIsLeft(t *testing.T) {
+	m := newRequestRig(t)
+	r := m.ask(approve)
+	m.pass(6*time.Hour, nil)
+	if got := m.asked(r.Request); !strings.Contains(got, "op@example.com") || !strings.Contains(got, "ada@example.com") {
+		t.Fatalf("asked before the list: %s", got)
+	}
+	eightAdmins(m)
+	m.q.Clock.Operators = []string{adm(1), adm(2)}
+	m.again()
+	m.step()
+	m.step()
+	got := m.asked(r.Request)
+	if strings.Contains(got, "op@example.com") || !strings.Contains(got, adm(1)) || !strings.Contains(got, adm(2)) || !strings.Contains(got, "ada@example.com") {
+		t.Errorf("asked %s", got)
+	}
+}

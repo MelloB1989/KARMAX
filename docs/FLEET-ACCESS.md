@@ -561,7 +561,8 @@ With `requests.operators` only the admins it names (by login or email) are asked
 answer it: another admin gets a 403 that says so. Nothing else of an admin's rights changes, and a project's contact is asked as before. Whoever was
 asked as an operator and is not named any more is taken off the open requests, and their unread items of these go; nobody tells them. An
 answer they gave stands. Somebody named who is no admin is not asked: `fleetd -check` and fleetd's log at the start say so. When none of them is one,
-`fleetd -check` fails; fleetd starts, logs an error, and refuses requests to the operators. A change of the list needs a restart.
+`fleetd -check` fails; fleetd starts, logs an error, refuses requests to the operators, and tells whoever asked one that nobody can answer any more. A change of the list needs a restart.
+The list is for requests alone: approvals, and agents' questions with `notifications.agent_questions: people`, still go to everybody who may decide or answer them.
 
 To a chat comes only what waits for that very person: a question, a blocker, an approval, a test or a review asked of them. What is asked of all
 operators is in their inboxes at once, but in a chat, with `chat_group: later`, only when nobody answered for `next_after`, or at once when it is

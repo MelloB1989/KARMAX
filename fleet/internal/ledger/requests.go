@@ -307,7 +307,7 @@ func (db *DB) OpenAsked(role string) ([]RequestPerson, error) {
 }
 
 // TakeOff takes logins who were asked as a role off an open request, with what is unread of it in their inboxes and what
-// their reminders have of it. Nothing tells them. With nobody left, the next people are asked at next.
+// their reminders have of it. Nothing tells them. The next people are asked at next, unless it is zero.
 func (db *DB) TakeOff(id int64, role string, logins []string, next time.Time) error {
 	return db.inTx(func(tx *sql.Tx) error {
 		for _, login := range logins {
@@ -327,7 +327,10 @@ func (db *DB) TakeOff(id int64, role string, logins []string, next time.Time) er
 				return err
 			}
 		}
-		_, err := tx.Exec(`UPDATE requests SET next=? WHERE id=? AND state=? AND NOT EXISTS (SELECT 1 FROM request_people WHERE request=?)`, next.Unix(), id, RequestOpen, id)
+		if next.IsZero() {
+			return nil
+		}
+		_, err := tx.Exec(`UPDATE requests SET next=? WHERE id=? AND state=?`, next.Unix(), id, RequestOpen)
 		return err
 	})
 }

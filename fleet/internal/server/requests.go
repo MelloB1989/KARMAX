@@ -100,6 +100,8 @@ type Requests struct {
 
 	mu    sync.Mutex
 	again map[int64]time.Time // when an asker who could not be told is tried again
+
+	unanswerable map[int64]bool // the open requests whose asker heard that nobody can answer; Step alone uses it
 }
 
 const (
@@ -904,20 +906,24 @@ func (q *Requests) Step(ctx context.Context) error {
 }
 
 // unnamed takes those off the open requests who were asked as operators and whom requests.operators does not name (any
-// more), without a word to them. While none of the named is an admin nobody is taken off.
+// more), without a word to them. When no operator is left on one, the named are asked now. While none of the named is an
+// admin nobody is taken off, and whoever asked is told of what nobody can answer.
 func (q *Requests) unnamed() error {
 	if len(q.Clock.Operators) == 0 {
 		return nil
 	}
 	l, err := q.db().OpenAsked(operatorRole)
-	l = slices.DeleteFunc(l, func(p ledger.RequestPerson) bool { return q.Clock.Names(p.Login, p.Email) })
 	if err != nil || len(l) == 0 {
 		return err
 	}
 	all, err := q.N.people()
-	if err != nil || len(q.operators(all)) == 0 {
+	if err != nil {
 		return err
 	}
+	if len(q.operators(all)) == 0 {
+		return q.nobodyAnswers(l, all)
+	}
+	l = slices.DeleteFunc(l, func(p ledger.RequestPerson) bool { return q.Clock.Names(p.Login, p.Email) })
 	of := map[int64][]string{}
 	for _, p := range l {
 		of[p.Request] = append(of[p.Request], p.Login)
@@ -935,9 +941,50 @@ func (q *Requests) unnamed() error {
 				off = append(off, login)
 			}
 		}
-		if len(off) > 0 { // with nobody left the named ones are asked now
-			err = errors.Join(err, q.db().TakeOff(id, operatorRole, off, q.Clock.After(q.now(), 0, r.Urgent)))
+		if len(off) == 0 {
+			continue
 		}
+		var next time.Time
+		if !slices.ContainsFunc(r.People, func(p ledger.RequestPerson) bool { return p.Role == operatorRole && q.isOperator(all, p.Login) }) {
+			next = q.Clock.After(q.now(), 0, r.Urgent)
+		}
+		err = errors.Join(err, q.db().TakeOff(id, operatorRole, off, next))
+	}
+	return err
+}
+
+// nobodyAnswers has whoever asked told, once while fleetd runs, of each request of these people that asks nobody more and
+// that none of its people may answer now.
+func (q *Requests) nobodyAnswers(l []ledger.RequestPerson, all map[string]known) (err error) {
+	for _, p := range l {
+		if q.unanswerable[p.Request] {
+			continue
+		}
+		r, e := q.db().Request(p.Request)
+		if e != nil {
+			err = errors.Join(err, e)
+			continue
+		}
+		if !waits(r.Kind) || !r.Next.IsZero() { // the asker of one that asks more yet is told when its turn comes
+			continue
+		}
+		can := false
+		for _, x := range r.People {
+			ok, e := q.still(*r, x.Login, all)
+			err = errors.Join(err, e)
+			can = can || ok || e != nil
+		}
+		if can {
+			continue
+		}
+		if e := q.db().RequestUnheard(r.ID); e != nil {
+			err = errors.Join(err, e)
+			continue
+		}
+		if q.unanswerable == nil {
+			q.unanswerable = map[int64]bool{}
+		}
+		q.unanswerable[r.ID] = true
 	}
 	return err
 }
