@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,7 +18,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/filexfer"
-	"github.com/MelloB1989/karmax/fleet/internal/identity"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // remoteSpec is <agent>:<path>. An agent's name is two characters or more, so
@@ -43,44 +42,9 @@ func parseRemote(s string) (worker, path string, ok bool) {
 	return m[1], m[2], true
 }
 
-// open sends a request that streams: no overall timeout (a transfer takes as
-// long as it takes), and the body is sent as it is read. A failing status is
-// a *statusError, like c.do.
-func (c *client) open(ctx context.Context, method, path string, body io.Reader, hdr map[string]string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
-	if err != nil {
-		return nil, err
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	if c.agent != "" {
-		req.Header.Set(identity.Header, c.agent)
-	}
-	for k, v := range hdr {
-		req.Header.Set(k, v)
-	}
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		ExpectContinueTimeout: 3 * time.Second, DisableKeepAlives: true}
-	resp, err := (&http.Client{Transport: tr}).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fleetd unreachable at %s: %w", c.base, err)
-	}
-	if resp.StatusCode >= 300 {
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		var e struct{ Error string }
-		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return nil, &statusError{Code: resp.StatusCode, msg: e.Error, Body: b}
-		}
-		return nil, &statusError{Code: resp.StatusCode, msg: "fleetd: " + resp.Status, Body: b}
-	}
-	return resp, nil
-}
-
 // upload packs local paths and streams them into dir in an agent's
 // container; it returns the bytes fleetd took.
-func upload(ctx context.Context, c *client, agent, dir string, paths []string) (int64, error) {
+func upload(ctx context.Context, c *hosts.Conn, agent, dir string, paths []string) (int64, error) {
 	for _, p := range paths {
 		if _, err := os.Lstat(p); err != nil {
 			return 0, err
@@ -96,7 +60,7 @@ func upload(ctx context.Context, c *client, agent, dir string, paths []string) (
 		packed <- err
 	}()
 	q := url.Values{"path": {dir}}.Encode()
-	resp, err := c.open(ctx, "PUT", "/v1/agents/"+url.PathEscape(agent)+"/files?"+q, pr,
+	resp, err := c.Open(ctx, "PUT", "/v1/agents/"+url.PathEscape(agent)+"/files?"+q, pr,
 		map[string]string{"Content-Type": "application/x-tar", "Expect": "100-continue"})
 	pr.Close()
 	cancel()
@@ -113,8 +77,8 @@ func upload(ctx context.Context, c *client, agent, dir string, paths []string) (
 }
 
 // download streams a path of an agent's container into the local directory.
-func download(ctx context.Context, c *client, agent, path, dir string) error {
-	resp, err := c.open(ctx, "GET", "/v1/agents/"+url.PathEscape(agent)+"/files?"+url.Values{"path": {path}}.Encode(), nil, nil)
+func download(ctx context.Context, c *hosts.Conn, agent, path, dir string) error {
+	resp, err := c.Open(ctx, "GET", "/v1/agents/"+url.PathEscape(agent)+"/files?"+url.Values{"path": {path}}.Encode(), nil, nil)
 	if err != nil {
 		return err
 	}
@@ -219,7 +183,7 @@ func rshCmd(args []string) error {
 	// request body's lock across a blocked read while it writes the response
 	// header, so the command's first output waits on input that rsync sends
 	// only after it: a deadlock. rshCheck has had any refusal already.
-	resp, err := c.open(ctx, "POST", path+"?"+url.Values{"arg": args[1:]}.Encode(), w.reader(cancelable(ctx, os.Stdin)), nil)
+	resp, err := c.Open(ctx, "POST", path+"?"+url.Values{"arg": args[1:]}.Encode(), w.reader(cancelable(ctx, os.Stdin)), nil)
 	if err != nil {
 		return w.why(err)
 	}
@@ -247,9 +211,9 @@ func rshCmd(args []string) error {
 // of who may use the agent, it refuses the empty command (400) and runs
 // nothing. A refusal before those checks is the one fleetd sends only once
 // the request body ends, which rsync's never does, so it is asked here.
-func rshCheck(ctx context.Context, c *client, path string) error {
-	resp, err := c.open(ctx, "POST", path, http.NoBody, nil)
-	var se *statusError
+func rshCheck(ctx context.Context, c *hosts.Conn, path string) error {
+	resp, err := c.Open(ctx, "POST", path, http.NoBody, nil)
+	var se *hosts.StatusError
 	switch {
 	case errors.As(err, &se) && se.Code == http.StatusBadRequest:
 		return nil // the empty command, or an unknown agent the stream reports itself

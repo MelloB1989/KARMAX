@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // connCount is a fleetd that counts its connections.
@@ -54,14 +56,14 @@ func (c *connCount) counts() (open, most, made int) {
 // A TUI that is open for days asks every few seconds: its connections are a handful, however often it asks.
 func TestTheTUIsPollsShareConnections(t *testing.T) {
 	srv := countConns(t)
-	a := &apiClient{c: &client{base: srv.URL}}
+	a := &hosts.API{C: &hosts.Conn{Base: srv.URL}}
 	for i := range 200 {
 		var out map[string]string
 		path := "/v1/whoami"
 		if i%10 == 0 {
 			path = "/refused"
 		}
-		if err := a.do(t.Context(), "GET", path, nil, &out, 10*time.Second); (err != nil) != (path == "/refused") {
+		if err := a.Do(t.Context(), "GET", path, nil, &out, 10*time.Second); (err != nil) != (path == "/refused") {
 			t.Fatal(err)
 		}
 	}
@@ -74,17 +76,17 @@ func TestTheTUIsPollsShareConnections(t *testing.T) {
 func TestASingleRequestLeavesNoConnection(t *testing.T) {
 	for name, ask := range map[string]func(ctx context.Context, base string) error{
 		"a command": func(_ context.Context, base string) error {
-			return (&client{base: base}).do("GET", "/v1/whoami", nil, nil)
+			return (&hosts.Conn{Base: base}).Do("GET", "/v1/whoami", nil, nil)
 		},
 		"a file": func(ctx context.Context, base string) error {
-			resp, err := (&client{base: base}).open(ctx, "GET", "/v1/file", nil, nil)
+			resp, err := (&hosts.Conn{Base: base}).Open(ctx, "GET", "/v1/file", nil, nil)
 			if err == nil {
 				io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
 			}
 			return err
 		},
-		"a probe":           func(ctx context.Context, base string) error { _, err := probeWhoami(ctx, base); return err },
+		"a probe":           func(ctx context.Context, base string) error { _, err := hosts.ProbeWhoami(ctx, base); return err },
 		"the fleet's names": func(ctx context.Context, base string) error { fetchInstall(ctx, base); return nil },
 	} {
 		t.Run(name, func(t *testing.T) {

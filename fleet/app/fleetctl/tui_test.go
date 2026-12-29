@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // contractServer answers the TUI's routes from a Fake fleet and records each
@@ -65,7 +66,7 @@ func TestTheHTTPClientSpeaksTheContract(t *testing.T) {
 	s := &contractServer{fake: fleetapi.NewFake(fleetapi.RoleAdmin, now)}
 	srv := httptest.NewServer(s)
 	defer srv.Close()
-	a := &apiClient{c: &client{base: srv.URL, token: "tok"}, from: "operator"}
+	a := &hosts.API{C: &hosts.Conn{Base: srv.URL, Token: "tok"}, From: "operator"}
 	ctx := context.Background()
 
 	snap, err := a.Watch(ctx, 7)
@@ -132,7 +133,7 @@ func TestTheHTTPClientSpeaksTheContract(t *testing.T) {
 func TestTheWatchSaysWhenFleetdIsTooOld(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
-	a := &apiClient{c: &client{base: srv.URL}, from: "operator"}
+	a := &hosts.API{C: &hosts.Conn{Base: srv.URL}, From: "operator"}
 	if _, err := a.Watch(context.Background(), 0); err == nil || !strings.Contains(err.Error(), "older than this fleetctl") {
 		t.Errorf("err = %v", err)
 	}
@@ -143,7 +144,7 @@ func TestTheWatchStopsWithItsContext(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-block }))
 	defer srv.Close()
 	defer close(block)
-	a := &apiClient{c: &client{base: srv.URL}, from: "operator"}
+	a := &hosts.API{C: &hosts.Conn{Base: srv.URL}, From: "operator"}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error)
 	go func() { _, err := a.Watch(ctx, 0); done <- err }()
@@ -165,7 +166,7 @@ func TestASlowAnswerIsNotCalledUnreachable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-block }))
 	defer srv.Close()
 	defer close(block)
-	a := &apiClient{c: &client{base: srv.URL}, from: "operator"}
+	a := &hosts.API{C: &hosts.Conn{Base: srv.URL}, From: "operator"}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	_, err := a.Screens(ctx, []string{"agent-01"}, 10)

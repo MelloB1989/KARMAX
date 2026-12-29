@@ -71,7 +71,7 @@ func requestCmd(args []string) error {
 	}
 	in.From = sessionName()
 	var out fleetapi.Request
-	if err := c.do("POST", fleetapi.PathRequests, in, &out); err != nil {
+	if err := c.Do("POST", fleetapi.PathRequests, in, &out); err != nil {
 		return err
 	}
 	if asJSON {
@@ -262,7 +262,7 @@ func requestChange(args []string) error {
 		return err
 	}
 	var out fleetapi.Request
-	if err := c.do("POST", fmt.Sprintf("%s%d/change", fleetapi.PathRequest, id), in, &out); err != nil {
+	if err := c.Do("POST", fmt.Sprintf("%s%d/change", fleetapi.PathRequest, id), in, &out); err != nil {
 		return err
 	}
 	var to []string
@@ -296,7 +296,7 @@ func requestEnd(verb string, args []string) error {
 		return err
 	}
 	var out fleetapi.Request
-	if err := c.do("POST", fmt.Sprintf("%s%d/%s", fleetapi.PathRequest, id, verb), in, &out); err != nil {
+	if err := c.Do("POST", fmt.Sprintf("%s%d/%s", fleetapi.PathRequest, id, verb), in, &out); err != nil {
 		return err
 	}
 	fmt.Printf("request %d is %s\n", id, out.State)

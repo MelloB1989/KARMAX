@@ -66,7 +66,7 @@ func projectCmd(cmd string, args []string) error {
 			return err
 		}
 		var s fleetapi.ProjectSummary
-		if err := c.do("POST", fleetapi.PathProjects, in, &s); err != nil {
+		if err := c.Do("POST", fleetapi.PathProjects, in, &s); err != nil {
 			return err
 		}
 		fmt.Printf("added %s: repo %s, base %s, lead %s, %d plan tasks\n", s.ID, s.Repo, s.Base, dash(s.Lead), total(s.Counts))
@@ -86,7 +86,7 @@ func projectCmd(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := c.do("PUT", fleetapi.PathProject+url.PathEscape(args[0])+"/contacts", l, &l); err != nil {
+		if err := c.Do("PUT", fleetapi.PathProject+url.PathEscape(args[0])+"/contacts", l, &l); err != nil {
 			return err
 		}
 		fmt.Printf("%s has %d contacts\n", args[0], len(l))
@@ -171,7 +171,7 @@ func projectCmd(cmd string, args []string) error {
 			return err
 		}
 		var pt fleetapi.PlanTask
-		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/dispatch", fleetapi.ProjectDispatch{Task: pos[1]}, &pt); err != nil {
+		if err := c.Do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/dispatch", fleetapi.ProjectDispatch{Task: pos[1]}, &pt); err != nil {
 			return err
 		}
 		fmt.Printf("%s: %s, task %s on %s\n", pt.ID, pt.State, dash(pt.Task), dash(pt.Agent))
@@ -191,7 +191,7 @@ func projectCmd(cmd string, args []string) error {
 			return err
 		}
 		var pt fleetapi.PlanTask
-		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/task", in, &pt); err != nil {
+		if err := c.Do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/task", in, &pt); err != nil {
 			return err
 		}
 		fmt.Printf("%s: %s, task %s on %s\n", pt.ID, pt.State, dash(pt.Task), dash(pt.Agent))
@@ -223,7 +223,7 @@ func projectCmd(cmd string, args []string) error {
 			return err
 		}
 		var s fleetapi.ProjectSummary
-		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/close", in, &s); err != nil {
+		if err := c.Do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/close", in, &s); err != nil {
 			return err
 		}
 		if s.State == fleetapi.ProjectClosed && s.Note != "" {
@@ -251,7 +251,7 @@ func projectCmd(cmd string, args []string) error {
 			return err
 		}
 		var s fleetapi.ProjectSummary
-		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/lead", nil, &s); err != nil {
+		if err := c.Do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/lead", nil, &s); err != nil {
 			return err
 		}
 		fmt.Printf("restarted the lead of %s: %s, %s\n", s.ID, dash(s.Lead), s.Note)
@@ -269,7 +269,7 @@ func projectCmd(cmd string, args []string) error {
 			return err
 		}
 		var s fleetapi.ProjectSummary
-		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/reopen", nil, &s); err != nil {
+		if err := c.Do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/reopen", nil, &s); err != nil {
 			return err
 		}
 		fmt.Printf("reopened %s: lead %s, %s\n", s.ID, dash(s.Lead), s.Note)
@@ -403,7 +403,7 @@ func threadsCmd(args []string) error {
 			v.Set("after", fmt.Sprint(q.After))
 		}
 		var ms []fleetapi.ThreadMessage
-		err := c.do("GET", fleetapi.PathThreads+"?"+v.Encode(), nil, &ms)
+		err := c.Do("GET", fleetapi.PathThreads+"?"+v.Encode(), nil, &ms)
 		if err != nil && (!follow || !retryable(err)) {
 			return err
 		}
@@ -494,7 +494,7 @@ func blockCmd(args []string) error {
 		return err
 	}
 	var l fleetapi.TaskLink
-	if err := c.do("POST", fleetapi.PathBlock, in, &l); err != nil {
+	if err := c.Do("POST", fleetapi.PathBlock, in, &l); err != nil {
 		return err
 	}
 	fmt.Printf("blocked: %s waits on %s (link %d)\n", l.Src, l.Dst, l.ID)
@@ -525,7 +525,7 @@ func parkCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.do("POST", fleetapi.PathPark, in, nil); err != nil {
+	if err := c.Do("POST", fleetapi.PathPark, in, nil); err != nil {
 		return err
 	}
 	fmt.Println("parked: your slot is freed when this turn ends; fleetd resumes this session when what you wait on lands")

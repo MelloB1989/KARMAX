@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // jobFleetd serves one job whose log grows by a line each time its state is read, then fails with exit 2.
@@ -53,7 +54,7 @@ func TestJobRunStreamsTheLogAndExitsWithTheJobsCode(t *testing.T) {
 	srv := jobFleetd(t, true)
 	defer srv.Close()
 	var out, errOut bytes.Buffer
-	err := followJob(context.Background(), &client{base: srv.URL}, "j1", &out, &errOut)
+	err := followJob(context.Background(), &hosts.Conn{Base: srv.URL}, "j1", &out, &errOut)
 	var ec exitCode
 	if !errors.As(err, &ec) || ec.code != 2 {
 		t.Fatalf("err = %v", err)
@@ -70,7 +71,7 @@ func TestJobRunOnAFleetdWithoutLogsPrintsTheTailAtTheEnd(t *testing.T) {
 	srv := jobFleetd(t, false)
 	defer srv.Close()
 	var out, errOut bytes.Buffer
-	err := followJob(context.Background(), &client{base: srv.URL}, "j1", &out, &errOut)
+	err := followJob(context.Background(), &hosts.Conn{Base: srv.URL}, "j1", &out, &errOut)
 	var ec exitCode
 	if !errors.As(err, &ec) || ec.code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "--- log tail ---\nFAIL") {
 		t.Fatalf("err = %v, out = %q, stderr = %q", err, out.String(), errOut.String())
@@ -113,7 +114,7 @@ func TestInterruptCancelsTheJobWhileItsLogStreams(t *testing.T) {
 	}))
 	defer srv.Close()
 	var out, errOut bytes.Buffer
-	err := followJob(ctx, &client{base: srv.URL}, "j1", &out, &errOut)
+	err := followJob(ctx, &hosts.Conn{Base: srv.URL}, "j1", &out, &errOut)
 	var ec exitCode
 	if !errors.As(err, &ec) || ec.code != 130 || !cancelled || reads > 4 {
 		t.Fatalf("err = %v, cancelled = %v, reads = %d", err, cancelled, reads)
@@ -130,7 +131,7 @@ func TestJobLogPrintsTheLogAndFollowsItToTheEndWithoutCancelling(t *testing.T) {
 	} {
 		srv := jobFleetd(t, true)
 		var out bytes.Buffer
-		if err := jobLog(context.Background(), &client{base: srv.URL}, "j1", c.follow, &out, io.Discard); err != nil {
+		if err := jobLog(context.Background(), &hosts.Conn{Base: srv.URL}, "j1", c.follow, &out, io.Discard); err != nil {
 			t.Fatalf("follow=%v: %v", c.follow, err)
 		}
 		srv.Close()
@@ -211,9 +212,9 @@ func TestAJobIsFollowedOverARestart(t *testing.T) {
 				var out, errOut bytes.Buffer
 				var err error
 				if only == "run" {
-					err = followJob(context.Background(), &client{base: "http://" + f.addr}, "j1", &out, &errOut)
+					err = followJob(context.Background(), &hosts.Conn{Base: "http://" + f.addr}, "j1", &out, &errOut)
 				} else {
-					err = jobLog(context.Background(), &client{base: "http://" + f.addr}, "j1", true, &out, &errOut)
+					err = jobLog(context.Background(), &hosts.Conn{Base: "http://" + f.addr}, "j1", true, &out, &errOut)
 				}
 				<-back
 				defer f.srv.Close()
@@ -240,7 +241,7 @@ func TestAJobWhoseFleetdStaysAwayIsNotCalledFailed(t *testing.T) {
 	srv.Close()
 	var errOut bytes.Buffer
 	var ec exitCode
-	if err := followJob(context.Background(), &client{base: srv.URL}, "j1", io.Discard, &errOut); !errors.As(err, &ec) || ec.code != jobAway {
+	if err := followJob(context.Background(), &hosts.Conn{Base: srv.URL}, "j1", io.Discard, &errOut); !errors.As(err, &ec) || ec.code != jobAway {
 		t.Errorf("err = %v", err)
 	}
 	if s := errOut.String(); strings.Count(s, "goes on") != 1 || !strings.Contains(s, "fleetctl job info j1") || !strings.Contains(s, "fleetctl job log j1 --follow") {
@@ -264,14 +265,14 @@ func TestAJobIsSentOnlyOnce(t *testing.T) {
 	for at, want := range map[string]string{srv.URL: "it may have started or not", gone.URL: "none was started"} {
 		var errOut bytes.Buffer
 		var ec exitCode
-		if err := submitJob(&client{base: at}, fleetapi.JobRequest{Cmd: "make"}, &fleetapi.Job{}, &errOut); !errors.As(err, &ec) || ec.code != jobAway || !strings.Contains(errOut.String(), want) {
+		if err := submitJob(&hosts.Conn{Base: at}, fleetapi.JobRequest{Cmd: "make"}, &fleetapi.Job{}, &errOut); !errors.As(err, &ec) || ec.code != jobAway || !strings.Contains(errOut.String(), want) {
 			t.Errorf("%s: %v, %q", want, err, errOut.String())
 		}
 	}
 	if n := posts.Load(); n != 1 {
 		t.Errorf("sent %d times", n)
 	}
-	if err := submitJob(&client{base: refuses.URL}, fleetapi.JobRequest{}, &fleetapi.Job{}, io.Discard); err == nil || err.Error() != "no such secret" {
+	if err := submitJob(&hosts.Conn{Base: refuses.URL}, fleetapi.JobRequest{}, &fleetapi.Job{}, io.Discard); err == nil || err.Error() != "no such secret" {
 		t.Errorf("a refusal: %v", err)
 	}
 }
@@ -295,7 +296,7 @@ func TestAJobThatRunsAgainSaysSo(t *testing.T) {
 	}))
 	defer srv.Close()
 	var out, errOut strings.Builder
-	if err := followJob(context.Background(), &client{base: srv.URL}, "j1", &out, &errOut); err != nil {
+	if err := followJob(context.Background(), &hosts.Conn{Base: srv.URL}, "j1", &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != "old one\nnew\nend\n" || strings.Count(errOut.String(), "its build host spot-1 went away: it had begun and runs again from the start") != 1 {

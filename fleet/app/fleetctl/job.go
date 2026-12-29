@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
@@ -76,7 +77,7 @@ func jobCmd(cmd string, args []string) error {
 			return err
 		}
 		var j fleetapi.Job
-		if err := c.do("GET", fleetapi.PathJob+url.PathEscape(pos[0]), nil, &j); err != nil {
+		if err := c.Do("GET", fleetapi.PathJob+url.PathEscape(pos[0]), nil, &j); err != nil {
 			return err
 		}
 		return printJSON(j)
@@ -162,8 +163,8 @@ var jobAwayFor = 5 * time.Minute
 const jobAway = 75
 
 // submitJob sends a job once and never again: fleetd may have taken one that it did not answer.
-func submitJob(c *client, r fleetapi.JobRequest, j *fleetapi.Job, stderr io.Writer) error {
-	err := c.do("POST", fleetapi.PathJobs, r, j)
+func submitJob(c *hosts.Conn, r fleetapi.JobRequest, j *fleetapi.Job, stderr io.Writer) error {
+	err := c.Do("POST", fleetapi.PathJobs, r, j)
 	if err == nil || !retryable(err) {
 		return err
 	}
@@ -178,7 +179,7 @@ func submitJob(c *client, r fleetapi.JobRequest, j *fleetapi.Job, stderr io.Writ
 
 // jobReader reads about one job, over a restart of fleetd.
 type jobReader struct {
-	c      *client
+	c      *hosts.Conn
 	id     string
 	stderr io.Writer
 }
@@ -187,14 +188,14 @@ type jobReader struct {
 // ends that with ctx's error.
 func (r jobReader) get(ctx context.Context, path string, out any) error {
 	c := *r.c
-	if c.timeout == 0 {
-		c.timeout = time.Minute // these are answered at once: one that hangs is an outage too
+	if c.Timeout == 0 {
+		c.Timeout = time.Minute // these are answered at once: one that hangs is an outage too
 	}
-	defer func() { r.c.base, r.c.host, r.c.reached, r.c.looked = c.base, c.host, c.reached, c.looked }()
+	defer func() { r.c.Base, r.c.Host, r.c.Reached, r.c.Looked = c.Base, c.Host, c.Reached, c.Looked }()
 	var since time.Time
 	for back := time.Second; ; back = min(back*2, 15*time.Second) {
 		start := time.Now()
-		err := c.do("GET", fleetapi.PathJob+url.PathEscape(r.id)+path, nil, out)
+		err := c.Do("GET", fleetapi.PathJob+url.PathEscape(r.id)+path, nil, out)
 		if err == nil || !retryable(err) {
 			return err
 		}
@@ -217,10 +218,10 @@ func (r jobReader) get(ctx context.Context, path string, out any) error {
 
 // followJob prints a job's log as it grows until the job ends; ctx ending
 // (^C) cancels the job, checked on every turn, a busy log's too.
-func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writer) error {
+func followJob(ctx context.Context, c *hosts.Conn, id string, stdout, stderr io.Writer) error {
 	cancel := func() error {
 		fmt.Fprintf(stderr, "cancelling job %s\n", id)
-		if err := c.do("POST", fleetapi.PathJob+url.PathEscape(id)+"/cancel", map[string]string{}, nil); err != nil {
+		if err := c.Do("POST", fleetapi.PathJob+url.PathEscape(id)+"/cancel", map[string]string{}, nil); err != nil {
 			return err
 		}
 		return exitCode{130}
@@ -238,7 +239,7 @@ func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writ
 				Next int64  `json:"next"`
 			}
 			err := read.get(ctx, fmt.Sprintf("/log?after=%d", off), &chunk)
-			var se *statusError
+			var se *hosts.StatusError
 			var gone exitCode
 			switch {
 			case ctx.Err() != nil && err != nil:
@@ -297,11 +298,11 @@ func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writ
 
 // jobLog prints a job's log so far; with follow, it keeps printing until the
 // job ends or ctx does, and never cancels the job.
-func jobLog(ctx context.Context, c *client, id string, follow bool, stdout, stderr io.Writer) error {
+func jobLog(ctx context.Context, c *hosts.Conn, id string, follow bool, stdout, stderr io.Writer) error {
 	read := jobReader{c, id, stderr}
 	get := func(off int64, out any) error {
 		if !follow {
-			return c.do("GET", fmt.Sprintf("%s%s/log?after=%d", fleetapi.PathJob, url.PathEscape(id), off), nil, out)
+			return c.Do("GET", fmt.Sprintf("%s%s/log?after=%d", fleetapi.PathJob, url.PathEscape(id), off), nil, out)
 		}
 		return read.get(ctx, fmt.Sprintf("/log?after=%d", off), out)
 	}
@@ -435,7 +436,7 @@ func jobsList(args []string) error {
 	if err != nil {
 		return err
 	}
-	b, err := (&apiClient{c: c}).Jobs(context.Background(), q)
+	b, err := (&hosts.API{C: c}).Jobs(context.Background(), q)
 	if err != nil {
 		return err
 	}
@@ -509,7 +510,7 @@ func artifactsList(args []string) error {
 	if err != nil {
 		return err
 	}
-	as, err := (&apiClient{c: c}).Artifacts(context.Background(), project, task)
+	as, err := (&hosts.API{C: c}).Artifacts(context.Background(), project, task)
 	if err != nil {
 		return err
 	}
@@ -557,7 +558,7 @@ func artifactAdd(args []string) error {
 		}
 		pw.CloseWithError(err)
 	}()
-	resp, err := c.open(context.Background(), "POST", fleetapi.PathArtifacts, pr, map[string]string{"Content-Type": mw.FormDataContentType()})
+	resp, err := c.Open(context.Background(), "POST", fleetapi.PathArtifacts, pr, map[string]string{"Content-Type": mw.FormDataContentType()})
 	if err != nil {
 		return err
 	}

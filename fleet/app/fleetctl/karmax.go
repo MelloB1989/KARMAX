@@ -16,6 +16,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
@@ -58,7 +59,7 @@ func karmaxCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		c.timeout = timeout + 5*time.Minute
+		c.Timeout = timeout + 5*time.Minute
 		var ans daemon.OrchestratorAnswer
 		body := map[string]string{"from": from, "text": strings.Join(pos, " "), "timeout": timeout.String()}
 		if err := doAgain(c, "POST", fleetapi.PathKarmaxAsk, body, &ans); err != nil {
@@ -117,7 +118,7 @@ func karmaxCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		c.timeout = 20 * time.Minute // an approved write runs inside the wait's answer
+		c.Timeout = 20 * time.Minute // an approved write runs inside the wait's answer
 		rep, err := karmaxCall(context.Background(), c, myName(), pos[0], callArgs, reason, timeout, os.Stderr, sleepCtx)
 		if err != nil {
 			return err
@@ -172,10 +173,10 @@ func toolArgs(jsonArgs string, kvs []string) (map[string]any, error) {
 // comes back as a pending approval: this then waits on it (errOut says so)
 // until the orchestrator decides or it expires. fleetd restarting mid-wait is
 // a retry, 1 s doubling to 15 s; a refusal is an error that says why.
-func karmaxCall(ctx context.Context, c *client, from, tool string, args map[string]any, reason string, timeout time.Duration, errOut io.Writer, sleep func(context.Context, time.Duration) error) (daemon.CallReply, error) {
+func karmaxCall(ctx context.Context, c *hosts.Conn, from, tool string, args map[string]any, reason string, timeout time.Duration, errOut io.Writer, sleep func(context.Context, time.Duration) error) (daemon.CallReply, error) {
 	var rep daemon.CallReply
 	body := map[string]any{"tool": tool, "args": args, "reason": reason, "timeout": timeout.String(), "from": from}
-	if err := c.do("POST", "/v1/karmax/call", body, &rep); err != nil {
+	if err := c.Do("POST", "/v1/karmax/call", body, &rep); err != nil {
 		return rep, err
 	}
 	if rep.Approval == nil || rep.Result != nil {
@@ -193,7 +194,7 @@ func karmaxCall(ctx context.Context, c *client, from, tool string, args map[stri
 	path := fmt.Sprintf("/v1/approvals/%d?wait=5m&from=%s", a.ID, url.QueryEscape(from))
 	for {
 		var got daemon.CallReply
-		err := c.do("GET", path, nil, &got)
+		err := c.Do("GET", path, nil, &got)
 		switch {
 		case err == nil && got.Result != nil:
 			return got, nil
@@ -201,7 +202,7 @@ func karmaxCall(ctx context.Context, c *client, from, tool string, args map[stri
 			back, notice = minBack, restartNotice{}
 			continue
 		case !retryable(err):
-			var se *statusError
+			var se *hosts.StatusError
 			if errors.As(err, &se) && se.Code == 403 {
 				return got, fmt.Errorf("not run: %w", err)
 			}
@@ -235,7 +236,7 @@ func approvalsCmd(args []string) error {
 		return err
 	}
 	var aps []ledger.Approval
-	if err := c.do("GET", fmt.Sprintf("/v1/approvals?state=%s&n=%d", state, n), nil, &aps); err != nil {
+	if err := c.Do("GET", fmt.Sprintf("/v1/approvals?state=%s&n=%d", state, n), nil, &aps); err != nil {
 		return err
 	}
 	if asJSON {
@@ -286,11 +287,11 @@ func decideCmd(cmd string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if c, err = c.asOperator(); err != nil { // a project gate takes the operator's own token
+	if c, err = c.AsOperator(); err != nil { // a project gate takes the operator's own token
 		return err
 	}
 	var a ledger.Approval
-	if err := c.do("POST", fmt.Sprintf("/v1/approvals/%d/%s", id, cmd), map[string]string{"by": by, "reason": reason, "code": code}, &a); err != nil {
+	if err := c.Do("POST", fmt.Sprintf("/v1/approvals/%d/%s", id, cmd), map[string]string{"by": by, "reason": reason, "code": code}, &a); err != nil {
 		return err
 	}
 	fmt.Printf("%s %d: %s for %s (%s)\n", a.State, a.ID, a.Tool, a.Agent, dash(a.Task))

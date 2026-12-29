@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 func TestCallArgumentsAreStringsUnlessGivenAsJSON(t *testing.T) {
@@ -57,7 +59,7 @@ func TestAWriteCallWaitsOnItsApprovalThroughARestart(t *testing.T) {
 	}))
 	defer srv.Close()
 	var errOut strings.Builder
-	rep, err := karmaxCall(context.Background(), &client{base: srv.URL, token: "relay"}, "agent-03", "google.mail.send",
+	rep, err := karmaxCall(context.Background(), &hosts.Conn{Base: srv.URL, Token: "relay"}, "agent-03", "google.mail.send",
 		map[string]any{"to": "ram@example.com"}, "reply to Ram", 30*time.Minute, &errOut, func(context.Context, time.Duration) error { return nil })
 	if err != nil || rep.Result == nil || !rep.Result.OK {
 		t.Fatalf("call = %+v, %v", rep, err)
@@ -80,7 +82,7 @@ func TestADeniedWriteCallFailsWithWhy(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"refused: karmax denied approval 8: the operator said no"}`))
 	}))
 	defer srv.Close()
-	_, err := karmaxCall(context.Background(), &client{base: srv.URL, token: "relay"}, "agent-03", "google.mail.send",
+	_, err := karmaxCall(context.Background(), &hosts.Conn{Base: srv.URL, Token: "relay"}, "agent-03", "google.mail.send",
 		nil, "x", time.Minute, &strings.Builder{}, func(context.Context, time.Duration) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "the operator said no") {
 		t.Fatalf("err = %v", err)

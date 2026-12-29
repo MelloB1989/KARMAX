@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 const diffUsage = "usage: fleetctl diff <task> [--snapshot N | --commit H] [--stat] [--path P] [--color]"
@@ -35,7 +36,7 @@ func diffCmd(args []string) error {
 		return err
 	}
 	var d fleetapi.TaskDiff
-	if err := c.do("GET", diffPath(q), nil, &d); err != nil {
+	if err := c.Do("GET", hosts.DiffPath(q), nil, &d); err != nil {
 		return err
 	}
 	if q.Stat {

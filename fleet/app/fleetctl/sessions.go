@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // sessionsCmd is `fleetctl sessions`: the operator's own Claude Code sessions
@@ -38,7 +39,7 @@ func sessionsCmd(args []string) error {
 			return err
 		}
 		var l fleetapi.DeskList
-		if err := c.do("GET", fleetapi.PathDesk, nil, &l); err != nil {
+		if err := c.Do("GET", fleetapi.PathDesk, nil, &l); err != nil {
 			return err
 		}
 		leads := deskLeads(c)
@@ -61,7 +62,7 @@ func sessionsCmd(args []string) error {
 			return err
 		}
 		var l fleetapi.DeskList
-		if err := c.do("GET", fleetapi.PathDesk+"?lines="+strconv.Itoa(max(lines, 1)), nil, &l); err != nil {
+		if err := c.Do("GET", fleetapi.PathDesk+"?lines="+strconv.Itoa(max(lines, 1)), nil, &l); err != nil {
 			return err
 		}
 		s, err := pickSession(l, pos[0])
@@ -86,10 +87,10 @@ func sessionsCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		c.timeout = 3 * time.Minute // a relay starts a small session of its own, and retries a session that is restarting
+		c.Timeout = 3 * time.Minute // a relay starts a small session of its own, and retries a session that is restarting
 		var told fleetapi.DeskTold
 		body := fleetapi.DeskTell{From: from, Text: strings.Join(pos[1:], " ")}
-		if err := c.do("POST", fleetapi.PathDesk+"/"+url.PathEscape(pos[0])+fleetapi.PathDeskTell, body, &told); err != nil {
+		if err := c.Do("POST", fleetapi.PathDesk+"/"+url.PathEscape(pos[0])+fleetapi.PathDeskTell, body, &told); err != nil {
 			return err
 		}
 		if told.Warning != "" {
@@ -126,11 +127,11 @@ func pickSession(l fleetapi.DeskList, name string) (fleetapi.DeskSession, error)
 
 // deskLeads is each project lead's session → its project; nil from a fleetd
 // without projects (or a caller not let see them).
-func deskLeads(c *client) map[string]string {
+func deskLeads(c *hosts.Conn) map[string]string {
 	var ps []fleetapi.ProjectSummary
 	pc := *c
-	pc.timeout = 5 * time.Second // the list is the desk's; the projects only mark it
-	if pc.do("GET", fleetapi.PathProjects, nil, &ps) != nil {
+	pc.Timeout = 5 * time.Second // the list is the desk's; the projects only mark it
+	if pc.Do("GET", fleetapi.PathProjects, nil, &ps) != nil {
 		return nil
 	}
 	out := map[string]string{}
