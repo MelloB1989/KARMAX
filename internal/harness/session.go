@@ -1069,7 +1069,7 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 			if _, now := ev.names(id); now && !taken {
 				// Neither is a turn of the session's own that ran before it.
 				taken = true
-				if gone != nil && deadline.Stop() {
+				if over != nil && deadline.Stop() {
 					deadline.Reset(timeout)
 				}
 			}

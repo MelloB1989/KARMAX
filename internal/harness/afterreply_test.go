@@ -326,6 +326,33 @@ func TestWhoLeavesBeforeTheirLineIsTakenHearsTheirAnswerLate(t *testing.T) {
 	}
 }
 
+// A caller has the whole time limit for their own turn, also when the session
+// ran one of its own first, and also with a context that is never cancelled.
+func TestTheTimeLimitStartsWhenTheLineIsTaken(t *testing.T) {
+	cancelable, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for name, ctx := range map[string]context.Context{"can be cancelled": cancelable, "never cancelled": context.Background()} {
+		t.Run(name, func(t *testing.T) {
+			const limit = time.Second
+			s, wrote, _ := namingSession(t)
+			answer := make(chan sent, 1)
+			go func() {
+				turn, err := s.Send(ctx, "hello", limit, nil)
+				answer <- sent{turn, err}
+			}()
+			id := lineIDOf(t, <-wrote)
+			says(t, s, lineOwn)
+			time.Sleep(limit * 6 / 10)
+			says(t, s, lineOwnEnd, lifecycle(id, "started"))
+			time.Sleep(limit * 6 / 10)
+			says(t, s, lineText, lineResult)
+			if got := <-answer; got.err != nil || got.turn.Text != "mine" {
+				t.Errorf("got %q (%v)", got.turn.Text, got.err)
+			}
+		})
+	}
+}
+
 // A process that never says which line it takes up is read as before.
 func TestAProcessThatNamesNoLineAnswersAsBefore(t *testing.T) {
 	s, wrote, _ := heldSession()
