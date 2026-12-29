@@ -141,7 +141,7 @@ func (f *Fleet) initLinks(ctx context.Context) {
 		ssh := f.cfg.Hosts[h].SSH
 		l.syncers[h] = &mirror.Syncer{Host: h, Code: f.cfg.Code, RemoteCode: f.cfg.Code, MirrorDir: ssh.MirrorDir,
 			CodeUser: ssh.CodeUser, AgentUser: ssh.AgentUser, Remote: sp, Box: f.gitBoxOn(h),
-			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h), BaseOf: f.repoBase, FromSource: f.fromSource, Named: f.startBranches, Life: ctx}
+			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h), BaseOf: f.repoBase, FromSource: f.fromSource, Named: f.startBranches, Branches: f.cfg.Sync.Branches, Life: ctx}
 		if lk, ok := l.set.Link(h); ok {
 			lk.Verify = f.checkUsers(l.syncers[h])
 		}
@@ -261,6 +261,28 @@ func syncable(repo string) bool {
 	return repo != "" && !strings.ContainsAny(repo, `/\`) && repo != "." && repo != ".."
 }
 
+// hostRefuses is why repo may not go to worker's host (ErrBadInput), nil when it may: a task without a repo, a host
+// that shares fleetd's code, or a repo directly in the code directory that sync.repos lists, when it lists any.
+func (f *Fleet) hostRefuses(worker, repo string) error {
+	host := f.worker(worker).Host
+	if repo == "" || !f.cfg.Hosts[host].Mirror() {
+		return nil
+	}
+	if !syncable(repo) {
+		why := fmt.Sprintf("repo %q cannot go to %s, a host with its own copy of the code: only a repo directly in the code directory goes there", repo, host)
+		if flat := filepath.Base(strings.ReplaceAll(repo, `\`, "/")); syncable(flat) && f.cfg.Sync.Mirrored(flat) {
+			if _, err := os.Stat(filepath.Join(f.repoDir(flat), ".git")); err == nil {
+				why += "; name it " + flat
+			}
+		}
+		return fmt.Errorf("%w: %s", ErrBadInput, why)
+	}
+	if !f.cfg.Sync.Mirrored(repo) {
+		return fmt.Errorf("%w: repo %q is not in fleet.yaml's sync.repos, so it never goes to %s, a host with its own copy of the code", ErrBadInput, repo, host)
+	}
+	return nil
+}
+
 // syncOut brings the worker's host's mirror of repo up to canonical before it
 // is handed a brief, trying three times. A repo the host never had holds the
 // run (*MirrorNotReady) while its first push runs in the background; any
@@ -274,8 +296,11 @@ func (f *Fleet) syncOut(ctx context.Context, worker, repo string) (string, error
 }
 
 func (f *Fleet) syncOutNote(ctx context.Context, worker, repo string) (string, error) {
+	if err := f.hostRefuses(worker, repo); err != nil {
+		return "", err
+	}
 	s := f.mirrorOf(worker)
-	if s == nil || !syncable(repo) {
+	if s == nil || repo == "" {
 		return "", nil
 	}
 	f.remember(s.Host, repo)
@@ -546,6 +571,9 @@ func (f *Fleet) repos(host string) []string {
 
 // remember keeps a repo a host's task named, across restarts.
 func (f *Fleet) remember(host, repo string) {
+	if !syncable(repo) || !f.cfg.Sync.Mirrored(repo) {
+		return
+	}
 	f.links.mu.Lock()
 	defer f.links.mu.Unlock()
 	if f.links.seen[host][repo] {

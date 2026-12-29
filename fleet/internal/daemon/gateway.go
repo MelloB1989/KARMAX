@@ -41,6 +41,8 @@ var ErrRefused = errors.New("refused")
 // current task, or a full-scope caller by the name it gives.
 type Requester struct {
 	Name, Task string
+	// Agent is the worker the request proved it is from, "" for any caller who is no agent: hostKept asks it.
+	Agent string
 	// Watched says whether somebody who is no operator can watch the task now, so that only what fleet.yaml names is
 	// open (watched_tools); nil is nobody. It is asked again after a wait.
 	Watched func() (bool, error)
@@ -93,6 +95,23 @@ func (f *Fleet) KarmaxOff() error {
 	return fmt.Errorf("%w: KARMAX's tools are switched off in this fleet", ErrRefused)
 }
 
+// hostKept is why an agent gets neither the operator's memory nor KARMAX's tools, nil when it may: it runs on a host
+// whose fleet.yaml says karmax: false, whoever gave its task. "" is a caller who is no agent (the operator, a desk
+// session, another device, the orchestrator), which this never refuses.
+func (f *Fleet) hostKept(agent string) error {
+	if agent == "" {
+		return nil
+	}
+	w, ok := f.cfg.Worker(agent)
+	if !ok || f.cfg.KarmaxOn(w.Host) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s runs on %s, where fleet.yaml's hosts.%s.karmax is false: the operator's memory and KARMAX's tools are not for its agents", ErrRefused, agent, w.Host, w.Host)
+}
+
+// HostKept is hostKept for the API: memory's other routes ask it before their own checks.
+func (f *Fleet) HostKept(agent string) error { return f.hostKept(agent) }
+
 func (f *Fleet) gateway() (Gateway, error) {
 	if err := f.KarmaxOff(); err != nil {
 		return nil, err
@@ -103,9 +122,12 @@ func (f *Fleet) gateway() (Gateway, error) {
 	return f.Karmax, nil
 }
 
-// KarmaxTools is every KARMAX tool the gateway lets through, with its class;
-// denied tools are left out.
-func (f *Fleet) KarmaxTools(ctx context.Context) ([]GatewayTool, error) {
+// KarmaxTools is every KARMAX tool the gateway lets through to agent ("" for a caller who is no agent), with its
+// class; denied tools are left out.
+func (f *Fleet) KarmaxTools(ctx context.Context, agent string) ([]GatewayTool, error) {
+	if err := f.hostKept(agent); err != nil {
+		return nil, err
+	}
 	g, err := f.gateway()
 	if err != nil {
 		return nil, err
@@ -129,6 +151,9 @@ func (f *Fleet) KarmaxTools(ctx context.Context) ([]GatewayTool, error) {
 // for her decision (AwaitApproval). A denied tool is refused, with nothing
 // filed.
 func (f *Fleet) KarmaxCall(ctx context.Context, who Requester, tool string, args map[string]any, reason string, timeout time.Duration, now time.Time) (CallReply, error) {
+	if err := f.hostKept(who.Agent); err != nil {
+		return CallReply{}, err
+	}
 	g, err := f.gateway()
 	if err != nil {
 		return CallReply{}, err

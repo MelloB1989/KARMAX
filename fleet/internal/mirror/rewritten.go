@@ -18,11 +18,13 @@ func (s *Syncer) rewritten(ctx context.Context, dir, repo, base string, canon, m
 	if s.FromSource == nil {
 		return nil, nil
 	}
+	sc := s.scope(repo, base)
+	named := sc.named()
 	var said map[string]bool
 	more := 0
 	for _, r := range sorted(canon) {
 		n, ok := strings.CutPrefix(r, origin)
-		if !ok || n == "HEAD" || strings.HasPrefix(n, "fleet/") {
+		if !ok || n == "HEAD" || !named[n] && !sc.takes(n, true) {
 			continue
 		}
 		want, own, have := canon[r], canon[heads+n], mirror[heads+n]

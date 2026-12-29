@@ -150,6 +150,8 @@ type Syncer struct {
 	BaseOf func(repo string) string
 	// Named are the branches of repo that go out before a brief, beside the base.
 	Named func(repo string) []string
+	// Branches are sync.branches: which other branches go (Scope.Patterns).
+	Branches []string
 	// FromSource are the branches of repo with their commits as last fetched from its source, each "<branch> <commit>".
 	// Only to such a commit does a mirror's branch move other than by fast-forward; nil: never.
 	FromSource func(ctx context.Context, repo string) map[string]bool
@@ -218,6 +220,15 @@ func (s *Syncer) Out(ctx context.Context, repo string) (Result, error) {
 	return s.one(ctx, repo, s.outAll)
 }
 
+// scope is which branches of repo go to this mirror: base and Named always, the rest by Branches.
+func (s *Syncer) scope(repo, base string) Scope {
+	sc := Scope{Patterns: s.Branches, Named: []string{base}}
+	if s.Named != nil {
+		sc.Named = append(sc.Named, s.Named(repo)...)
+	}
+	return sc
+}
+
 // pushOut brings the mirror of repo, whose refs are listed, up to canonical.
 func (s *Syncer) pushOut(ctx context.Context, repo, base string, listed map[string]string) (Result, error) {
 	dir, m := filepath.Join(s.Code, repo), s.MirrorPath(repo)
@@ -237,7 +248,7 @@ func (s *Syncer) pushOut(ctx context.Context, repo, base string, listed map[stri
 	res := Result{Base: base}
 	if !hasHeads(mirror) {
 		scratch := "refs/fleet/bootstrap/" + res.Base
-		have, err := s.bootstrap(ctx, dir, m, res.Base, Outgoing(canon, anc, nil)[heads+res.Base], mirror[scratch], anc)
+		have, err := s.bootstrap(ctx, dir, m, res.Base, Outgoing(canon, anc, nil, s.scope(repo, res.Base))[heads+res.Base], mirror[scratch], anc)
 		if err != nil {
 			return res, err
 		}
@@ -252,7 +263,12 @@ func (s *Syncer) pushOut(ctx context.Context, repo, base string, listed map[stri
 		lease[u.Ref] = "--force-with-lease=" + u.Ref + ":" + u.Old
 		mirror[u.Ref] = u.New // for PlanPush: it is where it belongs
 	}
-	ups, skips := PlanPush(canon, mirror, anc, s.OwnsTask)
+	sc := s.scope(repo, res.Base)
+	ups, skips := PlanPush(canon, mirror, anc, s.OwnsTask, sc)
+	for _, n := range Diverged(canon, anc, sc.Named) {
+		res.Brief = append(res.Brief, fmt.Sprintf("Branch %s here has commits its remote lacks, and the remote has commits it lacks: origin/%s is the remote's, and origin/%s is %s's own (%s).",
+			n, n, Aside(n), s.Host, canon[heads+n]))
+	}
 	ups = s.turn(repo, res.Base, append(ups, moved...))
 	res.Updated, res.Skipped = ups, skips
 	var leases []string
@@ -276,7 +292,7 @@ func (s *Syncer) pushOut(ctx context.Context, repo, base string, listed map[stri
 			return res, err
 		}
 	}
-	res.Canon, res.Mirror = Outgoing(canon, anc, nil)[heads+res.Base], mirror[heads+res.Base]
+	res.Canon, res.Mirror = Outgoing(canon, anc, nil, sc)[heads+res.Base], mirror[heads+res.Base]
 	for _, u := range ups {
 		if u.Ref == heads+res.Base {
 			res.Mirror = u.New
@@ -683,7 +699,7 @@ func (s *Syncer) TipsOf(ctx context.Context, repo, branch string) (mirror, canon
 			refs[r] = sha
 		}
 	}
-	return refs[s.stage()+"heads/"+branch], Outgoing(refs, s.ancestor(ctx, dir), nil)[heads+branch]
+	return refs[s.stage()+"heads/"+branch], Outgoing(refs, s.ancestor(ctx, dir), nil, Scope{Named: []string{branch}})[heads+branch]
 }
 
 // Base is Tips' base and canon, with the reason when canonical cannot be read or has none.

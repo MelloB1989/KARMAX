@@ -411,6 +411,9 @@ type Host struct {
 	OTLPURL string `yaml:"otlp_url"`
 	// KarmaxURL is how this host's containers reach the KARMAX API.
 	KarmaxURL string `yaml:"karmax_url"`
+	// Karmax false keeps the operator's memory and KARMAX's tools from this host's agents, whoever gives their task:
+	// fleetd refuses them recall, suggest and the gateway, and their brief leaves those parts out. Default true.
+	Karmax *bool `yaml:"karmax"`
 
 	HostLink `yaml:",inline"` // links.go
 }
@@ -1262,6 +1265,12 @@ func (c *Config) HostNames() []string {
 
 // NotifyOn reports whether phone alerts are enabled.
 func (k Karmax) NotifyOn() bool { return k.Notify == nil || *k.Notify }
+
+// KarmaxOn reports whether agents on host may have the operator's memory and KARMAX's tools (hosts.<name>.karmax).
+func (c *Config) KarmaxOn(host string) bool {
+	h, ok := c.Hosts[host]
+	return !ok || h.Karmax == nil || *h.Karmax
+}
 
 // GatewayOn reports whether KARMAX's tools are open through fleetd.
 func (k Karmax) GatewayOn() bool { return k.Gateway == nil || *k.Gateway }

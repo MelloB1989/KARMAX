@@ -22,6 +22,7 @@ type fake struct {
 	calls []string
 	runs  []daemon.RunRequest // as Run was asked
 	mem   *memory.Client      // when set, Recall asks it
+	kept  string              // an agent HostKept refuses, as on a host with karmax: false
 	// cleaning makes Cleanup answer as when a pass is already running.
 	cleaning bool
 }

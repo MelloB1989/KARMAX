@@ -11,21 +11,36 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
 )
 
 // The fake fleet's agents (fake.Status): agent-02 works on T1, the
 // operator's; agent-03 on T-ram, a tailnet member's; agent-05 has no task.
 
-func (f *fake) Recall(ctx context.Context, q string, limit int) (*memory.Result, error) {
+// HostKept refuses f.kept, as on a host whose fleet.yaml says karmax: false.
+func (f *fake) HostKept(agent string) error {
+	if agent != "" && agent == f.kept {
+		return daemon.ErrRefused
+	}
+	return nil
+}
+
+func (f *fake) Recall(ctx context.Context, agent, q string, limit int) (*memory.Result, error) {
 	f.calls = append(f.calls, fmt.Sprintf("recall %q %d", q, limit))
+	if agent != "" && agent == f.kept {
+		return nil, daemon.ErrRefused
+	}
 	if f.mem != nil {
 		return f.mem.Recall(ctx, q, limit)
 	}
 	return &memory.Result{Query: q, Memories: []memory.Memory{{Path: "people/ram.md", Content: "Ram runs the build host."}}}, nil
 }
 
-func (f *fake) Suggest(_ context.Context, from, text, why string, _ time.Time) (string, error) {
+func (f *fake) Suggest(_ context.Context, agent, from, text, why string, _ time.Time) (string, error) {
+	if agent != "" && agent == f.kept {
+		return "", daemon.ErrRefused
+	}
 	f.calls = append(f.calls, "suggest "+from+" "+text+" / "+why)
 	return "karmax", nil
 }

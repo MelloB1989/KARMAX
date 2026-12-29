@@ -9,8 +9,10 @@ import (
 	"net"
 	"os"
 	"os/user"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,8 +65,13 @@ type HostSSH struct {
 
 // Sync is how fleetd keeps the code mirrors on code: mirror hosts current.
 type Sync struct {
-	// Repos are the repos under code kept in sync; empty is every repo a task names.
+	// Repos are the repos under code kept in sync; empty is every repo a task names. When set, it is also the only
+	// repos that ever go to a mirror host: a task, follow-up or sync that names another is refused.
 	Repos []string `yaml:"repos"`
+	// Branches are the branches of a repo that go to a mirror host, as patterns on the branch name: path.Match's, or
+	// "<prefix>/**" for every branch under prefix. Empty: every branch of origin. Either way the base and the branches
+	// open tasks start from go too, and a local branch that is on no remote goes only as one of those or by a pattern.
+	Branches []string `yaml:"branches"`
 	// Every is the background sync period; default 2m.
 	Every time.Duration `yaml:"every"`
 	// Fresh fetches a repo's base from its source before a task on it is handed out; on unless set false.
@@ -74,6 +81,9 @@ type Sync struct {
 	Source  string            `yaml:"source"`
 	Sources map[string]string `yaml:"sources"`
 }
+
+// Mirrored reports whether repo may go to a mirror host: sync.repos lists it, or there is no such list.
+func (s Sync) Mirrored(repo string) bool { return len(s.Repos) == 0 || slices.Contains(s.Repos, repo) }
 
 // Freshens reports whether repos are fetched before a task on them is handed out.
 func (s Sync) Freshens() bool { return s.Fresh == nil || *s.Fresh }
@@ -347,6 +357,11 @@ func (c *Config) linkValidate() error {
 	for _, r := range c.Sync.Repos {
 		if !repoName.MatchString(r) || r == ".mirror" {
 			return fmt.Errorf("sync: repos: %q: want a directory name under code", r)
+		}
+	}
+	for _, b := range c.Sync.Branches {
+		if _, err := path.Match(strings.TrimSuffix(b, "/**"), ""); err != nil || b == "" {
+			return fmt.Errorf("sync: branches: %q: want a pattern like release-* or team/**", b)
 		}
 	}
 	return nil

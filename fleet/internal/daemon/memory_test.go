@@ -19,12 +19,12 @@ func (r *recaller) Recall(_ context.Context, q string, limit int) (*memory.Resul
 func TestRecallAsksTheMemoryAndIsOffWithoutOne(t *testing.T) {
 	t.Parallel()
 	f, _, _ := newFleet(t)
-	if _, err := f.Recall(context.Background(), "ram", 5); !errors.Is(err, ErrMemoryOff) {
+	if _, err := f.Recall(context.Background(), "", "ram", 5); !errors.Is(err, ErrMemoryOff) {
 		t.Fatalf("no memory configured: err = %v", err)
 	}
 	r := &recaller{}
 	f.Memory = r
-	res, err := f.Recall(context.Background(), "ram", 5)
+	res, err := f.Recall(context.Background(), "", "ram", 5)
 	if err != nil || len(res.Memories) != 1 || len(r.asked) != 1 || r.asked[0] != "ram" {
 		t.Fatalf("res = %+v, %v; asked %q", res, err, r.asked)
 	}
@@ -37,7 +37,7 @@ func TestASuggestionReachesTheOrchestratorWithWhoAndTheTask(t *testing.T) {
 	f, boxes, _ := newFleet(t)
 	f.Memory = &recaller{}
 	_ = f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0)
-	to, err := f.Suggest(context.Background(), "agent-03", "Ram prefers squash merges", "he said so in review", t0)
+	to, err := f.Suggest(context.Background(), "agent-03", "agent-03", "Ram prefers squash merges", "he said so in review", t0)
 	if err != nil || to != "karmax" {
 		t.Fatalf("to = %q, %v", to, err)
 	}
@@ -54,7 +54,7 @@ func TestASuggestionReachesTheOrchestratorWithWhoAndTheTask(t *testing.T) {
 	if len(th) == 0 || !strings.Contains(th[len(th)-1].Text, "Ram prefers squash merges") {
 		t.Errorf("the suggestion is not filed under the task: %+v", th)
 	}
-	if _, err := f.Suggest(context.Background(), "agent-03", "  ", "", t0); !errors.Is(err, ErrBadInput) {
+	if _, err := f.Suggest(context.Background(), "agent-03", "agent-03", "  ", "", t0); !errors.Is(err, ErrBadInput) {
 		t.Errorf("an empty suggestion: %v", err)
 	}
 }

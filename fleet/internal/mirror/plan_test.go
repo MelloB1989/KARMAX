@@ -41,18 +41,73 @@ func TestOutgoing(t *testing.T) {
 		"refs/fleet/mirrors/h/heads/main": "a",
 		"refs/stash":                      "x",
 	}
-	want := map[string]string{
-		"refs/heads/main": "c", "refs/heads/dev": "c", "refs/heads/wip": "c", "refs/heads/only-local": "a",
+	want := map[string]string{ // only-local is on no remote and not named: it stays
+		"refs/heads/main": "c", "refs/heads/dev": "c", "refs/heads/wip": "c",
 		"refs/heads/feat": "b", "refs/tags/v1": "a", "refs/fleet/snap/t1/1": "x", "refs/fleet/rescue/t3/1": "c",
 	}
 	ours := func(t string) bool { return t == "t1" || t == "t3" }
-	if got := Outgoing(canon, anc, ours); !maps.Equal(got, want) {
+	if got := Outgoing(canon, anc, ours, Scope{}); !maps.Equal(got, want) {
 		t.Errorf("Outgoing =\n %v\nwant\n %v", got, want)
 	}
-	for r := range Outgoing(canon, anc, nil) {
+	for r := range Outgoing(canon, anc, nil, Scope{}) {
 		if isFleetRef(r) {
 			t.Errorf("no task of the host's, yet %s goes out", r)
 		}
+	}
+}
+
+// TestOutgoingScope is which branches go to a mirror (sync.branches, the named base): origin's by default, a local
+// branch on no remote only when named or matched, a named fleet/ branch whatever its prefix, and a named local branch
+// that diverged from origin's beside origin's under base/<n>.
+func TestOutgoingScope(t *testing.T) {
+	t.Parallel()
+	canon := map[string]string{
+		"refs/heads/main":                           "b",
+		"refs/remotes/origin/main":                  "c",
+		"refs/heads/local-only":                     "a",
+		"refs/heads/release-25":                     "x", // diverged from origin's c
+		"refs/remotes/origin/release-25":            "c",
+		"refs/remotes/origin/fleet/session/r25":     "c",
+		"refs/remotes/origin/team/app":              "b",
+		"refs/remotes/upstream/vendor":              "a", // on a remote that is not origin
+		"refs/heads/vendor":                         "a",
+		"refs/heads/clash":                          "x", // diverged, and a branch base/clash is already there
+		"refs/remotes/origin/clash":                 "c",
+		"refs/remotes/origin/base/clash":            "b",
+		"refs/heads/fleet/agent-01/topic":           "c",
+		"refs/remotes/origin/release-26-candidate":  "b",
+	}
+	for _, c := range []struct {
+		name string
+		sc   Scope
+		want []string // the branches that go, "<name>=<commit>"
+	}{
+		{"default: every branch some remote has", Scope{},
+			[]string{"base/clash=b", "clash=c", "main=c", "release-25=c", "release-26-candidate=b", "team/app=b", "vendor=a"}},
+		{"named base: a local branch, a fleet/ branch of origin's, a diverged one aside", Scope{Named: []string{"local-only", "fleet/session/r25", "release-25"}},
+			[]string{"base/clash=b", "base/release-25=x", "clash=c", "fleet/session/r25=c", "local-only=a", "main=c", "release-25=c", "release-26-candidate=b", "team/app=b", "vendor=a"}},
+		{"a diverged branch whose aside name is taken keeps the name's own", Scope{Patterns: []string{"clash", "base/**"}, Named: []string{"clash"}},
+			[]string{"base/clash=b", "clash=c"}},
+		{"patterns limit origin's branches too; the named go anyway", Scope{Patterns: []string{"release-2?", "team/**"}, Named: []string{"main"}},
+			[]string{"main=c", "release-25=c", "team/app=b"}},
+		{"a pattern takes a local branch on no remote", Scope{Patterns: []string{"local-*"}},
+			[]string{"local-only=a"}},
+		{"a pattern never takes an agent's branch", Scope{Patterns: []string{"fleet/**", "*"}},
+			[]string{"clash=c", "local-only=a", "main=c", "release-25=c", "release-26-candidate=b", "vendor=a"}},
+	} {
+		var got []string
+		for r, sha := range Outgoing(canon, anc, nil, c.sc) {
+			if n, ok := strings.CutPrefix(r, "refs/heads/"); ok {
+				got = append(got, n+"="+sha)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s:\n got %v\nwant %v", c.name, got, c.want)
+		}
+	}
+	if got := Diverged(canon, anc, []string{"release-25", "main", "local-only", "clash", "release-25"}); !slices.Equal(got, []string{"clash", "release-25"}) {
+		t.Errorf("Diverged = %v", got)
 	}
 }
 
@@ -66,7 +121,7 @@ func TestPlanPush(t *testing.T) {
 		"refs/heads/main": "a", "refs/heads/same": "b", "refs/heads/moved": "x",
 		"refs/heads/fleet/agent-01": "x", "refs/tags/v1": "a", "refs/fleet/snap/t/1": "b",
 	}
-	ups, skips := PlanPush(canon, mirror, anc, func(t string) bool { return t == "t" })
+	ups, skips := PlanPush(canon, mirror, anc, func(t string) bool { return t == "t" }, Scope{Patterns: []string{"*"}})
 	wantUps := []Update{
 		{Ref: "refs/heads/main", Old: "a", New: "c"},
 		{Ref: "refs/heads/new", New: "a"},
