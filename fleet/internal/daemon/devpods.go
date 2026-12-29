@@ -46,8 +46,8 @@ func (f *Fleet) SetDevpods(chats *agentchat.Manager, login func(tokenEnv string)
 			if who := devpods.OwnerOf(account); who != "" {
 				return f.devpodToken(who)
 			}
-			for _, a := range f.cfg.Agents {
-				if a.Account == account && a.TokenEnv != "" {
+			for n, a := range f.cfg.Agents {
+				if a.Account == account && a.TokenEnv != "" && !f.PersonsLogin(n) {
 					if l := login(a.TokenEnv); l != "" {
 						return l
 					}
@@ -95,7 +95,7 @@ func (f *Fleet) devpodRooms(login func(string) string) (out []accounts.Account) 
 	seen := map[string]bool{}
 	for _, r := range f.Status(time.Now()) {
 		a := f.cfg.Agents[r.SlotOf]
-		if seen[r.Account] || a.TokenEnv == "" || login(a.TokenEnv) == "" {
+		if seen[r.Account] || a.TokenEnv == "" || f.PersonsLogin(r.SlotOf) || login(a.TokenEnv) == "" {
 			continue
 		}
 		seen[r.Account] = true

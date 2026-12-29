@@ -45,7 +45,11 @@ func Render(cfg *config.Config, out string, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("env file: %w", err)
 	}
-	if err := render.Render(cfg, env, out); err != nil {
+	given, env, err := withLogins(cfg, env)
+	if err != nil {
+		return err
+	}
+	if err := render.Render(given, env, out); err != nil {
 		return err
 	}
 	fmt.Fprintf(w, "rendered into %s:\n", out)

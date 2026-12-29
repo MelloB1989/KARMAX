@@ -1,0 +1,221 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
+)
+
+func newLoginFleet(t *testing.T) *tokenFleet {
+	r := newTokenFleet(t, config.ClaudeTokens{Required: true, Pool: true})
+	r.cfg.Home, r.cfg.EnvFile = t.TempDir(), filepath.Join(r.cfg.StateDir, ".env")
+	if err := os.WriteFile(r.cfg.EnvFile, []byte("O=own-o\nT3=own-3\nT5=own-5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (r *tokenFleet) render(t *testing.T) {
+	t.Helper()
+	if out, err := r.Render(); err != nil || strings.Contains(out, madeUpMark) {
+		t.Fatalf("%s %v", out, err)
+	}
+}
+
+func (r *tokenFleet) refuses(t *testing.T, login, agent string, status int, why string) {
+	t.Helper()
+	err := r.GiveClaudeToken(login, agent, "op@example.com", time.Now())
+	var no *ClaudeTokenError
+	if !errors.As(err, &no) || no.Status != status || !strings.Contains(no.Text, why) {
+		t.Errorf("%s to %s: %v, want %d %s", login, agent, err, status, why)
+	}
+}
+
+// told is what is in a person's inbox that has the words.
+func (r *tokenFleet) told(t *testing.T, who string, words ...string) bool {
+	t.Helper()
+	ls, err := r.db.InboxOf(who, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range ls {
+		if strings.Contains(l.Text, madeUpMark) {
+			t.Errorf("a value is in a message: %s", l.Text)
+		}
+		all := true
+		for _, w := range words {
+			all = all && strings.Contains(l.Text, w)
+		}
+		if all {
+			return true
+		}
+	}
+	return false
+}
+
+func TestATokenIsTheLoginOfOneAgent(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	r.put(t, "asha@example.com", true, now)
+	r.put(t, "bela@example.com", true, now)
+	r.put(t, "carl@example.com", false, now)
+	r.refuses(t, "nobody@example.com", "agent-03", http.StatusNotFound, "no token")
+	r.refuses(t, "asha@example.com", "agent-99", http.StatusBadRequest, "no agent")
+	r.refuses(t, "carl@example.com", "agent-03", http.StatusConflict, "was not told")
+	if err := r.GiveClaudeToken("Asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Errorf("the same again: %v", err)
+	}
+	r.refuses(t, "asha@example.com", "agent-05", http.StatusConflict, "serves one agent")
+	r.refuses(t, "bela@example.com", "agent-03", http.StatusConflict, "take that back first")
+	if st, err := os.Stat(filepath.Join(hostctl.LoginDir(r.cfg), "agent-03")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("%v %v", st, err)
+	}
+	row := func() ClaudeTokenRow {
+		l, err := r.ClaudeTokenList(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.Tokens[0]
+	}
+	if got := row(); got.Agent != "agent-03" || !got.AgentWaits {
+		t.Errorf("before the render: %+v", got)
+	}
+	if r.AgentLogin("agent-03", "own-3") != "own-3" {
+		t.Error("its windows are read with a login it does not have yet")
+	}
+	r.render(t)
+	if got := row(); got.Agent != "agent-03" || got.AgentWaits {
+		t.Errorf("after the render: %+v", got)
+	}
+	if hostctl.RenderedLogin(r.cfg, "agent-03") != madeUpToken("asha") || hostctl.RenderedLogin(r.cfg, "agent-05") != "own-5" {
+		t.Error("the render has other logins")
+	}
+	if r.AgentLogin("agent-03", "own-3") != madeUpToken("asha") || r.AgentLogin("agent-05", "own-5") != "own-5" {
+		t.Error("the windows are read with other logins")
+	}
+	if us, _ := r.db.ClaudeTokenUses("asha@example.com", 1); len(us) != 1 || us[0].Task != "agent-03" || us[0].Via != viaAgent {
+		t.Errorf("uses %+v", us)
+	}
+	// It never goes into the devpod of somebody else.
+	for _, a := range r.devpodRooms(func(string) string { return "x" }) {
+		if a.Name == "agent-03" {
+			t.Error("devpods get the account of an agent that has a person's token")
+		}
+	}
+
+	if agent, err := r.TakeClaudeToken("asha@example.com", "op@example.com"); err != nil || agent != "agent-03" {
+		t.Errorf("%s %v", agent, err)
+	}
+	r.render(t)
+	if hostctl.RenderedLogin(r.cfg, "agent-03") != "own-3" {
+		t.Error("taken back, and still rendered")
+	}
+}
+
+// A new agent needs no login of its own in the env file.
+func TestANewAgentStartsOnAPersonsToken(t *testing.T) {
+	r := newLoginFleet(t)
+	if err := os.WriteFile(r.cfg.EnvFile, []byte("O=own-o\nT3=own-3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Render(); err == nil || !strings.Contains(err.Error(), "T5") {
+		t.Errorf("rendered without a login: %v", err)
+	}
+	r.put(t, "asha@example.com", true, time.Now())
+	if err := r.GiveClaudeToken("asha@example.com", "agent-05", "op@example.com", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r.render(t)
+	if hostctl.RenderedLogin(r.cfg, "agent-05") != madeUpToken("asha") {
+		t.Error("it does not have the token")
+	}
+}
+
+func TestATokenThatChangesUnderAnAgent(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	give := func(login, agent string) {
+		t.Helper()
+		if err := r.GiveClaudeToken(login, agent, "op@example.com", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.put(t, "asha@example.com", true, now)
+	give("asha@example.com", "agent-03")
+	r.render(t)
+	next := strings.Replace(madeUpToken("asha"), "asha", "next", 1)
+	if _, err := r.PutClaudeToken(context.Background(), "asha@example.com", next, "", true, now); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := hostctl.GivenLogin(r.cfg, "agent-03"); v != next || !r.told(t, "op@example.com", "asha@example.com", "agent-03", "new Claude token") {
+		t.Error("replaced: the agent does not get the new one, or nobody is told")
+	}
+	if _, err := r.PutClaudeToken(context.Background(), "asha@example.com", next, "", false, now); err != nil { // not told
+		t.Fatal(err)
+	}
+	if r.PersonsLogin("agent-03") || !r.told(t, "op@example.com", "agent-03 does not get") {
+		t.Error("the token of somebody who was not told is still given")
+	}
+
+	r.put(t, "asha@example.com", true, now)
+	give("asha@example.com", "agent-05")
+	if err := r.RemoveClaudeToken(context.Background(), "asha@example.com", "eve@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if r.PersonsLogin("agent-05") || !r.told(t, "op@example.com", "removed by eve@example.com", "agent-05") || !r.told(t, "eve@example.com", "agent-05") {
+		t.Error("removed: still given, or not told")
+	}
+	if ls, err := r.db.ClaudeLogins(); err != nil || len(ls) != 0 {
+		t.Errorf("%v %v", ls, err)
+	}
+}
+
+func TestFleetdSettlesTheLoginsAsItStarts(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	r.put(t, "asha@example.com", true, now)
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(hostctl.GiveLogin(r.cfg, "agent-03", ""), hostctl.GiveLogin(r.cfg, "agent-05", "nobody's")); err != nil {
+		t.Fatal(err)
+	}
+	r.SetClaudeTokens(r.a)
+	if !r.PersonsLogin("agent-03") || r.PersonsLogin("agent-05") {
+		t.Error("the files do not follow the ledger")
+	}
+	dir, _ := os.Stat(hostctl.LoginDir(r.cfg))
+	r.SetClaudeTokens(r.a)
+	if again, _ := os.Stat(hostctl.LoginDir(r.cfg)); !again.ModTime().Equal(dir.ModTime()) {
+		t.Error("a start that changes nothing asks for a render")
+	}
+	was := r.cfg.ClaudeTokens
+	for name, c := range map[string]*config.ClaudeTokens{"switched off": nil, "another organization": {Orgs: []string{"org-another"}}} {
+		r.cfg.ClaudeTokens = c
+		r.SetClaudeTokens(r.a)
+		if r.PersonsLogin("agent-03") {
+			t.Errorf("%s: still given", name)
+		}
+		r.cfg.ClaudeTokens = was
+		r.SetClaudeTokens(r.a)
+		if !r.PersonsLogin("agent-03") {
+			t.Errorf("%s, and back: not given", name)
+		}
+	}
+	a := r.cfg.Agents["agent-05"]
+	a.Account = "agent-03"
+	r.cfg.Agents["agent-05"] = a
+	r.put(t, "bela@example.com", true, now)
+	r.refuses(t, "bela@example.com", "agent-05", http.StatusConflict, "account of its own")
+	a.Account, a.Sandbox = "agent-05", true
+	r.cfg.Agents["agent-05"] = a
+	r.refuses(t, "bela@example.com", "agent-05", http.StatusConflict, "sandbox")
+}

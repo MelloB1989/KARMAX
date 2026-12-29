@@ -190,7 +190,8 @@ func TestAPersonsClaudeTokenOverTheAPI(t *testing.T) {
 
 func TestWhoHasNoClaudeTokenHere(t *testing.T) {
 	r := newTokenRig(t, "{required: true, pool: true}")
-	all := []string{"GET " + mine, "PUT " + mine, "GET /v1/claude-tokens", "DELETE /v1/claude-tokens/ada@example.com"}
+	all := []string{"GET " + mine, "PUT " + mine, "GET /v1/claude-tokens", "DELETE /v1/claude-tokens/ada@example.com",
+		"PUT /v1/claude-tokens/ada@example.com/agent", "DELETE /v1/claude-tokens/ada@example.com/agent"}
 	for _, a := range all {
 		method, path, _ := strings.Cut(a, " ")
 		for _, ip := range []string{sharedIP, robotIP, taggedIP} {
@@ -327,4 +328,22 @@ func TestACrashSaysNoToken(t *testing.T) {
 	if rec.Code != 500 || !strings.Contains(out.String(), "nil pointer") || strings.Contains(out.String(), madeUpMark) {
 		t.Errorf("%d %s", rec.Code, out.String())
 	}
+}
+
+func TestATokenAsAnAgentsLoginOverTheAPI(t *testing.T) {
+	r := newTokenRig(t, "{required: true, pool: true}")
+	has(t, r.ask(adaIP, "PUT", mine, toldToken("ada")), 200)
+	const of = "/v1/claude-tokens/ada@example.com/agent"
+	for _, ip := range []string{adaIP, bobIP} { // its owner is no admin
+		has(t, r.ask(ip, "PUT", of, `{"agent":"agent-03"}`), 403)
+		has(t, r.ask(ip, "DELETE", of, ""), 403)
+	}
+	has(t, r.ask(opIP, "PUT", of, `{}`), 400)
+	has(t, r.ask(opIP, "PUT", of, `{"agent":"agent-99"}`), 400)
+	has(t, r.ask(opIP, "PUT", "/v1/claude-tokens/bob@example.org/agent", `{"agent":"agent-03"}`), 404, `"code":"no_token"`)
+	has(t, r.ask(opIP, "PUT", of, `{"agent":"agent-03"}`), 200, `"ok":true`, `"agent":"agent-03"`)
+	has(t, r.ask(opIP, "GET", "/v1/claude-tokens", ""), 200, `"agent":"agent-03"`, `"agent_waits":true`)
+	has(t, r.ask(adaIP, "GET", mine, ""), 200, "!agent")
+	has(t, r.ask(opIP, "DELETE", of, ""), 200, `"agent":"agent-03"`)
+	has(t, r.ask(opIP, "DELETE", of, ""), 404, `"code":"no_token"`)
 }

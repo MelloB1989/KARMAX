@@ -300,9 +300,9 @@ func run(cfgPath string, once bool) error {
 	if cfg.QuotaProbe > 0 {
 		tokens := map[string]func() string{}
 		for _, n := range cfg.AgentNames() {
-			if a := cfg.Agents[n]; env[a.TokenEnv] != "" && tokens[a.Account] == nil {
+			if a := cfg.Agents[n]; (env[a.TokenEnv] != "" || cfg.ClaudeTokens != nil) && tokens[a.Account] == nil {
 				tok := env[a.TokenEnv]
-				tokens[a.Account] = func() string { return tok }
+				tokens[a.Account] = func() string { return f.AgentLogin(n, tok) }
 			}
 		}
 		if o := cfg.Orchestrator; o.Native {

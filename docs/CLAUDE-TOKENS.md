@@ -90,8 +90,36 @@ admin's own computer: that also ends the devpods that have one. The older fleetd
 route to remove them, and leaves them in the devpods that have them. `GET /v1/devpods` must then show no `account` that begins with
 `person:`; end those that do first. The sealed values of tokens that were not deleted stay in the ledger.
 
+# A token as the login of an agent
+
+An admin can make a person's token the fixed login of one agent, a new one or in place of the login that one has:
+
+```sh
+fleetctl claude-tokens                              # whose there are, their states, and which agent has which
+fleetctl claude-tokens use asha@example.com agent-03
+fleetctl render && fleetctl up                      # on fleetd's machine: from then on agent-03 logs in with it
+fleetctl claude-tokens free asha@example.com        # agent-03 has its own token_env again, after the next render and up
+```
+
+`claude-tokens` is for an admin's own computer, not fleetd's machine, as the other routes for admins are: `PUT /v1/claude-tokens/{login}/agent` with
+`{"agent": "agent-03"}`, and `DELETE` on the same, both answer `{"ok": true, "agent": "agent-03"}`. In `GET /v1/claude-tokens` a token has
+`agent`, and `agent_waits: true` while that agent's last render does not have it. `up` refuses until a render was made after such a change.
+
+- One token serves one agent, and one agent has one token. Its owner's devpod may use it at the same time.
+- Only the token of a person who was told goes to an agent (`pool_told`, so `pool: true` while people give theirs), and only one in state
+  `ok` or `ending` and of an organization in `orgs`.
+- The agent must have an account to itself in `fleet.yaml` (`account`, by default its name), for its windows are kept by the account. A
+  sandbox gets none. A new agent is in `fleet.yaml` first, and fleetd is restarted for it as always.
+- What works on that agent can read its login, as with every agent: whoever gives it tasks could have it read the token.
+- No devpod of another person gets the login of such an agent.
+- fleetd writes the value to `claude-logins/<agent>` in its state folder, 0600, for the render, which puts it into the agent's env file as it
+  does every login. A command, a message or a log never has it. A backup of the state folder has these files.
+- A token that is replaced: the agent gets the new one with the next render and up. One that is removed, or whose owner gives a new one
+  without being told, is taken from the agent, which then needs its own `token_env` again. fleetd tells the admin who gave it, and
+  the one who removed it, with the name of the agent. **The agent's container has the old token until `render` and `up`:** `DELETE` does not end it.
+- When Anthropic refuses the token, the agent is signed out as with any login that is dead.
+
 # Shared work
 
-`pool: true` has clients tell each person that their token does shared work too, and ask those again who were not told. That is all
-it does: a token serves its owner's devpod and nothing else. `pool_min_left_5h`, `pool_min_left_week` and `owner_quiet` are checked
-when `fleet.yaml` is read, and nothing uses them.
+`pool: true` has clients tell each person that their token does shared work too, and ask those again who were not told. It gives nothing to
+an agent by itself. `pool_min_left_5h`, `pool_min_left_week` and `owner_quiet` are checked when `fleet.yaml` is read, and nothing uses them.

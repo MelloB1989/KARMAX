@@ -14,6 +14,7 @@ import (
 	api "github.com/MelloB1989/karmax/fleet/ext/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/devpods"
+	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/quotaprobe"
 )
@@ -70,6 +71,8 @@ func (e *ClaudeTokenError) Error() string { return e.Text }
 
 var errClaudeTokensOff = &ClaudeTokenError{Status: http.StatusNotFound, Text: "this fleet keeps no Claude tokens (fleet.yaml claude_tokens)"}
 
+var errNoClaudeToken = &ClaudeTokenError{Status: http.StatusNotFound, Code: "no_token", Text: "there is no token under that name"}
+
 func claudeTokenStore(what string) error {
 	return &ClaudeTokenError{Status: http.StatusServiceUnavailable, Text: "fleetd cannot " + what + " now; try again in a moment"}
 }
@@ -88,6 +91,9 @@ type ClaudeTokenInfo struct {
 type ClaudeTokenRow struct {
 	ClaudeTokenInfo
 	PoolTold bool `json:"pool_told"`
+	// Agent logs in with it. AgentWaits: that agent's last render does not have this token yet.
+	Agent      string `json:"agent,omitempty"`
+	AgentWaits bool   `json:"agent_waits,omitempty"`
 }
 
 // ClaudeTokenList is everybody's.
@@ -100,6 +106,8 @@ type ClaudeTokenList struct {
 type claudeTokens struct {
 	reader QuotaReader // SetClaudeTokens
 
+	giving sync.Mutex // held while a token, and who has it as a login, change together; before mu
+
 	mu       sync.Mutex
 	tries    map[string][]time.Time
 	next     map[string]time.Time // login → not checked before, when it is not the usual time
@@ -109,7 +117,10 @@ type claudeTokens struct {
 }
 
 // SetClaudeTokens gives what asks Anthropic of a token.
-func (f *Fleet) SetClaudeTokens(r QuotaReader) { f.ctokens.reader = r }
+func (f *Fleet) SetClaudeTokens(r QuotaReader) {
+	f.ctokens.reader = r
+	f.settleClaudeLogins(time.Now())
+}
 
 func claudeLogin(login string) string { return strings.ToLower(strings.TrimSpace(login)) }
 
@@ -187,8 +198,25 @@ func (f *Fleet) ClaudeTokenList(now time.Time) (ClaudeTokenList, error) {
 		f.Log("claude tokens: %v", err)
 		return out, claudeTokenStore("read its ledger")
 	}
+	ls, err := f.db.ClaudeLogins()
+	if err != nil {
+		f.Log("claude tokens: %v", err)
+		return out, claudeTokenStore("read its ledger")
+	}
+	agent := map[string]string{}
+	for _, l := range ls {
+		agent[l.Login] = l.Agent
+	}
 	for _, t := range ts {
-		out.Tokens = append(out.Tokens, ClaudeTokenRow{f.claudeTokenInfo(t, now), t.PoolTold})
+		row := ClaudeTokenRow{ClaudeTokenInfo: f.claudeTokenInfo(t, now), PoolTold: t.PoolTold, Agent: agent[t.Login]}
+		if row.Agent != "" {
+			given, err := hostctl.GivenLogin(f.cfg, row.Agent)
+			row.AgentWaits = err != nil || given != hostctl.RenderedLogin(f.cfg, row.Agent)
+			if given == "" && err == nil { // the settings do not let it have the token now
+				row.Agent, row.AgentWaits = "", false
+			}
+		}
+		out.Tokens = append(out.Tokens, row)
 	}
 	return out, nil
 }
@@ -245,7 +273,7 @@ func (f *Fleet) PutClaudeToken(ctx context.Context, login, value, account string
 		return ClaudeTokenInfo{}, err
 	}
 	t := ledger.ClaudeToken{Login: login, Account: account, Org: r.Org, PoolTold: poolTold, Saved: now, Good: now, Expires: now.Add(claudeTokenLife), Checked: now}
-	if err := f.db.PutClaudeToken(t, sealed); err != nil {
+	if err := f.keepClaudeToken(t, sealed, value, now); err != nil {
 		f.Log("claude token of %s: it cannot be stored: %v", login, err)
 		return ClaudeTokenInfo{}, claudeTokenStore("keep a token")
 	}
@@ -259,6 +287,26 @@ func (f *Fleet) PutClaudeToken(ctx context.Context, login, value, account string
 		f.devpods.Renew(login)
 	}
 	return f.claudeTokenInfo(t, now), nil
+}
+
+func (f *Fleet) keepClaudeToken(t ledger.ClaudeToken, sealed []byte, value string, now time.Time) error {
+	f.ctokens.giving.Lock()
+	defer f.ctokens.giving.Unlock()
+	if err := f.db.PutClaudeToken(t, sealed); err != nil {
+		return err
+	}
+	f.loginReplaced(t, value, now)
+	return nil
+}
+
+func (f *Fleet) dropClaudeToken(login, by string, now time.Time) error {
+	f.ctokens.giving.Lock()
+	defer f.ctokens.giving.Unlock()
+	if err := f.db.RemoveClaudeToken(login); err != nil {
+		return err
+	}
+	f.loginRemoved(login, by, now)
+	return nil
 }
 
 // claudeTokenVerdict is what a check says of a token: nil, it may be kept.
@@ -288,8 +336,8 @@ func (f *Fleet) claudeTokenVerdict(login string, r quotaprobe.Reading, err error
 // is gone before anything else is done, and what has it is ended.
 func (f *Fleet) RemoveClaudeToken(ctx context.Context, login, by string) error {
 	login = claudeLogin(login)
-	if err := f.db.RemoveClaudeToken(login); errors.Is(err, ledger.ErrNoClaudeToken) {
-		return &ClaudeTokenError{Status: http.StatusNotFound, Code: "no_token", Text: "there is no token under that name"}
+	if err := f.dropClaudeToken(login, by, time.Now()); errors.Is(err, ledger.ErrNoClaudeToken) {
+		return errNoClaudeToken
 	} else if err != nil {
 		f.Log("claude token of %s: it cannot be removed: %v", login, err)
 		return claudeTokenStore("remove a token")
