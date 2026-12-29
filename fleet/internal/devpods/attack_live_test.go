@@ -39,7 +39,7 @@ func TestDockerAttack(t *testing.T) {
 	r.until("the handed token is in the victim", func() bool {
 		return strings.Contains(r.in(victim, `printf 'protocol=https\nhost=github.com\n\n' | git credential fill`), madeUp)
 	})
-	victimIP := dockerIP(t, r, victim)
+	victimIP := dockerIPByOwner(t, r, "ann")
 
 	image := os.Getenv("DEVPODS_TEST_IMAGE")
 	atkName := "devpod-attacker-" + victim
@@ -183,7 +183,7 @@ echo "markers: $(ls /tmp/pwned-* 2>/dev/null | wc -l)"`)
 	})
 
 	t.Run("L4-inspect", func(t *testing.T) {
-		out, err := r.pods.docker(ctx, nil, "inspect", name(victim))
+		out, err := r.pods.docker(ctx, nil, "inspect", name("ann"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -193,33 +193,28 @@ echo "markers: $(ls /tmp/pwned-* 2>/dev/null | wc -l)"`)
 	})
 
 	t.Run("R-residue", func(t *testing.T) {
-		r.idle.Store("1s")
-		defer r.idle.Store("")
-		r.until("victim gone", func() bool {
-			l, err := r.pods.list(ctx)
-			if err != nil {
-				return false
-			}
-			_, has := l[victim]
-			return !has
-		})
-		out, _ := r.pods.docker(ctx, nil, "ps", "-a", "--filter", "name="+name(victim), "--format", "{{.Names}}")
-		if strings.Contains(string(out), name(victim)) {
+		// End the victim and confirm its pod container and secret are gone.
+		if err := r.pods.End(ctx, victim); err != nil {
+			t.Fatal(err)
+		}
+		r.until("victim pod gone", func() bool { st, _ := r.pods.State(victim); return st == "" })
+		out, _ := r.pods.docker(ctx, nil, "ps", "-a", "--filter", "name="+name("ann"), "--format", "{{.Names}}")
+		if strings.Contains(string(out), name("ann")) {
 			t.Errorf("BREACH R-residue: the victim container is still there: %q", out)
 		}
 	})
 }
 
-func dockerIP(t *testing.T, r *podRig, chat string) string {
+func dockerIPByOwner(t *testing.T, r *podRig, owner string) string {
 	t.Helper()
 	out, err := r.pods.docker(context.Background(), nil, "inspect", "-f",
-		`{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}`, name(chat))
+		`{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}`, name(owner))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ip := strings.TrimSpace(string(out))
 	if ip == "" {
-		t.Fatalf("no IP for %s", name(chat))
+		t.Fatalf("no IP for %s", name(owner))
 	}
 	return ip
 }
