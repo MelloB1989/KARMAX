@@ -69,7 +69,7 @@ func TestReview2AStopAfterTheReopeningSaysTheFollowupIsLost(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f, boxes := setup(t)
-			if err := f.reopenReported(context.Background(), "T1", t0.Add(3*time.Hour)); err != nil {
+			if _, err := f.reopenReported(context.Background(), "T1", "karmax", t0.Add(3*time.Hour)); err != nil {
 				t.Fatal(err)
 			}
 			g := again(t, f, boxes)

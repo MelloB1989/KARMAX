@@ -102,16 +102,19 @@ Agents always start from fresh code, and you see to it. Your own session opens
 in a clone that may be on an old main: `git fetch origin` there, and read and
 plan in a worktree of your own from `origin/<base>`, never in that folder.
 
-Before **every** task: fetch, and see that the brief names the base branch and
-its newest commit (`git rev-parse origin/<base>`). When fleetd puts that line
-into the brief by itself, that is enough. The agent starts its worktree from
+Before **every** task fleetd fetches the repo from its source and puts a line
+with the base branch and its newest commit into the brief (`fleetctl project
+show` has the source and the last fetch); it tells you the commits to plan from
+too. Only where that line is missing, or says the repo "could not be refreshed"
+or has no known source: fetch yourself and name the commit. The agent starts its worktree from
 exactly that commit and names it in its report; if git does not know it yet,
 it fetches again for up to 5 minutes, then stops and tells you. Before its last
 report it fetches again and merges the base in if it moved. You check that:
 
     git merge-base --is-ancestor <commit> <branch>       # exit 0: it has it
 
-and you merge the newest base into the joined branch before the last test run.
+fleetd adds a `[fleetd]` line to the report when the branch lacks the commit, or
+when it could not tell. You merge the newest base into the joined branch before the last test run.
 
 ## Skills per task
 

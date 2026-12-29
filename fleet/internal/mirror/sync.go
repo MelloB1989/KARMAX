@@ -655,6 +655,19 @@ func (s *Syncer) Tips(ctx context.Context, repo string) (base, mirror, canon str
 	return base, refs[s.stage()+"heads/"+base], Outgoing(refs, s.ancestor(ctx, dir), nil)[heads+base]
 }
 
+// Base is Tips' base and canon, with the reason when canonical cannot be read or has none.
+func (s *Syncer) Base(ctx context.Context, repo string) (base, canon string, err error) {
+	dir := filepath.Join(s.Code, repo)
+	if _, err := s.git(ctx, dir, "rev-parse", "--git-dir"); err != nil { // base takes a git that fails for a ref that is not there
+		return "", "", err
+	}
+	if base, err = s.base(ctx, dir, repo); err != nil {
+		return "", "", err
+	}
+	_, _, canon = s.Tips(ctx, repo)
+	return base, canon, nil
+}
+
 // Ready is the base commit the host's checkout of repo had at its last sync, "" when it lacked it.
 func (s *Syncer) Ready(repo string) string {
 	s.okMu.Lock()

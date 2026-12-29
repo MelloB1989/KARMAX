@@ -85,6 +85,7 @@ type linkState struct {
 func (f *Fleet) StartLinks(ctx context.Context) {
 	f.initLinks(ctx)
 	f.links.set.Start(ctx)
+	f.logSources(ctx) // fresh.go
 }
 
 // StopLinks waits, at most d, for every link's master to close once

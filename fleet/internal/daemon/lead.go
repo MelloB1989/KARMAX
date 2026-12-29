@@ -227,17 +227,29 @@ func (f *Fleet) briefLead(ctx context.Context, p ledger.Project) error {
 	if _, err := f.leadToken(p.ID); err != nil { // also checks the id is a file name
 		return err
 	}
+	file := filepath.Join(f.leadsDir(), p.ID+".briefed")
+	briefed := func() bool {
+		b, err := os.ReadFile(file)
+		return err == nil && string(b) == key
+	}
+	if briefed() {
+		return nil
+	}
+	bases := f.leadBases(ctx, p) // fresh.go; before the lock, as it may wait for a source
 	leadBriefMu.Lock()
 	defer leadBriefMu.Unlock()
-	file := filepath.Join(f.leadsDir(), p.ID+".briefed")
-	if b, err := os.ReadFile(file); err == nil && string(b) == key {
+	if briefed() {
 		return nil
 	}
 	people, err := f.db.ProjectPeople(p.ID)
 	if err != nil { // it goes out once: whole, or later
 		return err
 	}
-	if err := f.tellLeadDesk(ctx, d, p.Lead, f.leadBrief(p)); err != nil {
+	text := f.leadBrief(p)
+	if bases != "" {
+		text += "\n\n" + syncNotePrefix + bases
+	}
+	if err := f.tellLeadDesk(ctx, d, p.Lead, text); err != nil {
 		return err
 	}
 	f.event(p.Lead, "fleet.lead_briefed", "", map[string]string{"project": p.ID})

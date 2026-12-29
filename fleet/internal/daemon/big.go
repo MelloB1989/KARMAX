@@ -57,6 +57,7 @@ func (f *Fleet) Settle() {
 	f.snaps.wg.Wait()
 	f.proj.wg.Wait()
 	f.loginWG.Wait()
+	f.fresh.wg.Wait()
 }
 
 // Shutdown cancels the passes running beside the tick, starts no more, and waits for them: call it before the ledger closes.

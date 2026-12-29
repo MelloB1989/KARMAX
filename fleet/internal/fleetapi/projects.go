@@ -44,6 +44,8 @@ type ProjectSummary struct {
 	ID          string             `json:"id"`
 	Repo        string             `json:"repo"`
 	Base        string             `json:"base"`
+	Source      string             `json:"source,omitempty"` // where fleetd fetches the repo from before a task
+	Fetched     time.Time          `json:"fetched,omitzero"` // when it last did
 	Lead        string             `json:"lead,omitempty"`
 	LeadState   string             `json:"lead_state,omitempty"` // the lead desk session's status
 	State       string             `json:"state"`

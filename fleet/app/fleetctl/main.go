@@ -1356,6 +1356,9 @@ func post(path string, body any) error {
 	if err != nil {
 		return err
 	}
+	if strings.HasSuffix(path, "/followup") {
+		c.timeout = daemon.FreshHold + 6*time.Minute // it may open a task again, which waits for the repo's source
+	}
 	var raw json.RawMessage
 	if err := c.do("POST", path, body, &raw); err != nil {
 		return err

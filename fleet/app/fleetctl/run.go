@@ -97,9 +97,9 @@ func runCmd(args []string) error {
 	if model != "" {
 		req["model"] = model
 	}
+	c.timeout = queue + daemon.FreshHold + 6*time.Minute // fleetd waits for the repo's source too
 	if queue > 0 {
 		req["queue"] = queue.String()
-		c.timeout = queue + 6*time.Minute
 	}
 	var rep daemon.RunReply
 	if err := doAgain(c, "POST", "/v1/run", req, &rep); err != nil {
