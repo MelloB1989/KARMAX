@@ -2,12 +2,16 @@ package link
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/devpods/access"
 )
 
 const (
@@ -39,6 +43,8 @@ func forms(v string) map[string]string {
 		"base64, url":        url.QueryEscape(base64.StdEncoding.EncodeToString([]byte(v))),
 		"base64 in lines":    wrapped[:40] + "\n" + wrapped[40:],
 		"base64, JSON's \\n": wrapped[:50] + `\n` + wrapped[50:],
+		"hex":                hex.EncodeToString([]byte(v)),
+		"HEX in lines":       strings.ToUpper(hex.EncodeToString([]byte(v)))[:60] + "\n" + strings.ToUpper(hex.EncodeToString([]byte(v)))[60:],
 		"slashes escaped":    strings.ReplaceAll(v, "/", `\/`),
 	}
 }
@@ -74,6 +80,27 @@ func TestMaskLeavesTheRest(t *testing.T) {
 	}
 	if out, _, _ := m.apply("cut: "+token[:20]+"... and "+token[:30], true); strings.Contains(out, token[:8]) || !strings.HasPrefix(out, "cut: [masked]") {
 		t.Error(out)
+	}
+}
+
+func TestTooShortToMask(t *testing.T) {
+	m := newMasks()
+	for n := range least {
+		if m.add([]byte(token[:n])) {
+			t.Error("taken with", n)
+		}
+	}
+	s := newServer(t.TempDir(), "x")
+	s.mu.Lock()
+	f := &flight{done: make(chan struct{})}
+	s.keep(key{"github", ""}, f, access.Reply{Values: access.Values{"token": access.Secret("short")}, Until: time.Now().Add(time.Minute)})
+	if f.refuse == "" || len(s.held) != 0 {
+		t.Fatal("a value that cannot be masked was kept")
+	}
+	s.absent.Stop()
+	s.mu.Unlock()
+	if err := s.setLogin([]byte(`{"token":"short","accessToken":"made-up-login-0123456789"}`)); err != nil {
+		t.Fatal("a short field beside the token is no reason to refuse:", err)
 	}
 }
 
