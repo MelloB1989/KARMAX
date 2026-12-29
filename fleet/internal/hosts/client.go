@@ -155,7 +155,7 @@ func (a *API) call(ctx context.Context, method, path string, in, out any, timeou
 	if resp.StatusCode >= 300 {
 		var e struct{ Error string }
 		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return &StatusError{Code: resp.StatusCode, Msg: e.Error, Body: b}
+			return &StatusError{Code: resp.StatusCode, Msg: plainLines(e.Error), Body: b}
 		}
 		return &StatusError{Code: resp.StatusCode, Msg: "fleetd: " + resp.Status, Body: b}
 	}
@@ -312,7 +312,7 @@ func (a *API) DeskDirs(ctx context.Context, prefix string) ([]string, error) {
 		return nil, err
 	}
 	for i := range d.Dirs {
-		d.Dirs[i] = plain(d.Dirs[i])
+		d.Dirs[i] = Plain(d.Dirs[i])
 	}
 	return d.Dirs, nil
 }

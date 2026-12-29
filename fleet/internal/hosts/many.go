@@ -318,7 +318,7 @@ func (m *Many) set(w *watched, do func(d *HostDesk)) {
 	defer m.mu.Unlock()
 	was := w.desk
 	do(&w.desk)
-	w.desk.Why, w.desk.Scope = plain(w.desk.Why), plain(w.desk.Scope)
+	w.desk.Why, w.desk.Scope = Plain(w.desk.Why), Plain(w.desk.Scope)
 	if d := w.desk; d.State != was.State || d.Why != was.Why || d.Scope != was.Scope || d.Desk != was.Desk || !maps.Equal(d.Has, was.Has) {
 		m.tell()
 	}

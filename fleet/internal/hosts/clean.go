@@ -13,9 +13,9 @@ import (
 // is what a program there called itself. It is cleaned here, as it arrives,
 // for everything that draws or prints it.
 
-// plain is s without escape sequences, control characters, line breaks, and
+// Plain is s without escape sequences, control characters, line breaks, and
 // the marks that turn the direction of the text around them.
-func plain(s string) string {
+func Plain(s string) string {
 	bad := func(r rune) bool {
 		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || unicode.Is(unicode.Bidi_Control, r)
 	}
@@ -30,8 +30,17 @@ func plain(s string) string {
 	}, ansi.Strip(s))
 }
 
+// plainLines is Plain for a text that may have several lines.
+func plainLines(s string) string {
+	ls := strings.Split(ansi.Strip(s), "\n")
+	for i := range ls {
+		ls[i] = Plain(ls[i])
+	}
+	return strings.Join(ls, "\n")
+}
+
 func cleanList(l *fleetapi.DeskList) {
-	l.Host = plain(l.Host)
+	l.Host = Plain(l.Host)
 	for i := range l.Workspaces {
 		cleanWorkspace(&l.Workspaces[i])
 	}
@@ -42,7 +51,7 @@ func cleanList(l *fleetapi.DeskList) {
 
 func cleanWorkspace(w *fleetapi.DeskWorkspace) {
 	for _, s := range []*string{&w.ID, &w.Name, &w.Layout} {
-		*s = plain(*s)
+		*s = Plain(*s)
 	}
 }
 
@@ -50,9 +59,9 @@ func cleanWorkspace(w *fleetapi.DeskWorkspace) {
 func cleanSession(x *fleetapi.DeskSession) {
 	for _, s := range []*string{&x.Name, &x.Dir, &x.Command, &x.Claude, &x.Workspace, &x.Label, &x.Title, &x.Status,
 		&x.Cwd, &x.Branch, &x.Peer, &x.User, &x.Owner, &x.Run, &x.Error} {
-		*s = plain(*s)
+		*s = Plain(*s)
 	}
 	if x.Note != nil {
-		x.Note.Kind, x.Note.Text = plain(x.Note.Kind), plain(x.Note.Text)
+		x.Note.Kind, x.Note.Text = Plain(x.Note.Kind), Plain(x.Note.Text)
 	}
 }

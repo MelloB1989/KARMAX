@@ -19,8 +19,8 @@ func TestPlain(t *testing.T) {
 		"c1\u009b31mx":                  "c131mx",
 		"docs\u202egnp.exe\u2066\u200f": "docsgnp.exe",
 	} {
-		if got := plain(in); strings.ContainsAny(got, "\x1b\n\r\x00\u009b") || got != want && in != "c1\u009b31mx" {
-			t.Errorf("plain(%q) = %q, want %q", in, got, want)
+		if got := Plain(in); strings.ContainsAny(got, "\x1b\n\r\x00\u009b") || got != want && in != "c1\u009b31mx" {
+			t.Errorf("Plain(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
