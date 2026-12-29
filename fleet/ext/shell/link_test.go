@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/MelloB1989/karmax/fleet/ext/kit"
 	"github.com/MelloB1989/karmax/fleet/ext/screen"
 )
 
@@ -180,6 +181,7 @@ func TestTheProgramsOwnAskIsSlow(t *testing.T) {
 	s.says("● slow")
 	s.send(seenMsg{seen: s.see})
 	s.says("● slow") // it took 4 s
+	s.pass(time.Second)
 	s.run(s.ask())
 	s.says("● live")
 
@@ -277,4 +279,239 @@ func TestTheLinkIsAWordInANarrowWindow(t *testing.T) {
 			}
 		}
 	}
+}
+
+func two(t *testing.T) (*linked, *linked, *stage) {
+	a, b := &linked{page: page{title: "Chat"}}, &linked{page: page{title: "Mail"}}
+	m := linkedTab(b)
+	m.Needs = "mail"
+	return a, b, newStage(t, as("ram", false, "mail"), nil, linkedTab(a), m)
+}
+
+func TestLinkOtherScreensOKDoesNotClear(t *testing.T) {
+	a, b, s := two(t)
+	b.l.Failed = s.at
+	s.pass(time.Second)
+	a.l.OK = s.at
+	s.pass(time.Second)
+	s.says("offline since 15:04")
+}
+
+func TestLinkShellsOKDoesNotClear(t *testing.T) {
+	_, b, s := two(t)
+	b.l.Failed = s.at
+	s.pass(2 * time.Second)
+	s.run(s.ask())
+	s.pass(time.Second)
+	s.says("offline since 15:04")
+}
+
+func TestLinkOutstandingWhileOlderFails(t *testing.T) {
+	a, _, s := two(t)
+	a.l.Sent = s.at.Add(time.Second)
+	s.pass(2 * time.Second)
+	a.l.Failed = s.at
+	s.pass(5 * time.Second)
+	s.says("offline since 15:04")
+	a.l = Link{OK: s.at, Took: time.Second, Failed: a.l.Failed}
+	s.pass(time.Second)
+	s.says("● live")
+}
+
+// The failed screen's older answer is noted after the failure, with its own time.
+func TestLinkOldOKAfterFailure(t *testing.T) {
+	a, _, s := two(t)
+	old := s.at
+	s.pass(5 * time.Second)
+	a.l.Failed = s.at
+	s.pass(time.Second)
+	a.l.OK = old
+	s.pass(time.Second)
+	s.says("offline since 15:04")
+}
+
+func TestLinkFutureOKHidesFailure(t *testing.T) {
+	a, _, s := two(t)
+	a.l.OK = s.at.Add(time.Hour)
+	s.pass(time.Second)
+	a.l.Failed = s.at
+	s.pass(time.Second)
+	s.says("offline since 15:04")
+}
+
+func TestLinkFutureOKOfOneHidesOther(t *testing.T) {
+	a, b, s := two(t)
+	a.l.OK = s.at.Add(time.Hour)
+	b.l.Failed = s.at
+	s.pass(time.Second)
+	s.says("offline since 15:04")
+}
+
+func TestLinkFutureFailureIsClearedByOK(t *testing.T) {
+	a, _, s := two(t)
+	a.l.Failed = s.at.Add(time.Hour)
+	s.pass(2 * time.Second)
+	if strings.Contains(s.bars(), "16:0") {
+		t.Errorf("offline since a time to come: %q", s.bars())
+	}
+	a.l.OK = s.at
+	s.pass(time.Second)
+	s.says("● live")
+}
+
+func TestLinkFutureSentIsNeverSlow(t *testing.T) {
+	a, _, s := two(t)
+	a.l.Sent = s.at.Add(time.Hour)
+	s.pass(time.Minute)
+	if strings.Contains(s.bars(), "live") {
+		t.Errorf("a minute without an answer: %q", s.bars())
+	}
+}
+
+func TestLinkSinceAfterTheOlderFailureCloses(t *testing.T) {
+	a, b, s := two(t)
+	b.l.Failed = s.at
+	s.pass(10 * time.Minute)
+	a.l.Failed = s.at
+	s.pass(time.Second)
+	s.says("offline since 15:04")
+	s.see = as("ram", false)
+	s.run(s.ask())
+	s.pass(time.Second)
+	s.says("offline since 15:14")
+}
+
+type panics struct{ linked }
+
+func (p *panics) Link() Link { panic("boom") }
+
+func TestLinkPanicInLink(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("a panic in Link ends the program: %v", r)
+		}
+	}()
+	s := newStage(t, as("ram", false), nil, Tab{New: func() screen.Screen { return &panics{linked{page: page{title: "Chat"}}} }})
+	s.pass(time.Minute)
+	s.says("● chat offline since 15:04")
+}
+
+func TestLinkNoFlicker(t *testing.T) {
+	for _, took := range []time.Duration{2900 * time.Millisecond, 3100 * time.Millisecond} {
+		a, _, s := two(t)
+		var seen []string
+		const step = 100 * time.Millisecond
+		a.l.Sent = s.at
+		for i := 0; i < 600; i++ {
+			s.at = s.at.Add(step)
+			if s.at.Sub(a.l.Sent) >= took {
+				a.l = Link{OK: s.at, Took: s.at.Sub(a.l.Sent), Sent: s.at}
+				s.send(tea.FocusMsg{})
+			}
+			if i%10 == 9 {
+				s.send(clockMsg{})
+			}
+			f := strings.Fields(strings.TrimRight(s.bars(), " │"))
+			if w := f[len(f)-1]; len(seen) == 0 || seen[len(seen)-1] != w {
+				seen = append(seen, w)
+			}
+		}
+		t.Logf("%s: %v", took, seen)
+		if len(seen) > 2 {
+			t.Errorf("%s flickers: %v", took, seen)
+		}
+	}
+}
+
+func TestLinkWidths(t *testing.T) {
+	for _, name := range []string{"Chat", "会話と通知の一覧", "👩‍👩‍👧 families", "Conversations"} {
+		p := &linked{page: page{title: name, count: 120}}
+		q := &linked{page: page{title: "設定設定", count: 3}}
+		s := newStage(t, as("ram", false), nil, linkedTab(p), linkedTab(q), tabOf(&page{title: "Releases"}))
+		for _, l := range []Link{{OK: s.at}, {OK: s.at, Took: 5 * time.Second}, {Failed: s.at.Add(time.Second)}} {
+			p.l = l
+			for w := 24; w <= 200; w++ {
+				s.send(tea.WindowSizeMsg{Width: w, Height: 24})
+				for _, r := range strings.Split(s.render(), "\n") {
+					if kit.Width(r) != w {
+						t.Fatalf("%s w=%d got %d: %q", name, w, kit.Width(r), r)
+					}
+				}
+				_, _, ws := s.link()
+				word := ws[len(ws)-1]
+				if !strings.Contains(s.bars(), " "+word) {
+					t.Fatalf("%s w=%d no %q: %q", name, w, word, s.bars())
+				}
+			}
+		}
+	}
+}
+
+func TestLinkForgottenSlownessIsKept(t *testing.T) {
+	a, _, s := two(t)
+	a.l = Link{OK: s.at, Took: 5 * time.Second}
+	s.pass(time.Second)
+	s.says("● slow")
+	a.l = Link{}
+	s.pass(time.Second)
+	s.says("● slow")
+}
+
+func TestLinkAlternating(t *testing.T) {
+	a, _, s := two(t)
+	flips, last := 0, ""
+	for i := 0; i < 20; i++ {
+		took := 2900 * time.Millisecond
+		if i%2 == 1 {
+			took = 3100 * time.Millisecond
+		}
+		a.l.Sent = s.at
+		s.send(tea.FocusMsg{})
+		s.at = s.at.Add(took)
+		a.l = Link{OK: s.at, Took: took}
+		s.send(tea.FocusMsg{})
+		f := strings.Fields(strings.TrimRight(s.bars(), " │"))
+		if w := f[len(f)-1]; w != last {
+			flips, last = flips+1, w
+		}
+	}
+	if flips > 2 { // live, then slow
+		t.Errorf("20 answers, %d changes of the word", flips)
+	}
+}
+
+func TestLinkTimesToComeKeepTheirOrder(t *testing.T) {
+	a, _, s := two(t)
+	a.l = Link{Failed: s.at.Add(time.Hour), OK: s.at.Add(time.Hour + time.Second)}
+	s.pass(time.Second)
+	s.says("● live")
+	a.l.Failed = s.at.Add(2 * time.Hour)
+	s.pass(time.Minute)
+	s.says("● chat offline since 15:04")
+	a.l.OK = s.at.Add(3 * time.Hour)
+	s.pass(time.Second)
+	s.says("● live")
+}
+
+func TestLinkSlowEndsOnlyWithAQuickAnswer(t *testing.T) {
+	a, _, s := two(t)
+	for _, c := range []struct {
+		took time.Duration
+		want string
+	}{
+		{2900 * time.Millisecond, "● live"}, {3100 * time.Millisecond, "● slow"}, {2900 * time.Millisecond, "● slow"},
+		{2 * time.Second, "● slow"}, {1900 * time.Millisecond, "● live"}, {2900 * time.Millisecond, "● live"},
+	} {
+		a.l = Link{OK: s.at, Took: c.took}
+		s.pass(time.Second)
+		s.says(c.want)
+	}
+	a.l = Link{OK: s.at, Took: 4 * time.Second}
+	s.pass(time.Second)
+	a.l.Failed = s.at
+	s.pass(time.Second)
+	s.says("● chat offline since 15:04")
+	a.l.OK, a.l.Took = s.at, 2500*time.Millisecond // an answer, but not a quick one
+	s.pass(time.Second)
+	s.says("● slow")
 }
