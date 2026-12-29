@@ -44,7 +44,7 @@ func (f *Fleet) reopenReported(ctx context.Context, task, from string, now time.
 		if err != nil {
 			return "", err
 		}
-		if _, _, err := f.freshStart(ctx, t.Repo, project, branch); err != nil {
+		if _, _, err := f.freshStart(ctx, t.Repo, project, branch); err != nil && !errors.Is(err, errNoBranch) {
 			return "", err
 		}
 	}
@@ -58,7 +58,7 @@ func (f *Fleet) reopenReported(ctx context.Context, task, from string, now time.
 	}
 	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 	defer cancel()
-	note, err := f.handout(hctx, worker, t.Repo, project, task, from, now)
+	note, err := f.handout(hctx, worker, t.Repo, project, task, from, false, now)
 	if err != nil { // it is open, and its follow-up goes out all the same
 		note = "fleetd could not bring this host's copy of the repo up to date: " + oneLine(clip(err.Error(), 200))
 	}

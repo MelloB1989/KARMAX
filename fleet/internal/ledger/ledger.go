@@ -785,6 +785,24 @@ func (db *DB) TaskStart(id string) (branch string, err error) {
 	return branch, err
 }
 
+// StartBranches are the branches SetTaskStart recorded for repo's open tasks.
+func (db *DB) StartBranches(repo string) ([]string, error) {
+	rows, err := db.sql.Query(`SELECT DISTINCT start_branch FROM tasks WHERE repo=? AND closed IS NULL AND COALESCE(start_branch,'')<>''`, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var b string
+		if err := rows.Scan(&b); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // SetTaskModel records the model a task asked for.
 func (db *DB) SetTaskModel(id, model string) error {
 	_, err := db.sql.Exec(`UPDATE tasks SET model=? WHERE id=?`, nullStr(model), id)

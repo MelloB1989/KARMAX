@@ -34,6 +34,7 @@ const (
 	// FreshHold is how long tasks wait for such a source; a request that starts one stays open for it.
 	FreshHold = 10 * time.Minute
 	seedLimit = 10 * time.Minute // the first copy of a repo's objects, from the shared clone
+	allLimit  = 10 * time.Minute // a fetch of all branches, which nobody waits for
 )
 
 type freshState struct {
@@ -246,7 +247,7 @@ type seen struct {
 // look reads what fleetd knows of a repo; an error is a reading that failed, which may work when tried again.
 func (f *Fleet) look(ctx context.Context, repo, project, branch string) (k seen, err error) {
 	defer caught(&err)
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(f.fresh.limit, freshLimit))
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(f.fresh.limit, freshLimit)/3)
 	defer cancel()
 	if !syncable(repo) {
 		k.never = errors.New("it is not directly in the code directory")
@@ -319,6 +320,20 @@ func caught(err *error) {
 	}
 }
 
+// part bounds one slow step by a share of the time ctx has left, 1/n of it, and by limit when that is not 0. A dispatch
+// has dispatchTimeout for all its steps: a quarter of the rest for each freshen (two, or four with a branch), half of what is left for the host's sync and
+// a quarter for its wait, so that about a sixth, or a tenth, is left for the brief itself when every one of them hangs.
+func part(ctx context.Context, n int, limit time.Duration) (context.Context, context.CancelFunc) {
+	if dl, ok := ctx.Deadline(); ok {
+		if d := time.Until(dl) / time.Duration(n); limit == 0 || d < limit {
+			limit = d
+		}
+	} else if limit == 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, limit)
+}
+
 // freshen fetches a repo's base and says where it is. It returns nil without an error only where no line is due: no repo,
 // or sync.fresh is off. Whatever keeps fleetd from knowing the base, its source or the clone here, is one failure: it
 // waits, up to hold since the first, and then gives the copy that is here, if it knows that much, with why. A ctx that
@@ -335,17 +350,25 @@ func (f *Fleet) freshen(ctx context.Context, repo, project, branch string, hold 
 	}
 	for {
 		dl, bounded := ctx.Deadline()
-		k, err := f.look(ctx, repo, project, branch)
+		pctx, cancel := part(ctx, 4, 0)
+		defer cancel()
+		var k seen
+		err := f.unreadNow(repo) // a clone where git hangs is not waited for by each task in turn
+		if err == nil {
+			if k, err = f.look(pctx, repo, project, branch); err != nil {
+				f.unread(repo, err, hold)
+			}
+		}
 		if k.never != nil {
 			f.noteNever(repo, k.never)
 			return named(f.oldCopy(ctx, repo, k, k.never, time.Time{})), nil
 		}
 		var r freshRepo
 		if err != nil {
-			r = f.unread(repo, err)
+			r = f.unreadSince(repo, err)
 		} else {
 			f.wasRead(repo)
-			r = f.fetchFresh(ctx, k.rem, k.bad, repo, k.base, hold, bounded)
+			r = f.fetchFresh(pctx, k.rem, k.bad, repo, k.base, hold, bounded)
 		}
 		if r.err == nil {
 			return named(&baseAt{repo: repo, base: k.base, sha: r.SHA, at: r.At}), nil
@@ -366,6 +389,7 @@ func (f *Fleet) freshen(ctx context.Context, repo, project, branch string, hold 
 		if bounded && dl.Before(until) {
 			return nil, &NotFresh{Repo: repo, Until: until, Cause: r.err}
 		}
+		cancel()
 		select {
 		case <-ctx.Done():
 		case <-f.bgCtx().Done():
@@ -382,7 +406,7 @@ func (f *Fleet) oldCopy(ctx context.Context, repo string, k seen, why error, las
 		var out string
 		err := func() (err error) {
 			defer caught(&err)
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			ctx, cancel := part(ctx, 8, 5*time.Second)
 			defer cancel()
 			out, err = f.git(ctx, f.repoDir(repo), "show", "-s", "--format=%ct", k.copied)
 			return err
@@ -408,8 +432,30 @@ func (f *Fleet) noteNever(repo string, why error) {
 	}
 }
 
-// unread notes that fleetd could not read a repo here, as a fetch that failed; wasRead that it can again.
-func (f *Fleet) unread(repo string, err error) freshRepo {
+// unreadNow is why fleetd could not read a repo here a moment ago, nil when it could or has not tried.
+func (f *Fleet) unreadNow(repo string) error {
+	s := &f.fresh
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.repos[repo+" "]; r != nil && time.Since(r.tried) < cmp.Or(s.again, freshAgain) {
+		return r.err
+	}
+	return nil
+}
+
+// unreadSince is the failure to read a repo here, as noted by unread.
+func (f *Fleet) unreadSince(repo string, err error) freshRepo {
+	f.fresh.mu.Lock()
+	defer f.fresh.mu.Unlock()
+	if r := f.fresh.repos[repo+" "]; r != nil {
+		return *r
+	}
+	return freshRepo{err: err, failing: time.Now()} // somebody else could read it just now
+}
+
+// unread notes that fleetd could not read a repo here, as a fetch that failed; wasRead that it can again. A failure from
+// before a lull says nothing now: tasks wait again.
+func (f *Fleet) unread(repo string, err error, hold time.Duration) {
 	s := &f.fresh
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -419,9 +465,11 @@ func (f *Fleet) unread(repo string, err error) freshRepo {
 		r = &freshRepo{}
 		s.repos[repo+" "] = r
 	}
+	if time.Since(r.tried) > max(hold, time.Minute) {
+		r.failing = time.Time{}
+	}
 	r.tried = time.Now()
 	r.fail(err)
-	return *r
 }
 
 func (f *Fleet) wasRead(repo string) {
@@ -439,20 +487,73 @@ func (f *Fleet) freshStart(ctx context.Context, repo, project, branch string) (b
 	return base, named, err
 }
 
-// freshenAll fetches all branches of a repo's source, for at most left; nothing waits for it longer, or fails with it.
-func (f *Fleet) freshenAll(ctx context.Context, repo string, left time.Duration) {
-	if dl, ok := ctx.Deadline(); ok {
-		left = min(left, time.Until(dl)/3) // the brief needs the rest
+// freshenAll fetches all branches of a repo's source, by itself: no task waits for it, or fails with it.
+func (f *Fleet) freshenAll(repo string) {
+	f.goPass(&f.fresh.wg, func(ctx context.Context) {
+		rem, _, err := f.source(ctx, repo)
+		if err != nil {
+			return // the base's fetch says so
+		}
+		if r := f.fetchFresh(ctx, rem, nil, repo, everyBranch, 0, false); r.err != nil {
+			f.Log("repo %s: its other branches were not all refreshed: %s", repo, reason(r.err))
+		}
+	})
+}
+
+// inTheWay are the refs of dir under prefix that keep it from having one named branch: git has no "a" beside "a/b".
+func (f *Fleet) inTheWay(ctx context.Context, dir, prefix, branch string) ([]string, error) {
+	args := []string{"for-each-ref", "--format=%(refname)", prefix + branch}
+	above := map[string]bool{}
+	for i, c := range branch {
+		if c == '/' {
+			above[prefix+branch[:i]] = true
+			args = append(args, prefix+branch[:i])
+		}
 	}
-	rem, _, err := f.source(ctx, repo)
-	if err != nil || left <= 0 {
-		return
+	out, err := f.git(ctx, dir, args...)
+	var got []string
+	for _, r := range strings.Fields(out) {
+		if above[r] || strings.HasPrefix(r, prefix+branch+"/") {
+			got = append(got, r)
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, left)
-	defer cancel()
-	if r := f.fetchFresh(ctx, rem, nil, repo, everyBranch, 0, false); r.err != nil {
-		f.Log("repo %s: its other branches were not all refreshed: %s", repo, reason(r.err))
+	return got, err
+}
+
+// aside says which old branch in the shared clone keeps b's from having its name there; "" for none.
+func (f *Fleet) aside(ctx context.Context, b *baseAt) string {
+	refs, err := f.inTheWay(ctx, f.repoDir(b.repo), "refs/remotes/origin/", b.base)
+	if err != nil || len(refs) == 0 {
+		return ""
 	}
+	return strings.TrimPrefix(refs[0], "refs/remotes/origin/")
+}
+
+// unreachable is why the commit of a branch cannot get to the worker's host, "" when it can.
+func (f *Fleet) unreachable(ctx context.Context, worker string, b *baseAt) string {
+	s := f.mirrorOf(worker)
+	if s == nil || b.sha == "" {
+		return ""
+	}
+	if strings.HasPrefix(b.base, "fleet/") {
+		if tip, err := f.commitOf(ctx, f.repoDir(b.repo), "refs/fleet/checkouts/"+s.Host+"/heads/"+b.base); err == nil {
+			if _, err := f.git(ctx, f.repoDir(b.repo), "merge-base", "--is-ancestor", b.sha, tip); err == nil {
+				return "" // one of that host's own agents made it
+			}
+		}
+		return "agents' fleet/ branches are not sent to other hosts"
+	}
+	if old := f.aside(ctx, b); old != "" {
+		return "the old branch " + old + " in the shared clone is in the way of its name"
+	}
+	return ""
+}
+
+// startBranches is mirror.Syncer's Named: the branches of repo that open tasks go on with.
+func (f *Fleet) startBranches(repo string) []string {
+	bs, err := f.db.StartBranches(repo)
+	f.logErr("the branches of tasks on "+repo, err)
+	return bs
 }
 
 // fromSource is mirror.Syncer's FromSource: what fleetd's clone has from the repo's source.
@@ -474,7 +575,10 @@ func (f *Fleet) fromSource(ctx context.Context, repo string) map[string]bool {
 // their task would go out on the old copy, so the newest try decides.
 func (f *Fleet) fetchFresh(ctx context.Context, rem remote, bad error, repo, base string, hold time.Duration, brief bool) freshRepo {
 	s, key := &f.fresh, repo+" "+base
-	limit := cmp.Or(s.limit, freshLimit)
+	limit, again := cmp.Or(s.limit, freshLimit), cmp.Or(s.again, freshAgain)
+	if base == everyBranch {
+		limit, again = allLimit, allLimit
+	}
 	s.mu.Lock()
 	f.loadFresh()
 	r := s.repos[key]
@@ -484,7 +588,7 @@ func (f *Fleet) fetchFresh(ctx context.Context, rem remote, bad error, repo, bas
 	}
 	if r.running == nil {
 		if r.SHA != "" && r.err == nil && time.Since(r.At) < cmp.Or(s.reuse, freshReuse) ||
-			r.err != nil && time.Since(r.tried) < cmp.Or(s.again, freshAgain) {
+			r.err != nil && time.Since(r.tried) < again {
 			defer s.mu.Unlock()
 			return *r
 		}
@@ -575,6 +679,17 @@ func (f *Fleet) pullFresh(ctx context.Context, rem remote, repo, base string, li
 		_, _ = f.git(sctx, dir, fetchArgs("file", f.repoDir(repo), seeds...)...)
 		cancel()
 	}
+	if base != everyBranch { // a branch that is gone at the source, by a name that this one's needs or is needed by
+		old, err := f.inTheWay(ctx, dir, freshRef(""), base)
+		for _, r := range old {
+			if err == nil {
+				_, err = f.git(ctx, dir, "update-ref", "-d", r)
+			}
+		}
+		if err != nil {
+			return "", err
+		}
+	}
 	fctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	began := time.Now()
@@ -604,7 +719,11 @@ func (f *Fleet) pullFresh(ctx context.Context, rem remote, repo, base string, li
 	mu := f.originLock(repo)
 	mu.Lock()
 	defer mu.Unlock()
-	return sha, f.advanceOrigin(ctx, repo, base, ref)
+	if err = f.advanceOrigin(ctx, repo, base, ref); err != nil && f.aside(ctx, &baseAt{repo: repo, base: base}) != "" {
+		// The shared clone is not pruned: it gets the commit under a name of fleetd's own, and the brief says so.
+		_, err = f.git(ctx, f.repoDir(repo), fetchArgs("file", dir, "+"+ref+":refs/fleet/start/"+sha)...)
+	}
+	return sha, err
 }
 
 // originLock keeps the moves of a shared clone's origin/ branches by this file apart.
@@ -730,20 +849,36 @@ func (b *baseAt) line(from string) string {
 
 // handout makes a task's repo fresh, on the agent's host too, right before the agent gets it, and returns what fleetd
 // says of it in the brief: a line on every way out that hands the task on. Only a guest's sandbox and fleetd's own
-// reviews, which name their commits, get the host's sync alone.
-func (f *Fleet) handout(ctx context.Context, worker, repo, project, task, from string, now time.Time) (string, error) {
-	began := time.Now()
+// reviews, which name their commits, get the host's sync alone. A branch the task is to go on with and that is gone, or
+// cannot get to the worker's host, is an error with must; else the task goes on from the base, and the line says why.
+func (f *Fleet) handout(ctx context.Context, worker, repo, project, task, from string, must bool, now time.Time) (string, error) {
 	branch, err := f.db.TaskStart(task)
 	if err != nil {
 		return "", err // not started from the base when it may be to go on with a branch
 	}
+	off := ""           // why the task does not start from its branch
 	var base, b *baseAt // b is what the task starts from: its branch, else the base
 	if from != fleetdAgent && !f.Sandbox(worker) {
-		if base, b, err = f.freshStart(ctx, repo, project, branch); err != nil {
+		base, b, err = f.freshStart(ctx, repo, project, branch)
+		if errors.Is(err, errNoBranch) && !must {
+			b, err = nil, nil
+			off = "Branch " + branch + " is no longer at the repo's source, so this names the base instead."
+		}
+		if err != nil {
 			return "", err
 		}
+		if b != nil && b.named {
+			if why := f.unreachable(ctx, worker, b); why != "" && must {
+				return "", fmt.Errorf("%w: branch %s cannot get to %s's host: %s. Name an agent on fleetd's own machine, or push the branch under another name", ErrBadInput, branch, worker, why)
+			} else if why != "" {
+				off = "Branch " + branch + " cannot get to this host (" + why + "), so this names the base instead."
+			}
+		}
+		if off != "" {
+			branch = ""
+		}
 		if base != nil && base.why == "" {
-			f.freshenAll(ctx, repo, cmp.Or(f.fresh.limit, freshLimit)-time.Since(began))
+			f.freshenAll(repo)
 		}
 		if branch == "" {
 			b = base
@@ -759,6 +894,14 @@ func (f *Fleet) handout(ctx context.Context, worker, repo, project, task, from s
 	line := b.line(from)
 	if b.named {
 		line = base.where() + " " + line
+	}
+	if off != "" {
+		line = off + " " + line
+	}
+	if f.mirrorOf(worker) == nil && b.why == "" {
+		if old := f.aside(ctx, b); old != "" {
+			line += " The shared clone still has the old branch " + old + ", so " + b.base + " has no name there and a fetch does not bring it: use the commit's id, which is there."
+		}
 	}
 	if b.sha != "" && !f.hostGets(ctx, worker, b) {
 		line += " Your host's copy does not have this commit yet."
@@ -783,6 +926,9 @@ func (f *Fleet) hostGets(ctx context.Context, worker string, b *baseAt) bool {
 	if s == nil {
 		return true
 	}
+	ctx, cancel := part(ctx, 4, cmp.Or(f.fresh.limit, freshLimit))
+	defer cancel()
+	end, _ := ctx.Deadline()
 	has := func(tip string) bool {
 		if tip == "" || tip == b.sha {
 			return tip != ""
@@ -790,7 +936,7 @@ func (f *Fleet) hostGets(ctx context.Context, worker string, b *baseAt) bool {
 		_, err := f.git(ctx, f.repoDir(b.repo), "merge-base", "--is-ancestor", b.sha, tip)
 		return err == nil
 	}
-	for end := time.Now().Add(cmp.Or(f.fresh.limit, freshLimit)); ; {
+	for {
 		there, here := s.TipsOf(ctx, b.repo, b.base)
 		if has(there) {
 			return true
@@ -865,6 +1011,8 @@ func (f *Fleet) baseNotes(ctx context.Context, from, text string, now time.Time)
 
 // leadBases fetches the repos of a project and tells its lead where their bases are, "" when there is nothing to tell.
 func (f *Fleet) leadBases(ctx context.Context, p ledger.Project) string {
+	ctx, cancel := part(ctx, 1, 2*cmp.Or(f.fresh.limit, freshLimit)) // a pass may hold the project's lock meanwhile
+	defer cancel()
 	repos := []string{p.Repo}
 	ts, err := f.db.PlanTasks(p.ID, "")
 	f.logErr("the repos of project "+p.ID, err)

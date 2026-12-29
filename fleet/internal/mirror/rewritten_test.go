@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -59,5 +60,44 @@ func TestRewrittenBranches(t *testing.T) {
 	}
 	if got := gitIn(t, canon, "rev-parse", heads+"back"); got != old {
 		t.Errorf("canonical's own branch moved to %s", got)
+	}
+}
+
+// Before a brief only the base and the named branches go out, however many there are; the rest follow in rounds.
+func TestABriefWaitsForNoOtherBranches(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
+	s, canon, _ := fixture(t)
+	ctx, m := context.Background(), s.MirrorPath("proj")
+	a := gitIn(t, canon, "rev-parse", "HEAD")
+	refs := ""
+	for i := range maxMore + 50 {
+		refs += fmt.Sprintf("create %sb%03d %s\n", origin, i, a)
+	}
+	if _, err := s.gitIn(ctx, canon, refs+"create "+origin+"topic "+a+"\n", "update-ref", "--stdin"); err != nil {
+		t.Fatal(err)
+	}
+	s.Named = func(string) []string { return []string{"topic"} }
+	count := func(want int) {
+		t.Helper()
+		got := strings.Fields(gitIn(t, m, "for-each-ref", "--format=%(refname)", heads))
+		if len(got) != want {
+			t.Errorf("the mirror has %d branches, want %d", len(got), want)
+		}
+	}
+	for range 2 {
+		outs, err := s.SyncFirst(ctx, 0, []string{"proj"})
+		if err != nil || outs["proj"].Err != nil || outs["proj"].Ready != a {
+			t.Fatal(outs, err)
+		}
+		count(2)
+		if got := gitIn(t, m, "rev-parse", heads+"main", heads+"topic"); got != a+"\n"+a {
+			t.Errorf("main and topic are at %q", got)
+		}
+	}
+	for _, want := range []int{2 + maxMore, 2 + maxMore + 50} {
+		if outs, err := s.SyncOut(ctx, 0, []string{"proj"}); err != nil || outs["proj"].Err != nil {
+			t.Fatal(outs, err)
+		}
+		count(want)
 	}
 }

@@ -148,6 +148,8 @@ type Syncer struct {
 	TaskOf func(ref string) string
 	// BaseOf is a repo's base branch from config, "" when config names none.
 	BaseOf func(repo string) string
+	// Named are the branches of repo that go out before a brief, beside the base.
+	Named func(repo string) []string
 	// FromSource are the branches of repo with their commits as last fetched from its source, each "<branch> <commit>".
 	// Only to such a commit does a mirror's branch move other than by fast-forward; nil: never.
 	FromSource func(ctx context.Context, repo string) map[string]bool
@@ -157,14 +159,15 @@ type Syncer struct {
 	// such as /tmp: for tests only, never set from config.
 	TestStickyParents bool
 
-	once  sync.Once
-	sem   chan struct{}
-	ready map[string]bool // repos whose mirror exists and is configured
-	bad   map[string]bool // checkouts already reported as not a checkout
-	next  [2]*round       // the round to come, out and back
-	nextM sync.Mutex
-	okMu  sync.Mutex
-	ok    map[string]string // repos whose checkout last had its base: origin's tip
+	once      sync.Once
+	sem       chan struct{}
+	ready     map[string]bool // repos whose mirror exists and is configured
+	bad       map[string]bool // checkouts already reported as not a checkout
+	onlyFirst bool            // the round under way is SyncFirst\'s; the lock guards it
+	next      [ways]*round    // the round to come, out and back
+	nextM     sync.Mutex
+	okMu      sync.Mutex
+	ok        map[string]string // repos whose checkout last had its base: origin's tip
 }
 
 // Result is what one sync did.
@@ -243,17 +246,21 @@ func (s *Syncer) pushOut(ctx context.Context, repo, base string, listed map[stri
 	}
 	moved, left := s.rewritten(ctx, dir, repo, res.Base, canon, mirror, anc)
 	res.Brief = append(res.Brief, left...)
-	leases := make([]string, 0, len(moved))
+	lease := map[string]string{}
 	for _, u := range moved {
-		leases = append(leases, "--force-with-lease="+u.Ref+":"+u.Old)
+		lease[u.Ref] = "--force-with-lease=" + u.Ref + ":" + u.Old
 		mirror[u.Ref] = u.New // for PlanPush: it is where it belongs
 	}
 	ups, skips := PlanPush(canon, mirror, anc, s.OwnsTask)
-	ups = append(ups, moved...)
+	ups = s.turn(repo, res.Base, append(ups, moved...))
 	res.Updated, res.Skipped = ups, skips
+	var leases []string
 	specs := make([]string, 0, len(ups))
 	for _, u := range ups {
 		specs = append(specs, u.New+":"+u.Ref)
+		if l := lease[u.Ref]; l != "" {
+			leases = append(leases, l)
+		}
 	}
 	for r := range mirror {
 		if strings.HasPrefix(r, "refs/fleet/bootstrap/") {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/mirror"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
@@ -743,6 +744,136 @@ func TestALeadHearsThatItsRepoCannotBeRead(t *testing.T) {
 	}
 }
 
+// A dispatch has a fixed time for all its steps. Whatever part of them hangs, for as long as tasks have waited already, the
+// brief goes out within it and with time to spare. 1/40 of the real times; the longest source there is still answers late.
+func TestADispatchEndsInTimeWhateverHangs(t *testing.T) {
+	t.Parallel()
+	const scale = 40
+	for _, hangs := range [][]string{{"reading"}, {"fetch"}, {"reading", "fetch"}, {"slow reading", "fetch"}, {"slow reading"}} {
+		t.Run(strings.Join(hangs, " and "), func(t *testing.T) {
+			t.Parallel()
+			r := newFreshRig(t)
+			f := r.f
+			f.cfg.Sync.Source = "" // the clone's origin is read
+			f.fresh.limit, f.fresh.again, f.fresh.hold = freshLimit/scale, freshAgain/scale, time.Hour
+			long := time.Now().Add(-2 * time.Hour)
+			f.fresh.loaded = true
+			f.fresh.repos = map[string]*freshRepo{}
+			git := f.git
+			f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
+				if slices.Contains(args, "remote.origin.url") {
+					if slices.Contains(hangs, "reading") {
+						<-ctx.Done()
+						return "", ctx.Err()
+					}
+					if slices.Contains(hangs, "slow reading") {
+						time.Sleep(freshLimit / 3 / scale * 8 / 10)
+					}
+				}
+				return git(ctx, dir, args...)
+			}
+			if slices.Contains(hangs, "reading") {
+				f.fresh.repos["shop "] = &freshRepo{err: errors.New("away"), failing: long, tried: time.Now()}
+			}
+			if slices.Contains(hangs, "fetch") {
+				r.set(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
+				f.fresh.repos["shop main"] = &freshRepo{err: errors.New("away"), failing: long, tried: long}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), dispatchTimeout/scale)
+			defer cancel()
+			start := time.Now()
+			if err := r.run(ctx, "agent-02", "T1"); err != nil {
+				t.Fatalf("after %s: %v", time.Since(start), err)
+			}
+			if d := time.Since(start); d > dispatchTimeout/scale*5/6 {
+				t.Errorf("it took %s of %s", d, dispatchTimeout/scale)
+			}
+			if got := relays(r.boxes["agent-02"]); len(got) != 1 || !strings.Contains(got[0], "[fleetd] Repo shop") {
+				t.Errorf("brief = %q", got)
+			}
+		})
+	}
+}
+
+// hangingRemote is a host on which every command hangs.
+type hangingRemote struct{ mirror.Remote }
+
+func (hangingRemote) Run(ctx context.Context, _ string) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The same with the host's sync: the fetch hangs, and so does everything on the host.
+func TestADispatchEndsInTimeWhenItsHostHangsToo(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
+	const scale = 10
+	lp := newLinkedPool(t, true)
+	lp.start(t, true)
+	f := lp.f
+	source := filepath.Join(lp.tmp, "proj-source.git")
+	linkGit(t, lp.tmp, "clone", "-q", "--bare", lp.canon, source)
+	f.cfg.Sync.Fresh, f.merges.fileRemotes = nil, true
+	f.cfg.Sync.Sources = map[string]string{"proj": source}
+	f.fresh.reuse = time.Nanosecond
+	t.Cleanup(f.Shutdown)
+	run := func(ctx context.Context, task string) error {
+		_, err := f.Run(ctx, RunRequest{Brief: "go", Repo: "proj", Agent: "agent-02", From: "karmax", Task: task}, t0)
+		return err
+	}
+	if err := run(context.Background(), "T1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close("agent-02", "T1", "done", "", "", t0); err != nil {
+		t.Fatal(err)
+	}
+	set(f, "agent-02", func(st *reconcile.State) { st.Done, st.Task = false, "" })
+	s := f.links.syncers["pc2"]
+	s.Remote = hangingRemote{s.Remote}
+	f.fresh.limit, f.fresh.again = freshLimit/scale, freshAgain/scale
+	git := f.git
+	f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
+		if slices.Contains(args, source) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return git(ctx, dir, args...)
+	}
+	long := time.Now().Add(-2 * time.Hour)
+	f.fresh.mu.Lock()
+	*f.fresh.repos["proj main"] = freshRepo{SHA: f.fresh.repos["proj main"].SHA, At: long, err: errors.New("away"), failing: long, tried: long}
+	f.fresh.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), dispatchTimeout/scale)
+	defer cancel()
+	start := time.Now()
+	if err := run(ctx, "T2"); err != nil {
+		t.Fatalf("after %s: %v", time.Since(start), err)
+	}
+	if d := time.Since(start); d > dispatchTimeout/scale*9/10 {
+		t.Errorf("it took %s of %s", d, dispatchTimeout/scale)
+	}
+	if got := relays(lp.boxes["agent-02"]); len(got) != 2 || !strings.Contains(got[1], "Repo proj could not be refreshed") {
+		t.Errorf("briefs = %q", got)
+	}
+}
+
+// A repo that could not be read an hour ago, and again cannot: its task waits, as that failure says nothing of this one.
+func TestAReadingThatFailedLongAgoIsForgotten(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	r.f.fresh.hold = 500 * time.Millisecond
+	r.f.fresh.loaded = true
+	ago := time.Now().Add(-time.Hour)
+	r.f.fresh.repos = map[string]*freshRepo{"shop ": {err: errors.New("away"), failing: ago, tried: ago}}
+	r.unreadable(t)
+	start := time.Now()
+	if err := r.run(context.Background(), "agent-02", "T1"); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 500*time.Millisecond {
+		t.Errorf("it waited %s only", d)
+	}
+}
+
 // run --branch: the branch's newest commit is what the agent starts from, the base's stands beside it, and the report is
 // held against the branch's. A branch the source has not is refused at once.
 func TestATaskGoesOnWithAnExistingBranch(t *testing.T) {
@@ -798,6 +929,7 @@ func TestTheOtherBranchesAreFetchedToo(t *testing.T) {
 	if err := r.run(context.Background(), "agent-02", "T1"); err != nil {
 		t.Fatal(err)
 	}
+	r.f.fresh.wg.Wait() // no task waits for them
 	if got := gitIn(t, r.canon, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/dev", "refs/remotes/origin/fleet", "refs/heads"); got != "refs/heads/main\nrefs/remotes/origin/dev" {
 		t.Errorf("the shared clone has %q", got)
 	}
@@ -811,12 +943,11 @@ func TestTheOtherBranchesAreFetchedToo(t *testing.T) {
 		}
 		return git(ctx, dir, args...)
 	}
-	r.f.fresh.limit = 2 * time.Second
 	start := time.Now()
 	if err := r.run(context.Background(), "agent-02", "T1"); err != nil {
 		t.Fatal(err)
 	}
-	if got := relays(r.boxes["agent-02"]); len(got) != 1 || !strings.Contains(got[0], "at commit "+head+", fetched") || time.Since(start) > 20*time.Second {
+	if got := relays(r.boxes["agent-02"]); len(got) != 1 || !strings.Contains(got[0], "at commit "+head+", fetched") || time.Since(start) > 10*time.Second {
 		t.Errorf("brief after %s = %q", time.Since(start), got)
 	}
 }
@@ -889,5 +1020,135 @@ func TestAPlanTasksBranchIsInItsBrief(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(got, "\n"), "branch topic is at commit "+r.first) {
 		t.Errorf("briefs = %q", got)
+	}
+}
+
+// pushTopic makes branch topic at the source, one commit ahead of main.
+func (r *freshRig) pushTopic(t *testing.T, name string) string {
+	t.Helper()
+	gitIn(t, r.other, "checkout", "--quiet", "--detach", "origin/main")
+	gitIn(t, r.other, "commit", "--quiet", "--allow-empty", "-m", name)
+	gitIn(t, r.other, "push", "--quiet", "origin", "HEAD:refs/heads/"+name)
+	return gitIn(t, r.other, "rev-parse", "HEAD")
+}
+
+// A branch that is gone at the source keeps neither a follow-up nor begun work of a plan from going out: both start from
+// the base and say so. A plan task that was never begun is not started from something else than its plan says.
+func TestABranchThatIsGoneBlocksNoBegunWork(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	f, ctx := r.f, context.Background()
+	f.SetLeadDesk(&fakeDesk{})
+	r.pushTopic(t, "topic")
+	if _, err := f.Run(ctx, RunRequest{Brief: "go", Repo: "shop", Branch: "topic", Agent: "agent-02", From: "karmax", Task: "T1"}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Tell(ctx, "agent-02", "karmax", "done", t0); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := f.db.TaskReports("T1", 0)
+	if err != nil || len(reports) == 0 {
+		t.Fatal(reports, err)
+	}
+	if ok, err := f.db.CloseReported("T1", "agent-02", reports[len(reports)-1].ID, ledger.Relay{From: fleetdAgent, To: "karmax", Task: "T1", Kind: ledger.KindProgress, At: t0, Delivered: true}, t0.Add(time.Hour)); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	set(f, "agent-02", func(st *reconcile.State) { st.Done, st.DoneAt = true, t0.Add(time.Hour) })
+	gitIn(t, r.other, "push", "--quiet", "origin", ":refs/heads/topic")
+	f.fresh.reuse = time.Nanosecond
+	if err := f.Followup(ctx, "T1", "karmax", "more", t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	want := "Branch topic is no longer at the repo's source, so this names the base instead. Repo shop: base main is at commit " + r.first
+	got := relays(r.boxes["agent-02"])
+	if last := got[len(got)-1]; !strings.Contains(last, "more") || !strings.Contains(last, want) {
+		t.Errorf("follow-up = %q", last)
+	}
+	pl := ledger.Plan{Milestones: []ledger.Milestone{{Project: "shop", ID: "m1"}}, Tasks: []ledger.PlanTask{
+		{Project: "shop", ID: "begun", Milestone: "m1", Title: "work", Branch: "topic"}, {Project: "shop", ID: "unbegun", Milestone: "m1", Title: "work", Branch: "topic"}}}
+	if err := errors.Join(f.db.PutProject(ledger.Project{ID: "shop", Repo: "shop", Base: "main", State: ledger.ProjectActive}), f.db.ImportPlan("shop", pl, t0),
+		f.db.UpdatePlanTask("shop", "begun", ledger.PlanTaskUpdate{State: ptr(ledger.PlanParked), Handoff: ptr("got half way")}, t0)); err != nil {
+		t.Fatal(err)
+	}
+	f.tickPlans(ctx, t0.Add(3*time.Hour))
+	if pt := planTask(t, f, "begun"); pt.State != ledger.PlanWorking {
+		t.Errorf("the parked task is %+v", pt)
+	}
+	if pt := planTask(t, f, "unbegun"); pt.State != ledger.PlanReady || !strings.Contains(pt.Note, "topic") {
+		t.Errorf("the task that was not begun is %+v", pt)
+	}
+	n := 0
+	for _, b := range r.boxes {
+		for _, m := range relays(b) {
+			if strings.Contains(m, "got half way") && strings.Contains(m, want) {
+				n++
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d briefs of the parked task name the base", n)
+	}
+}
+
+// "feature" is gone at the source and "feature/x" is new, then the other way round: old names keep no task waiting.
+func TestAnOldBranchInTheWayOfAName(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	run := func(agent, branch, sha, old string) {
+		t.Helper()
+		if _, err := r.f.Run(context.Background(), RunRequest{Brief: "go", Repo: "shop", Branch: branch, Agent: agent, From: "karmax", Task: "T-" + agent}, t0); err != nil {
+			t.Fatal(err)
+		}
+		got := relays(r.boxes[agent])
+		if len(got) != 1 || !strings.Contains(got[0], "branch "+branch+" is at commit "+sha+", fetched") || strings.Contains(got[0], "still has the old branch") != (old != "") || !strings.Contains(got[0], old) {
+			t.Errorf("%s: brief = %q, want commit %s and %q", branch, got, sha, old)
+		}
+		if at := gitIn(t, r.canon, "cat-file", "-t", sha); at != "commit" {
+			t.Errorf("%s: the shared clone has %s as %q", branch, sha, at)
+		}
+	}
+	run("agent-01", "feature", r.pushTopic(t, "feature"), "")
+	gitIn(t, r.other, "push", "--quiet", "origin", ":refs/heads/feature")
+	start := time.Now()
+	run("agent-02", "feature/x", r.pushTopic(t, "feature/x"), "the old branch feature,")
+	gitIn(t, r.other, "push", "--quiet", "origin", ":refs/heads/feature/x")
+	run("agent-03", "feature", r.pushTopic(t, "feature"), "")
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("they waited %s", d)
+	}
+}
+
+// Another host's agents' branches do not reach a host's mirror: a run on such a branch is refused there with the reason.
+func TestAnAgentsBranchOfAnotherHostIsRefused(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
+	lp := newLinkedPool(t, true)
+	lp.start(t, true)
+	f, ctx := lp.f, context.Background()
+	source := filepath.Join(lp.tmp, "proj-source.git")
+	linkGit(t, lp.tmp, "clone", "-q", "--bare", lp.canon, source)
+	linkGit(t, source, "branch", "fleet/agent-01/x", "main")
+	f.cfg.Sync.Fresh, f.merges.fileRemotes = nil, true
+	f.cfg.Sync.Sources = map[string]string{"proj": source}
+	t.Cleanup(f.Settle)
+	run := func(agent, task string) error {
+		_, err := f.Run(ctx, RunRequest{Brief: "go", Repo: "proj", Branch: "fleet/agent-01/x", Agent: agent, From: "karmax", Task: task}, t0)
+		return err
+	}
+	if err := run("agent-02", "T1"); !errors.Is(err, ErrBadInput) || !strings.Contains(err.Error(), "are not sent to other hosts") {
+		t.Errorf("on another host: %v", err)
+	}
+	if got := relays(lp.boxes["agent-02"]); len(got) != 0 {
+		t.Errorf("it had a brief: %q", got)
+	}
+	if err := run("agent-01", "T2"); err != nil {
+		t.Errorf("on fleetd's own: %v", err)
+	}
+	// Begun work goes on, from the base.
+	if err := errors.Join(f.assign("agent-02", "T3", "karmax", t0), f.db.SetTaskRepo("T3", "proj"), f.db.SetTaskStart("T3", "fleet/agent-01/x")); err != nil {
+		t.Fatal(err)
+	}
+	note, err := f.handout(ctx, "agent-02", "proj", "", "T3", "karmax", false, t0)
+	if err != nil || !strings.Contains(note, "cannot get to this host") || !strings.Contains(note, "base main is at commit") {
+		t.Errorf("begun work: %q, %v", note, err)
 	}
 }

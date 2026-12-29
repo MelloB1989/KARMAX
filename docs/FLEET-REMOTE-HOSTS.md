@@ -50,10 +50,13 @@ This holds for every host, with a mirror or without. Before fleetd hands out a t
 
 - **Source:** `sync.sources.<repo>`, else `sync.source`; else `merge.push_remotes.<repo>` (or `merge.push_remote` when its address ends in the repo's name) unless it is on this machine; else the shared clone's `origin`, read only as an ssh or https address. ssh uses fleetd's user's own key. A token goes only to the address that `chat_fetch.url` or `merge.push_remote` gives.
 - **What moves:** only `refs/remotes/origin/<base>` of `<code>/<repo>`. No branch, no checkout, no prune, no hooks.
-- **An existing branch:** `fleetctl run --branch B`, or `branch: B` on a plan task, has B fetched and named like the base, and the task starts from B. A branch the source does not have is refused.
-- **All other branches** (never `fleet/…`) are fetched after the base, in what is left of its 60s. If that fails, the task goes out all the same.
+- **An existing branch:** `fleetctl run --branch B`, or `branch: B` on a plan task, has B fetched and named like the base, and the task starts from B. A new task on a branch the source does not have is refused. Work that was begun before (a follow-up, a parked plan task) then goes on from the base, and its brief says so.
+  - An agent's `fleet/…` branch does not go to other hosts: a run on one is refused there. Name an agent on fleetd's own machine, or push the branch under another name.
+  - An old branch in the way of the name (`feature` and `feature/x`): the shared clone is not pruned, so the brief gives the commit's id, which is there. An agent on another host cannot get it: the run is refused until the old branch is removed from the shared clone.
+- **All other branches** (never `fleet/…`) are fetched in the background, for at most 10 minutes; no task waits for them. Before a brief a host's mirror gets only the base and the branches that open tasks name; the others follow with `sync.every`, 200 a round.
 - **Force-pushed branches:** a host's mirror takes the source's commit when all commits it had were once on the source, by the reflog of the shared clone's `origin/<branch>`. Else the branch stays, and the brief says which commit it is on and how many commits were never on the remote.
 - **Limits:** a fetch takes at most 60s, tasks at once share it, and one younger than 60s serves again. The host's mirror then has 60s to get the commit; if it does not, the brief says so.
+- **A dispatch's time:** a plan task's dispatch has 2 minutes for all its steps, and each step gets a share of what is left, so the brief still goes out when git, the source and the host all hang. Reading the shared clone takes at most 20s.
 - **The brief** names the repo, the base, its full commit and when it was fetched.
 - **No answer:** the task waits and is tried again for up to 10 minutes. Then it goes out with `could not be refreshed, this copy is N hours old`, and its giver is told.
   - A source that did not work the last time either is tried once more, not waited for again.
