@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -33,10 +32,16 @@ type projState struct {
 	importErr  map[string]string
 	loopAt     time.Time
 	locks      map[string]*sync.Mutex
-	pass       sync.Mutex      // held by a plans pass; a tick that finds it held skips
-	tokens     sync.Mutex      // a lead token is minted or revoked under it, so none is minted for a closed project
-	closeSeen  map[string]bool // projects this fleetd's close check has looked at (close.go)
-	closeAsked map[string]bool // project@question the operator was told holds a done project open
+	pass       sync.Mutex                                                                 // held by a plans pass; a tick that finds it held skips
+	tokens     sync.Mutex                                                                 // a lead token is minted or revoked under it, so none is minted for a closed project
+	turnsMu    sync.Mutex                                                                 // guards turnsRead, and is held while turns are filed
+	turnsRead  map[string]int64                                                           // how far each lead's turns are filed (projecttime.go)
+	extraSpans func(ctx context.Context, project string) ([]fleetapi.ExtraSpan, []string) // projecttime.go
+	handing    map[int64]int                                                              // messages a lead's wait is being given (leadwake.go)
+	waking     map[string]bool                                                            // projects whose lead is being told right now (leadwake.go)
+	wakeAgain  map[string]time.Time                                                       // when a lead that could not be told is tried again
+	closeSeen  map[string]bool                                                            // projects this fleetd's close check has looked at (close.go)
+	closeAsked map[string]bool                                                            // project@question the operator was told holds a done project open
 	wg         sync.WaitGroup
 }
 
@@ -109,6 +114,7 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 		f.tellContacts(ctx, p)
 		f.advanceWith(ctx, p.ID, now, &room)
 		f.watchLead(ctx, p.ID, now)
+		f.keepLeadTurns(p) // projecttime.go
 		f.closeCheck(ctx, p.ID, now)
 	}
 	f.proj.mu.Lock()
@@ -606,7 +612,7 @@ func (f *Fleet) undeliveredRun(ctx context.Context, p ledger.Project, t *ledger.
 	if f.idle(ft.Agent) {
 		from := leadOf(p)
 		in := RunRequest{Brief: f.planBrief(ctx, p, t, t.Handoff), Repo: firstNonEmpty(t.Repo, p.Repo), From: from, Task: ft.ID,
-			AdminWork: true, Project: p.ID, Milestone: t.Milestone, Item: t.ID, Skills: t.Skills}
+			AdminWork: true, Project: p.ID, Milestone: t.Milestone, Item: t.ID, Skills: t.Skills, resumed: t.Handoff != ""}
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 		defer cancel()
 		_, err := f.retried(dctx, in, RunReply{Task: ft.ID, Agent: ft.Agent}, f.OperatorAssigner(from), now)
@@ -778,7 +784,8 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 	defer cancel()
 	rep, err := f.Run(dctx, RunRequest{Brief: f.planBrief(dctx, p, &was, firstNonEmpty(handoff, was.Handoff)), Repo: firstNonEmpty(t.Repo, p.Repo), From: leadOf(p),
-		Task: id, AdminWork: true, Project: p.ID, Milestone: was.Milestone, Item: was.ID, Skills: was.Skills, Kind: was.Kind}, now)
+		Task: id, AdminWork: true, Project: p.ID, Milestone: was.Milestone, Item: was.ID, Skills: was.Skills, Kind: was.Kind, Branch: was.Branch,
+		resumed: firstNonEmpty(handoff, was.Handoff) != ""}, now)
 	if err != nil {
 		// A brief that went out and did not get through closed its task as undelivered; planTaskClosed keeps it named
 		// until undelivered knows whether it landed. Anything else never reached an agent: back as it was.
@@ -965,6 +972,7 @@ func (f *Fleet) Block(ctx context.Context, b fleetapi.BlockRequest, now time.Tim
 		return nil, fmt.Errorf("%w: plan task %s moved; try again", ErrConflict, me.ID)
 	}
 	f.event(b.From, "fleet.block", "", map[string]string{"project": me.Project, "item": me.ID, "on": dst.ID})
+	f.tellLeadOfBlock(me, dst.ID, b, now) // leadwake.go
 	if _, err := f.SendThread(ctx, fleetapi.ThreadSend{From: b.From, To: me.Project + "/" + dst.ID, Kind: ledger.KindBlocker,
 		Text: fmt.Sprintf("Plan task %s is blocked on your task %s: %s", me.ID, dst.ID, b.Reason)}, now); err != nil {
 		f.Log("block %s: blocker message: %v", me.ID, err)
@@ -1081,7 +1089,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	from, repo := leadOf(p), firstNonEmpty(t.Repo, p.Repo)
 	was := *t
 	id := TaskID(p.ID+" "+t.ID, now)
-	if _, err := f.freshen(dctx, repo, p.ID, cmp.Or(f.fresh.hold, FreshHold)); err != nil { // before a slot is held for it
+	if _, _, err := f.freshStart(dctx, repo, p.ID, t.Branch); err != nil && !errors.Is(err, errNoBranch) { // before a slot is held for it
 		return false, err
 	}
 	// The pick passes over a slot whose sibling holds another skill of one of these names, as Run's does.
@@ -1118,6 +1126,9 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	if err == nil {
 		err = f.db.SetTaskRepo(id, repo)
 	}
+	if err == nil {
+		err = f.db.SetTaskStart(id, t.Branch)
+	}
 	if err == nil && len(f.cfg.Skills.Library) > 0 && !f.Sandbox(agent) {
 		err = f.db.SetTaskKind(id, t.Kind)
 	}
@@ -1151,7 +1162,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 		f.unreserve(t, was, agent, id, false, false, now)
 		return false, nil
 	}
-	note, err := f.handout(dctx, agent, repo, p.ID, id, from, now) // fresh.go: the repo and its host's mirror are current before it carries on
+	note, err := f.handout(dctx, agent, repo, p.ID, id, from, false, now) // fresh.go: the repo and its host's mirror are current before it carries on
 	if err != nil {
 		f.Log("project %s: resume %s on %s: %v", p.ID, t.ID, agent, err)
 		f.unreserve(t, was, agent, id, false, false, now)

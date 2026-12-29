@@ -84,6 +84,9 @@ Work outside the plan is a plain task, reported to you:
     fleetctl followup <task-id> "Also check -race."      # more instructions on an open task
     fleetctl answer <task-id> "Use the spec's order."    # answer an agent's blocking fleetctl ask
 
+A report, a question or a block of an agent wakes your session by itself; you
+need no `wait` open for it, and what a `wait` hands you is not told again.
+
 - **depends_on** is yours, in the plan: known before work starts.
 - **block** is the agent's, found during work: `fleetctl block --on <plan-task>
   "<what I need>"` puts its task in `blocked` and tells the agent there. When
@@ -97,6 +100,9 @@ Work outside the plan is a plain task, reported to you:
   to you: break it with a plan change (an approval) or a follow-up.
 
 ## Fresh code
+
+Work on an existing branch: `fleetctl run --branch <branch>`, or `branch:` on the
+plan task; fleetd then names that branch's newest commit in the brief too.
 
 Agents always start from fresh code, and you see to it. Your own session opens
 in a clone that may be on an old main: `git fetch origin` there, and read and

@@ -23,7 +23,7 @@ import (
 // delivered text are fleetd's to decide.
 func runCmd(args []string) error {
 	from := sessionName()
-	var repo, agent, task, briefFile, model, project, kind string
+	var repo, agent, task, briefFile, model, project, kind, branch string
 	var queue, timeout time.Duration
 	var wait, asJSON bool
 	var attach, withSkills repeated
@@ -31,6 +31,7 @@ func runCmd(args []string) error {
 		fs.Var(&withSkills, "skill", "")
 		fs.StringVar(&project, "project", "", "")
 		fs.StringVar(&kind, "kind", "", "")
+		fs.StringVar(&branch, "branch", "", "")
 		fs.StringVar(&repo, "repo", "", "")
 		fs.StringVar(&agent, "agent", "", "")
 		fs.StringVar(&task, "task", "", "")
@@ -46,7 +47,7 @@ func runCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	const usage = `run <brief…|-> [--repo R] [--agent A] [--model M] [--skill S]… [--project P] [--kind K] [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]`
+	const usage = `run <brief…|-> [--repo R] [--agent A] [--model M] [--skill S]… [--project P] [--kind K] [--branch B] [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]`
 	var brief string
 	switch {
 	case briefFile != "":
@@ -90,6 +91,9 @@ func runCmd(args []string) error {
 	}
 	if kind != "" {
 		req["kind"] = kind // what the fleet's rules know the work as
+	}
+	if branch != "" {
+		req["branch"] = branch // an existing branch the work goes on with
 	}
 	if len(attach) > 0 {
 		req["attach"] = true // placed now, briefed once the files are in

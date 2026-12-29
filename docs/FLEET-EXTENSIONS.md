@@ -210,6 +210,18 @@ AsksOfLead: func(ctx context.Context, h ext.Host, project string) (bool, error) 
 },
 ```
 
+## Add to a project's time
+
+`fleetctl project time` shows how long a project took and where the time went. An extension adds what it knows, a CI run
+or a review, with `Spans`, within five seconds. The kind is shown as `<extension>.<kind>`, and whoever may see the
+project sees the labels too. With an error or no answer the output names the extension as missing.
+
+```go
+Spans: func(ctx context.Context, h ext.Host, project string) ([]ext.Span, error) {
+	return []ext.Span{{Kind: "ci", Label: "run 4", From: began, To: ended, Wait: true}}, nil
+},
+```
+
 ## The screen
 
 The tab shows while the followed fleet has the extension for the person who looks. It goes when the right is taken or

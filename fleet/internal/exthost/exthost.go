@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -68,6 +69,7 @@ type host struct {
 	ctx    context.Context
 	open   chan struct{} // a place for each request that is running
 	asking sync.Mutex    // held while AsksOfLead runs
+	timing sync.Mutex    // held while Spans runs
 
 	mu       sync.Mutex
 	handlers map[string]http.Handler // by route; nil until it has started
@@ -326,6 +328,36 @@ func (hs *Hosts) AsksOfLead(ctx context.Context, project string) (asks, notYet b
 	}
 	return false, notYet && !failed
 }
+
+// Spans is the times the extensions know of a project, and the names of those that gave none for an error.
+func (hs *Hosts) Spans(ctx context.Context, project string) (out []fleetapi.ExtraSpan, missing []string) {
+	for _, name := range slices.Sorted(maps.Keys(hs.by)) {
+		h := hs.by[name]
+		if h.ext.Spans == nil {
+			continue
+		}
+		l, err := asked(ctx, hs, h, "Spans", func(ctx context.Context) ([]ext.Span, error) {
+			if !h.timing.TryLock() { // as in AsksOfLead
+				return nil, ErrBusy
+			}
+			defer h.timing.Unlock()
+			return h.ext.Spans(ctx, h, project)
+		})
+		if err != nil {
+			missing = append(missing, name)
+			continue
+		}
+		for _, s := range l {
+			if !spanKind.MatchString(s.Kind) || s.From.IsZero() {
+				continue
+			}
+			out = append(out, fleetapi.ExtraSpan{Kind: name + "." + s.Kind, Label: s.Label, From: s.From, To: s.To, Wait: s.Wait})
+		}
+	}
+	return out, missing
+}
+
+var spanKind = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,30}$`)
 
 // asked runs one of an extension's functions, named what, once it has started and for askTime at most.
 func asked[T any](ctx context.Context, hs *Hosts, h *host, what string, f func(ctx context.Context) (T, error)) (none T, _ error) {

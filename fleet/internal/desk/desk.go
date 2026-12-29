@@ -340,6 +340,7 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 				waiting = true // at a later sync: the others do not wait for its user
 				continue
 			}
+			m.forgetNoteAt(r.Name, m.lastAlive(r)) // its Claude Code is gone, and its turn with it
 			if err := m.restore(ctx, r); err != nil {
 				if ctx.Err() != nil { // fleetd is stopping: the rest come back at its next start
 					m.save()
