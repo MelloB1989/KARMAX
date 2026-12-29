@@ -53,7 +53,7 @@ func (a *API) bound() *API {
 // OnFleet is tui.FleetBinder: the tabs' client, new each time the fleet changes.
 func (a *API) OnFleet() fleetapi.Client {
 	deskHTTP().CloseIdleConnections() // the old fleet's, should the new one's have its address
-	provenHTTP().CloseIdleConnections()
+	closeProven()
 	return a.bound()
 }
 

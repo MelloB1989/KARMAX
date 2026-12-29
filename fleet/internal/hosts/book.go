@@ -39,6 +39,9 @@ type Host struct {
 	Tailnet string    `json:"tailnet,omitempty"` // the one it is on
 	Profile string    `json:"profile,omitempty"` // Tailscale's account for that tailnet
 	Seen    time.Time `json:"seen,omitzero"`     // when it last answered
+	// Account is the number of the account of this machine that runs the host,
+	// when a person said it is neither their own nor root; 0 when they did not.
+	Account int `json:"account,omitempty"`
 }
 
 // record is a Host with what only this package needs.
