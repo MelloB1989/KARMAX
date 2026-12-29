@@ -263,6 +263,13 @@ About fleetd:
   fleets use <fleet>                  switch Tailscale to that fleet's tailnet and wait until its fleetd
                                       answers (<fleet>: its tailnet, name or host; not on a fleet host)
   fleets name <fleet> <label>         a friendlier name for a fleet ("" clears it)
+  hosts [ls] [--json]                 every machine saved, also several on one tailnet: up, off (and when it
+                                      was last seen), denied, or on another tailnet
+  hosts add <address> [--name N]      save one on your tailnet, after a check that it answers
+  hosts add --ssh [user@]host[:port] [--at A] [--name N]
+                                      save one that ssh reaches; its owner's token is fetched from there
+  hosts rename <host> <name> | hosts rm <host> | hosts check <host> [--json]
+                                      <host>: its name, or the beginning of it
   whoami                              which scope this token has
   api                                 every route and the scopes it allows
   guide | skill install [--dir D] [--print] [--force]
@@ -919,6 +926,8 @@ func run(cmd string, args []string) error {
 		return connectCmd(args)
 	case "fleets":
 		return fleetsCmd(args)
+	case "hosts":
+		return hosts.Cmd(context.Background(), args, os.Stdout)
 
 	case "whoami":
 		return getAndPrint(args, "/v1/whoami", func(raw json.RawMessage) error {
