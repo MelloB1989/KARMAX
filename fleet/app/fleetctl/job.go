@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -92,7 +93,7 @@ func jobCmd(cmd string, args []string) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		return jobLog(ctx, c, pos[0], follow, os.Stdout)
+		return jobLog(ctx, c, pos[0], follow, os.Stdout, os.Stderr)
 	default:
 		return fmt.Errorf("unknown job command %q (fleetctl help)", sub)
 	}
@@ -139,7 +140,7 @@ func jobRun(args []string) error {
 		return err
 	}
 	var j fleetapi.Job
-	if err := c.do("POST", fleetapi.PathJobs, r, &j); err != nil {
+	if err := submitJob(c, r, &j, os.Stderr); err != nil {
 		return err
 	}
 	if detach {
@@ -152,6 +153,66 @@ func jobRun(args []string) error {
 	return followJob(ctx, c, j.ID, os.Stdout, os.Stderr)
 }
 
+// jobAwayFor is how long a job is followed while fleetd does not answer: a restart takes seconds.
+var jobAwayFor = 5 * time.Minute
+
+// jobAway is how fleetctl ends when fleetd was away and what became of the job is not known: no code of the job's.
+const jobAway = 75
+
+// submitJob sends a job once and never again: fleetd may have taken one that it did not answer.
+func submitJob(c *client, r fleetapi.JobRequest, j *fleetapi.Job, stderr io.Writer) error {
+	err := c.do("POST", fleetapi.PathJobs, r, j)
+	if err == nil || !retryable(err) {
+		return err
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		fmt.Fprintf(stderr, "%v\nfleetd was not there to take the job: none was started. Run the command again when it is back.\n", err)
+	} else {
+		fmt.Fprintf(stderr, "%v\nfleetd went away before it gave the job an id: it may have started or not, and was not sent again. Look at `fleetctl jobs` before you run the command again.\n", err)
+	}
+	return exitCode{jobAway}
+}
+
+// jobReader reads about one job, over a restart of fleetd.
+type jobReader struct {
+	c      *client
+	id     string
+	stderr io.Writer
+}
+
+// get is a GET below the job's path. While fleetd does not answer it is tried again, for up to jobAwayFor; ctx ending
+// ends that with ctx's error.
+func (r jobReader) get(ctx context.Context, path string, out any) error {
+	c := *r.c
+	if c.timeout == 0 {
+		c.timeout = time.Minute // these are answered at once: one that hangs is an outage too
+	}
+	defer func() { r.c.base, r.c.host, r.c.reached, r.c.looked = c.base, c.host, c.reached, c.looked }()
+	var since time.Time
+	for back := time.Second; ; back = min(back*2, 15*time.Second) {
+		start := time.Now()
+		err := c.do("GET", fleetapi.PathJob+url.PathEscape(r.id)+path, nil, out)
+		if err == nil || !retryable(err) {
+			return err
+		}
+		if since.IsZero() {
+			since = start
+			fmt.Fprintf(r.stderr, "fleetd is restarting, your job %s goes on\n", r.id)
+		}
+		left := jobAwayFor - time.Since(since)
+		if left <= 0 {
+			fmt.Fprintf(r.stderr, "%v\nfleetd has not answered for %s. How job %s ended is not known here: do not start it again. When fleetd is back: fleetctl job info %s, and fleetctl job log %s --follow\n", err, jobAwayFor, r.id, r.id, r.id)
+			return exitCode{jobAway}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(min(back, left)):
+		}
+	}
+}
+
 // followJob prints a job's log as it grows until the job ends; ctx ending
 // (^C) cancels the job, checked on every turn, a busy log's too.
 func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writer) error {
@@ -162,6 +223,7 @@ func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writ
 		}
 		return exitCode{130}
 	}
+	read := jobReader{c, id, stderr}
 	var off int64
 	logs, state := true, ""
 	for {
@@ -173,9 +235,14 @@ func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writ
 				Text string `json:"text"`
 				Next int64  `json:"next"`
 			}
-			err := c.do("GET", fmt.Sprintf("%s%s/log?after=%d", fleetapi.PathJob, url.PathEscape(id), off), nil, &chunk)
+			err := read.get(ctx, fmt.Sprintf("/log?after=%d", off), &chunk)
 			var se *statusError
+			var gone exitCode
 			switch {
+			case ctx.Err() != nil && err != nil:
+				return cancel()
+			case errors.As(err, &gone):
+				return err
 			case errors.As(err, &se) && (se.Code == http.StatusNotFound || se.Code == http.StatusNotImplemented):
 				logs = false // an older fleetd: the log's tail comes with the end
 			case err == nil:
@@ -187,7 +254,9 @@ func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writ
 			}
 		}
 		var j fleetapi.Job
-		if err := c.do("GET", fleetapi.PathJob+url.PathEscape(id), nil, &j); err != nil {
+		if err := read.get(ctx, "", &j); ctx.Err() != nil && err != nil {
+			return cancel()
+		} else if err != nil {
 			return err
 		}
 		if j.State != state {
@@ -202,7 +271,7 @@ func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writ
 				var chunk struct {
 					Text string `json:"text"`
 				}
-				if c.do("GET", fmt.Sprintf("%s%s/log?after=%d", fleetapi.PathJob, url.PathEscape(id), off), nil, &chunk) == nil {
+				if read.get(ctx, fmt.Sprintf("/log?after=%d", off), &chunk) == nil {
 					io.WriteString(stdout, chunk.Text)
 				}
 			}
@@ -218,14 +287,23 @@ func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writ
 
 // jobLog prints a job's log so far; with follow, it keeps printing until the
 // job ends or ctx does, and never cancels the job.
-func jobLog(ctx context.Context, c *client, id string, follow bool, stdout io.Writer) error {
+func jobLog(ctx context.Context, c *client, id string, follow bool, stdout, stderr io.Writer) error {
+	read := jobReader{c, id, stderr}
+	get := func(off int64, out any) error {
+		if !follow {
+			return c.do("GET", fmt.Sprintf("%s%s/log?after=%d", fleetapi.PathJob, url.PathEscape(id), off), nil, out)
+		}
+		return read.get(ctx, fmt.Sprintf("/log?after=%d", off), out)
+	}
 	var off int64
 	for {
 		var chunk struct {
 			Text string `json:"text"`
 			Next int64  `json:"next"`
 		}
-		if err := c.do("GET", fmt.Sprintf("%s%s/log?after=%d", fleetapi.PathJob, url.PathEscape(id), off), nil, &chunk); err != nil {
+		if err := get(off, &chunk); ctx.Err() != nil && err != nil {
+			return nil
+		} else if err != nil {
 			return err
 		}
 		io.WriteString(stdout, chunk.Text)
@@ -237,12 +315,14 @@ func jobLog(ctx context.Context, c *client, id string, follow bool, stdout io.Wr
 			return nil
 		}
 		var j fleetapi.Job
-		if err := c.do("GET", fleetapi.PathJob+url.PathEscape(id), nil, &j); err != nil {
+		if err := read.get(ctx, "", &j); ctx.Err() != nil && err != nil {
+			return nil
+		} else if err != nil {
 			return err
 		}
 		if jobEnded(j.State) {
 			// What was written between the last read and the end.
-			if c.do("GET", fmt.Sprintf("%s%s/log?after=%d", fleetapi.PathJob, url.PathEscape(id), off), nil, &chunk) == nil {
+			if read.get(ctx, fmt.Sprintf("/log?after=%d", off), &chunk) == nil {
 				io.WriteString(stdout, chunk.Text)
 			}
 			return nil
