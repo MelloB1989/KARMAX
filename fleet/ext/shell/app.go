@@ -65,6 +65,12 @@ type app struct {
 	back    time.Duration  // the wait after a failure
 	suspect atomic.Bool    // a tab's request got no answer
 	clock   func() tea.Cmd // sends the next clockMsg; tests have their own
+
+	own      Link // of the asks; Sent is left to asking and asked
+	late     late
+	reported bool      // a visible screen reports its link
+	slow     bool      // an answer is late, or the last one was
+	since    time.Time // the fleet cannot be reached; zero: it can
 }
 
 // tab is a Tab with its screen.
@@ -75,6 +81,7 @@ type tab struct {
 	gen     int
 	started bool
 	ticking bool
+	late    late
 }
 
 func newApp(ctx context.Context, o Options) *app {
@@ -99,7 +106,7 @@ func (a *app) fresh() {
 	}
 	a.life, a.end = context.WithCancel(a.ctx)
 	for _, t := range a.tabs {
-		t.s, t.gen, t.started, t.ticking = t.New(), t.gen+1, false, false
+		t.s, t.gen, t.started, t.ticking, t.late = t.New(), t.gen+1, false, false, late{}
 		t.c = screen.Ctx{NoAnim: a.o.NoAnim, Motion: motion.New(!a.o.NoAnim), Life: a.life}
 		if t.Transport != nil {
 			t.c.Transport = watched{t.Transport, &a.suspect}
@@ -145,10 +152,13 @@ func refused(err error) *screen.StatusError {
 	return s
 }
 
-func (a *app) away() bool { return a.err != nil && refused(a.err) == nil }
-
 func (a *app) take(m seenMsg) tea.Cmd {
 	a.asking, a.err = false, m.err
+	if m.err != nil && refused(m.err) == nil {
+		a.own.Failed = a.now
+	} else {
+		a.own.OK, a.own.Took = a.now, a.now.Sub(a.asked)
+	}
 	if m.err != nil {
 		a.back = min(max(a.back*2, minBack), maxBack)
 		a.next = a.now.Add(a.back)
@@ -223,6 +233,7 @@ func (a *app) sync(t *tab) {
 
 func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	a.now = a.o.Now()
+	defer a.weigh()
 	switch m := msg.(type) {
 	case clockMsg:
 		cmds := []tea.Cmd{a.clock()}
