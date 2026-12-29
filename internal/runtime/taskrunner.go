@@ -224,7 +224,7 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 			LastError: fmt.Sprintf("no progress after %d rounds", task.Attempts),
 		}
 		if task.RequestID != "" {
-			rt.completeRequestRound(task, update, store.TaskFailed, text+"\n\n"+firstLines(task.Progress, 6), nil, nil)
+			rt.completeRequestRound(task, update, store.TaskFailed, text+"\n\n"+firstLines(strings.TrimPrefix(task.Progress, handedOver(task.Progress)), 6), nil, nil)
 			return
 		}
 		_ = rt.store.UpdateTask(task.ID, update)
@@ -309,8 +309,13 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 		}
 	}
 
-	// The next round may be in a new session, which has only these words.
-	update := store.TaskUpdate{Status: status, Progress: progress,
+	// The next round may be in a new session, which has only these words. So
+	// what was done before the task began stays in front of them.
+	kept := progress
+	if before := handedOver(task.Progress); before != "" && progress != "" {
+		kept = before + "\n\n" + progress
+	}
+	update := store.TaskUpdate{Status: status, Progress: kept,
 		Source: memory.AddTold(told, memory.WithSource(turnCtx, who.Source()))}
 	if status == store.TaskWorking {
 		// Soon, but not instantly: a task that spins on nothing must not

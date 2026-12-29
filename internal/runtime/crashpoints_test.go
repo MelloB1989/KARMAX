@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
@@ -366,5 +369,147 @@ func TestATaskIsToldWhatWentOutInTheRequestsFirstSecond(t *testing.T) {
 	}
 	if !strings.Contains(first, "here is the invoice") {
 		t.Errorf("the task's first round is not told of the invoice: %q", first)
+	}
+}
+
+// interruptedRequest is a request whose turn died, begun a minute ago.
+func interruptedRequest(t *testing.T, rt *KarmaxRuntime, id, kind string) store.AgentTurn {
+	t.Helper()
+	req := agent.NewRequest(id, kind)
+	req.Text, req.Asked, req.AgentID, req.Started = "Send the client the invoice.", "send it", "nexus", time.Now().Add(-time.Minute)
+	row := store.AgentTurn{ID: "turn-" + id, AgentID: "nexus", EventID: id, EventKind: kind, EventJSON: req.JSON(), Attempt: 1, StartedAt: req.Started}
+	if _, err := rt.store.StartAgentTurn(row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// wentOut puts a message on record that went out, and under which turn.
+func wentOut(t *testing.T, rt *KarmaxRuntime, n int, producer, chat, text, turn string) {
+	t.Helper()
+	id := fmt.Sprintf("out-%03d", n)
+	if err := rt.store.SaveChannelMessage(store.StoredChannelMessage{ID: id, ChannelID: chat, ChannelType: "whatsapp",
+		SenderID: producer, Direction: "outbound", Content: text}); err != nil {
+		t.Fatal(err)
+	}
+	if turn == "" {
+		return
+	}
+	raw, err := json.Marshal(comms.SendRecord{Service: "whatsapp", Target: chat, Text: text, Turn: turn, State: comms.SendSent, At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.store.KVSet("comms.sends", id, string(raw), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The messages of others do not crowd out what a request had sent itself, and
+// are not told as its own.
+func TestATaskIsToldOfItsOwnRequestsSendsAmongManyOthers(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	for _, c := range []struct{ kind, turn string }{
+		{agent.RequestChat, "req-many"},
+		{agent.RequestAsk, agent.WorkflowTurn + "1"},
+	} {
+		t.Run(c.kind, func(t *testing.T) {
+			rt := sessionRuntime(t)
+			row := interruptedRequest(t, rt, "req-many", c.kind)
+			for i := range 15 {
+				wentOut(t, rt, i, comms.ProducerLoop, "a-list", fmt.Sprintf("loop post %d", i), "")
+				wentOut(t, rt, 100+i, "", "somebody", fmt.Sprintf("other answer %d", i), "evt-other")
+			}
+			wentOut(t, rt, 200, "", "a-client", "here is the invoice", c.turn)
+			wentOut(t, rt, 201, "", "a-client", "sent by nobody knows whom", "")
+			if !rt.recoverRequest(row) {
+				t.Fatal("no task goes on with the request")
+			}
+			task, _, err := rt.store.GetTaskForRequest("req-many")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"here is the invoice", "sent by nobody knows whom"} {
+				if !strings.Contains(task.Progress, want) {
+					t.Errorf("not told of %q: %s", want, task.Progress)
+				}
+			}
+			if strings.Contains(task.Progress, "other answer") || strings.Contains(task.Progress, "loop post") {
+				t.Errorf("told of others' messages: %s", task.Progress)
+			}
+		})
+	}
+}
+
+// A list that is cut keeps the newest and says that it was cut.
+func TestATaskIsToldWhenTheListOfSendsIsCut(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	rt := sessionRuntime(t)
+	row := interruptedRequest(t, rt, "req-long", agent.RequestChat)
+	for i := range maxSentListed + 3 {
+		wentOut(t, rt, i, "", "a-client", fmt.Sprintf("page %d.", i), "req-long")
+		if _, err := rt.store.DB().Exec(`UPDATE channel_messages SET created_at = ? WHERE id = ?`,
+			time.Now().Add(time.Duration(i-40)*time.Second).UTC().Format(time.DateTime), fmt.Sprintf("out-%03d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !rt.recoverRequest(row) {
+		t.Fatal("no task goes on with the request")
+	}
+	task, _, err := rt.store.GetTaskForRequest("req-long")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(task.Progress, "3 earlier sends that are not listed") || strings.Contains(task.Progress, "page 2.") ||
+		!strings.Contains(task.Progress, "page 3.") || !strings.Contains(task.Progress, "page 22.") {
+		t.Errorf("told: %s", task.Progress)
+	}
+}
+
+// What went out before the task began is told in every round, for a later one may
+// be in a new session.
+func TestEveryRoundOfATaskIsToldWhatWentOutBeforeIt(t *testing.T) {
+	rt := sessionRuntime(t)
+	home := t.TempDir()
+	script := `#!/bin/bash
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + home + `/given"
+  echo "$$" >> "` + home + `/sessions"
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"Wrote the summary.\nSTATUS: working","num_turns":1,"duration_ms":10,"usage":{}}'
+done
+`
+	if err := os.WriteFile(rt.cfg.Harness.Binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rt.cfg.Harness.Kinds = map[string]config.HarnessKindConfig{"task": {MaxTurns: 1}}
+	rt.harness = rt.startHarness()
+	t.Cleanup(func() { rt.harness.Shutdown() })
+	row := interruptedRequest(t, rt, "req-rounds", agent.RequestChat)
+	wentOut(t, rt, 1, "", "a-client", "here is the invoice", "req-rounds")
+	if !rt.recoverRequest(row) {
+		t.Fatal("no task goes on with the request")
+	}
+	for range 3 {
+		task, _, err := rt.store.GetTaskForRequest("req-rounds")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt.runTaskRound(t.Context(), task)
+	}
+	given, _ := os.ReadFile(home + "/given")
+	rounds := strings.Split(strings.TrimSpace(string(given)), "\n")
+	if len(rounds) != 3 {
+		t.Fatalf("%d rounds ran: %s", len(rounds), given)
+	}
+	pids, _ := os.ReadFile(home + "/sessions")
+	if p := strings.Fields(string(pids)); p[0] == p[1] {
+		t.Fatal("the second round was in the first one's session, the test proves nothing")
+	}
+	for i, r := range rounds {
+		if n := strings.Count(r, "here is the invoice"); n != 1 {
+			t.Errorf("round %d is told of the invoice %d times: %s", i+1, n, r)
+		}
+		if i > 0 && !strings.Contains(r, "Wrote the summary.") {
+			t.Errorf("round %d is not told what the last one did: %s", i+1, r)
+		}
 	}
 }

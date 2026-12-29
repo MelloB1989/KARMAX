@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -120,17 +122,42 @@ func requestGoal(req *agent.Request) string {
 	return b.String()
 }
 
+// The words around the list of what the turn before a task had done, by which
+// handedOver finds it again in the task's progress.
+const (
+	handedOverStart = "Taken over from the turn that started it ("
+	handedOverList  = " That turn had already done:\n"
+	handedOverEnd   = "Check what those left behind before redoing any of it."
+)
+
+// handedOver is that list, with its words, from the start of a task's
+// progress; empty when there is none.
+func handedOver(progress string) string {
+	if !strings.HasPrefix(progress, handedOverStart) {
+		return ""
+	}
+	list := strings.Index(progress, handedOverList)
+	if list < 0 {
+		return ""
+	}
+	end := strings.Index(progress[list:], "\n"+handedOverEnd)
+	if end < 0 {
+		return ""
+	}
+	return progress[:list+end+1+len(handedOverEnd)]
+}
+
 // handoffProgress is where the task starts from: why the turn stopped and
 // what it already did, so nothing is done twice.
 func handoffProgress(h agent.Handoff) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Taken over from the turn that started it (%s).", orDefault(h.Why, "it could not finish"))
+	fmt.Fprintf(&b, handedOverStart+"%s).", orDefault(h.Why, "it could not finish"))
 	if len(h.Done) > 0 {
-		b.WriteString(" That turn had already done:\n")
+		b.WriteString(handedOverList)
 		for _, d := range h.Done {
 			b.WriteString("- " + d + "\n")
 		}
-		b.WriteString("Check what those left behind before redoing any of it.")
+		b.WriteString(handedOverEnd)
 	} else {
 		b.WriteString(" It had done nothing yet that KARMAX can see.")
 	}
@@ -462,6 +489,10 @@ func toolNames(calls []harness.ToolCall) []string {
 	return out
 }
 
+// maxSentListed is how many sends of an interrupted request its task is told of
+// one by one.
+const maxSentListed = 20
+
 // recoverRequest continues a request whose turn the daemon died during and
 // whose caller is gone with it (a workflow's ask, the app's chat): it can only
 // go on as a task.
@@ -473,12 +504,16 @@ func (rt *KarmaxRuntime) recoverRequest(t store.AgentTurn) bool {
 	}
 	var done []string
 	sent, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) {
-		return rt.store.ListOutboundSince(req.Started.Truncate(time.Second), 20)
+		return rt.store.ListOutboundSince(req.Started.Truncate(time.Second), math.MaxInt)
 	})
+	sent = slices.DeleteFunc(sent, func(m store.StoredChannelMessage) bool { return !comms.IsAnswerProducer(m.SenderID) })
+	sent = agent.WithoutOthersSends(rt.store, rt.log, t, sent)
+	if cut := len(sent) - maxSentListed; cut > 0 {
+		done = append(done, fmt.Sprintf("%d earlier sends that are not listed here, only the newest %d are: look before repeating a send", cut, maxSentListed))
+		sent = sent[cut:]
+	}
 	for _, m := range sent {
-		if comms.IsAnswerProducer(m.SenderID) {
-			done = append(done, fmt.Sprintf("sent to %s: %q", m.ChannelID, clip(m.Content, 120)))
-		}
+		done = append(done, fmt.Sprintf("sent to %s: %q", m.ChannelID, clip(m.Content, 120)))
 	}
 	if err != nil {
 		rt.log.Warn("could not list what an interrupted request had sent", zap.String("request", req.ID), zap.Error(err))

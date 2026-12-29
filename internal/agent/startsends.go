@@ -133,6 +133,38 @@ func SpokeBeforeStart(st *store.Store, log *zap.Logger, t store.AgentTurn, said 
 	return slices.ContainsFunc(whose, func(w whoseSend) bool { return w == itsOwn || w == nobodySays })
 }
 
+// WithoutOthersSends drops from rows what the ledger of sends has under another
+// turn than t, which a process that is gone left open. What nobody has on record
+// stays: a send told of once too often is better than one made twice.
+func WithoutOthersSends(st *store.Store, log *zap.Logger, t store.AgentTurn, rows []store.StoredChannelMessage) []store.StoredChannelMessage {
+	if len(rows) == 0 || !comms.SendOnce() {
+		return rows // nothing is written down of whose a send is
+	}
+	ids := []string{t.EventID}
+	if t.EventKind == RequestAsk {
+		// A workflow's question sends under an id of its own (WorkflowTurn),
+		// which its request does not know: any of those may be this one's.
+		ledger, err := store.ReadTwice(func() ([]comms.SendRecord, error) { return comms.Sends(st) })
+		if err != nil {
+			log.Warn("could not read whose the sends since a request began are", zap.String("request", t.EventID), zap.Error(err))
+			return rows
+		}
+		for _, s := range ledger {
+			if strings.HasPrefix(s.Turn, WorkflowTurn) {
+				ids = append(ids, s.Turn)
+			}
+		}
+	}
+	whose := judgeSends(st, log, ids, rows, func(time.Time) bool { return false })
+	var out []store.StoredChannelMessage
+	for i, r := range rows {
+		if whose[i] != anotherTurns {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // besideBeforeStart says whether something else may have been at work at a time
 // before this process: a turn that was open then, or a task that was in hand or
 // has been touched since. The rows do not say when a model was asked or when a
