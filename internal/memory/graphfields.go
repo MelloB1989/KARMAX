@@ -7,6 +7,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"path"
 	"regexp"
@@ -285,7 +286,43 @@ func (m *Manager) toldAt(docs []string, now time.Time) (map[string]time.Time, er
 			out[r.Doc] = laterOf(out[r.Doc], at)
 		}
 	}
-	return out, err
+	return out, errors.Join(err, m.factsToldAt(docs, now, out))
+}
+
+// factsToldAt is toldAt for the documents of structured facts, which have no
+// record of their own: the rules hold where each is from.
+func (m *Manager) factsToldAt(docs []string, now time.Time, out map[string]time.Time) error {
+	f := m.rules()
+	if !f.on() || !slices.ContainsFunc(docs, IsFactPath) {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sp, err := f.space(m.namespace)
+	if err != nil {
+		return err
+	}
+	for _, doc := range docs {
+		var e MemoryEntry
+		d := sp.docs[doc]
+		q := sp.questions[d.Question]
+		if q == nil || json.Unmarshal([]byte(d.Entry), &e) != nil {
+			continue
+		}
+		// The document names the first telling of its value to its boundary.
+		for _, v := range q.values {
+			same := slices.DeleteFunc(slices.Clone(v.said), func(t telling) bool { return t.Source.Boundary != e.Source.Boundary })
+			if len(same) == 0 || same[0].Source.MessageID != e.Source.MessageID || !strings.Contains(e.Content, oneLine(same[0].Text)) {
+				continue
+			}
+			for _, t := range same {
+				if at := t.Source.toldAt(); !at.After(now) {
+					out[docKey(m.namespace, doc)] = laterOf(out[docKey(m.namespace, doc)], at)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // file gives the nodes their date and subject. held are the documents the tree

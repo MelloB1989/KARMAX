@@ -652,3 +652,69 @@ func TestTheGraphLogsNothingOfAMemory(t *testing.T) {
 		}
 	}
 }
+
+// datesIn are the dates of the structured facts' documents that begin with a text.
+func datesIn(t *testing.T, m *Manager, text string) (out []string) {
+	t.Helper()
+	f := m.rules()
+	f.mu.Lock()
+	sp, err := f.space(m.namespace)
+	var paths []string
+	if err == nil {
+		for p, d := range sp.docs {
+			var e MemoryEntry
+			if json.Unmarshal([]byte(d.Entry), &e) == nil && strings.HasPrefix(e.Content, text) {
+				paths = append(paths, p)
+			}
+		}
+	}
+	f.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	told, err := m.toldAt(paths, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		out = append(out, rfc3339(told[docKey(m.namespace, p)]))
+	}
+	return out
+}
+
+func TestAStructuredFactThatATimerRewordsKeepsItsDate(t *testing.T) {
+	set := CarrySource(WithSource(context.Background(), direct("ana").Source()), nil)
+	for name, c := range map[string]struct {
+		by   Source
+		want time.Time
+	}{
+		"a timer":  {SourceOf(bus.NewEvent(bus.EventTimerFired, "a", set)), dayOne.Add(10 * day)},
+		"a person": {Internal("app"), dayOne.Add(20 * day)},
+	} {
+		b, h := movedHandle(t)
+		b.later(10 * day)
+		const text = "The staging host of Kite is cedar."
+		if err := b.m.Update(WithEveryMemory(WithSource(context.Background(), c.by)), h, text); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := datesIn(t, b.m, text), []string{rfc3339(c.want)}; !slices.Equal(got, want) {
+			t.Errorf("%s: dated %q, want %q", name, got, want)
+		}
+	}
+}
+
+// What a note ends is dated by its telling, not by the day the note is about.
+func TestAFactThatANoteEndsHasTheDateOfTheTelling(t *testing.T) {
+	b := newFacts(t, FactsTold, 0)
+	b.say("ana", "team", host("alder", KindStated))
+	b.later(10 * day)
+	f, ends := b.m.rules(), b.now.Add(30*day)
+	entry := MemoryEntry{Content: host("alder", KindStated).Text, CreatedAt: b.now, OccurredAt: dayOne.Add(5 * day), ExpiresAt: &ends,
+		Source: ChatSource("chat", "acct", "team", "ana", "note", b.now)}
+	if err := b.m.answersEnd(context.Background(), f, entry); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := datesIn(t, b.m, entry.Content), []string{rfc3339(b.now)}; !slices.Equal(got, want) {
+		t.Errorf("dated %q, want %q", got, want)
+	}
+}
