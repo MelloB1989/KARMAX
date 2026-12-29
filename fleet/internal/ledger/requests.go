@@ -111,7 +111,12 @@ type Request struct {
 	Tell                               int  // what its asker is still to be told: TellEnd, TellUnheard or nothing
 	Quiet                              bool // the inbox alone has it: no push. AddRequest reads it, and nothing keeps it
 	People                             []RequestPerson
-	Except                             []string // logins or emails, in lower case, of those who are never asked
+	Holds                              []string  // the plan tasks of its project that wait for the answer
+	Production                         bool      // an urgent one about production: it is brought to mind at night too
+	Remind, Reminded                   time.Time // when it is brought to mind next and was last, zero for never; AddRequest leaves both
+	Reminds                            int       // how often on that day
+	Changes                            bool      // it takes the place of an open one only, else ErrRequestOver. AddRequest reads it, and nothing keeps it
+	Except                             []string  // logins or emails, in lower case, of those who are never asked
 }
 
 // RequestPerson is somebody who was asked.
@@ -159,6 +164,9 @@ func RequestOf(key string) (id int64) {
 // ErrNoRequest is a request the ledger does not have.
 var ErrNoRequest = errors.New("no such request")
 
+// ErrRequestOver is a change of a request that ended meanwhile.
+var ErrRequestOver = errors.New("this request is over")
+
 func unixOr0(t time.Time) int64 {
 	if t.IsZero() {
 		return 0
@@ -204,15 +212,17 @@ func (db *DB) AddRequest(r Request, replaces int64, class string, push time.Time
 			}
 			if closed, err := closeRequest(tx, replaces, RequestWithdrawn, RequestAnswer{}, false, r.Created); err != nil {
 				return err
+			} else if !closed && r.Changes {
+				return ErrRequestOver
 			} else if closed {
 				if _, err := tx.Exec(`DELETE FROM notifications WHERE key=?`, RequestKey(replaces)); err != nil {
 					return err
 				}
 			}
 		}
-		res, err := tx.Exec(`INSERT INTO requests(key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, tell, except_people)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) WHERE key <> '' DO NOTHING`, r.Key, r.Asker, r.Project, r.Role, r.Topic, r.Kind, r.Title, r.Body, r.Link,
-			string(choices), string(about), r.Authority, r.Urgent, r.Created.Unix(), unixOr0(r.Deadline), r.Step, unixOr0(r.Next), r.State, r.Tell, strings.Join(r.Except, "\n"))
+		res, err := tx.Exec(`INSERT INTO requests(key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, tell, except_people, holds, production)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) WHERE key <> '' DO NOTHING`, r.Key, r.Asker, r.Project, r.Role, r.Topic, r.Kind, r.Title, r.Body, r.Link,
+			string(choices), string(about), r.Authority, r.Urgent, r.Created.Unix(), unixOr0(r.Deadline), r.Step, unixOr0(r.Next), r.State, r.Tell, strings.Join(r.Except, "\n"), strings.Join(r.Holds, "\n"), r.Production)
 		if err != nil {
 			return err
 		}
@@ -328,10 +338,13 @@ func closeRequest(tx *sql.Tx, id int64, state string, a RequestAnswer, tell bool
 		return false, err
 	}
 	_, err = tx.Exec(`UPDATE notifications SET read=?, push=CASE push WHEN 'waits' THEN 'none' ELSE push END WHERE key=? AND read IS NULL`, now.Unix(), RequestKey(id))
+	if err == nil {
+		err = settleReminders(tx, id, now)
+	}
 	return err == nil, err
 }
 
-const requestCols = `id, key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, choice, words, by, surface, closed, tell, except_people`
+const requestCols = `id, key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, choice, words, by, surface, closed, tell, except_people, holds, production, COALESCE(remind,0), reminds, reminded`
 
 func (db *DB) requests(where string, args ...any) ([]Request, error) {
 	rows, err := db.sql.Query(`SELECT `+requestCols+` FROM requests WHERE `+where, args...)
@@ -343,16 +356,20 @@ func (db *DB) requests(where string, args ...any) ([]Request, error) {
 	at := map[int64]int{}
 	for rows.Next() {
 		var r Request
-		var choices, about, except string
-		var created, deadline, next, closed int64
+		var choices, about, except, holds string
+		var created, deadline, next, closed, remind, reminded int64
 		if err := rows.Scan(&r.ID, &r.Key, &r.Asker, &r.Project, &r.Role, &r.Topic, &r.Kind, &r.Title, &r.Body, &r.Link, &choices, &about, &r.Authority, &r.Urgent,
-			&created, &deadline, &r.Step, &next, &r.State, &r.Answer.Choice, &r.Answer.Words, &r.Answer.By, &r.Answer.Surface, &closed, &r.Tell, &except); err != nil {
+			&created, &deadline, &r.Step, &next, &r.State, &r.Answer.Choice, &r.Answer.Words, &r.Answer.By, &r.Answer.Surface, &closed, &r.Tell, &except, &holds, &r.Production, &remind, &r.Reminds, &reminded); err != nil {
 			return nil, err
 		}
 		if err := errors.Join(json.Unmarshal([]byte(choices), &r.Choices), json.Unmarshal([]byte(about), &r.About)); err != nil {
 			return nil, fmt.Errorf("request %d: %w", r.ID, err)
 		}
 		r.Created, r.Deadline, r.Next, r.Answer.At = time.Unix(created, 0), timeOr0(deadline), timeOr0(next), timeOr0(closed)
+		r.Remind, r.Reminded = timeOr0(remind), timeOr0(reminded)
+		if holds != "" {
+			r.Holds = strings.Split(holds, "\n")
+		}
 		if except != "" {
 			r.Except = strings.Split(except, "\n")
 		}

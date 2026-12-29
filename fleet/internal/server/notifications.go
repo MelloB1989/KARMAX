@@ -249,6 +249,8 @@ func (n *Notifier) shows(ctx context.Context, c *Caller, l []ledger.Notification
 		}
 		switch kind := x.Kind; {
 		case id != 0:
+		case ledger.IsReminder(x.Key):
+			ok, err = n.showsReminder(ctx, c, &x, people)
 		case kind == fleetapi.NotifyMessage:
 			ok = true
 		case kind == fleetapi.NotifyApproval:

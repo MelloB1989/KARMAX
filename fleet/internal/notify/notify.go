@@ -370,6 +370,7 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 	}
 	loud := map[int64]bool{} // no quiet hours hold it back
 	for i, n := range due {
+		loud[n.ID] = ledger.IsLoudReminder(n.Key)
 		if r, ok := requests[ledger.RequestOf(n.Key)]; ok {
 			due[i].Kind, loud[n.ID] = r.Kind, r.Urgent
 		}

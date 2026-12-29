@@ -14,6 +14,9 @@ type Requests struct {
 	NextAfter time.Duration `yaml:"next_after"`
 	// OperatorsAfter is how long it waits before every operator is; default 4h.
 	OperatorsAfter time.Duration `yaml:"operators_after"`
+	// Remind is how long after the last word everybody asked is asked again, when a request holds work and nobody more
+	// can be asked; default 3h, only outside the quiet hours.
+	Remind time.Duration `yaml:"remind"`
 	// The clock stands still from QuietFrom to QuietTo (default 21:00 and 08:00) but for what is urgent. The same time
 	// twice is never.
 	QuietFrom string `yaml:"quiet_from"`
@@ -54,6 +57,7 @@ const MostExpire = 29 * 24 * time.Hour
 // Filled is r with its defaults.
 func (r Requests) Filled() Requests {
 	r.NextAfter, r.OperatorsAfter = cmp.Or(r.NextAfter, time.Hour), cmp.Or(r.OperatorsAfter, 4*time.Hour)
+	r.Remind = cmp.Or(r.Remind, 3*time.Hour)
 	r.QuietFrom, r.QuietTo = cmp.Or(r.QuietFrom, "21:00"), cmp.Or(r.QuietTo, "08:00")
 	r.DigestAt, r.Expire = cmp.Or(r.DigestAt, "09:00"), cmp.Or(r.Expire, 14*24*time.Hour)
 	r.ChatGroup = cmp.Or(r.ChatGroup, ChatGroupLater)
@@ -72,6 +76,9 @@ func (r Requests) check() error {
 	}
 	if r.NextAfter < time.Minute || r.OperatorsAfter < r.NextAfter {
 		return fmt.Errorf("requests: next_after %s and operators_after %s: want at least 1m, and the operators not before the next contact", r.NextAfter, r.OperatorsAfter)
+	}
+	if r.Remind < time.Hour || r.Remind > 7*24*time.Hour {
+		return fmt.Errorf("requests.remind %s: want 1h to 168h", r.Remind)
 	}
 	if !slices.Contains([]string{ChatGroupLater, ChatGroupNever, ChatGroupNow}, r.ChatGroup) {
 		return fmt.Errorf("requests.chat_group %q: want later, never or now", r.ChatGroup)
@@ -131,6 +138,28 @@ func (r Requests) After(from time.Time, d time.Duration, urgent bool) time.Time 
 
 // Awake says that t is outside the quiet hours.
 func (r Requests) Awake(t time.Time) bool { return r.After(t, 0, false).Equal(t) }
+
+// Local is t in the zone of these hours.
+func (r Requests) Local(t time.Time) time.Time {
+	loc, err := r.location()
+	if err != nil {
+		return t
+	}
+	return t.In(loc)
+}
+
+// Morning is when the next quiet hours after t end; without any, when the updates of a day are told.
+func (r Requests) Morning(t time.Time) time.Time {
+	r, t = r.Filled(), r.Local(t)
+	clock := r.QuietTo
+	if r.QuietFrom == r.QuietTo {
+		clock = r.DigestAt
+	}
+	if next := at(t, 0, clock); next.After(t) {
+		return next
+	}
+	return at(t, 1, clock)
+}
 
 // Digest is when what is only told goes out next.
 func (r Requests) Digest(now time.Time) time.Time {

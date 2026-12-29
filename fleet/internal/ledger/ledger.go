@@ -99,7 +99,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema + buildHostsSchema + leadMailSchema + leadIdleSchema + alertTriesSchema + heldAsksSchema + workTimeSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema + buildHostsSchema + leadMailSchema + leadIdleSchema + remindersSchema + alertTriesSchema + heldAsksSchema + workTimeSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -212,6 +212,11 @@ func migrate(db *sql.DB) error {
 		{"chat_queue", "claude", "TEXT NOT NULL DEFAULT ''"},
 		{"chat_answers", "words", "TEXT NOT NULL DEFAULT ''"},
 		{"requests", "except_people", "TEXT NOT NULL DEFAULT ''"},
+		{"requests", "remind", "INTEGER"},
+		{"requests", "reminds", "INTEGER NOT NULL DEFAULT 0"},
+		{"requests", "reminded", "INTEGER NOT NULL DEFAULT 0"},
+		{"requests", "holds", "TEXT NOT NULL DEFAULT ''"},
+		{"requests", "production", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, a := range adds {
 		var n int

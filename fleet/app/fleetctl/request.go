@@ -18,14 +18,18 @@ import (
 
 var requestUsage = `usage: fleetctl request <role|person> --kind question|approval|uat|review|blocked|update|deploy|live "<text>"
          [--body TEXT] [--choice id=label]... [--reason id]... [--danger id]... [--suggest id [--why TEXT]] [--topic T] [--about [type:]ref@version] [--link URL] [--key K]
-         [--authority fleet|karmax|github] [--deadline 48h] [--urgent] [--project P] [--json]
+         [--authority fleet|karmax|github] [--deadline 48h] [--urgent [--production]] [--holds T1,T2] [--project P] [--json]
        fleetctl request --kind fleet "<text>" [--body TEXT] [--link URL]
        fleetctl request ls [--all] [--project P] [--json]
        fleetctl request answer <id> [--choice ID] ["<text>"]
        fleetctl request withdraw <id>
+       fleetctl request change <id> [--to <role|person>] [--body TEXT] [--holds T1,T2] ["<text>"]
 A role is one of the project's contacts (fleetctl project show); operator is the fleet's admins. --reason names a choice
 that needs words with it. --suggest names the choice you would take and --why says why in a line: people see it, and
 nothing is chosen for it. A question with choices takes their own words too. The answer comes to whoever asked, as a message.
+--holds names the plan tasks that wait for the answer; the others go on. When everybody was asked and nobody answered,
+fleetd reminds them by day, those that ask it with --urgent every hour, with --production at night too. A review is
+reminded of only when it --holds something. change asks anew, under a new number, with other words or somebody else.
 --kind fleet is for what you need of the fleet itself: one more build host, a test sign-in, a broken agent. It goes to the
 orchestrator, not to people.
 What cannot be undone (delete, deploy, send, pay, merge) is asked with --kind approval, never as a question: a plain "yes"
@@ -54,6 +58,8 @@ func requestCmd(args []string) error {
 		return requestLs(args[1:])
 	case "answer", "withdraw":
 		return requestEnd(args[0], args[1:])
+	case "change":
+		return requestChange(args[1:])
 	}
 	in, asJSON, err := requestOf(args, time.Now())
 	if err != nil {
@@ -119,6 +125,8 @@ func requestOf(args []string, now time.Time) (in fleetapi.RequestAdd, asJSON boo
 		fs.StringVar(&about, "about", "", "")
 		fs.DurationVar(&deadline, "deadline", 0, "")
 		fs.BoolVar(&in.Urgent, "urgent", false, "")
+		fs.BoolVar(&in.Production, "production", false, "")
+		fs.Func("holds", "", holdsInto(&in.Holds))
 		fs.BoolVar(&asJSON, "json", false, "")
 		fs.Func("choice", "", func(s string) error {
 			id, label, _ := strings.Cut(s, "=")
@@ -214,11 +222,55 @@ func requestLs(args []string) error {
 				answer = strings.TrimSpace(fmt.Sprintf("%s %s (%s, %s)", a.Choice, strings.Join(strings.Fields(a.Text), " "), firstOf(a.By.Name, a.By.Login), a.Surface))
 			} else if x.Next != nil {
 				answer = fmt.Sprintf("next: %s at %s", x.Next.Who, x.Next.At.Local().Format("Mon 15:04"))
+			} else if !x.Remind.IsZero() {
+				answer = "reminded at " + x.Remind.Local().Format("Mon 15:04")
 			}
 			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", x.Request, x.Kind, firstOf(x.State, "told"), dash(x.Project), strings.Join(to, ", "), x.Title, answer)
 		}
 		return w.Flush()
 	})
+}
+
+// holdsInto reads plan tasks, by commas or one by one.
+func holdsInto(l *[]string) func(string) error {
+	return func(s string) error {
+		*l = append(*l, strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })...)
+		return nil
+	}
+}
+
+func requestChange(args []string) error {
+	var in fleetapi.RequestChange
+	_, pos, err := flags("request change", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&in.To, "to", "", "")
+		fs.StringVar(&in.Body, "body", "", "")
+		fs.Func("holds", "", holdsInto(&in.Holds))
+	})
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		return errors.New(requestUsage)
+	}
+	id, err := strconv.ParseInt(pos[0], 10, 64)
+	if err != nil {
+		return fmt.Errorf("request %q: want its number", pos[0])
+	}
+	in.Title = strings.Join(pos[1:], " ")
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	var out fleetapi.Request
+	if err := c.do("POST", fmt.Sprintf("%s%d/change", fleetapi.PathRequest, id), in, &out); err != nil {
+		return err
+	}
+	var to []string
+	for _, p := range out.People {
+		to = append(to, firstOf(p.Name, p.Login))
+	}
+	fmt.Printf("request %d is request %d now: asked: %s\n", id, out.Request, strings.Join(to, ", "))
+	return nil
 }
 
 func requestEnd(verb string, args []string) error {

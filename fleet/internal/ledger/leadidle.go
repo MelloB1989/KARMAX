@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -104,10 +105,12 @@ func (db *DB) LeadBuilds(project string, leads []string) (bool, error) {
 	return is, err
 }
 
-// LeadAsk is what a lead asked a person and has no answer to; Task is the task it is about, "" when it names none.
+// LeadAsk is what a lead asked a person and has no answer to; Task is the task it is about, "" when it names none, and
+// Holds are the plan tasks that a request says wait for the answer.
 type LeadAsk struct {
-	Task string
-	At   time.Time
+	Task  string
+	Holds []string
+	At    time.Time
 }
 
 // LeadAsks is what a project's lead, by any of its names, asked a person, or one of people, and has no answer to: a
@@ -119,9 +122,9 @@ func (db *DB) LeadAsks(project string, leads, people []string, now time.Time) ([
 	args = append(append(args, Pending, now.Unix(), ApprovalMemory), names...)
 	args = append(append(append(args, KindQuestion), names...), idsOf(people, func(s string) string { return s })...)
 	args = append(append(args, names...), KindAnswer)
-	rows, err := db.sql.Query(`SELECT '', created FROM requests WHERE project=? AND state='open' AND asker IN `+in+`
-		UNION ALL SELECT COALESCE(task,''), at FROM approvals WHERE state=? AND expires>? AND COALESCE(kind,'')<>? AND agent IN `+in+`
-		UNION ALL SELECT COALESCE(q.task,''), q.at FROM relays q WHERE q.kind=? AND q.sender IN `+in+`
+	rows, err := db.sql.Query(`SELECT '', holds, created FROM requests WHERE project=? AND state='open' AND asker IN `+in+`
+		UNION ALL SELECT COALESCE(task,''), '', at FROM approvals WHERE state=? AND expires>? AND COALESCE(kind,'')<>? AND agent IN `+in+`
+		UNION ALL SELECT COALESCE(q.task,''), '', q.at FROM relays q WHERE q.kind=? AND q.sender IN `+in+`
 			AND (q.recipient LIKE '%@%' OR q.recipient IN (`+placeholders(len(people))+`))
 			AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.recipient IN `+in+` AND a.id>q.id
 				AND (a.reply_to=q.id OR (q.thread IS NOT NULL AND a.thread=q.thread) OR (q.task IS NOT NULL AND a.task=q.task AND a.sender IS NOT (SELECT agent FROM tasks WHERE id=q.task))
@@ -133,9 +136,13 @@ func (db *DB) LeadAsks(project string, leads, people []string, now time.Time) ([
 	var out []LeadAsk
 	for rows.Next() {
 		var q LeadAsk
+		var holds string
 		var at int64
-		if err := rows.Scan(&q.Task, &at); err != nil {
+		if err := rows.Scan(&q.Task, &holds, &at); err != nil {
 			return nil, err
+		}
+		if holds != "" {
+			q.Holds = strings.Split(holds, "\n")
 		}
 		q.At = time.Unix(at, 0)
 		out = append(out, q)
