@@ -527,9 +527,20 @@ requests:                   # all optional
   digest_at: "09:00"
   expire: 336h              # of a request that names no deadline; at most 696h
   chat: true                # to people's own chats too, through KARMAX (needs karmax.asks); off unless set
+  chat_to: [ada@example.com]  # logins of the only people whose chats get requests; everybody unless set
+  chat_group: later         # what is asked of all operators, in their chats: later (default) | never | now
 projects:
   require_contacts: true    # no project without a contact with the role owner; off unless set
 ```
+
+To a chat comes only what waits for that very person: a question, a blocker, an approval, a test or a review asked of them. What is asked of all
+operators is in their inboxes at once, but in a chat, with `chat_group: later`, only when nobody answered for `next_after`, or at once when it is
+`urgent`; then one operator gets it after the other, each after another `next_after` (15 minutes when urgent), until somebody answers. With one
+operator only, it is asked of them. `update`, `deploy` and `live` stay in the inbox, unless they are urgent or the person has no way into the fleet: their
+updates come once a day. What is decided elsewhere (`authority: github`) comes as its title and link, and is marked done in the chat when it is
+settled. A question for one's own words is answered by its code, by quoting it or in its thread; any other message in that chat goes to the
+assistant as always. fleetd reads `fleet.yaml` when it starts: a longer `chat_to` needs a restart. `chat_to` and `chat_group`
+hold for project approvals too (AGENT-FLEET.md, Project approvals).
 
 Phones are reached only when `fleet.yaml` says so:
 

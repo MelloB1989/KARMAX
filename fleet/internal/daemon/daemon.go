@@ -480,6 +480,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	f.tendShared(now)        // projectnotes.go
 	f.tendStanding(ctx, now) // standing.go
 	f.alertHeld(ctx, now)
+	f.sendHeldAsks(ctx, now) // heldasks.go
 	f.probeSandboxes(ctx, now)
 	if now.Sub(f.lastRetain) > 24*time.Hour {
 		th := f.cfg.Thresholds
