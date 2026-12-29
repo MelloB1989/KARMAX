@@ -272,7 +272,8 @@ func DiscoverFleet(st *tailnet.Status, say io.Writer, prev Fleet, ask bool) (Fle
 			return Fleet{}, refuse
 		}
 	}
-	f := Fleet{Tailnet: st.Tailnet, URL: fs[0].url, Host: fs[0].peer.Name(), Reached: time.Now(), Device: fs[0].peer.ID, Trusted: st.Trusted(fs[0].peer)}
+	f := Fleet{Tailnet: st.Tailnet, URL: fs[0].url, Host: fs[0].peer.Name(), Reached: time.Now(), Device: fs[0].peer.ID, Trusted: st.Trusted(fs[0].peer),
+		Named: len(trusted) == 0} // then the person was asked
 	if err := SaveFleet(f); err != nil {
 		return Fleet{}, err
 	}

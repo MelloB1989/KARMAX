@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -39,7 +40,7 @@ func ReadOperatorToken(file string) (string, error) {
 	if !fi.Mode().IsRegular() {
 		return "", fmt.Errorf("operator token %s: not a regular file", file)
 	}
-	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 && runtime.GOOS != "windows" { // there the mode says nothing of who may read it
 		return "", fmt.Errorf("operator token %s is mode %04o: others may read it; chmod 600 it first", file, perm)
 	}
 	b, err := os.ReadFile(file)
@@ -47,6 +48,11 @@ func ReadOperatorToken(file string) (string, error) {
 		return "", fmt.Errorf("operator token: %w", err)
 	}
 	return strings.TrimSpace(string(b)), nil
+}
+
+// envTokenFor: the environment has a token for the host of tailnet.
+func envTokenFor(tailnet string) bool {
+	return strings.TrimSpace(os.Getenv(OperatorTokenEnv)) != "" && strings.EqualFold(strings.TrimSpace(os.Getenv(OperatorTokenTailnetEnv)), tailnet)
 }
 
 // OperatorTokenTailnetEnv names the tailnet whose fleet FLEET_OPERATOR_TOKEN is for.

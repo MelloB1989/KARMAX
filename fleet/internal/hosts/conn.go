@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -86,7 +87,7 @@ func (c *Conn) moved(err error) bool {
 
 // reachedNow records that the tailnet's fleetd answered, at most once a minute.
 func (c *Conn) reachedNow() {
-	if c.Tailnet == "" && c.id == "" || time.Since(c.Reached) < time.Minute {
+	if c.Tailnet == "" && c.id == "" || justNow(c.Reached, time.Now()) {
 		return
 	}
 	c.Reached = time.Now()
@@ -110,7 +111,7 @@ func (c *Conn) Open(ctx context.Context, method, path string, body io.Reader, hd
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
-	tr := &http.Transport{Proxy: proxyFor, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+	tr := &http.Transport{Proxy: proxyFor, DialContext: dialTo(&net.Dialer{Timeout: 10 * time.Second}),
 		ExpectContinueTimeout: 3 * time.Second, DisableKeepAlives: true}
 	resp, err := (&http.Client{Transport: c.carry(c.over(tr))}).Do(req)
 	if err != nil {
@@ -141,9 +142,9 @@ type Conn struct {
 	Tailnet, Host string
 	Reached       time.Time
 	Looked        bool
-	// here, when set, says before each request why this may not be the host
-	// that Base was saved for.
-	here func(ctx context.Context, token bool) error
+	// here, when set, is the carrier's: it checks before each request that this
+	// is the host that Base was saved for.
+	here func(ctx context.Context, token bool) (netip.Addr, error)
 	id   string // its host in the book; "" when it is not known to be one
 	// What a Book sets: the connections to use, itself, and whether the host
 	// is another machine though its address is a loopback one.
@@ -181,7 +182,7 @@ func (c *Conn) send(method, path string, in, out any) error {
 	// A connect fleetd does not answer (its host is down) fails in seconds,
 	// not the minutes TCP would wait: callers retry, or queue (tell).
 	// One request, one connection: kept, each would stay open for good, for no other call has this transport.
-	tr := &http.Transport{Proxy: proxyFor, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, DisableKeepAlives: true}
+	tr := &http.Transport{Proxy: proxyFor, DialContext: dialTo(&net.Dialer{Timeout: 10 * time.Second}), DisableKeepAlives: true}
 	resp, err := (&http.Client{Timeout: timeout, Transport: c.carry(c.over(tr))}).Do(req)
 	if err != nil {
 		return fmt.Errorf("fleetd unreachable at %s: %w", c.Base, err)
@@ -257,7 +258,7 @@ func (c *Conn) FleetOperatorToken() (string, error) {
 			}
 		}
 		if n := f.on(c.Tailnet); env != "" && strings.EqualFold(names, c.Tailnet) && n > 1 {
-			NoteToken(fmt.Sprintf("%s is not sent: %d hosts are saved on tailnet %s, and it does not say which it is for", OperatorTokenEnv, n, c.Tailnet))
+			NoteToken(fmt.Sprintf("%s is not sent: %d hosts are saved on tailnet %s, and it does not say which it is for. If one of them is a machine you no longer use, %s hosts rm <host> forgets it", OperatorTokenEnv, n, c.Tailnet, Program))
 			env = ""
 		}
 	}

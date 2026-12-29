@@ -4,13 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 )
@@ -22,9 +21,11 @@ import (
 type carrier struct {
 	base         *url.URL
 	token, agent string
-	// here is asked before each request: an error when this may not be the
-	// host the token was saved for. nil when nothing can tell.
-	here func(ctx context.Context, token bool) error
+	// here is asked before each request: the address of the very host the
+	// credentials were saved for, or an error when this may not be it. It may
+	// have no address to give only for a request without credentials. nil for
+	// an address that a person or a container gave together with its token.
+	here func(ctx context.Context, token bool) (netip.Addr, error)
 	next http.RoundTripper
 }
 
@@ -32,23 +33,32 @@ type carrier struct {
 const maxErrorBody = 1 << 20
 
 func (c *carrier) RoundTrip(req *http.Request) (*http.Response, error) {
-	if err := c.may(req); err != nil {
+	at, err := c.may(req)
+	if err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
 		return nil, err
 	}
-	out := req.Clone(req.Context())
+	ctx := req.Context()
+	if at.IsValid() {
+		ctx = context.WithValue(ctx, checkedKey{}, checked{host: req.URL.Host, name: hostPort(req.URL.String()), at: at})
+	}
+	out := req.Clone(ctx)
 	if c.token != "" {
 		out.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	if c.agent != "" {
 		out.Header.Set(identity.Header, c.agent)
 	}
+	if at.IsValid() && req.URL.Scheme == "http" {
+		sendTo(out, at)
+	}
 	resp, err := c.next.RoundTrip(out)
 	if err != nil {
 		return nil, err
 	}
+	resp.Request = req
 	if resp.StatusCode < 300 { // a switch to a websocket has its connection as its body
 		return resp, nil
 	}
@@ -77,14 +87,63 @@ func (c *carrier) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-func (c *carrier) may(req *http.Request) error {
+func (c *carrier) may(req *http.Request) (netip.Addr, error) {
 	if !sameOrigin(req.URL, c.base) || req.Host != "" && !strings.EqualFold(req.Host, req.URL.Host) {
-		return errors.New("a request to another address than the host's own is not sent")
+		return netip.Addr{}, errors.New("a request to another address than the host's own is not sent")
 	}
 	if c.here == nil {
-		return nil
+		return netip.Addr{}, nil
 	}
-	return c.here(req.Context(), c.token != "")
+	secret := c.token != "" || c.agent != ""
+	at, err := c.here(req.Context(), secret)
+	if err == nil && secret && !at.IsValid() {
+		err = errors.New("the host's address could not be checked: nothing was sent")
+	}
+	return at, err
+}
+
+// checked is the address that a request goes to, checked for this request, in
+// place of what a resolver says of its name.
+type checked struct {
+	host string // as the URL has it
+	name string // with its port
+	at   netip.Addr
+}
+
+type checkedKey struct{}
+
+// sendTo makes out's connection one to at. The Host header stays the name
+// that the person saved. (With https the connection is dialled to at as well,
+// see dialTo, under its name, which the certificate has to prove.)
+func sendTo(out *http.Request, at netip.Addr) {
+	_, port, _ := net.SplitHostPort(hostPort(out.URL.String()))
+	if out.Host == "" {
+		out.Host = out.URL.Host
+	}
+	out.URL.Host = net.JoinHostPort(at.String(), port)
+	if at.IsLoopback() {
+		return // no proxy is asked for it
+	}
+	if p, err := proxyFor(out); err == nil && p != nil && (p.Scheme == "http" || p.Scheme == "https") {
+		// Such a proxy goes where the request line says: that has to be the
+		// address, for a name would be looked up once more.
+		path := out.URL.EscapedPath()
+		if path == "" {
+			path = "/"
+		}
+		out.URL.Opaque = "//" + out.URL.Host + path
+	}
+}
+
+// dialTo is d's DialContext, to the checked address when the request has one.
+func dialTo(d *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if c, ok := ctx.Value(checkedKey{}).(checked); ok && strings.EqualFold(addr, c.name) {
+			_, port, _ := net.SplitHostPort(addr)
+			addr = net.JoinHostPort(c.at.String(), port)
+		}
+		return d.DialContext(ctx, network, addr)
+	}
 }
 
 // minSecret is the shortest credential that hide looks for: a shorter one
@@ -117,7 +176,13 @@ func sameOrigin(a, b *url.URL) bool {
 // carries a credential in clear text only one on this machine (Tailscale's
 // userspace mode has one): any other would read it.
 func proxyFor(req *http.Request) (*url.URL, error) {
-	p, err := proxyFromEnv(req)
+	asked := req
+	if c, ok := req.Context().Value(checkedKey{}).(checked); ok { // NO_PROXY names hosts as the person does
+		u := *req.URL
+		u.Host, u.Opaque = c.host, ""
+		asked = &http.Request{Method: req.Method, URL: &u, Header: req.Header}
+	}
+	p, err := proxyFromEnv(asked)
 	if err != nil || p == nil || req.URL.Scheme == "https" || req.Header.Get("Authorization") == "" && req.Header.Get(identity.Header) == "" {
 		return p, err
 	}
@@ -150,24 +215,6 @@ func (c *Conn) over(t http.RoundTripper) http.RoundTripper {
 		return c.way
 	}
 	return t
-}
-
-// onTailnet is nil when Tailscale says that this machine is on tailnet now.
-func onTailnet(ctx context.Context, tailnet string) error {
-	ts, err := Tailscaled()
-	if err != nil {
-		return fmt.Errorf("nothing was sent: Tailscale does not say which tailnet this is: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	st, err := UpStatus(ctx, ts, false)
-	if err != nil {
-		return fmt.Errorf("nothing was sent: Tailscale does not say which tailnet this is: %w", err)
-	}
-	if st.Tailnet != tailnet {
-		return fmt.Errorf("Tailscale is on tailnet %s now, not %s: nothing was sent", st.Tailnet, tailnet)
-	}
-	return nil
 }
 
 // HTTP is a client for c's host and no other: it attaches c's token itself,

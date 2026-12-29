@@ -33,7 +33,7 @@ var (
 func deskHTTP() *http.Transport {
 	deskTransportOnce.Do(func() {
 		deskTransport = &http.Transport{Proxy: proxyFor,
-			DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			DialContext:         dialTo(&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}),
 			MaxIdleConnsPerHost: 8, IdleConnTimeout: time.Minute}
 	})
 	return deskTransport

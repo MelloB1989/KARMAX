@@ -80,48 +80,94 @@ func (b *Book) tailscale(fresh bool) (*tailnet.Status, error) {
 	return st, err
 }
 
-// itself is nil when a tailnet address is h's device now. Tailscale vouches
-// for the device behind an address, so a name or an address that went to
-// another device is noticed before anything is sent.
-func (b *Book) itself(h *record, token bool) error {
+// onTailnet is what Tailscale says now, when this machine is on tailnet.
+func (b *Book) onTailnet(tailnet string, token bool) (*tailnet.Status, error) {
 	st, err := b.tailscale(token)
 	if err != nil {
-		return &heldBack{StateOff, fmt.Sprintf("Tailscale does not say which tailnet this is (%v)", err)}
+		return nil, &heldBack{StateOff, fmt.Sprintf("Tailscale does not say which tailnet this is (%v)", err)}
 	}
-	if st.Tailnet != h.Tailnet {
-		return &heldBack{StateNeedsSwitch, fmt.Sprintf("Tailscale is on tailnet %s now, not %s", st.Tailnet, h.Tailnet)}
+	if st.Tailnet != tailnet {
+		return nil, &heldBack{StateNeedsSwitch, fmt.Sprintf("Tailscale is on tailnet %s now, not %s", st.Tailnet, tailnet)}
+	}
+	return st, nil
+}
+
+// loopback is the address of a base on this machine itself.
+func loopback(base string) (netip.Addr, bool) {
+	u, err := url.Parse(base)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	if strings.EqualFold(u.Hostname(), "localhost") {
+		return netip.AddrFrom4([4]byte{127, 0, 0, 1}), true
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	return ip.Unmap(), err == nil && ip.Unmap().IsLoopback()
+}
+
+// addressOf is where p is: the address that base has, else p's own.
+func addressOf(p tailnet.Peer, base string) netip.Addr {
+	if u, err := url.Parse(base); err == nil {
+		if ip, err := netip.ParseAddr(u.Hostname()); err == nil {
+			return ip.Unmap()
+		}
+	}
+	ip, _ := p.IPv4()
+	return ip
+}
+
+// itself is the address of h's device, when that is what h's address names
+// now. Tailscale vouches for the device and for its address, so nothing
+// depends on what a resolver says. token: the request carries a credential.
+func (b *Book) itself(h *record, token bool) (netip.Addr, error) {
+	none := netip.Addr{}
+	st, err := b.onTailnet(h.Tailnet, token)
+	if err != nil {
+		return none, err
+	}
+	if ip, ok := loopback(h.URL); ok {
+		return ip, nil
 	}
 	p, ok := peerAt(st, h.URL)
 	switch {
-	case !ok && h.Device == "": // a name Tailscale does not know, as before
-		return nil
+	case !ok && h.Device != "":
+		return none, &heldBack{StateOff, "its device is not on the tailnet any more"}
+	case !ok && token:
+		return none, &heldBack{StateDenied, fmt.Sprintf("Tailscale knows no device at %s, so its token is not sent there; save it by its name or address on the tailnet: %s hosts add <address>", h.URL, Program)}
 	case !ok:
-		return &heldBack{StateOff, "its device is not on the tailnet any more"}
-	case p.ID == "" || p.ID == h.Device:
-		return nil
-	case h.Device == "":
-		return b.pin(h, p.ID)
+		return none, nil
 	}
+	at := addressOf(p, h.URL)
+	switch {
+	case p.ID == "" && token:
+		return none, &heldBack{StateDenied, "Tailscale does not say which device is at its address"}
+	case p.ID == "", p.ID == h.Device && !(token && h.Unconfirmed):
+		return at, nil
+	case h.Device == "":
+		return at, b.pin(h, p.ID, false)
+	}
+	// Another device, or one that was taken without the person's word.
 	tok, err := b.token(h)
 	if err != nil {
-		return err
+		return none, err
 	}
-	if tok != "" || !st.Trusted(p) {
-		return &heldBack{StateDenied, fmt.Sprintf("another device is at its address now; if you know it is yours, run %s hosts add %s", Program, h.URL)}
+	if token || tok != "" || envTokenFor(h.Tailnet) || !st.Trusted(p) {
+		return none, &heldBack{StateDenied, fmt.Sprintf("another device is at its address now; if you know it is yours, run %s hosts add %s", Program, h.URL)}
 	}
-	if err := b.pin(h, p.ID); err != nil {
-		return err
+	if err := b.pin(h, p.ID, true); err != nil {
+		return none, err
 	}
 	NoteToken(fmt.Sprintf("%s is a new device in Tailscale, and yours as before: it is used from now on", h.Name))
-	return nil
+	return at, nil
 }
 
-// pin keeps the device that h is.
-func (b *Book) pin(h *record, device string) error {
-	h.Device = device
+// pin keeps the device that h is. unconfirmed: it took the place of another
+// one, and no person has said yet that it is theirs.
+func (b *Book) pin(h *record, device string, unconfirmed bool) error {
+	h.Device, h.Unconfirmed = device, unconfirmed
 	return b.edit(func(f *bookFile) error {
 		if r := f.byID(h.ID); r != nil && r.URL == h.URL {
-			r.Device = device
+			r.Device, r.Unconfirmed = device, unconfirmed
 		}
 		return nil
 	})
@@ -129,43 +175,65 @@ func (b *Book) pin(h *record, device string) error {
 
 // guard is asked before each request to h: h must still be saved as it was
 // when the client was made, and be itself.
-func (b *Book) guard(h record) func(ctx context.Context, token bool) error {
-	return func(_ context.Context, token bool) error {
+func (b *Book) guard(h record) func(ctx context.Context, token bool) (netip.Addr, error) {
+	return func(_ context.Context, token bool) (netip.Addr, error) {
 		f, err := b.read()
 		if err != nil {
-			return err
+			return netip.Addr{}, err
 		}
 		now := f.byID(h.ID)
 		if now == nil || now.Reach != h.Reach || now.URL != h.URL || now.SSH != h.SSH || now.Tailnet != h.Tailnet {
-			return &heldBack{StateOff, "this host is not saved any more as it was"}
+			return netip.Addr{}, &heldBack{StateOff, "this host is not saved any more as it was"}
 		}
 		if now.Reach != ReachTailnet {
-			return nil
+			return ownLoopback(now.URL)
 		}
 		return b.itself(now, token)
 	}
 }
 
-// savedGuard is guard for a Conn that was not made by a Book.
-func savedGuard(c *Conn) func(ctx context.Context, token bool) error {
-	return func(ctx context.Context, token bool) error {
+// ownLoopback is the address of a host on this machine, or of one that ssh
+// reaches at its own: ssh has checked that machine's key.
+func ownLoopback(base string) (netip.Addr, error) {
+	ip, ok := loopback(base)
+	if !ok {
+		return ip, &heldBack{StateOff, "its address is not a loopback one"}
+	}
+	return ip, nil
+}
+
+// savedGuard is guard for a Conn that was not made by a Book. A request
+// without a credential goes where it always went.
+func savedGuard(c *Conn) func(ctx context.Context, token bool) (netip.Addr, error) {
+	return func(_ context.Context, token bool) (netip.Addr, error) {
+		none := netip.Addr{}
 		if !token {
-			return nil
+			return none, nil
 		}
-		if b, err := Open(""); err == nil {
-			if f, err := b.read(); err == nil {
-				if h := f.at(c.Tailnet, c.Base); h != nil {
-					return b.itself(h, token)
-				}
-			}
+		b, err := Open("")
+		if err != nil {
+			return none, err
 		}
-		return onTailnet(ctx, c.Tailnet)
+		f, err := b.read()
+		if err != nil {
+			return none, err
+		}
+		if h := f.at(c.Tailnet, c.Base); h != nil {
+			return b.itself(h, token)
+		}
+		if _, err := b.onTailnet(c.Tailnet, token); err != nil {
+			return none, err
+		}
+		if ip, ok := loopback(c.Base); ok {
+			return ip, nil
+		}
+		return none, &heldBack{StateOff, "this host is not saved"}
 	}
 }
 
 // way is a new set of connections to h.
 func way(h *record) *http.Transport {
-	t := &http.Transport{Proxy: proxyFor, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}
+	t := &http.Transport{Proxy: proxyFor, DialContext: dialTo(&net.Dialer{Timeout: 10 * time.Second})}
 	switch h.Reach {
 	case ReachSSH:
 		t = sshdial.Client(h.SSH, hostPort(h.URL)).Transport.(*http.Transport)
@@ -276,9 +344,16 @@ func (b *Book) closeWay(id string) {
 	}
 }
 
+// justNow: seen is less than a minute before now. A time after now, from a
+// clock that was wrong, is not.
+func justNow(seen, now time.Time) bool {
+	d := now.Sub(seen)
+	return d >= 0 && d < time.Minute
+}
+
 // touch keeps the time a host answered, at most once a minute.
 func (b *Book) touch(id string, at time.Time) {
-	if h, err := b.saved(id); err != nil || at.Sub(h.Seen) < time.Minute {
+	if h, err := b.saved(id); err != nil || justNow(h.Seen, at) {
 		return
 	}
 	_ = b.edit(func(f *bookFile) error {
@@ -451,18 +526,24 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 			return fail(&heldBack{StateNeedsSwitch, fmt.Sprintf("Tailscale is on tailnet %s now, not %s", ts.Tailnet, r.Tailnet)})
 		}
 		fl = FleetAt(ts, r.URL)
+		fl.Named = true
 		r.Tailnet, r.Machine, r.Device = ts.Tailnet, fl.Host, fl.Device
-		c.here = func(context.Context, bool) error { // the same device to the end
+		c.here = func(context.Context, bool) (netip.Addr, error) { // the same device to the end
 			now, err := b.tailscale(true)
 			if err != nil {
-				return err
+				return netip.Addr{}, err
 			}
-			if p, _ := peerAt(now, r.URL); now.Tailnet != r.Tailnet || p.ID != r.Device {
-				return &heldBack{StateOff, "Tailscale moved while it was asked"}
+			p, known := peerAt(now, r.URL)
+			if now.Tailnet != r.Tailnet || p.ID != r.Device {
+				return netip.Addr{}, &heldBack{StateOff, "Tailscale moved while it was asked"}
 			}
-			return nil
+			if !known {
+				return netip.Addr{}, nil
+			}
+			return addressOf(p, r.URL), nil
 		}
 	default:
+		c.here = func(context.Context, bool) (netip.Addr, error) { return ownLoopback(r.URL) }
 		if c.Token, err = ownersToken(ctx, r, c); err != nil {
 			return fail(err)
 		}
