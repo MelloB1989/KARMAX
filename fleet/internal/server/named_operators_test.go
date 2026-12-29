@@ -245,3 +245,19 @@ func TestTheNamedAreAskedBesideAContactWhoIsLeft(t *testing.T) {
 		t.Errorf("asked %s", got)
 	}
 }
+
+// A younger request still had somebody to ask when the list came: its asker hears it when that turn comes, and only then.
+func TestWhoAskedLatelyHearsItOnceToo(t *testing.T) {
+	m := newRequestRig(t)
+	eightAdmins(m)
+	r := m.ask(fmt.Sprintf(toOperators, "a"))
+	if m.request(r.Request).Next.IsZero() {
+		t.Fatal("nobody more is to be asked already")
+	}
+	m.q.Clock.Operators = []string{"gone@example.net"}
+	m.again()
+	m.pass(12*time.Hour, nil)
+	if l := m.told.told; len(l) != 1 || !strings.Contains(l[0], "knows no operator whom it may ask") {
+		t.Errorf("told %q", l)
+	}
+}

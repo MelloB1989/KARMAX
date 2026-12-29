@@ -671,19 +671,31 @@ func (q *Requests) askNext(r ledger.Request, all map[string]known, now time.Time
 	if r.Quiet = quiet(r); r.Quiet {
 		inAppAlone(people)
 	}
+	nobody := false
 	switch {
 	case len(people) > 0 && unreached(people, all):
 		r.Tell, next = ledger.TellUnheard, q.Clock.After(now, 0, r.Urgent)
 	case next.IsZero() && !q.hasOperator(r, all):
-		r.Tell = ledger.TellUnheard
+		r.Tell, nobody = ledger.TellUnheard, true
 		if from, _, isExt := extKey(r.KeyOf()); isExt {
 			q.Log("request %d of extension %s: no operator may use it: nobody more is asked", r.ID, from)
 		}
 	default:
 		r.Tell = 0 // as it is
 	}
-	_, err = q.db().AskMore(r, people, next, classOf(r.Kind), now)
+	asked, err := q.db().AskMore(r, people, next, classOf(r.Kind), now)
+	if err == nil && asked && nobody { // whoever asked is told by this
+		q.toldUnanswerable(r.ID)
+	}
 	return err
+}
+
+// toldUnanswerable keeps nobodyAnswers from telling whoever asked again.
+func (q *Requests) toldUnanswerable(id int64) {
+	if q.unanswerable == nil {
+		q.unanswerable = map[int64]bool{}
+	}
+	q.unanswerable[id] = true
 }
 
 // hasOperator says there is an operator to ask in the end.
@@ -981,10 +993,7 @@ func (q *Requests) nobodyAnswers(l []ledger.RequestPerson, all map[string]known)
 			err = errors.Join(err, e)
 			continue
 		}
-		if q.unanswerable == nil {
-			q.unanswerable = map[int64]bool{}
-		}
-		q.unanswerable[r.ID] = true
+		q.toldUnanswerable(r.ID)
 	}
 	return err
 }
