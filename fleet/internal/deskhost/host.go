@@ -239,6 +239,16 @@ func Run(ctx context.Context, o Options) error {
 			return s.Peers, nil
 		}
 	}
+	var self func(ctx context.Context) (tailnet.Peer, error)
+	if o.Tailscale != nil {
+		self = func(ctx context.Context) (tailnet.Peer, error) {
+			s, err := o.Tailscale.Status(ctx, false)
+			if err != nil {
+				return tailnet.Peer{}, err
+			}
+			return s.Self, nil
+		}
+	}
 	queue := &server.ChatQueue{DB: db, Log: o.Log}
 	groups := &server.Groups{Path: filepath.Join(o.Dir, custom.File), Settle: server.GroupsSettle, Log: o.Log, Moved: f.rightsMoved, Fits: fits, Shut: f.shut}
 	ops := server.WithAccess(server.WithChatQueue(server.WithDesk(f, m), queue), groups)
@@ -246,9 +256,11 @@ func Run(ctx context.Context, o Options) error {
 
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
+	// Under another name than this machine's a web page could reach the desk: every route of both listeners is refused then.
+	names := server.NewNames(&config.Config{Listen: loopback}, self)
 	open := make(chan *http.Server, 2)
 	serve := func(ln net.Listener, h http.Handler, name string) *http.Server {
-		s := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 150 * time.Second,
+		s := &http.Server{Handler: names.Only(name, h), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 150 * time.Second,
 			BaseContext: func(net.Listener) context.Context { return server.OnListener(context.Background(), name) }}
 		o.Log("listening on %s", ln.Addr())
 		go func() {
@@ -275,13 +287,6 @@ func Run(ctx context.Context, o Options) error {
 		}
 		go groups.Run(ctx)
 		go groups.EndOrphans(ctx, m)
-		self := func(ctx context.Context) (tailnet.Peer, error) {
-			s, err := o.Tailscale.Status(ctx, false)
-			if err != nil {
-				return tailnet.Peer{}, err
-			}
-			return s.Self, nil
-		}
 		h := server.Tailnet(api, o.Tailscale, f, &config.Tailnet{Listen: addr}, server.WithGroups(groups), server.WithHost(self),
 			server.WithLog(f.AccessUsed), server.WithQueue(queue))
 		open <- serve(tln, outside(h), "tailnet")

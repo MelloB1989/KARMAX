@@ -75,7 +75,7 @@ func laptop() tailnet.Who {
 
 func adasTailnet() *fakeTailscale {
 	return &fakeTailscale{
-		status: tailnet.Status{Running: true, Self: tailnet.Peer{StableID: "n-host", HostName: "box-a", DNSName: "box-a.example.ts.net", Login: ada, IPs: []netip.Addr{netip.MustParseAddr(hostIP)}}},
+		status: tailnet.Status{Running: true, Self: tailnet.Peer{ID: "n-host", HostName: "box-a", DNSName: "box-a.example.ts.net", Login: ada, IPs: []netip.Addr{netip.MustParseAddr(hostIP)}}},
 		who: map[string]tailnet.Who{
 			hostIP:   {Login: ada, Name: "Ada", Node: "box-a.example.ts.net", StableID: "n-host"},
 			laptopIP: laptop(),
@@ -256,7 +256,9 @@ func (r *rig) request(ctx context.Context, from, method, path, body string, head
 		return nil, err
 	}
 	for i := 0; i+1 < len(head); i += 2 {
-		req.Header.Set(head[i], head[i+1])
+		if req.Header.Set(head[i], head[i+1]); head[i] == "Host" {
+			req.Host = head[i+1]
+		}
 	}
 	return c.Do(req)
 }

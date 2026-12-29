@@ -20,8 +20,8 @@ var deskRoutesOnly = map[string]bool{
 	// Its other workers are agents, and there are none.
 	"GET " + fleetapi.PathTerm + "{worker}": true,
 
-	"GET " + fleetapi.PathChatProfiles: true, "GET " + fleetapi.PathChatFolders: true,
-	"GET " + fleetapi.PathChat: true, "POST " + fleetapi.PathChat: true,
+	"GET " + fleetapi.PathChatFolders: true,
+	"GET " + fleetapi.PathChat:        true, "POST " + fleetapi.PathChat: true,
 	"GET " + fleetapi.PathChat + "/{id}": true, "PATCH " + fleetapi.PathChat + "/{id}": true, "DELETE " + fleetapi.PathChat + "/{id}": true,
 	"GET " + fleetapi.PathChat + "/{id}" + fleetapi.PathChatStream:                                          true,
 	"GET " + fleetapi.PathChat + "/{id}" + fleetapi.PathChatMessages:                                        true,

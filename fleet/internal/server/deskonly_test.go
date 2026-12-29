@@ -17,7 +17,7 @@ var deskOnlyWant = []string{
 	"GET /v1/desk/dirs", "GET /v1/desk/file", "POST /v1/desk/paste",
 	"POST /v1/desk/workspaces", "PATCH /v1/desk/workspaces/{id}", "DELETE /v1/desk/workspaces/{id}",
 	"GET /v1/term/{worker}",
-	"GET /v1/chat/profiles", "GET /v1/chat/folders", "GET /v1/chat/sessions", "POST /v1/chat/sessions",
+	"GET /v1/chat/folders", "GET /v1/chat/sessions", "POST /v1/chat/sessions",
 	"GET /v1/chat/sessions/{id}", "PATCH /v1/chat/sessions/{id}", "DELETE /v1/chat/sessions/{id}",
 	"GET /v1/chat/sessions/{id}/stream", "GET /v1/chat/sessions/{id}/messages", "POST /v1/chat/sessions/{id}/messages",
 	"DELETE /v1/chat/sessions/{id}/messages/{message}", "POST /v1/chat/sessions/{id}/messages/{message}/out",
@@ -117,9 +117,4 @@ func TestADeskHostSaysItsKind(t *testing.T) {
 	if rec := do(t, h, "GET", "/v1/desk", "", ""); rec.Code != 401 {
 		t.Errorf("the desk without a token: %d", rec.Code)
 	}
-}
-
-// The second half of the promise: a request by another name than the host's is refused on every route.
-func TestADeskHostTakesNoOtherName(t *testing.T) {
-	t.Skip("task desk-hostname builds the check of the Host header for all of fleetd; it is merged here when it is there")
 }

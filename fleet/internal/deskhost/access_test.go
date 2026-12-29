@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/server"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
@@ -104,8 +105,35 @@ func TestARequestOfAWebPageIsRefused(t *testing.T) {
 	}
 }
 
-// The other half, a page that gives this address a name of its own, is the
-// Host header's: server.TestADeskHostTakesNoOtherName.
+// A page that gives this machine's address a name of its own is same-origin
+// to the browser, so only the name tells: it is refused on every route.
+func TestADeskHostTakesNoOtherName(t *testing.T) {
+	t.Parallel()
+	r := start(t, adasTailnet())
+	_, b := r.owner("GET", "/v1", "")
+	var idx []server.Route
+	if err := json.Unmarshal([]byte(b), &idx); err != nil || len(idx) < 30 {
+		t.Fatalf("the index: %v %s", err, b)
+	}
+	routes := []string{"GET /healthz", "GET /nothing"}
+	for _, x := range idx {
+		routes = append(routes, x.Route)
+	}
+	for _, x := range routes {
+		method, path, _ := strings.Cut(x, " ")
+		for _, from := range []string{"", laptopIP} {
+			code, got := r.do(from, method, inBraces.ReplaceAllString(path, "x"), "", "Authorization", "Bearer "+r.token, "Host", "rebind.example.com")
+			if code != 403 || !strings.Contains(got, "rebind.example.com") {
+				t.Errorf("%s from %q: %d %s", x, from, code, got)
+			}
+		}
+	}
+	for _, name := range []string{"box-a.example.ts.net:7878", "box-a", "localhost", "127.0.0.1"} {
+		if code, got := r.do("", "GET", "/v1/desk", "", "Authorization", "Bearer "+r.token, "Host", name); code != 200 {
+			t.Errorf("its own name %s: %d %s", name, code, got)
+		}
+	}
+}
 
 func TestLoopbackTakesTheTokenAlone(t *testing.T) {
 	t.Parallel()
@@ -167,7 +195,7 @@ func TestADeniedDeviceIsOutWhateverElseLetsItIn(t *testing.T) {
 func TestADeniedDeviceHasNoGroup(t *testing.T) {
 	t.Parallel()
 	ts := adasTailnet()
-	ts.status.Peers = []tailnet.Peer{{StableID: "n-laptop", DNSName: "laptop.example.ts.net", Login: ada}}
+	ts.status.Peers = []tailnet.Peer{{ID: "n-laptop", DNSName: "laptop.example.ts.net", Login: ada}}
 	r := start(t, ts, func(o *Options) {
 		o.NoOwnerRule = true
 		custom := "groups:\n  friends:\n    logins: [" + ada + "]\n    access: [chat.view]\n"
@@ -273,9 +301,9 @@ func TestAnAllowedDevice(t *testing.T) {
 func TestDenyByName(t *testing.T) {
 	t.Parallel()
 	ts := adasTailnet()
-	ts.status.Peers = []tailnet.Peer{{StableID: "n-laptop", DNSName: "laptop.example.ts.net", Login: ada, IPs: []netip.Addr{netip.MustParseAddr(laptopIP)}},
-		{StableID: "n-1", DNSName: "phone.example.ts.net", Login: ada}, {StableID: "n-2", DNSName: "phone.other.ts.net", Login: grace},
-		{StableID: "n-ci", DNSName: "ci.example.ts.net", Tags: []string{"tag:ci"}}}
+	ts.status.Peers = []tailnet.Peer{{ID: "n-laptop", DNSName: "laptop.example.ts.net", Login: ada, IPs: []netip.Addr{netip.MustParseAddr(laptopIP)}},
+		{ID: "n-1", DNSName: "phone.example.ts.net", Login: ada}, {ID: "n-2", DNSName: "phone.other.ts.net", Login: grace},
+		{ID: "n-ci", DNSName: "ci.example.ts.net", Tags: []string{"tag:ci"}}}
 	r := start(t, ts)
 	r.change(OpDeny, "laptop")
 	if code, _ := r.do(laptopIP, "GET", "/v1/desk", ""); code != 403 {
