@@ -118,8 +118,8 @@ type Session struct {
 	// event buffer with nobody reading it, stalled the process, and its result
 	// was handed to the next caller as their reply.
 	route   sync.Mutex
-	waiting bool            // a Send is reading events, and its result has not come
-	written bool            // that Send's turn is written, or about to be: a result is its own
+	waiting bool            // a Send's turn is on, and its result has not come
+	written bool            // that turn is written, or just about to be: what comes is its own
 	asked   context.Context // that Send's; see turnContext
 	// keepsApart reports that what a turn may be told depends on whom it is for,
 	// and left is who the turns were for that may have left something running in
@@ -468,7 +468,9 @@ func (s *Session) dispatch(ev event) bool {
 	s.noteReads(ev)
 	s.noteLeft(ev)
 	s.route.Lock()
-	if s.waiting {
+	// A turn that opens before the Send has written is the session's own, and the
+	// Send waits for it.
+	if s.waiting && (s.written || s.bg == nil && !opensTurn(ev) && ev.Type != "result") {
 		// Its result ends the turn here, not when the caller has read it: a
 		// line after it is a turn the session started by itself.
 		if s.written && ev.Type == "result" {
@@ -873,31 +875,37 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	var turn Turn
 	// A turn the session started by itself is finished before this one is
 	// written, so neither one's events land on the other.
-	for {
-		s.route.Lock()
-		if s.bg == nil {
-			s.waiting, s.written, s.asked = true, false, ctx
-			if s.leftoversLocked(ctx) {
-				// Too late to start the process over: this turn is nobody's.
-				s.asked = memory.WithSource(ctx, memory.Source{})
+	// free returns with route held and no such turn open.
+	free := func() error {
+		for {
+			s.route.Lock()
+			if s.bg == nil {
+				return nil
 			}
-			for _, p := range s.prelude {
-				turn.absorb(p)
-			}
-			s.prelude = nil
+			done := s.bg.done
 			s.route.Unlock()
-			break
-		}
-		done := s.bg.done
-		s.route.Unlock()
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return turn, fmt.Errorf("%w: %w", ErrSessionBusy, ctx.Err())
-		case <-deadline.C:
-			return turn, fmt.Errorf("%w (still running after %s)", ErrSessionBusy, timeout)
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return fmt.Errorf("%w: %w", ErrSessionBusy, ctx.Err())
+			case <-deadline.C:
+				return fmt.Errorf("%w (still running after %s)", ErrSessionBusy, timeout)
+			}
 		}
 	}
+	if err := free(); err != nil {
+		return turn, err
+	}
+	s.waiting, s.written, s.asked = true, false, ctx
+	if s.leftoversLocked(ctx) {
+		// Too late to start the process over: this turn is nobody's.
+		s.asked = memory.WithSource(ctx, memory.Source{})
+	}
+	for _, p := range s.prelude {
+		turn.absorb(p)
+	}
+	s.prelude = nil
+	s.route.Unlock()
 	defer func() {
 		s.route.Lock()
 		s.waiting = false
@@ -924,18 +932,21 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	if err := ctx.Err(); err != nil {
 		return turn, fmt.Errorf("%w: %w", ErrTurnNotSent, err)
 	}
-	// The wait above is not this turn's own time.
-	if !deadline.Stop() {
-		<-deadline.C
-	}
-	deadline.Reset(timeout)
 	if onWrite != nil {
 		onWrite()
 	}
 
-	s.route.Lock()
+	// The session may have begun a turn of its own since it was found free.
+	if err := free(); err != nil {
+		return turn, err
+	}
 	s.written = true
 	s.route.Unlock()
+	// The waits above are not this turn's own time.
+	if !deadline.Stop() {
+		<-deadline.C
+	}
+	deadline.Reset(timeout)
 	// Held only around the write itself, not the turn that follows: a Close
 	// racing in here waits a few instructions, never minutes.
 	s.writeMu.Lock()

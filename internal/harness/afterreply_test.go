@@ -46,6 +46,54 @@ type sent struct {
 	err  error
 }
 
+// A turn the session starts by itself while a caller is about to write, after it
+// found the session free, is not that caller's: it is reported as the session's
+// own, and the caller writes after it and gets their own answer.
+func TestATurnRightBeforeAWriteIsNotTheCallers(t *testing.T) {
+	for name, over := range map[string]bool{"over before the write": true, "still running": false, "a stray result too": true} {
+		t.Run(name, func(t *testing.T) {
+			s, wrote, turns := heldSession()
+			out, begun := make(chan sent, 1), make(chan struct{})
+			go func() {
+				turn, err := s.send(context.Background(), "hello", 5*time.Second, nil, nil, func() {
+					says(t, s, lineOwn)
+					if over {
+						says(t, s, lineOwnEnd)
+					}
+					if name == "a stray result too" {
+						says(t, s, lineOwnEnd)
+					}
+					close(begun)
+				})
+				out <- sent{turn, err}
+			}()
+			<-begun
+			if !over {
+				select {
+				case <-wrote:
+					t.Error("written while the session's own turn ran")
+					wrote <- ""
+				case <-time.After(100 * time.Millisecond):
+				}
+				says(t, s, lineOwnEnd)
+			}
+			<-wrote
+			says(t, s, lineText, lineResult)
+			if got := <-out; got.err != nil || got.turn.Text != "mine" || len(got.turn.ToolCalls) != 0 {
+				t.Errorf("the caller got %q with %d calls (%v)", got.turn.Text, len(got.turn.ToolCalls), got.err)
+			}
+			select {
+			case bg := <-turns:
+				if bg.Text != "bg" || len(bg.ToolCalls) != 1 {
+					t.Errorf("reported %q with %d calls, want bg with 1", bg.Text, len(bg.ToolCalls))
+				}
+			case <-time.After(time.Second):
+				t.Error("the turn was not reported")
+			}
+		})
+	}
+}
+
 // ask sends text; hold, if not nil, keeps the caller at the first text of its
 // answer until it is closed, and the call returns once the caller is there.
 func ask(t *testing.T, ctx context.Context, s *Session, wrote chan string, hold chan struct{}) chan sent {
