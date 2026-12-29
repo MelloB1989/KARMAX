@@ -250,6 +250,10 @@ func (f *sightFake) ProjectList(bool) ([]fleetapi.ProjectSummary, error) {
 		{ID: "web", LastLine: "words of T-web", Agents: []string{"agent-05", "agent-09"}}}, nil
 }
 
+func (f *sightFake) ProjectTime(_ context.Context, id string, _ time.Time) (*fleetapi.ProjectTime, error) {
+	return &fleetapi.ProjectTime{Project: id, Tasks: []fleetapi.TimeTask{{Task: "words of T-" + id}}}, nil
+}
+
 func (f *sightFake) ProjectDetail(id string) (*fleetapi.ProjectDetail, error) {
 	return &fleetapi.ProjectDetail{Summary: fleetapi.ProjectSummary{ID: id, LastLine: "words of T-" + id}}, nil
 }
@@ -517,6 +521,7 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/archives":                    {ownOnly, no, no},
 	"GET /v1/projects":                    {ownOnly, no, no},
 	"GET /v1/projects/{id}":               {ownOnly, no, no},
+	"GET /v1/projects/{id}/time":          {ownOnly, no, no},
 	"GET /v1/threads":                     {ownOnly, no, noTasks},
 	"GET /v1/jobs":                        {ownOnly, no, ownOnly},
 	"GET /v1/jobs/{id}":                   {ownOnly, no, ownOnly},

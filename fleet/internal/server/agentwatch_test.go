@@ -180,6 +180,9 @@ func (f *watchFake) ProjectList(bool) (out []fleetapi.ProjectSummary, err error)
 	}
 	return out, nil
 }
+func (f *watchFake) ProjectTime(context.Context, string, time.Time) (*fleetapi.ProjectTime, error) {
+	return &fleetapi.ProjectTime{}, nil
+}
 func (f *watchFake) ProjectDetail(id string) (*fleetapi.ProjectDetail, error) {
 	d := &fleetapi.ProjectDetail{}
 	for _, t := range f.projects[id] {

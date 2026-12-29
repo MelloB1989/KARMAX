@@ -1036,6 +1036,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
+		if p, ok := leadOf(r); ok {
+			ctx = daemon.LeadWaits(ctx, p)
+		}
 		if reader := q.Get("new"); reader != "" {
 			// Only what this reader has not been handed: their cursor, kept here.
 			if c := callerOf(r); c != nil && scopeOf(r) == guest {

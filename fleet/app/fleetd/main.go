@@ -524,6 +524,7 @@ func run(cfgPath string, once bool) error {
 	} else {
 		started := exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf)
 		f.SetAsksOfLead(started.AsksOfLead)
+		f.SetExtraSpans(started.Spans)
 		hosts.Store(started)
 		if notices != nil {
 			notices.N.AskExtensions(started.NoticesRead)
@@ -628,6 +629,7 @@ func run(cfgPath string, once bool) error {
 		go f.WatchQuestions(ctx, dk)
 	}
 	tick(ctx)
+	go f.RunLeadWakes(ctx) // what a restart left untold goes out now
 	if m := f.AgentChats(); m != nil {
 		go m.Run(ctx) // once the first look has said which agents are up
 	}

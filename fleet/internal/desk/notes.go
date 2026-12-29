@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -40,6 +41,9 @@ if [ "$1" = tool ]; then
 	case "$e" in prompt|tool) exit 0 ;; esac
 fi
 mkdir -p "$d" 2>/dev/null || { cat >/dev/null; exit 0; }
+case "$s:$1" in lead-*:prompt|lead-*:tool|lead-*:stop) # when a lead worked (LeadTurns)
+	mkdir -p "$d/.turns" 2>/dev/null && printf '%s %s\n' "$1" "$(date +%s)" >>"$d/.turns/$s" 2>/dev/null ;;
+esac
 t="$d/.$s.$$"
 if [ "$1" = notification ]; then
 	{ printf '%s %s\n' "$1" "$(date +%s)"; cat; } >"$t" 2>/dev/null
@@ -295,4 +299,24 @@ func (m *Manager) forgetNote(name string) {
 	m.notes.mu.Lock()
 	delete(m.notes.m, name)
 	m.notes.mu.Unlock()
+}
+
+// LeadTurns is when the turns of a project's lead began and ended, as its hooks noted it; none for a lead that runs as
+// another OS user, who cannot write the desk's notes.
+func (m *Manager) LeadTurns(name string) ([]fleetapi.DeskTurn, error) {
+	b, err := os.ReadFile(filepath.Join(m.notesDir(), ".turns", name))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		return nil, err
+	}
+	var out []fleetapi.DeskTurn
+	for l := range strings.Lines(string(b)) {
+		ev, at, _ := strings.Cut(strings.TrimSpace(l), " ")
+		if sec, err := strconv.ParseInt(at, 10, 64); err == nil {
+			out = append(out, fleetapi.DeskTurn{At: time.Unix(sec, 0), Event: ev})
+		}
+	}
+	return out, nil
 }

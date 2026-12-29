@@ -96,13 +96,17 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema + buildHostsSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema + buildHostsSchema + leadMailSchema + workTimeSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger migration: %w", err)
+	}
+	if err := startRecording(db, time.Now()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("ledger work times: %w", err)
 	}
 	return &DB{sql: db}, nil
 }
@@ -1209,7 +1213,11 @@ func (db *DB) Cursor(task, reader string) (int64, error) {
 
 // SetCursor moves a reader's cursor on a task forward to id; never back.
 func (db *DB) SetCursor(task, reader string, id int64) error {
-	_, err := db.sql.Exec(`INSERT INTO cursors(task, reader, seen) VALUES(?,?,?)
+	return setCursor(db.sql, task, reader, id)
+}
+
+func setCursor(e execer, task, reader string, id int64) error {
+	_, err := e.Exec(`INSERT INTO cursors(task, reader, seen) VALUES(?,?,?)
 		ON CONFLICT(task, reader) DO UPDATE SET seen=MAX(seen, excluded.seen)`, task, reader, id)
 	return err
 }
@@ -1323,9 +1331,12 @@ const (
 // BeginRelay records a message before it is sent, so a brief is never only
 // in the memory of a fleetd that dies delivering it. EndRelay records how the
 // send went.
-func (db *DB) BeginRelay(r Relay) (int64, error) {
+func (db *DB) BeginRelay(r Relay) (int64, error) { return db.BeginRelayMail(r, nil) }
+
+// BeginRelayMail is BeginRelay with what the lead of its project is told of it.
+func (db *DB) BeginRelayMail(r Relay, m *LeadMail) (int64, error) {
 	r.Delivered, r.Error = false, Sending
-	return db.addRelay(r)
+	return db.AddRelayMail(r, m)
 }
 
 // EndRelay records a send's outcome: delivered when err is nil.
@@ -1526,6 +1537,9 @@ func (db *DB) Retain(now time.Time, r Retention) error {
 		AND NOT (COALESCE(error,'')=? AND NOT COALESCE(delivered,0) AND EXISTS (SELECT 1 FROM plan_tasks p
 			WHERE relays.recipient='plan:'||p.project||'/'||p.id AND p.state NOT IN (?,?)))`,
 		now.Add(-r.Relays).Unix(), Interrupted, Held, HeldForTask, PlanMerged, PlanCancelled); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM lead_mail WHERE at < ? AND told IS NOT NULL`, now.Add(-r.Relays).Unix()); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM host WHERE at < ?`, now.Add(-r.HostSamples).Unix()); err != nil {

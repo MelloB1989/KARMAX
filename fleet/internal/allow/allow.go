@@ -152,7 +152,7 @@ var Table = []API{
 		Routes: []string{"POST /v1/tasks/{id}/followup", "POST /v1/tasks/{id}/answer"}},
 	{Name: TasksCancel, About: "cancel one's own task", Routes: []string{"POST /v1/tasks/{id}/cancel"}},
 	{Name: Projects, About: "projects and their plans' progress, without briefs",
-		Routes: []string{"GET /v1/projects", "GET /v1/projects/{id}"}, Limits: []string{ProjectN}, Needs: []string{ProjectN}},
+		Routes: []string{"GET /v1/projects", "GET /v1/projects/{id}", "GET /v1/projects/{id}/time"}, Limits: []string{ProjectN}, Needs: []string{ProjectN}},
 	{Name: DeskView, Named: true, About: "list and read the named sessions of the desk, a project's lead among them",
 		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, filesOpen), Limits: []string{Sessions, ProjectN}},
 	{Name: DeskSend, Named: true, About: "write to the named sessions of the desk: a shell as the OS user each runs as",

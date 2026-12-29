@@ -344,6 +344,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/diff` | full, console | `fleetctl diff`, `fleetctl tui` (task detail) | a task's diff (a project lead's: its project's tasks only), parsed: its branch against its base, a snapshot (`snapshot=N`) or a commit (`commit=H`: one on the branch past its base, or a snapshot's; any other is 404), `path=` and `stat=1`, with its commits and snapshots. A guest gets 403, even for its own task: a diff is the shared repo's code. Snapshots leave out `snapshots.deny` (secrets: `.env*`, keys, `.ssh/`, ...) and files over `max_file_bytes` |
 | `GET /v1/diff/timeline` | full, console | `fleetctl tui` (task detail) | a task's merge-base, commits and snapshots, oldest first |
 | `POST /v1/projects/{id}/dispatch` | full | `fleetctl project dispatch` | run a ready or parked plan task now; its tries start over |
+| `GET /v1/projects/{id}/time` | full, console, group | `fleetctl project time` | how long a project took and where the time went (`ProjectTime`): its parts overlap and are never to be added up. `nobody` is the time in which nothing known went on, `not_recorded` such time from before fleetd kept these (`recorded_from`). A wait for an answer lasts from an agent's question, or its report that all is done, to the next message; those come from the messages, so they are gone with them (`retention`). A member is not told the tasks' ids |
 | `POST /v1/projects/{id}/close` | full | `fleetctl project close` | body `{"now":true}` closes a done project at once; an empty body arms its grace (`projects.close_grace`). 409 when it is not done or already closed. `{"outcome":"shipped"|"dropped","merged":[plan task ids],"reason":"…"}` closes a project that is over at once: the listed plan tasks become merged, the other unfinished ones cancelled (shipped without `merged`: those in review are merged, and other unfinished ones are a 409). 409 while tasks, merges, approvals or jobs are open, or its lead is in a turn (not with `now`). With an outcome it also takes a project that another tool left `done` or `cancelled`, and `"lead_session"`: the lead's Claude Code session, for a lead that ended before fleetd saw which one it ran (`lead_session` of the project is empty), so that its conversation is kept. 409 when fleetd knows another, when it is the session of another project's lead, or when another desk session runs it; 400 when the session has no transcript; nothing is closed then. `note` says when there was no conversation of the lead to keep, or the lead is not ended yet |
 | `POST /v1/projects/{id}/lead` | full | `fleetctl project lead <id> --restart` | an active project's missing lead started again, in its conversation when it can be resumed; `note` says which. 409 while the lead, or another desk session on its conversation, runs |
 | `POST /v1/projects/{id}/reopen` | full | `fleetctl project reopen` | a closed project active again, its lead resumed in its kept conversation when it can be, else a fresh lead; `note` says which |
@@ -476,6 +477,13 @@ off and stays off until reload. A software GL renderer (the header names it) wil
 **The panel asks to log in / 401.** The cookie is gone. Open `/login?k=<token>` again (or send the bearer token).
 
 ## Working with the fleet as a lead
+
+A lead need not look for word from its agents: a report, a question or a block of an agent on its project's work is
+told to its session by fleetd, one line each with how to read the whole text, 20 seconds after the first so that
+several come as one message. A progress note wakes nobody and comes with the next of the others. What a
+`fleetctl wait` of the lead itself hands over is not told again. A message to a lead counts as delivered only once
+its session has it, or its wait. While the session cannot be reached fleetd keeps the message and tries again, and
+after 15 minutes tells the operator once.
 
 From the friction log (`superpowers/fleet-friction.md`), the commands that make delegating cheap:
 
