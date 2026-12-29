@@ -318,6 +318,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/chat/sessions/{id}/messages/{message}/out` | tailscale | your own client | take a message that stands unsent in the input box out of it: its writer, or an admin |
 | `POST /v1/chat/sessions/{id}/answer` | tailscale | your own client | answer the question it asks |
 | `POST /v1/chat/sessions/{id}/settings` | tailscale | your own client | switch its model or effort, from its next turn on |
+| `GET /v1/people/setup` | full, group with `people.setup` | `fleetctl people` | who may chat and how far each is set up ([FLEET-ACCESS.md](FLEET-ACCESS.md#who-is-set-up)) |
 | `GET /v1/claude-tokens/me` | full, group | your own client | the state of your own Claude token, never its value ([CLAUDE-TOKENS.md](CLAUDE-TOKENS.md)) |
 | `PUT /v1/claude-tokens/me` | full, group | your own client | give one, in place of the one before |
 | `GET /v1/claude-tokens` | full | `fleetctl claude-tokens` | everybody's, without values: an admin's own machine only, not the token |

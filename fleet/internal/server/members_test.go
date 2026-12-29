@@ -186,7 +186,7 @@ func newMemberRig(t *testing.T, yaml string) *memberRig {
 }
 
 // rigListener is the tailnet listener over the rig's API.
-func rigListener(m *memberRig) http.Handler {
+func rigListener(m *memberRig, more ...TailnetOption) http.Handler {
 	who := fakeWho{
 		adaIP:    {Login: "ada@example.com", Node: "ada.tail1234.ts.net", StableID: "nADA"},
 		bobIP:    {Login: "bob@example.org", Node: "bob.tail1234.ts.net", StableID: "nBOB"},
@@ -197,8 +197,8 @@ func rigListener(m *memberRig) http.Handler {
 	for ip, w := range tailnetWho {
 		who[ip] = w
 	}
-	return Tailnet(m.api, who, m.d, &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: m.t.TempDir()}, WithGroups(m.g),
-		WithLog(func(u fleetapi.AccessUse) { m.mu.Lock(); defer m.mu.Unlock(); m.f.uses = append(m.f.uses, u) }))
+	return Tailnet(m.api, who, m.d, &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: m.t.TempDir()}, append(more, WithGroups(m.g),
+		WithLog(func(u fleetapi.AccessUse) { m.mu.Lock(); defer m.mu.Unlock(); m.f.uses = append(m.f.uses, u) }))...)
 }
 
 // write saves the file in one step: written in place it is empty for a moment, and an open stream that looks then ends.

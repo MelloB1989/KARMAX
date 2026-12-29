@@ -1144,6 +1144,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return l, nil
 	}, full)
 	claudeTokenRoutes(route, ops)
+	peopleRoutes(route, ops)
 	route("DELETE "+api.PathList+"/{owner}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		o, err := opsAs[interface {
 			EndDevpod(ctx context.Context, owner, by string) error

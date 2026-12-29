@@ -31,6 +31,7 @@ type Status struct {
 
 // Peer is a device on the tailnet, and how traffic to it flows.
 type Peer struct {
+	ID        string // its StableID (Who)
 	HostName  string
 	DNSName   string // build-1.tail1234.ts.net, no trailing dot
 	OS        string
@@ -108,6 +109,17 @@ func (p Peer) Path() string {
 	return ""
 }
 
+// People are the owners of the devices, one for each device; a tagged one has none.
+func (s *Status) People() (out []Who) {
+	for _, p := range append([]Peer{s.Self}, s.Peers...) {
+		if p.Login != "" {
+			out = append(out, Who{Login: p.Login, Node: p.DNSName, StableID: p.ID,
+				Shared: s.Suffix != "" && !strings.HasSuffix(strings.ToLower(p.DNSName), "."+strings.ToLower(s.Suffix))})
+		}
+	}
+	return out
+}
+
 // Find returns the peer that is host, if any.
 func (s *Status) Find(host string) (Peer, bool) {
 	for _, p := range s.Peers {
@@ -162,7 +174,7 @@ func (c CLI) Status(ctx context.Context, peers bool) (*Status, error) {
 
 func parseStatus(r io.Reader) (*Status, error) {
 	type peer struct {
-		HostName, DNSName, OS     string
+		ID, HostName, DNSName, OS string
 		TailscaleIPs              []netip.Addr
 		Online                    bool
 		CurAddr, Relay, PeerRelay string
@@ -180,7 +192,7 @@ func parseStatus(r io.Reader) (*Status, error) {
 		return nil, fmt.Errorf("tailscaled status: %w", err)
 	}
 	conv := func(p *peer) Peer {
-		return Peer{HostName: p.HostName, DNSName: strings.TrimSuffix(p.DNSName, "."), OS: p.OS, IPs: p.TailscaleIPs,
+		return Peer{ID: p.ID, HostName: p.HostName, DNSName: strings.TrimSuffix(p.DNSName, "."), OS: p.OS, IPs: p.TailscaleIPs,
 			Online: p.Online, CurAddr: p.CurAddr, Relay: p.Relay, PeerRelay: p.PeerRelay, Tags: p.Tags}
 	}
 	login := func(p *peer, q *Peer) {
