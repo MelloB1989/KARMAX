@@ -8,8 +8,8 @@ and no `fleet.yaml`. Sessions run in tmux, so they go on when the host stops.
 
     curl -fsSL https://github.com/MelloB1989/KARMAX/releases/latest/download/fleetdesk-install.sh | sh
 
-It checks the download against the release's `checksums.txt` and puts one file
-into `~/.local/bin`. The host also needs `tmux`. Without `claude` on the PATH
+It checks the download against the release's `checksums.txt`, which proves that
+it arrived whole, not who built it, and puts one file into `~/.local/bin`. The host also needs `tmux`. Without `claude` on the PATH
 of your login shell it serves, and only shells can start.
 
     fleetdesk host            # serve until it is stopped
@@ -21,6 +21,9 @@ of your login shell it serves, and only shells can start.
   over ssh.
 - The same port on the machine's Tailscale address, when Tailscale runs. No
   token is used there: Tailscale says who calls.
+
+The Tailscale address is taken once. After this machine changes its tailnet or
+account, start the host again; until then it is reached on loopback only.
 
 It listens nowhere else. A machine that runs fleetd serves a desk already.
 
@@ -46,8 +49,10 @@ no owner by rule 3, and each device is allowed by name.
 
 A change counts at once and ends what the device has open. **If you lose a
 laptop, deny it on every host:** it is still signed in as you. Remove it from
-your tailnet too. Who a device belongs to is remembered for up to a minute, so
-one that changes hands may pass as its former owner for that long.
+your tailnet too. Who a device belongs to is remembered for up to a minute, and
+asked again at least that often for what is open: one that changes hands, or
+gets a tag, may pass as its former owner for that long, and then its open
+terminals end.
 
 `customize.yaml` in the state folder can give people of the tailnet rights in
 the chat API, as in [FLEET-ACCESS.md](FLEET-ACCESS.md). A desk host refuses
