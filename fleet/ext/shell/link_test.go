@@ -74,11 +74,11 @@ func TestTheLinkOfAScreen(t *testing.T) {
 	s.says("● slow")
 	fail()
 	s.pass(tick)
-	s.says("● offline since 15:04")
+	s.says("● chat offline since 15:04")
 	s.lacks("▲") // the program's own ask is fine
 	sent()
 	s.pass(5 * tick)
-	s.says("● offline since 15:04") // worse than slow
+	s.says("● chat offline since 15:04") // worse than slow
 	ok()
 	s.pass(tick)
 	s.says("● slow")
@@ -89,7 +89,7 @@ func TestTheLinkOfAScreen(t *testing.T) {
 
 	fail() // from live at once
 	s.send(tea.FocusMsg{})
-	s.says("● offline since 15:04")
+	s.says("● chat offline since 15:04")
 	s.pass(tick)
 	sent()
 	ok()
@@ -122,11 +122,50 @@ func TestOfflineSinceTheFirstFailure(t *testing.T) {
 	s.pass(2 * time.Minute)
 	p.l.Failed = s.at
 	s.pass(time.Second)
+	s.says("● chat offline since 15:12")
+	s.next = s.at // and the program's own ask fails again
+	s.pass(time.Second)
 	s.says("● offline since 15:12")
+	s.has("▲ cannot reach the fleet")
 
-	// The program's own answer outdates it too.
+	// Its own answer ends its own failure only.
 	s.err, s.next = nil, s.at
-	s.pass(2 * time.Second)
+	s.pass(20 * time.Second)
+	s.says("● chat offline since 15:12")
+	s.lacks("▲")
+	p.l.OK = s.at
+	s.pass(time.Second)
+	s.says("● live")
+}
+
+func TestTheOwnAnswerDoesNotClearAScreensFailure(t *testing.T) {
+	p := &linked{page: page{title: "Chat"}}
+	s := newStage(t, as("ram", false), nil, linkedTab(p))
+	s.pass(time.Second)
+	p.l.Failed = s.at
+	s.suspect.Store(true) // as its transport does
+	n := s.n
+	s.pass(5 * time.Minute)
+	if s.n == n || s.own.OK.Before(p.l.Failed) {
+		t.Fatal("the program did not ask after the failure")
+	}
+	s.says("● chat offline since 15:04")
+	s.lacks("live", "▲")
+	p.l = Link{} // forgetting it is no answer
+	s.pass(time.Second)
+	s.says("● chat offline since 15:04")
+
+	p.l = Link{OK: s.at}
+	s.pass(time.Second)
+	s.says("● live")
+
+	p.l.Sent = s.at
+	s.pass(4 * time.Second)
+	p.l.Sent = time.Time{}
+	s.pass(5 * time.Minute) // nor does it clear slowness
+	s.says("● slow")
+	p.l.OK = s.at
+	s.pass(time.Second)
 	s.says("● live")
 }
 
@@ -165,13 +204,16 @@ func TestScreensThatDisagree(t *testing.T) {
 
 	mail.l = Link{Failed: s.at}
 	s.pass(time.Second)
-	s.says("● offline since 15:04")
-	chat.l.OK = s.at // later than the failure
+	s.says("● mail offline since 15:04")
+	chat.l.OK = s.at // another screen's answer
 	s.pass(time.Second)
-	s.says("● live")
-	mail.l.Failed = s.at
+	s.says("● mail offline since 15:04")
+	chat.l.Failed = s.at
 	s.pass(time.Second)
-	s.says("● offline since 15:04")
+	s.says("● chat +1 offline since 15:04")
+	chat.l.OK = s.at
+	s.pass(time.Second)
+	s.says("● mail offline since 15:04")
 
 	// The tab closes, and what it knew goes with it.
 	s.see = as("ram", false)
@@ -186,9 +228,9 @@ func TestAClosedScreenTakesItsLinkWithIt(t *testing.T) {
 	m.Needs = "mail"
 	s := newStage(t, as("ram", false, "mail"), nil, linkedTab(chat), m)
 	s.pass(time.Second)
-	chat.l.OK, mail.l.Failed = s.at, s.at.Add(time.Minute) // no answer is later
+	chat.l.OK, mail.l.Failed = s.at, s.at
 	s.pass(time.Second)
-	s.says("● offline since 15:05")
+	s.says("● mail offline since 15:04")
 	s.see = as("ram", false)
 	s.run(s.ask())
 	s.says("● live")
@@ -217,15 +259,15 @@ func TestTheLinkIsAWordInANarrowWindow(t *testing.T) {
 	}{
 		{Link{OK: at}, "● live", "● live"},
 		{Link{OK: at, Took: 4 * time.Second}, "● slow", "● slow"},
-		{Link{Failed: at.Add(time.Second)}, "● offline since 15:04", "● offline"},
+		{Link{Failed: at.Add(time.Second)}, "● conversations offline since 15:04", "● offline"},
 	} {
 		p.l = c.l
 		for w := 24; w <= 100; w++ {
 			s.send(tea.WindowSizeMsg{Width: w, Height: 24})
 			switch {
-			case w >= 80:
+			case w >= 90:
 				s.says(c.wide)
-			case w <= 50:
+			case w <= 48:
 				s.says(c.slim)
 			}
 			for _, l := range strings.Split(strings.TrimSuffix(s.shot(), "\n"), "\n") {

@@ -67,10 +67,11 @@ type app struct {
 	clock   func() tea.Cmd // sends the next clockMsg; tests have their own
 
 	own      Link // of the asks; Sent is left to asking and asked
-	late     late
+	track    track
 	reported bool      // a visible screen reports its link
 	slow     bool      // an answer is late, or the last one was
-	since    time.Time // the fleet cannot be reached; zero: it can
+	since    time.Time // something cannot be reached; zero: all can
+	failing  []*tab    // when only these screens cannot reach it
 }
 
 // tab is a Tab with its screen.
@@ -81,7 +82,7 @@ type tab struct {
 	gen     int
 	started bool
 	ticking bool
-	late    late
+	track   track
 }
 
 func newApp(ctx context.Context, o Options) *app {
@@ -106,7 +107,7 @@ func (a *app) fresh() {
 	}
 	a.life, a.end = context.WithCancel(a.ctx)
 	for _, t := range a.tabs {
-		t.s, t.gen, t.started, t.ticking, t.late = t.New(), t.gen+1, false, false, late{}
+		t.s, t.gen, t.started, t.ticking, t.track = t.New(), t.gen+1, false, false, track{}
 		t.c = screen.Ctx{NoAnim: a.o.NoAnim, Motion: motion.New(!a.o.NoAnim), Life: a.life}
 		if t.Transport != nil {
 			t.c.Transport = watched{t.Transport, &a.suspect}

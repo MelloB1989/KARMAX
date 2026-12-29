@@ -1,8 +1,12 @@
 package shell
 
 import (
+	"fmt"
 	"image/color"
+	"strings"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/MelloB1989/karmax/fleet/ext/kit"
 )
@@ -12,9 +16,11 @@ const slowAfter = 3 * time.Second
 
 // Linked is a screen with requests of its own that tells how they go. The
 // line at the top then shows the worst of what the program and its visible
-// screens know: "live", "slow" or "offline since 15:12". Link is read after
-// every message and every second, so it only hands out what the screen has
-// noted. A screen that is no longer visible no longer counts.
+// screens know: "live", "slow" or "offline since 15:12", and "chat offline
+// since 15:12" when only the screen with that title fails. What a screen
+// reports ends with a later answer of its own, or when the screen is no longer
+// visible. Link is read after every message and every second, so it only hands
+// out what the screen has noted.
 type Linked interface{ Link() Link }
 
 // Link is what a screen knows of its requests, by Ctx.Now. The zero Link
@@ -28,104 +34,134 @@ type Link struct {
 	OK   time.Time
 	Took time.Duration
 	// Failed is when the last request failed without an answer. Set it at
-	// every failure and keep it afterwards: a later answer, this screen's or
-	// anyone's, outdates it.
+	// every failure and keep it afterwards: this screen's next answer outdates
+	// it, nobody else's does.
 	Failed time.Time
 }
 
-// late is a request that has been slow, kept until it is known how it ended:
-// that a screen starts another one is no answer.
-type late struct{ sent time.Time }
+// track is what the shell remembers of one Link, for a screen that starts
+// another request, or forgets one, has not had an answer.
+type track struct {
+	sent  time.Time // of a request that was slow, until it is known how it ended
+	since time.Time // the first failure since the last answer
+}
 
-func (s *late) slow(l Link, now time.Time) bool {
+func (k *track) slow(l Link, now time.Time) bool {
 	if !l.Sent.IsZero() && now.Sub(l.Sent) > slowAfter {
-		s.sent = l.Sent
+		k.sent = l.Sent
 		return true
 	}
-	if l.OK.After(s.sent) || l.Failed.After(s.sent) {
-		s.sent = time.Time{}
+	if l.OK.After(k.sent) || l.Failed.After(k.sent) {
+		k.sent = time.Time{}
 	}
-	return !s.sent.IsZero() || l.Took > slowAfter && !l.Failed.After(l.OK)
+	return !k.sent.IsZero() || l.Took > slowAfter && !l.Failed.After(l.OK)
+}
+
+// failing tells whether the last request failed, given the last answer that
+// counts for it.
+func (k *track) failing(l Link, ok time.Time) bool {
+	if ok.After(k.since) {
+		k.since = time.Time{}
+	}
+	if k.since.IsZero() && !l.Failed.IsZero() && !ok.After(l.Failed) {
+		k.since = l.Failed
+	}
+	return !k.since.IsZero()
 }
 
 // weigh works out the state of the link from the program's own asks and from
-// what the visible screens report.
+// what the visible screens report. An answer to a screen shows that the fleet
+// can be reached, so it outdates a failed ask; an answered ask says nothing
+// about a screen's requests.
 func (a *app) weigh() {
 	own := a.own
 	if a.asking {
 		own.Sent = a.asked
 	}
-	a.reported, a.slow = false, a.late.slow(own, a.now)
-	links := []Link{own}
+	a.reported, a.slow = false, a.track.slow(own, a.now)
+	a.since, a.failing = time.Time{}, nil
+	ok := own.OK
+	first := func(since time.Time) {
+		if a.since.IsZero() || since.Before(a.since) {
+			a.since = since
+		}
+	}
 	for _, t := range a.tabs {
-		s, ok := t.s.(Linked)
-		if !ok || !t.started || !a.sees(t) {
-			t.late = late{}
+		s, is := t.s.(Linked)
+		if !is || !t.started || !a.sees(t) {
+			t.track = track{}
 			continue
 		}
 		l := s.Link()
-		if l == (Link{}) && t.late == (late{}) {
+		if l == (Link{}) && t.track == (track{}) {
 			continue
 		}
 		a.reported = true
-		a.slow = t.late.slow(l, a.now) || a.slow
-		links = append(links, l)
-	}
-	var ok, failed time.Time
-	for _, l := range links {
+		a.slow = t.track.slow(l, a.now) || a.slow
 		if l.OK.After(ok) {
 			ok = l.OK
 		}
-	}
-	for _, l := range links {
-		if !l.Failed.IsZero() && !ok.After(l.Failed) && (failed.IsZero() || l.Failed.Before(failed)) {
-			failed = l.Failed
+		if t.track.failing(l, l.OK) {
+			a.failing = append(a.failing, t)
+			first(t.track.since)
 		}
 	}
-	switch {
-	case failed.IsZero():
-		a.since = time.Time{}
-	case a.since.IsZero() || ok.After(a.since):
-		a.since = failed
+	if a.track.failing(own, ok) {
+		a.failing = nil // the whole fleet, not a screen's part of it
+		first(a.track.since)
 	}
 }
 
 // away: the fleet cannot be reached, as far as the program's own asks tell
 // and no screen has had an answer since.
 func (a *app) away() bool {
-	return a.err != nil && refused(a.err) == nil && !(a.reported && a.since.IsZero())
+	return a.err != nil && refused(a.err) == nil && !(a.reported && a.track.since.IsZero())
 }
 
-// link is the state of the link: its dot, its word, and the word with more
-// to it where there is room.
-func (a *app) link() (dot, word, long string, c color.Color) {
+// link is the state of the link: its dot and its words, the longest first and
+// the one that always has room last.
+func (a *app) link() (dot string, c color.Color, words []string) {
 	t := a.theme
 	switch {
 	case a.reported && !a.since.IsZero():
-		return "●", "offline", "offline since " + a.since.In(a.now.Location()).Format("15:04"), t.Alert
+		since := " since " + a.since.In(a.now.Location()).Format("15:04")
+		if len(a.failing) == 0 {
+			return "●", t.Alert, []string{"offline" + since, "offline"}
+		}
+		who := ansi.Truncate(strings.ToLower(line(a.failing[0].s.Title())), 14, "…")
+		if n := len(a.failing) - 1; n > 0 {
+			who += fmt.Sprintf(" +%d", n)
+		}
+		return "●", t.Alert, []string{who + " offline" + since, who + " offline", "offline"}
 	case a.away():
-		return "●", "offline", "offline", t.Alert
+		return "●", t.Alert, []string{"offline"}
 	case refused(a.err) != nil:
-		return "●", "refused", "refused", t.Alert
+		return "●", t.Alert, []string{"refused"}
 	case !a.known:
-		return "○", "connecting", "connecting", t.Dim
+		return "○", t.Dim, []string{"connecting"}
 	case a.reported && a.slow:
-		return "●", "slow", "slow", t.Amber
+		return "●", t.Amber, []string{"slow"}
 	}
-	return "●", "live", "live", t.Green
+	return "●", t.Green, []string{"live"}
 }
 
-// state is the link as the bar shows it beside tabs that are bar wide. When
-// screens report, a word always stays: the dot alone says it by color only.
+// state is the link as the bar shows it beside tabs that are bar wide. The
+// tabs make way for a word when screens report, for the dot alone says it by
+// color only; and for a screen's name when that leaves them half the bar.
 func (a *app) state(bar, w int) string {
-	dot, word, long, c := a.link()
+	dot, c, words := a.link()
 	dot = kit.Paint(c, dot)
-	least := dot
-	if a.reported {
-		least += a.theme.Muted.Render(" " + word)
+	say := func(s string) string { return dot + a.theme.Muted.Render(" "+s) }
+	for _, s := range words {
+		if bar+kit.Width(say(s))+1 <= w {
+			return say(s)
+		}
 	}
-	if s := dot + a.theme.Muted.Render(" "+long); bar+kit.Width(s)+1 <= w {
-		return s
+	if !a.reported {
+		return dot
 	}
-	return least
+	if len(words) > 2 && kit.Width(say(words[1])) <= w/2 {
+		return say(words[1])
+	}
+	return say(words[len(words)-1])
 }
