@@ -317,12 +317,54 @@ func TestATaskIsToldWhatWentOutInTheRequestsFirstSecond(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	f := restart(t, path)
-	task, found, err := f.db.GetTaskForRequest(req.ID)
-	if err != nil || !found {
-		t.Fatalf("no task: %v", err)
+
+	// What counts is what the round is given: the task's own row has the
+	// round's words in place of these as soon as the round ends.
+	given := filepath.Join(t.TempDir(), "given")
+	f := newLongWorkFlowWith(t, path, "", func(t *testing.T, deck string) string {
+		cli := longWorkCLI(t, deck)
+		body, err := os.ReadFile(cli)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const read = "while IFS= read -r line; do\n"
+		if !strings.Contains(string(body), read) {
+			t.Fatal("the fake CLI does not read its turns line by line")
+		}
+		keeps := strings.Replace(string(body), read, read+"  printf '%s\\n' \"$line\" >> '"+given+"'\n", 1)
+		if err := os.WriteFile(cli, []byte(keeps), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return cli
+	})
+	f.rt.resumeInterruptedTurns()
+
+	deadline := time.Now().Add(time.Minute)
+	for {
+		task, found, err := f.db.GetTaskForRequest(req.ID)
+		if err != nil || !found {
+			t.Fatalf("no task: %v", err)
+		}
+		if task.Status == store.TaskDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the task did not finish: %+v", task)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if !strings.Contains(fmt.Sprintf("%+v", task), "here is the invoice") {
-		t.Errorf("the task is not told of the invoice: %+v", task)
+	turns, err := os.ReadFile(given)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := ""
+	for _, line := range strings.Split(string(turns), "\n") {
+		if strings.Contains(line, "Continue this task") {
+			first = line
+			break
+		}
+	}
+	if !strings.Contains(first, "here is the invoice") {
+		t.Errorf("the task's first round is not told of the invoice: %q", first)
 	}
 }
