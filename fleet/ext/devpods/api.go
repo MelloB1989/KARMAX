@@ -21,9 +21,10 @@ const PathList = "/v1/devpods"
 // Events of a chat's stream when it is opened with ?access=1, which is what
 // makes a client the one that is asked.
 const (
-	EventAccess     = "access"      // Ask
-	EventAccessOver = "access_over" // Over: take the question away
-	EventBackup     = "backup"      // Backup: there is a new one to fetch
+	EventAccess       = "access"        // Ask
+	EventAccessOver   = "access_over"   // Over: take the question away
+	EventAccessShared = "access_shared" // InUse: this chat uses what another chat of the person was given
+	EventBackup       = "backup"        // Backup: there is a new one to fetch
 )
 
 const (
@@ -79,6 +80,13 @@ type Over struct {
 	How string `json:"how"`
 }
 
+// InUse is access that a chat uses without a question, as another chat of the
+// same person was given it. What was offered with Ask is never shared.
+type InUse struct {
+	Kind string `json:"kind"`
+	Name string `json:"name,omitempty"`
+}
+
 // Over.How, and Record.How.
 const (
 	Answered = "answered"
@@ -87,6 +95,7 @@ const (
 	Gone     = "gone"    // the devpod asks no more
 	Ordered  = "ordered" // a wipe that the devpod has not confirmed yet
 	Wiped    = "wiped"   // the devpod has confirmed it
+	Shared   = "shared"  // of a Record alone: it was in the devpod already, for another chat of the person
 )
 
 // Access is what a chat may have, is asking for and had. No value is in it.

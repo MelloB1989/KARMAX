@@ -134,6 +134,11 @@ var (
 	ErrBad      = errors.New("not taken")                                                      // 400
 )
 
+var chatRule = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// IsChat says that a text can be a chat's id.
+func IsChat(id string) bool { return chatRule.MatchString(id) }
+
 // Refusal is why the devpod does not get what it asked for: what the model reads.
 type Refusal struct{ Reason string }
 

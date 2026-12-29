@@ -93,7 +93,7 @@ func TestTooShortToMask(t *testing.T) {
 	s := newServer(t.TempDir(), "x")
 	s.mu.Lock()
 	f := &flight{done: make(chan struct{})}
-	s.keep(key{"github", ""}, f, access.Reply{Values: access.Values{"token": access.Secret("short")}, Until: time.Now().Add(time.Minute)})
+	s.keep(key{"a", "github", ""}, f, access.Reply{Values: access.Values{"token": access.Secret("short")}, Until: time.Now().Add(time.Minute)})
 	if f.refuse == "" || len(s.held) != 0 {
 		t.Fatal("a value that cannot be masked was kept")
 	}

@@ -4,13 +4,16 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,7 +25,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/devpods/access"
 )
 
-// world is a broker with one devpod for each chat.
+// world is a broker with one devpod for each person; pods has it by chat.
 type world struct {
 	*access.Broker
 	t      *testing.T
@@ -45,19 +48,38 @@ func newWorld(t *testing.T, owners map[string]string) *world {
 			w.asked <- asked{chat, a}
 		}
 	}
-	for chat := range owners {
-		w.pods[chat] = newServer(t.TempDir(), "/usr/local/bin/devpod-link")
+	of := map[string]*server{}
+	for chat, owner := range owners {
+		if of[owner] == nil {
+			of[owner] = newServer(t.TempDir(), "/usr/local/bin/devpod-link")
+		}
+		w.pods[chat] = of[owner]
+	}
+	for _, chat := range oneOfEach(owners) {
 		w.link(chat)
 	}
 	return w
 }
 
+// oneOfEach is one chat of each owner.
+func oneOfEach(owners map[string]string) (chats []string) {
+	seen := map[string]bool{}
+	for _, chat := range slices.Sorted(maps.Keys(owners)) {
+		if !seen[owners[chat]] {
+			seen[owners[chat]] = true
+			chats = append(chats, chat)
+		}
+	}
+	return chats
+}
+
+// link joins the devpod that a chat is in to fleetd.
 func (w *world) link(chat string) {
 	fleet, pod := net.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	w.unlink[chat] = cancel
 	s := w.pods[chat]
-	w.links.Go(func() { _ = w.Link(ctx, chat, fleet, fleet) })
+	w.links.Go(func() { _ = w.Link(ctx, w.Owner(chat), fleet, fleet) })
 	w.links.Go(func() { defer pod.Close(); s.attach(pod, pod) })
 }
 
@@ -86,7 +108,7 @@ func (w *world) get(chat, kind, name string) chan access.Reply {
 		defer cmd.Close()
 		defer pod.Close()
 		var r access.Reply
-		if err := json.Unmarshal(w.pods[chat].get(pod, key{kind, name}), &r); err != nil {
+		if err := json.Unmarshal(w.pods[chat].get(pod, chat, kind, name), &r); err != nil {
 			w.t.Error(err)
 		}
 		out <- r
@@ -124,7 +146,7 @@ func ann(t *testing.T, do func(w *world, leave func())) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t, map[string]string{"a": "ann"})
 		defer w.end()
-		leave := w.Connect("a", "ann", "pc1")
+		leave := w.Connect("a", "Ann", "pc1") // however the login is written
 		defer leave()
 		if err := w.Offer("a", "ann", github); err != nil {
 			t.Fatal(err)
@@ -137,7 +159,7 @@ func ann(t *testing.T, do func(w *world, leave func())) {
 func TestHeldUntilItExpiresAnHourAtMost(t *testing.T) {
 	ann(t, func(w *world, _ func()) {
 		w.hand("a", "ann", token)
-		kept := w.pods["a"].held[key{"github", ""}].Values["token"]
+		kept := w.pods["a"].held[key{"", "github", ""}].Values["token"]
 		time.Sleep(time.Hour - time.Second)
 		if r := <-w.get("a", "github", ""); r.Values == nil || len(w.asked) != 0 {
 			w.t.Fatal("it was asked again within the hour", r.Refuse)
@@ -158,7 +180,7 @@ func TestTheProgramItselfKeepsNothingLonger(t *testing.T) {
 		s.mu.Lock()
 		s.client = true
 		f := &flight{done: make(chan struct{})}
-		s.keep(key{"github", ""}, f, access.Reply{Values: access.Values{"token": access.Secret(token)}, Until: time.Now().Add(24 * time.Hour)})
+		s.keep(key{"a", "github", ""}, f, access.Reply{Values: access.Values{"token": access.Secret(token)}, Until: time.Now().Add(24 * time.Hour)})
 		s.mu.Unlock()
 		if !f.reply.Until.Equal(time.Now().Add(time.Hour)) {
 			t.Fatal(f.reply.Until)
@@ -301,7 +323,7 @@ func TestAWipeThatCouldNotBeWrittenIsNotLost(t *testing.T) {
 		w.unlink["a"]()
 		synctest.Wait()
 		fleet, pod := net.Pipe()
-		w.links.Go(func() { _ = w.Link(context.Background(), "a", &failing{WriteCloser: fleet}, fleet) })
+		w.links.Go(func() { _ = w.Link(context.Background(), "ann", &failing{WriteCloser: fleet}, fleet) })
 		w.links.Go(func() { defer pod.Close(); w.pods["a"].attach(pod, pod) })
 		synctest.Wait()
 		if how := w.Wipe("a"); how != devpods.Ordered || w.holds("a") != 1 {
@@ -338,7 +360,7 @@ func TestTheTimeCountsFromWhenTheClientLeft(t *testing.T) {
 		synctest.Wait()
 		fleet, pod := net.Pipe()
 		late := &slow{WriteCloser: fleet}
-		w.links.Go(func() { _ = w.Link(context.Background(), "a", late, fleet) })
+		w.links.Go(func() { _ = w.Link(context.Background(), "ann", late, fleet) })
 		w.links.Go(func() { defer pod.Close(); w.pods["a"].attach(pod, pod) })
 		synctest.Wait()
 		late.by.Store(int64(30 * time.Minute)) // the line waits in the pipe
@@ -486,7 +508,7 @@ func TestAskedOnce(t *testing.T) {
 func TestACommandThatEndedAsksNoMore(t *testing.T) {
 	ann(t, func(w *world, _ func()) {
 		pod, cmd := net.Pipe()
-		go w.pods["a"].get(pod, key{"github", ""})
+		go w.pods["a"].get(pod, "a", "github", "")
 		id := (<-w.asked).ID
 		cmd.Close()
 		synctest.Wait()
@@ -523,7 +545,7 @@ func TestABrokenProgramEndsTheLink(t *testing.T) {
 		fleet, pod := net.Pipe()
 		go func() { _, _ = io.Copy(io.Discard, pod) }()
 		go func() { _, _ = io.WriteString(pod, sent) }()
-		if err := b.Link(t.Context(), "a", fleet, fleet); err == nil {
+		if err := b.Link(t.Context(), "ann", fleet, fleet); err == nil {
 			t.Errorf("%.20q was taken", sent)
 		}
 	}
@@ -538,7 +560,7 @@ func TestNeverAnothersValue(t *testing.T) {
 	defer w.end()
 	profiles := []devpods.Offered{{Kind: "github"}}
 	for i := range 5 {
-		profiles = append(profiles, devpods.Offered{Kind: "aws", Name: fmt.Sprint("p", i)})
+		profiles = append(profiles, devpods.Offered{Kind: "aws", Name: fmt.Sprint("p", i), Ask: i < 2}) // p0 and p1 are for one chat alone
 	}
 	for chat, login := range owners {
 		defer w.Connect(chat, login, "pc")()
@@ -591,23 +613,30 @@ func TestNeverAnothersValue(t *testing.T) {
 		commands.Go(func() {
 			for range rounds / atOnce {
 				chat, o := chats[rand.IntN(3)], profiles[rand.IntN(len(profiles))]
-				switch rand.IntN(4) {
+				switch rand.IntN(12) {
 				case 0:
 					w.Wipe(chat)
-				case 1:
+				case 1, 2, 3:
 					s := w.pods[chat]
 					s.mu.Lock()
-					s.forget(key{o.Kind, o.Name})
+					s.forget(key{"", o.Kind, o.Name})
+					s.forget(key{chat, o.Kind, o.Name})
 					s.mu.Unlock()
 				}
 				r := <-w.get(chat, o.Kind, o.Name)
 				for _, v := range r.Values {
-					if want := fmt.Sprintf("-for-%s-%s-%s-", chat, o.Kind, o.Name); !strings.HasSuffix(string([]byte(v)), want) {
-						t.Errorf("%s got %s", want, []byte(v))
+					whose := string([]byte(v))
+					is := func(chat string) bool {
+						return strings.HasSuffix(whose, fmt.Sprintf("-for-%s-%s-%s-", chat, o.Kind, o.Name))
+					}
+					if !is(chat) && (o.Ask || owners[chat] != "ann" || !is("a1") && !is("a2")) {
+						t.Errorf("%s got %s of %s %s", chat, whose, o.Kind, o.Name)
 					}
 				}
 				if r.Values != nil {
 					got.Add(1)
+				} else if r.Refuse != "the person took the access back" { // a wipe came between
+					t.Errorf("refused: %s", r.Refuse)
 				}
 			}
 		})
@@ -616,6 +645,219 @@ func TestNeverAnothersValue(t *testing.T) {
 	if got.Load() < rounds/2 {
 		t.Fatalf("only %d of %d rounds got a value", got.Load(), rounds)
 	}
+}
+
+// annAndBob has a devpod of ann's with the chats a1 and a2, and one of bob's
+// with b1. Production is offered to all, to be asked for.
+func annAndBob(t *testing.T, do func(w *world)) {
+	synctest.Test(t, func(t *testing.T) {
+		owners := map[string]string{"a1": "ann", "a2": "ann", "b1": "bob"}
+		w := newWorld(t, owners)
+		defer w.end()
+		for chat, login := range owners {
+			defer w.Connect(chat, login, "pc")()
+			if err := w.Offer(chat, login, []devpods.Offered{{Kind: "github"}, {Kind: "aws", Name: "prod", Ask: true}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synctest.Wait()
+		do(w)
+	})
+}
+
+func prod(value string) devpods.Answer {
+	in := time.Now().Add(time.Hour)
+	return devpods.Answer{Expires: &in, Values: map[string]string{"access_key_id": value, "secret_access_key": value, "session_token": value}}
+}
+
+func (w *world) newest(chat string) devpods.Record {
+	synctest.Wait()
+	if all := w.Access(chat).Record; len(all) > 0 {
+		return all[0]
+	}
+	return devpods.Record{}
+}
+
+func TestAFurtherChatUsesWhatIsThere(t *testing.T) {
+	annAndBob(t, func(w *world) {
+		w.hand("a1", "ann", token)
+		for range 3 {
+			if r := <-w.get("a2", "github", ""); string([]byte(r.Values["token"])) != token || len(w.asked) != 0 {
+				w.t.Fatal("asked again for a second chat", r.Refuse)
+			}
+		}
+		if r := w.newest("a2"); r.How != devpods.Shared || r.Kind != "github" || len(w.Access("a2").Record) != 1 {
+			w.t.Fatalf("%+v", w.Access("a2").Record)
+		}
+		if len(w.Access("a1").Record) != 1 {
+			w.t.Fatalf("%+v", w.Access("a1").Record)
+		}
+		// Bob is asked for his own.
+		w.hand("b1", "bob", secret)
+	})
+}
+
+// A further chat can say what is there for it, before it uses any of it.
+func TestTheRecordTellsAFurtherChatWhatIsThere(t *testing.T) {
+	annAndBob(t, func(w *world) {
+		w.hand("a1", "ann", token)
+		got := w.get("a1", "aws", "prod")
+		if err := w.Answer("a1", "ann", (<-w.asked).ID, prod("made-up-key-for-a1")); err != nil {
+			w.t.Fatal(err)
+		}
+		<-got
+		synctest.Wait()
+		for chat, want := range map[string]int{"a1": 2, "a2": 1, "b1": 0} {
+			if r := w.Access(chat).Record; len(r) != want || want == 1 && (r[0].Kind != "github" || r[0].How != devpods.Answered || r[0].Until == nil) {
+				w.t.Fatalf("%s: %+v", chat, r)
+			}
+		}
+		w.Wipe("a1")
+		if r := w.Access("a2").Record; len(r) != 2 || r[0].How != devpods.Wiped {
+			w.t.Fatalf("%+v", r)
+		}
+		w.hand("a1", "ann", token)
+		time.Sleep(time.Hour)
+		if r := w.Access("a2").Record; len(r) != 2 {
+			w.t.Fatalf("it has expired: %+v", r)
+		}
+	})
+}
+
+func TestProductionIsForTheChatThatAsked(t *testing.T) {
+	annAndBob(t, func(w *world) {
+		first, second := w.get("a1", "aws", "prod"), w.get("a2", "aws", "prod")
+		for range 2 {
+			a := <-w.asked
+			if err := w.Answer(a.chat, "ann", a.ID, prod("made-up-key-for-"+a.chat)); err != nil {
+				w.t.Fatal(err)
+			}
+		}
+		one, two := <-first, <-second
+		if string([]byte(one.Values["session_token"])) != "made-up-key-for-a1" || string([]byte(two.Values["session_token"])) != "made-up-key-for-a2" {
+			w.t.Fatal("a chat has not its own", one.Refuse, two.Refuse)
+		}
+		// When a chat has ended, only what it had is gone.
+		w.End("a2")
+		synctest.Wait()
+		if w.holds("a1") != 1 || w.pods["a1"].held[key{"a1", "aws", "prod"}] == nil {
+			w.t.Fatal("the wrong one is gone, or none")
+		}
+		if r := <-w.get("a1", "aws", "prod"); r.Values == nil || len(w.asked) != 0 {
+			w.t.Fatal(r.Refuse)
+		}
+	})
+}
+
+func TestWhatBecomesProductionIsNotSharedAnyMore(t *testing.T) {
+	annAndBob(t, func(w *world) {
+		w.hand("a1", "ann", token)
+		if err := w.Offer("a1", "ann", []devpods.Offered{{Kind: "github", Ask: true}}); err != nil {
+			w.t.Fatal(err)
+		}
+		synctest.Wait()
+		got := w.get("a2", "github", "")
+		a := <-w.asked
+		if err := w.Answer("a2", "ann", a.ID, devpods.Answer{Refuse: "not here"}); err != nil {
+			w.t.Fatal(err)
+		}
+		if r := <-got; r.Values != nil {
+			w.t.Fatal("it was shared")
+		}
+	})
+}
+
+func TestTwoChatsAtOnceAreOneQuestion(t *testing.T) {
+	annAndBob(t, func(w *world) {
+		first := w.get("a1", "github", "")
+		synctest.Wait()
+		second := w.get("a2", "github", "")
+		synctest.Wait()
+		if len(w.asked) != 1 {
+			w.t.Fatal(len(w.asked))
+		}
+		if err := w.Answer("a1", "ann", (<-w.asked).ID, answer(token)); err != nil {
+			w.t.Fatal(err)
+		}
+		if one, two := <-first, <-second; one.Values == nil || two.Values == nil {
+			w.t.Fatal(one.Refuse, two.Refuse)
+		}
+		if r := w.newest("a2"); r.How != devpods.Shared {
+			w.t.Fatalf("%+v", r)
+		}
+		// A refusal is one chat's: the other asks for itself.
+		w.Wipe("a1")
+		synctest.Wait()
+		first = w.get("a1", "github", "")
+		synctest.Wait()
+		second = w.get("a2", "github", "")
+		synctest.Wait()
+		_ = w.Answer("a1", "ann", (<-w.asked).ID, devpods.Answer{Refuse: "not here"})
+		a := <-w.asked
+		if a.chat != "a2" {
+			w.t.Fatal(a.chat)
+		}
+		_ = w.Answer("a2", "ann", a.ID, answer(token))
+		if one, two := <-first, <-second; one.Values != nil || two.Values == nil {
+			w.t.Fatal("a refusal went to the wrong chat", two.Refuse)
+		}
+	})
+}
+
+func TestAWipeIsForAllChatsOfThePerson(t *testing.T) {
+	annAndBob(t, func(w *world) {
+		w.hand("a1", "ann", token)
+		w.hand("b1", "bob", secret)
+		if how := w.Wipe("a2"); how != devpods.Wiped || w.holds("a1") != 0 || w.holds("b1") != 1 {
+			w.t.Fatal(how, w.holds("a1"), w.holds("b1"))
+		}
+		for _, chat := range []string{"a1", "a2"} {
+			if r := w.newest(chat); r.How != devpods.Wiped {
+				w.t.Fatalf("%s: %+v", chat, r)
+			}
+		}
+		if r := w.newest("b1"); r.How != devpods.Answered {
+			w.t.Fatalf("%+v", r)
+		}
+	})
+}
+
+func TestTheTimeCountsFromTheLastClientOfAnyChat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t, map[string]string{"a1": "ann", "a2": "ann"})
+		defer w.end()
+		first, second := w.Connect("a1", "ann", "pc"), w.Connect("a2", "ann", "pc")
+		_ = w.Offer("a1", "ann", github)
+		synctest.Wait()
+		w.hand("a1", "ann", token)
+		first()
+		time.Sleep(30 * time.Minute)
+		if w.holds("a1") != 1 {
+			t.Fatal("wiped although a client is there on another chat")
+		}
+		second()
+		time.Sleep(10*time.Minute + time.Second)
+		if w.holds("a1") != 0 {
+			t.Fatal("not wiped")
+		}
+	})
+}
+
+// A devpod that names a chat of somebody else gets nothing, and nobody is asked.
+func TestADevpodAsksForItsOwnersChatsAlone(t *testing.T) {
+	annAndBob(t, func(w *world) {
+		w.hand("b1", "bob", secret)
+		for _, chat := range []string{"b1", "nobodys"} {
+			pod, cmd := net.Pipe()
+			var r access.Reply
+			_ = json.Unmarshal(w.pods["a1"].get(pod, chat, "github", ""), &r)
+			if r.Values != nil || !strings.Contains(r.Refuse, "no chat of the person") || len(w.asked) != 0 {
+				w.t.Fatal(chat, r.Refuse)
+			}
+			cmd.Close()
+			pod.Close()
+		}
+	})
 }
 
 // The commands themselves, over the real sockets.
@@ -634,6 +876,12 @@ func program(t *testing.T) *world {
 	}
 	t.Setenv("DEVPOD_DIR", dir)
 	s := newServer(dir, "/usr/local/bin/devpod-link")
+	here := func(chat string) {
+		if err := errors.Join(os.MkdirAll(filepath.Join(dir, chatsDir), 0o700), os.WriteFile(filepath.Join(dir, chatsDir, fmt.Sprint(os.Getuid())), []byte(chat), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	here("a")
 	ctx, cancel := context.WithCancel(context.Background())
 	over := make(chan error, 1)
 	go func() { over <- s.serve(ctx) }()
@@ -660,7 +908,7 @@ func program(t *testing.T) *world {
 		Run([]string{"devpod-link", "attach"}, inR, outW, io.Discard)
 		outW.Close()
 	}()
-	go func() { _ = w.Link(link, "a", inW, outR) }()
+	go func() { _ = w.Link(link, "ann", inW, outR) }()
 	leave := w.Connect("a", "ann", "pc1")
 	if err := w.Offer("a", "ann", append([]devpods.Offered{{Kind: "aws", Name: "dev"}}, github...)); err != nil {
 		t.Fatal(err)
@@ -830,6 +1078,40 @@ func TestControlIsForServesOwnUser(t *testing.T) {
 	defer conn.Close()
 	if said, _ := io.ReadAll(conn); len(said) != 0 {
 		t.Fatal(string(said))
+	}
+}
+
+// Who is no chat's user, or that of one that has ended, gets no access and no
+// login; what it writes is masked all the same.
+func TestAUserWithoutAChat(t *testing.T) {
+	w := program(t)
+	w.reply(answer(token))
+	if code, _, errs := run("", "devpod-link", "get", "github"); code != 0 {
+		t.Fatal(errs)
+	}
+	if code, _, errs := run("made-up-login-0123456789", "devpod-link", "login", "set"); code != 0 {
+		t.Fatal(errs)
+	}
+	file := filepath.Join(w.pods["a"].dir, chatsDir, fmt.Sprint(os.Getuid()))
+	for _, text := range []string{"", "\n", "../a", "a b"} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, out, errs := run("", "devpod-link", "get", "github"); code != 1 || out != "" || !strings.Contains(errs, "no chat") {
+			t.Fatalf("%q: %d %s %s", text, code, out, errs)
+		}
+		if code, out, _ := run("", "devpod-link", "login", "get"); code != 1 || out != "" {
+			t.Fatalf("%q: %d %s", text, code, out)
+		}
+		if code, out, _ := run(token, "devpod-link", "mask"); code != maskedSome || out != Masked {
+			t.Fatal(code, out)
+		}
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := run("", "devpod-link", "get", "github"); code != 1 {
+		t.Fatal(code)
 	}
 }
 
