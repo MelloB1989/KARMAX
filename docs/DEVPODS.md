@@ -210,7 +210,7 @@ Such a profile has no `agents`, `repos`, `tools` or `commands`: Claude Code has 
   volume and no port. fleetd reaches it by `docker exec` alone; it has no address, port or token of fleetd's.
 - In it two users are at work. `devpod-link` holds what was handed over, in memory, wipes it and masks what leaves. Claude Code and
   all it runs is another user, that can neither stop that program nor read its memory. When `devpod-link` ends the devpod ends.
-- Its machine is for operators alone: who may use docker there sees each devpod's owner and account in its labels, and can enter it.
+- Its machine is for operators alone: who may use docker there sees each devpod's owner in its labels, and can enter it.
 - Its network reaches the internet, and no private address, not its machine and no other devpod. The rules are set
   before each start: a devpod whose rules cannot be set is not started.
 - What a turn says, the stream and the backup go through the mask in the devpod. When that fails nothing leaves.

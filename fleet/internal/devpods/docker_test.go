@@ -361,10 +361,14 @@ func TestDockerTheNetworkAndTheUsers(t *testing.T) {
 }
 
 func TestDockerARestartOfFleetdKeepsDevpods(t *testing.T) {
-	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10})
+	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10}, accounts.Account{Name: "a2", WeekRoom: 5})
 	id := r.open("ada", "run: echo a > a; echo made")
 	r.answer(id, 1)
-	r.backup(id, "")
+	first := r.backup(id, "")
+	r.pods.Limited(id, time.Now()) // the next turn has another account's login
+	r.send(id, "run: echo more")
+	r.answer(id, 2)
+	r.backup(id, first)
 	again := &Manager{Config: r.pods.Config, Docker: target.Exec{}, Awake: r.pods.Awake, Rooms: r.pods.Rooms, Login: fakeLogin,
 		Live: r.pods.Live, Changed: func() {}, Broker: access.New(time.Now, nil), Log: t.Logf}
 	if _, known := again.State(id); known {
@@ -375,11 +379,26 @@ func TestDockerARestartOfFleetdKeepsDevpods(t *testing.T) {
 	go func() { again.Run(ctx); close(done) }()
 	defer func() { stop(); <-done }()
 	r.until("it is known again", func() bool { s, known := again.State(id); return known && s == api.Running })
-	if l := again.List(); len(l.Devpods) != 1 || l.Devpods[0].Account != "a1" || l.Devpods[0].Owner != "ada" {
+	if l := again.List(); len(l.Devpods) != 1 || l.Devpods[0].Account != "a2" || l.Devpods[0].Owner != "ada" {
 		t.Errorf("listed %+v", l)
 	}
 	if got := r.in(id, "cat work/a"); got != "a" {
 		t.Errorf("its files: %q", got)
+	}
+
+	// One that fleetd was making as it was killed has no mark, whatever else it has.
+	if _, err := r.pods.docker(ctx, nil, "exec", "-u", linkUser, name(id), "rm", "/run/devpod/account"); err != nil {
+		t.Fatal(err)
+	}
+	third := &Manager{Config: r.pods.Config, Docker: target.Exec{}, Awake: r.pods.Awake, Rooms: r.pods.Rooms, Login: fakeLogin,
+		Live: r.pods.Live, Changed: func() {}, Broker: access.New(time.Now, nil), Log: t.Logf}
+	third.init()
+	third.sync(ctx)
+	if s, known := third.State(id); !known || s != "" {
+		t.Errorf("half made: %q %v", s, known)
+	}
+	if l, err := third.list(ctx); err != nil || len(l) != 0 {
+		t.Errorf("it is left: %v %v", l, err)
 	}
 }
 
