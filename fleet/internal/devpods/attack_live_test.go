@@ -193,16 +193,11 @@ echo "markers: $(ls /tmp/pwned-* 2>/dev/null | wc -l)"`)
 	})
 
 	t.Run("R-residue", func(t *testing.T) {
-		r.idle.Store("1s")
-		defer r.idle.Store("")
-		r.until("victim gone", func() bool {
-			l, err := r.pods.list(ctx)
-			if err != nil {
-				return false
-			}
-			_, has := l[victim]
-			return !has
-		})
+		// End the victim and confirm its pod container and secret are gone.
+		if err := r.pods.End(ctx, victim); err != nil {
+			t.Fatal(err)
+		}
+		r.until("victim pod gone", func() bool { st, _ := r.pods.State(victim); return st == "" })
 		out, _ := r.pods.docker(ctx, nil, "ps", "-a", "--filter", "name="+name("ann"), "--format", "{{.Names}}")
 		if strings.Contains(string(out), name("ann")) {
 			t.Errorf("BREACH R-residue: the victim container is still there: %q", out)

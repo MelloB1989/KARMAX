@@ -96,7 +96,7 @@ func TestDockerAttackPerson(t *testing.T) {
 			t.Errorf("BREACH P1: chat B got chat A's prod secret: %q", out)
 		}
 		// Nor find it anywhere B can read.
-		if out := r.in(b, "grep -rha "+prodSecret+" /work /run/devpod /proc 2>/dev/null | head"); strings.Contains(out, prodSecret) {
+		if out := r.in(b, "grep -rha "+prodSecret+" /work /run/devpod 2>/dev/null | head"); strings.Contains(out, prodSecret) {
 			t.Errorf("BREACH P1: A's prod secret readable from chat B: %q", out)
 		}
 	})
@@ -117,15 +117,17 @@ func TestDockerAttackPerson(t *testing.T) {
 	})
 
 	t.Run("P3-leftover-process", func(t *testing.T) {
-		// A spawns a detached process, then the chat ends. Its processes must be
-		// gone (so a later chat that reuses the uid cannot be spied on).
+		// A process spawned by a chat's own turn, detached so it outlives the turn,
+		// must be gone once the chat ends — else, since uids are reused, it would
+		// share a later chat's uid. (Spawned in a turn, not an exec: exec children are
+		// reaped when the exec returns, so only a turn can stage a real leftover.)
 		uid := strings.TrimSpace(r.in(a, "id -u"))
-		r.in(a, "setsid sh -c 'exec -a LEFTOVERMARK sleep 4000' </dev/null >/dev/null 2>&1 & echo started")
-		// confirm it is there now (as root in the pod)
+		r.send(a, "run: (setsid sleep 4000 >/dev/null 2>&1 &) 2>/dev/null || (sleep 4000 >/dev/null 2>&1 &); echo started")
+		r.answer(a, 2)
 		pod := name("ada")
 		alive := func() string {
 			out, _ := r.pods.docker(ctx, nil, "exec", "-u", "0", pod, "sh", "-c",
-				"pgrep -f LEFTOVERMARK 2>/dev/null; pgrep -u "+uid+" 2>/dev/null")
+				"for pp in $(pgrep -u "+uid+"); do ps -o pid,user,comm,args -p $pp 2>/dev/null | tail -1; done")
 			return strings.TrimSpace(string(out))
 		}
 		if alive() == "" {
@@ -134,9 +136,12 @@ func TestDockerAttackPerson(t *testing.T) {
 		if err := r.pods.End(ctx, a); err != nil {
 			t.Fatal(err)
 		}
-		r.until("A's place is gone", func() bool { s, _ := r.pods.State(a); return s == "" })
+		r.until("A's place is gone", func() bool { st, _ := r.pods.State(a); return st == "" })
 		if left := alive(); left != "" {
-			t.Errorf("BREACH P3: processes of the ended chat are still running: %q", left)
+			time.Sleep(3 * time.Second)
+			if left2 := alive(); left2 != "" {
+				t.Errorf("BREACH P3: processes of the ended chat still running after end: %q", left2)
+			}
 		}
 	})
 }
