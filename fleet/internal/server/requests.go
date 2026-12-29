@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
@@ -108,6 +109,19 @@ var usualChoices = map[string][]ledger.RequestChoice{
 	fleetapi.RequestReview:   {{ID: "approve", Label: "Approve"}, {ID: "changes", Label: "Ask for changes", NeedsReason: true}},
 }
 
+// maxWhy is how long the reason of a suggestion is, in characters.
+const maxWhy = 160
+
+// harmless says a kind asks for no decision: it can be asked again, and one's own words answer it. Who is blocked asks for help.
+func harmless(kind string) bool {
+	return kind == fleetapi.RequestQuestion || kind == fleetapi.RequestBlocked
+}
+
+// ownWords says that words alone answer r.
+func ownWords(r ledger.Request) bool {
+	return waits(r.Kind) && r.Authority == fleetapi.AuthorityFleet && (len(r.Choices) == 0 || harmless(r.Kind))
+}
+
 // ready checks what is asked, and is it as the ledger keeps it: without its people.
 func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Time) (ledger.Request, error) {
 	bad := func(format string, a ...any) (ledger.Request, error) {
@@ -164,7 +178,7 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 	if len(in.Choices) > maxChoices {
 		return bad("%d choices: at most %d", len(in.Choices), maxChoices)
 	}
-	harmless := in.Kind == fleetapi.RequestQuestion || in.Kind == fleetapi.RequestBlocked // who is blocked asks for help, not for a decision
+	harmless, suggested := harmless(in.Kind), false
 	seen := map[string]bool{}
 	for _, c := range in.Choices {
 		if c.ID = strings.TrimSpace(c.ID); c.ID == "" || len(c.ID) > 60 || !who.OneLine(c.ID) || seen[c.ID] {
@@ -181,6 +195,16 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 		if harmless && fleetapi.SaysDecision(c.Label) {
 			return bad("choice %s reads %q, which decides something: ask for it with the kind approval (fleetctl request --kind approval), and with danger when it cannot be undone, not as a %s", c.ID, c.Label, in.Kind)
 		}
+		c.Why = notify.Line(q.clean(c.Why))
+		switch {
+		case c.Suggested && suggested:
+			return bad("choice %s: another one is suggested already, and only one can be", c.ID)
+		case c.Why != "" && !c.Suggested:
+			return bad("choice %s: why is for the one that is suggested", c.ID)
+		case utf8.RuneCountInString(c.Why) > maxWhy:
+			return bad("choice %s: why of %d characters: at most %d", c.ID, utf8.RuneCountInString(c.Why), maxWhy)
+		}
+		suggested = suggested || c.Suggested
 		r.Choices = append(r.Choices, ledger.RequestChoice(c))
 	}
 	if len(r.Choices) == 0 {
@@ -636,7 +660,7 @@ func (q *Requests) answer(id int64, by, surface, choice, text, version string) (
 		if text == "" {
 			return nil, badRequest{errors.New("an answer needs words")}
 		}
-	} else {
+	} else if choice != "" || text == "" || !ownWords(*r) {
 		i := slices.IndexFunc(r.Choices, func(c ledger.RequestChoice) bool { return c.ID == choice })
 		if i < 0 {
 			var ids []string
@@ -875,7 +899,7 @@ func (q *Requests) chat(ctx context.Context, r ledger.Request, p ledger.RequestP
 	}
 	if p.Token != "" {
 		for _, c := range r.Choices {
-			m.Choices = append(m.Choices, outbound.PersonChoice(c))
+			m.Choices = append(m.Choices, outbound.PersonChoice{ID: c.ID, Label: c.Label, NeedsReason: c.NeedsReason, Danger: c.Danger})
 		}
 		m.Reply = len(m.Choices) == 0
 		m.Harmless = r.Kind == fleetapi.RequestQuestion // it can be asked again; an approval, a sign-off or a review cannot be taken back
@@ -903,7 +927,16 @@ func chatWords(r ledger.Request) string {
 	if r.Body != "" {
 		s += "\n\n" + r.Body
 	}
-	return cut(s, mostChatText)
+	hint := ""
+	for _, c := range r.Choices {
+		if c.Suggested {
+			hint = "\n\nSuggested: " + c.Label
+			if c.Why != "" {
+				hint += " (" + c.Why + ")"
+			}
+		}
+	}
+	return cut(s, mostChatText-len(hint)) + hint
 }
 
 func cut(s string, n int) string {
@@ -1117,7 +1150,7 @@ func (q *Requests) info(r ledger.Request, all map[string]known, me string) fleet
 		asked, err := q.still(r, me, all)
 		may = asked && err == nil
 	}
-	out.Answerable = &may
+	out.Answerable, out.Words = &may, ownWords(r)
 	for _, c := range r.Choices {
 		out.Choices = append(out.Choices, fleetapi.RequestChoice(c))
 	}
@@ -1175,7 +1208,7 @@ func (q *Requests) extRequest(from string, x ext.Request) error {
 	}
 	in := fleetapi.RequestAdd{Project: x.Project, Topic: x.Topic, Kind: x.Kind, Title: x.Title, Body: x.Body, Link: x.Link, Authority: x.Authority, Deadline: x.Deadline, Urgent: x.Urgent, Except: x.Except}
 	for _, c := range x.Choices {
-		in.Choices = append(in.Choices, fleetapi.RequestChoice(c))
+		in.Choices = append(in.Choices, fleetapi.RequestChoice{ID: c.ID, Label: c.Label, NeedsReason: c.NeedsReason, Danger: c.Danger})
 	}
 	if x.About != (ext.About{}) {
 		a := fleetapi.RequestAbout(x.About)

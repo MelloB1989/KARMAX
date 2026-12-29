@@ -325,6 +325,9 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `PUT /v1/chat/sessions/{id}/backup` | tailscale | your own client | a new devpod from a backup, when the last is gone |
 | `GET /v1/devpods` | full | `fleetctl devpods ls` | every devpod, its owner and account |
 | `DELETE /v1/devpods/{chat}` | full | `fleetctl devpods end` | destroy a chat's devpod; the chat stays |
+| `POST /v1/chat/sessions/{id}/stop` | tailscale | your own client | end the answer that is being written, and not the session |
+| `POST /v1/chat/sessions/{id}/read` | tailscale | your own client | how far the caller has read a chat with an agent |
+| `GET /v1/chat/sessions/{id}/tools/{call}` | tailscale | your own client | one call of a tool, with what went in and out |
 | `GET /v1/agents/{slot}/chat` | tailscale | your own client | what a slot is at, for `agents.watch` |
 | `GET /v1/agents/{slot}/chat/messages` | tailscale | your own client | its session's messages, held open for new ones |
 | `GET /v1/agents/{slot}/chat/stream` | tailscale | your own client | it as it goes, `text/event-stream`, from one task to the next |

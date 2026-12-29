@@ -79,6 +79,8 @@ type RequestChoice struct {
 	Label       string `json:"label"`
 	NeedsReason bool   `json:"needs_reason,omitempty"`
 	Danger      bool   `json:"danger,omitempty"`
+	Suggested   bool   `json:"suggested,omitempty"`
+	Why         string `json:"why,omitempty"`
 }
 
 // RequestAbout is what a request is about.

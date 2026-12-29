@@ -77,6 +77,8 @@ var noWords = map[string]string{
 	"/v1/chat/sessions/{id}/access/{ask}":           "a value or a refusal, for the devpod of who sends it",
 	"/v1/chat/sessions/{id}/backup":                 "file",
 	"/v1/devpods/{chat}":                            "nothing",
+	"/v1/chat/sessions/{id}/stop":                   "takes no body",
+	"/v1/chat/sessions/{id}/read":                   "a message's id",
 	"/v1/files":                                     "file",
 	"/v1/files/{id}/done":                           "nothing",
 	"/v1/files/op":                                  "file",

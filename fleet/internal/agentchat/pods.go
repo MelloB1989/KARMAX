@@ -3,8 +3,11 @@ package agentchat
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/ext/devpods"
@@ -132,6 +135,31 @@ const podRules = "\n\nYou talk with a person over a chat. Your last message of a
 	"It is small: a command that ends with \"Killed\" or 137 used more memory than there is; say so, and do less at once. " +
 	"Never print a token or a key. Private networks cannot be reached from here.\n"
 
+// askCall is one call of the tool with which the model asks the person.
+type askCall struct {
+	id string
+	in json.RawMessage
+}
+
+// podAsk files the question that a turn in a devpod asked. The tool there only
+// checks it and answers: nothing in a devpod can reach fleetd, so it is read
+// from what the turn wrote, and checked here as any other.
+func (m *Manager) podAsk(c Chat, r *reader) {
+	if c.Turn.Agent != PodAgent {
+		return
+	}
+	for _, a := range r.asks {
+		i := slices.IndexFunc(r.calls, func(x fleetapi.ToolCallWhole) bool { return x.ID == a.id })
+		if i < 0 || r.calls[i].State != fleetapi.CallOK {
+			continue // the tool refused it, and the model was told
+		}
+		if told := m.ask(c, []string{string(a.in)}); !strings.HasPrefix(told, "Asked.") {
+			m.Log("chat %s: the question of its turn: %s", c.ID, told)
+		}
+		return // one in a turn
+	}
+}
+
 func (m *Manager) preparePod(ctx context.Context, h Host, t Turn, brief string) error {
 	f, err := os.CreateTemp("", "fleet-chat-*.tar")
 	if err != nil {
@@ -139,7 +167,7 @@ func (m *Manager) preparePod(ctx context.Context, h Host, t Turn, brief string) 
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if err := errors.Join(oneFile(f, "brief.md", brief+podRules), oneFile(f, "profile.sum", t.Files)); err != nil {
+	if err := errors.Join(oneFile(f, "brief.md", brief+podRules+askBrief), oneFile(f, "profile.sum", t.Files)); err != nil {
 		return err
 	}
 	if _, err := f.Seek(0, 0); err != nil {

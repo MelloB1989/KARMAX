@@ -89,8 +89,14 @@ func commandFiles(p custom.Profile) (list, brief string) {
 		Meta        map[string]any `json:"_meta"`
 	}
 	tools := []tool{}
+	ask := false
 	for _, n := range slices.Sorted(maps.Keys(p.Commands)) {
 		c := p.Commands[n]
+		if n == AskTool && len(c.Run) == 0 {
+			ask = true
+			tools = append(tools, tool{n, c.About, askInput, map[string]any{}})
+			continue
+		}
 		about := cmp.Or(c.About, "Runs "+strings.Join(c.Run, " ")+" and answers with what it prints.")
 		if c.Args == "" {
 			about += " It takes no arguments."
@@ -102,9 +108,13 @@ func commandFiles(p custom.Profile) (list, brief string) {
 			// Beyond a size of its own Claude Code puts an answer into a file, which the guard keeps from the model.
 			map[string]any{"anthropic/maxResultSizeChars": maxOutput + 1000}})
 	}
-	if len(p.Commands) > 0 {
-		brief = "\n\nBeside the tools for files you have " + strings.Join(namesOf(p)[len(p.ToolsOf()):], ", ") +
+	names := slices.DeleteFunc(namesOf(p)[len(p.ToolsOf()):], func(n string) bool { return ask && n == "mcp__fleet__"+AskTool })
+	if len(p.Commands) > 1 || len(p.Commands) == 1 && !ask {
+		brief = "\n\nBeside the tools for files you have " + strings.Join(names, ", ") +
 			". They run apart from you, with access of their own that you cannot see or use in another way.\n"
+	}
+	if ask {
+		brief += askBrief
 	}
 	if p.HasMore() {
 		tools = append(tools, tool{custom.OpenRepo, openAbout, map[string]any{"type": "object", "additionalProperties": false,
@@ -123,7 +133,7 @@ const (
 
 // serveCalls answers what a turn asks of its commands until the turn is over. It is safe to ask for again.
 func (m *Manager) serveCalls(ctx context.Context, c Chat) {
-	if p := m.withRecall(m.Config().Profiles[c.Profile]); len(p.Commands) == 0 && !p.HasMore() {
+	if p := m.withOwn(m.Config().Profiles[c.Profile]); len(p.Commands) == 0 && !p.HasMore() {
 		return
 	}
 	h, ok := m.Host(c.Turn.Agent).(PoolHost)
@@ -184,7 +194,7 @@ func (m *Manager) runs(c Chat) bool {
 
 // call runs one command and answers with what the model is told.
 func (m *Manager) call(ctx context.Context, h PoolHost, c Chat, call Call) string {
-	p := m.withRecall(m.Config().Profiles[c.Profile])
+	p := m.withOwn(m.Config().Profiles[c.Profile])
 	x, ok := p.Commands[call.Name]
 	switch {
 	case call.lost:
@@ -203,6 +213,9 @@ func (m *Manager) call(ctx context.Context, h PoolHost, c Chat, call Call) strin
 	}
 	if len(x.Run) == 0 && call.Name == RememberTool {
 		return m.remember(ctx, c, call.Args)
+	}
+	if len(x.Run) == 0 && call.Name == AskTool {
+		return m.ask(c, call.Args)
 	}
 	if err := x.Takes(call.Args); err != nil {
 		m.Log("chat %s: command %s refused: %v", c.ID, call.Name, err)

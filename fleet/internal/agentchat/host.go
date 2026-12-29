@@ -37,6 +37,7 @@ type Seen struct {
 	Err   string // done: why there is none
 	Limit bool   // Err is the account's quota
 	Busy  bool   // Err is Claude's servers: too many requests, or a fault of theirs
+	Quiet bool   // Err is that it ended well and said nothing
 	Leak  bool   // Err is a key of the agent's in the answer
 }
 
@@ -304,6 +305,7 @@ func ParseSeen(b []byte) (Seen, error) {
 // parseAnswer reads the last line of claude -p --output-format stream-json.
 func parseAnswer(code, out string) Seen {
 	var r struct {
+		Type    string `json:"type"`
 		Result  string `json:"result"`
 		IsError bool   `json:"is_error"`
 		Status  int    `json:"api_error_status"`
@@ -313,6 +315,7 @@ func parseAnswer(code, out string) Seen {
 		s.Text = r.Result
 		return s
 	}
+	s.Quiet = code == "0" && r.Type == "result" && !r.IsError && strings.TrimSpace(r.Result) == ""
 	s.Err = strings.TrimSpace(r.Result)
 	if s.Err == "" {
 		s.Err = strings.TrimSpace(out)
