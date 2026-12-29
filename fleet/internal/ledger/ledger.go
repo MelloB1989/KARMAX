@@ -217,7 +217,7 @@ func migrate(db *sql.DB) error {
 		{"requests", "reminded", "INTEGER NOT NULL DEFAULT 0"},
 		{"requests", "holds", "TEXT NOT NULL DEFAULT ''"},
 		{"requests", "production", "INTEGER NOT NULL DEFAULT 0"},
-		{"people_seen", "shared", "INTEGER NOT NULL DEFAULT 0"},
+		{"people_seen", "shared", "INTEGER NOT NULL DEFAULT 1"}, // a row of an older fleetd is shared until a visit from the own tailnet says otherwise
 		{"notify_devices", "mark", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, a := range adds {

@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"database/sql"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -72,7 +73,7 @@ func TestPeopleSeenShared(t *testing.T) {
 	}
 	got, err := db.PeopleSeen()
 	want := []PersonSeen{{Login: "carol@example.org", Seen: at.Add(time.Hour), Shared: true}, {Login: "dana@example.org", Seen: at.Add(time.Hour)},
-		{Login: "old@example.org", Seen: time.Unix(0, 1).UTC()}}
+		{Login: "old@example.org", Seen: time.Unix(0, 1).UTC(), Shared: true}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v %v", got, err)
 	}
@@ -123,5 +124,59 @@ func TestALedgerOfEitherSideGetsBothColumns(t *testing.T) {
 			}
 		}
 		db.Close()
+	}
+}
+
+// A row an older fleetd wrote, in the old five-column table or into the new one, is shared:
+// it stays of no domain after a shared visit, and only a visit from the own tailnet makes it of one.
+func TestAnOlderFleetdsRowIsShared(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE people_seen (
+  login TEXT PRIMARY KEY, seen INTEGER NOT NULL, client TEXT NOT NULL, file TEXT NOT NULL, fetched INTEGER NOT NULL);
+INSERT INTO people_seen(login, seen, client, file, fetched) VALUES('before@example.org', 1, '', '', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// What an older fleetd writes after a way back, with the column there.
+	if _, err := db.sql.Exec(`INSERT INTO people_seen(login, seen, client, file, fetched) VALUES('between@example.org', 1, '', '', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	logins := []string{"before@example.org", "between@example.org"}
+	shared := func(why string, want bool) {
+		t.Helper()
+		ps, err := db.PeopleSeen()
+		if err != nil || len(ps) != len(logins) {
+			t.Fatalf("%s: %+v %v", why, ps, err)
+		}
+		for _, p := range ps {
+			if p.Shared != want {
+				t.Errorf("%s: %s shared %v, want %v", why, p.Login, p.Shared, want)
+			}
+		}
+	}
+	shared("as it was written", true)
+	at := time.Unix(1790000000, 0).UTC()
+	for _, own := range []bool{false, true} {
+		var ps []PersonSeen
+		for _, l := range logins {
+			ps = append(ps, PersonSeen{Login: l, Seen: at, Shared: !own})
+		}
+		if err := db.SeePeople(ps); err != nil {
+			t.Fatal(err)
+		}
+		if own {
+			shared("after a visit from the own tailnet", false)
+		} else {
+			shared("after a shared visit", true)
+		}
 	}
 }
