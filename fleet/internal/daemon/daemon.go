@@ -624,13 +624,16 @@ func (f *Fleet) tickOne(ctx context.Context, name string, now time.Time) {
 	if next.SessionID != old.SessionID {
 		next.Model, next.ModelID = "", "" // another session's: this one's is known once its status line is drawn
 	}
-	if s := o.Status; s != nil && (s.SessionID == "" || s.SessionID == next.SessionID) {
+	s := o.Status
+	known := s != nil && (s.SessionID == "" || s.SessionID == next.SessionID)
+	cleared := f.clearSwitch(ctx, name, b, next, o, known, now)
+	if known {
 		if m := firstNonEmpty(s.Model.DisplayName, s.Model.ID); m != "" {
 			was := next.ModelID
 			next.Model, next.ModelID = m, s.Model.ID
 			next = f.pickedByHand(name, next, was, now)
 		}
-		if o.ContainerUp {
+		if o.ContainerUp && !cleared {
 			next = f.applyModel(ctx, name, b, next, next.Model != "", idleSession(next), now)
 		}
 	}
