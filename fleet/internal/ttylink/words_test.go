@@ -47,8 +47,7 @@ func TestAHostsWordsAreCleanedBeforeTheyArePrinted(t *testing.T) {
 		if !strings.Contains(said, "eve") || strings.ContainsAny(said, "\x1b\x07\u202e") {
 			t.Errorf("%v: %q", frames[0].Type, said)
 		}
-		in.Close()
-		w.Close()
+		w.Close() // in stays open: Run's reader may still be ending
 		s.Close()
 	}
 }
