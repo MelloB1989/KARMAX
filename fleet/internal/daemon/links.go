@@ -140,7 +140,7 @@ func (f *Fleet) initLinks(ctx context.Context) {
 		ssh := f.cfg.Hosts[h].SSH
 		l.syncers[h] = &mirror.Syncer{Host: h, Code: f.cfg.Code, RemoteCode: f.cfg.Code, MirrorDir: ssh.MirrorDir,
 			CodeUser: ssh.CodeUser, AgentUser: ssh.AgentUser, Remote: sp, Box: f.gitBoxOn(h),
-			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h), BaseOf: f.repoBase, Life: ctx}
+			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h), BaseOf: f.repoBase, FromSource: f.fromSource, Named: f.startBranches, Life: ctx}
 		if lk, ok := l.set.Link(h); ok {
 			lk.Verify = f.checkUsers(l.syncers[h])
 		}
@@ -297,7 +297,7 @@ tries:
 			}
 		}
 		wctx, cancel := context.WithTimeout(sctx, syncTimeout+time.Minute) // the wait for the host too
-		outs, rerr := s.SyncOut(wctx, syncTimeout, []string{repo})
+		outs, rerr := s.SyncFirst(wctx, syncTimeout, []string{repo})       // the other branches go with the next tick
 		cancel()
 		res := outs[repo].Result
 		if err = rerr; err == nil {
@@ -398,7 +398,7 @@ func (f *Fleet) bootstrap(s *mirror.Syncer, repo string) {
 		}()
 		ctx, cancel := context.WithTimeout(cmpCtx(f.links.ctx), bootstrapTimeout)
 		defer cancel()
-		res, err := s.Out(ctx, repo)
+		res, err := s.First(ctx, repo)
 		f.synced(s.Host, repo, "first push", res, err)
 	}()
 }
