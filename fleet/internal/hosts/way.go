@@ -116,17 +116,29 @@ func addressOf(p tailnet.Peer, base string) netip.Addr {
 	return ip
 }
 
+// placeOf is where p is, by h's address. Through a proxy, whose program
+// answers at an address of this machine could not be told.
+func placeOf(st *tailnet.Status, p tailnet.Peer, h *record) (place, error) {
+	at := place{Addr: addressOf(p, h.URL), also: h.Account, fix: accountFix(h.URL)}
+	at.own = at.IsValid() && st.Self.Has(at.String())
+	if at.own && !LocalIP(at.Addr) {
+		_, port, _ := net.SplitHostPort(hostPort(h.URL))
+		return place{}, &heldBack{StateDenied, fmt.Sprintf("%s is this machine's own address in Tailscale, but none of its interfaces has it, so whose program answers there cannot be told; save the host by its loopback address: %s hosts add http://127.0.0.1:%s", at, Program, port)}
+	}
+	return at, nil
+}
+
 // itself is the address of h's device, when that is what h's address names
 // now. Tailscale vouches for the device and for its address, so nothing
 // depends on what a resolver says. token: the request carries a credential.
-func (b *Book) itself(h *record, token bool) (netip.Addr, error) {
-	none := netip.Addr{}
+func (b *Book) itself(h *record, token bool) (place, error) {
+	none := place{}
 	st, err := b.onTailnet(h.Tailnet, token)
 	if err != nil {
 		return none, err
 	}
-	if ip, ok := loopback(h.URL); ok {
-		return ip, nil
+	if _, ok := loopback(h.URL); ok {
+		return ownLoopback(h)
 	}
 	p, ok := peerAt(st, h.URL)
 	switch {
@@ -137,7 +149,10 @@ func (b *Book) itself(h *record, token bool) (netip.Addr, error) {
 	case !ok:
 		return none, nil
 	}
-	at := addressOf(p, h.URL)
+	at, err := placeOf(st, p, h)
+	if err != nil {
+		return none, err
+	}
 	switch {
 	case p.ID == "" && token:
 		return none, &heldBack{StateDenied, "Tailscale does not say which device is at its address"}
@@ -175,18 +190,18 @@ func (b *Book) pin(h *record, device string, unconfirmed bool) error {
 
 // guard is asked before each request to h: h must still be saved as it was
 // when the client was made, and be itself.
-func (b *Book) guard(h record) func(ctx context.Context, token bool) (netip.Addr, error) {
-	return func(_ context.Context, token bool) (netip.Addr, error) {
+func (b *Book) guard(h record) func(ctx context.Context, token bool) (place, error) {
+	return func(_ context.Context, token bool) (place, error) {
 		f, err := b.read()
 		if err != nil {
-			return netip.Addr{}, err
+			return place{}, err
 		}
 		now := f.byID(h.ID)
 		if now == nil || now.Reach != h.Reach || now.URL != h.URL || now.SSH != h.SSH || now.Tailnet != h.Tailnet {
-			return netip.Addr{}, &heldBack{StateOff, "this host is not saved any more as it was"}
+			return place{}, &heldBack{StateOff, "this host is not saved any more as it was"}
 		}
 		if now.Reach != ReachTailnet {
-			return ownLoopback(now.URL)
+			return ownLoopback(now)
 		}
 		return b.itself(now, token)
 	}
@@ -195,19 +210,19 @@ func (b *Book) guard(h record) func(ctx context.Context, token bool) (netip.Addr
 // ownLoopback is the address of a host on this machine, where proveOwner
 // looks at each connection; or of one that ssh reaches at its own: ssh has
 // checked that machine's key, and nobody which account holds the port there.
-func ownLoopback(base string) (netip.Addr, error) {
-	ip, ok := loopback(base)
+func ownLoopback(h *record) (place, error) {
+	ip, ok := loopback(h.URL)
 	if !ok {
-		return ip, &heldBack{StateOff, "its address is not a loopback one"}
+		return place{}, &heldBack{StateOff, "its address is not a loopback one"}
 	}
-	return ip, nil
+	return place{Addr: ip, own: true, also: h.Account, fix: accountFix(h.URL)}, nil
 }
 
 // savedGuard is guard for a Conn that was not made by a Book. A request
 // without a credential goes where it always went.
-func savedGuard(c *Conn) func(ctx context.Context, token bool) (netip.Addr, error) {
-	return func(_ context.Context, token bool) (netip.Addr, error) {
-		none := netip.Addr{}
+func savedGuard(c *Conn) func(ctx context.Context, token bool) (place, error) {
+	return func(_ context.Context, token bool) (place, error) {
+		none := place{}
 		if !token {
 			return none, nil
 		}
@@ -225,8 +240,8 @@ func savedGuard(c *Conn) func(ctx context.Context, token bool) (netip.Addr, erro
 		if _, err := b.onTailnet(c.Tailnet, token); err != nil {
 			return none, err
 		}
-		if ip, ok := loopback(c.Base); ok {
-			return ip, nil
+		if _, ok := loopback(c.Base); ok {
+			return ownLoopback(&record{Host: Host{URL: c.Base}})
 		}
 		return none, &heldBack{StateOff, "this host is not saved"}
 	}
@@ -235,10 +250,8 @@ func savedGuard(c *Conn) func(ctx context.Context, token bool) (netip.Addr, erro
 // way is a new set of connections to h.
 func way(h *record) *http.Transport {
 	t := &http.Transport{Proxy: proxyFor, DialContext: dialTo(&net.Dialer{Timeout: 10 * time.Second})}
-	if _, own := loopback(h.URL); h.Reach == ReachSSH {
+	if h.Reach == ReachSSH {
 		t = sshdial.Client(h.SSH, hostPort(h.URL)).Transport.(*http.Transport)
-	} else if own {
-		t.Proxy, t.DialContext = nil, dialProven
 	}
 	t.MaxIdleConnsPerHost = 4 // through ssh, a connection is a process: keep a few
 	t.IdleConnTimeout, t.TLSHandshakeTimeout, t.MaxResponseHeaderBytes = 30*time.Second, 10*time.Second, 64<<10
@@ -516,6 +529,13 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 	defer t.CloseIdleConnections()
 	c := &Conn{Base: r.URL, way: t, Looked: true, remote: r.Reach == ReachSSH}
 	fl := Fleet{}
+	keepAccount := func() { // the one that the person named before
+		if f, err := b.read(); err == nil && r.Account == 0 {
+			if o := f.same(r); o != nil {
+				r.Account = o.Account
+			}
+		}
+	}
 	switch r.Reach {
 	case ReachTailnet:
 		ts, err := b.tailscale(true)
@@ -531,22 +551,28 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 		fl = FleetAt(ts, r.URL)
 		fl.Named = true
 		r.Tailnet, r.Machine, r.Device = ts.Tailnet, fl.Host, fl.Device
-		c.here = func(context.Context, bool) (netip.Addr, error) { // the same device to the end
+		p, _ := peerAt(ts, r.URL)
+		if at := addressOf(p, r.URL); r.Account != 0 && !at.IsLoopback() && !ts.Self.Has(at.String()) {
+			return fail(errNotHere)
+		}
+		c.here = func(context.Context, bool) (place, error) { // the same device to the end
 			now, err := b.tailscale(true)
 			if err != nil {
-				return netip.Addr{}, err
+				return place{}, err
 			}
 			p, known := peerAt(now, r.URL)
 			if now.Tailnet != r.Tailnet || p.ID != r.Device {
-				return netip.Addr{}, &heldBack{StateOff, "Tailscale moved while it was asked"}
+				return place{}, &heldBack{StateOff, "Tailscale moved while it was asked"}
 			}
 			if !known {
-				return netip.Addr{}, nil
+				return place{}, nil
 			}
-			return addressOf(p, r.URL), nil
+			return placeOf(now, p, r)
 		}
+		keepAccount()
 	default:
-		c.here = func(context.Context, bool) (netip.Addr, error) { return ownLoopback(r.URL) }
+		keepAccount()
+		c.here = func(context.Context, bool) (place, error) { return ownLoopback(r) }
 		if c.Token, err = ownersToken(ctx, r, c); err != nil {
 			return fail(err)
 		}
@@ -598,6 +624,7 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 				return err
 			}
 		}
+		o.Account = r.Account
 		if h.Name != "" {
 			o.Name = h.Name
 			if o.Reach == ReachTailnet {
@@ -610,12 +637,13 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 		}
 		return nil
 	})
+	b.closeWay(st.ID) // it may have been proven for another account
 	return st, err
 }
 
 // newRecord is what a person gave, made whole.
 func newRecord(h Host) (*record, error) {
-	r := &record{Host: Host{ID: newID(), Name: h.Name, Reach: h.Reach, SSH: strings.TrimSpace(h.SSH), Tailnet: h.Tailnet, Profile: h.Profile}}
+	r := &record{Host: Host{ID: newID(), Name: h.Name, Reach: h.Reach, SSH: strings.TrimSpace(h.SSH), Tailnet: h.Tailnet, Profile: h.Profile, Account: h.Account}}
 	u := strings.TrimRight(strings.TrimSpace(h.URL), "/")
 	if u == "" && (r.SSH != "" || r.Reach == ReachLocal) {
 		u = "http://127.0.0.1:7878"
@@ -644,6 +672,8 @@ func newRecord(h Host) (*record, error) {
 		}
 	}
 	switch {
+	case r.Reach == ReachSSH && r.Account != 0:
+		return nil, errNotHere
 	case r.Reach == ReachSSH && (r.SSH == "" || !loop):
 		return nil, errors.New("over ssh a host is [user@]host[:port], and its desk is at that machine's own 127.0.0.1")
 	case r.Reach != ReachSSH && r.SSH != "", r.Reach == ReachLocal && !loop, r.Reach != ReachTailnet && r.Tailnet != "":

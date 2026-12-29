@@ -55,6 +55,7 @@ type fakeTailscale struct {
 	mu    sync.Mutex
 	on    string
 	nets  map[string][]device
+	ip    string // this machine's address, 100.64.9.9 when empty
 	self  string // this machine's own name for itself, "laptop" when empty
 	asked int
 }
@@ -62,7 +63,12 @@ type fakeTailscale struct {
 func newTailscale(t *testing.T, on string, nets map[string][]device) *fakeTailscale {
 	t.Helper()
 	f := &fakeTailscale{on: on, nets: nets}
-	sock := filepath.Join(t.TempDir(), "ts.sock")
+	dir, err := os.MkdirTemp("/tmp", "ts") // t.TempDir is too long for a socket on macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "ts.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +101,7 @@ func (f *fakeTailscale) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		UserID                int
 	}
 	st := map[string]any{"BackendState": "Running", "CurrentTailnet": map[string]string{"Name": on, "MagicDNSSuffix": on},
-		"Self": peer{ID: "self", HostName: cmp.Or(f.self, "laptop"), DNSName: "laptop." + on + ".", TailscaleIPs: []string{"100.64.9.9"}, Online: true, UserID: 1},
+		"Self": peer{ID: "self", HostName: cmp.Or(f.self, "laptop"), DNSName: "laptop." + on + ".", TailscaleIPs: []string{cmp.Or(f.ip, "100.64.9.9")}, Online: true, UserID: 1},
 		"User": map[string]any{"1": map[string]string{"LoginName": "ada@example.com"}, "2": map[string]string{"LoginName": "grace@example.com"}}}
 	if r.URL.Query().Get("peers") != "false" {
 		m := map[string]peer{}

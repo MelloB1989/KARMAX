@@ -29,7 +29,7 @@ type row struct {
 // Cmd is the command hosts, the same in fleetctl and fleetdesk.
 func Cmd(ctx context.Context, args []string, out io.Writer) error {
 	use := fmt.Errorf(`usage: %[1]s hosts [ls] [--json]
-       %[1]s hosts add <address> [--name N]                         a machine on your tailnet, or this one
+       %[1]s hosts add <address> [--name N] [--account <user>]      a machine on your tailnet, or this one; <user> runs it, when that is not you or root
        %[1]s hosts add --ssh [user@]host[:port] [--at A] [--name N]  one that ssh reaches; its desk is at A there (127.0.0.1:7878)
        %[1]s hosts rename <host> <name>
        %[1]s hosts rm <host>
@@ -41,7 +41,7 @@ func Cmd(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("hosts "+verb, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var asJSON bool
-	var name, ssh, at string
+	var name, ssh, at, account string
 	switch verb {
 	case "ls", "check":
 		fs.BoolVar(&asJSON, "json", false, "")
@@ -49,6 +49,7 @@ func Cmd(ctx context.Context, args []string, out io.Writer) error {
 		fs.StringVar(&name, "name", "", "")
 		fs.StringVar(&ssh, "ssh", "", "")
 		fs.StringVar(&at, "at", "", "")
+		fs.StringVar(&account, "account", "", "")
 	}
 	var pos []string
 	for len(args) > 0 {
@@ -78,6 +79,13 @@ func Cmd(ctx context.Context, args []string, out io.Writer) error {
 		h := Host{Name: name, SSH: ssh, URL: at}
 		if ssh == "" {
 			h.URL = pos[0]
+		}
+		if account != "" {
+			uid, err := accountOf(account)
+			if err != nil {
+				return err
+			}
+			h.Account = uid
 		}
 		before := map[string]bool{}
 		for _, o := range b.List() {

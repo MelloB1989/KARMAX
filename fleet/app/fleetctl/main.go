@@ -385,7 +385,7 @@ func newClient() (*hosts.Conn, error) {
 			return nil, fmt.Errorf("set FLEETD_URL and FLEET_TOKEN, or %w", err)
 		}
 		if c.Base == "" {
-			c.Base = "http://" + cfg.Listen
+			c.Base, c.Fleetd = "http://"+cfg.Listen, true
 		}
 		if c.Token == "" && !given {
 			env, _ := outbound.ReadEnv(cfg.EnvFile)
