@@ -29,6 +29,10 @@ type ToolManifest struct {
 	// something of which it is not known where it is from (Run), so that no note
 	// it saves passes for its own chat's. Not part of the API.
 	NotesReads bool `json:"-"`
+	// LogsOnly names the fields of the input that go into the event log. Of
+	// every other field only the size does. Unset, the whole input goes there:
+	// a tool whose input is a page or a file sets it. Not part of the API.
+	LogsOnly []string `json:"-"`
 }
 
 type ToolResult struct {

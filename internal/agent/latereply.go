@@ -61,9 +61,7 @@ func (a *Agent) deliverLateOf(b *turnBatch, end *turnEnd, evt bus.Event, started
 		zap.Int("len", len(text)), zap.Bool("already_answered", answered))
 	// What it did is recent action like any turn's, so the next turn sees it.
 	for _, tc := range harnessRecords(t.ToolCalls) {
-		a.publish(bus.NewEvent(bus.EventToolCalled, a.def.ID, map[string]any{
-			"tool": tools.CanonicalName(tc.Name), "input": tc.Input,
-		}).By(bus.CauseRecord))
+		a.toolCalled(tools.CanonicalName(tc.Name), tc.Input)
 	}
 	if answered {
 		a.sendReport(a.reportFor(bus.Event{Kind: bus.EventHarnessBackgroundTurn, AgentID: a.def.ID}, started, "", lateHeader, older))
