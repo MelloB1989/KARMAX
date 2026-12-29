@@ -46,6 +46,7 @@ const usage = `fleetctl — the agent fleet (docs/AGENT-FLEET.md)
 An <agent> is any worker: an agent's own name is its slot 1, <agent>:k its slot k (agent-01:2).
 Flags may come before or after the arguments; "--" ends them. wait, ask, inbox --follow and the
 wait on a write's approval ride out a fleetd restart: they say so once on stderr and try again.
+So do job run and job log --follow, for 5 minutes; exit 75 then: how the job ended is not known.
 
 Roster and records (fleetd):
   status [--json]                     one row per worker (agent and slot), for the orchestrator

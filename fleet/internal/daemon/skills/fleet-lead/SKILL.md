@@ -125,7 +125,8 @@ memory, from the worktree they are in:
     fleetctl artifacts add report.html --kind report   # screenshot|report|build|log|other
 
 `--kind` is build, test or check (default build); `--detach` returns at once
-with the job's id. `--secret NAME=s` passes a granted secret into the job's
+with the job's id. The copy on the build host has no `.git`: no git in a
+job's command. `--secret NAME=s` passes a granted secret into the job's
 environment only.
 
 ## Snapshots, diffs and threads

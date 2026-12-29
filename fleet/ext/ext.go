@@ -99,6 +99,11 @@ type Host interface {
 	// fleet, or Settle says how it ended elsewhere. A Key that was used is not
 	// sent again. With nobody to ask it is ErrNobodyAsked. fleetd does not tell the extension of an answer in the fleet.
 	Request(r Request) error
+	// Waits says whether what Request asked under a key can still be answered by somebody whom it was brought to. nil
+	// says yes, or that it was answered or settled. ErrNobodyLeft is one that is open, and nobody more is asked:
+	// tell a person in another way. ErrExpired is one that nobody answered before its deadline: it is over, and is
+	// asked again under another key. Ask now and then: fleetd does not call.
+	Waits(key string) error
 	// Settle ends what Request or Notify told under a key, for everybody: it is
 	// read, and a request shows who decided and where. Doing it
 	// again is no error; a key that nothing was told under is ErrUnknownKey.
@@ -136,6 +141,10 @@ const (
 	// ErrNobodyAsked is a request that nobody may read who was to be asked, nor
 	// an operator: nothing was filed.
 	ErrNobodyAsked Error = "nobody_asked"
+	// ErrNobodyLeft is an open request that has not reached an operator, with nobody left to ask.
+	ErrNobodyLeft Error = "nobody_left"
+	// ErrExpired is a request that nobody answered in time.
+	ErrExpired Error = "expired"
 	// ErrUnknownKey is a key to settle under which nothing was told, or so long
 	// ago that it is forgotten. A Request that comes later is not settled by it.
 	ErrUnknownKey Error = "unknown_key"

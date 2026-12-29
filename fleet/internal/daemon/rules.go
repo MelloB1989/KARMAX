@@ -304,6 +304,17 @@ func heldTest(j ledger.Job) string {
 	return ""
 }
 
+// withoutTest says without which test a job ran for its name, or that one may be among too many files to name; "" for none.
+func withoutTest(j ledger.Job) string {
+	if t := heldTest(j); t != "" {
+		return "without the test " + t + ", which the host holds back for its name (compute.ship_deny): rename it"
+	}
+	if j.HeldCount > len(j.Held) {
+		return fmt.Sprintf("without %d files held back for their names (compute.ship_deny), too many to name them all, so a test may be among them", j.HeldCount)
+	}
+	return ""
+}
+
 // noProof says why a job proves nothing of commit head, "" when it does: it ended 0, on exactly that commit's files as
 // fleetd shipped and compared them (shippedFrom), with no test among those held back by name.
 func noProof(j ledger.Job, head string) string {
@@ -319,11 +330,8 @@ func noProof(j ledger.Job, head string) string {
 	case !*j.Clean:
 		return "ran on files that are not those of " + shortSHA(head) + ", whatever git status says: commit or remove the others, undo skip-worktree and assume-unchanged, then run it again. If git status is empty, a file is not as a checkout writes it (mixed line ends, an old $Id$): delete it, git checkout -- FILE, commit if it then shows a change, and run the job again"
 	}
-	if t := heldTest(j); t != "" {
-		return "ran without the test " + t + ", which the host holds back for its name (compute.ship_deny): rename it"
-	}
-	if j.HeldCount > len(j.Held) {
-		return fmt.Sprintf("ran without %d files held back for their names, too many to name them all, so a test may be among them", j.HeldCount)
+	if why := withoutTest(j); why != "" {
+		return "ran " + why
 	}
 	return ""
 }

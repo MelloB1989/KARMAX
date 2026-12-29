@@ -658,12 +658,13 @@ func untested(j *ledger.Job) string {
 	return j.State + ": " + j.Error
 }
 
-// passedWithout is the test a check that ended 0 never had, for the host holds it back for its name; "" when there is none.
+// passedWithout says without which test, or perhaps without one, a check ended 0, for the host holds files back for their
+// names; "" when it had them all.
 func passedWithout(j *ledger.Job) string {
 	if j.State != ledger.JobDone || j.ExitCode == nil || *j.ExitCode != 0 {
 		return ""
 	}
-	return heldTest(*j) // rules.go
+	return withoutTest(*j) // rules.go
 }
 
 // checksPassed opens the checks' gate, and notes on the merge each check that ran on other files than the commit's.
@@ -714,8 +715,8 @@ func (f *Fleet) untestedState(m *ledger.Merge) untestedJobs {
 			f.Log("merge %d: check job %s: %v", m.ID, id, err)
 			continue // the next tick looks again
 		}
-		if t := passedWithout(j); t != "" && !u.spent { // it would run without it again
-			u.spent, u.why = true, fmt.Sprintf("check %q passed without the test %s, which the host holds back for its name (compute.ship_deny): rename it (job %s)", j.Cmd, t, j.ID)
+		if why := passedWithout(j); why != "" && !u.spent { // it would run without it again
+			u.spent, u.why = true, fmt.Sprintf("check %q passed %s (job %s)", j.Cmd, why, j.ID)
 			continue
 		}
 		why := untested(j)

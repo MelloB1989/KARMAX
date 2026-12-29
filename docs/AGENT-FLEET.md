@@ -1680,7 +1680,8 @@ gives `skills`, up to five `core` lines and `checks`.
   check that ran into its timeout is the change's own failure, and the message
   says that it was the timeout. A check that passed
   without a test of the commit, held back by the host for its name (as
-  `.env.test.ts`), holds the merge until the test is renamed. One that passed
+  `.env.test.ts`), holds the merge until the test is renamed; so does one
+  without more such files than fleetd names, for a test may be among them. One that passed
   on otherwise different files is noted on the merge. A corrected report on the same commit runs the gate
   again. Merges that people make on the forge
   are outside it: require `fleet-check` and the forge's own checks there.

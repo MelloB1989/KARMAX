@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -510,6 +511,24 @@ func TestACheckThatPassedWithoutATestOfTheCommitHoldsTheMerge(t *testing.T) {
 	r.f.tickMerges(ctx, r.tick())
 	if m = r.merge(t); m.CI != ledger.GatePassed || m.Note != "" {
 		t.Fatalf("with the test: %+v", m)
+	}
+}
+
+func TestACheckWithoutMoreFilesThanAreNamedHoldsTheMerge(t *testing.T) {
+	t.Parallel()
+	r := newMergeRig(t, mergePlan)
+	r.reported(t, "cart.go", "package cart\n")
+	r.queue(t)
+	var held []string
+	for i := range ledger.MaxHeld + 1 {
+		held = append(held, "k"+strconv.Itoa(i)+".pem")
+	}
+	r.shippedAs(t, held...)
+	for range 4 {
+		r.f.tickMerges(context.Background(), r.tick())
+	}
+	if m := r.merge(t); m.State != ledger.MergeWaiting || m.CI != ledger.GatePending || !strings.Contains(m.Error, "too many to name") || r.toldTimes("too many to name") != 1 {
+		t.Fatalf("%+v: %v", m, r.desk.toldLead())
 	}
 }
 
