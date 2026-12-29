@@ -96,7 +96,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema + buildHostsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -128,11 +128,21 @@ func migrate(db *sql.DB) error {
 		{"relays", "delivered_at", "INTEGER"},
 		{"tasks", "admin_work", "INTEGER"},
 		{"tasks", "given", "TEXT"},
+		{"tasks", "auto_closed", "INTEGER"},
+		{"tasks", "ended_grants", "TEXT"},
+		{"reopenings", "sender", "TEXT"},
+		{"reopenings", "seen", "INTEGER"},
+		{"relays", "reminded", "INTEGER"},
+		{"relays", "reminded_up", "INTEGER"},
 		{"secret_grants_v2", "ahead", "INTEGER"},
 		{"tasks", "project", "TEXT"},
 		{"tasks", "milestone", "TEXT"},
 		{"tasks", "item", "TEXT"},
 		{"tasks", "skills", "TEXT"},
+		{"tasks", "kind", "TEXT"},
+		{"tasks", "base", "TEXT"},
+		{"tasks", "base_commit", "TEXT"},
+		{"plan_tasks", "kind", "TEXT"},
 		{"relays", "project", "TEXT"},
 		{"relays", "to_task", "TEXT"},
 		{"relays", "reply_to", "INTEGER"},
@@ -144,6 +154,8 @@ func migrate(db *sql.DB) error {
 		{"relays", "why", "TEXT"},
 		{"relays", "about", "INTEGER"},
 		{"plan_tasks", "tries", "INTEGER"},
+		{"plan_tasks", "undelivered", "INTEGER"},
+		{"plan_tasks", "retry_at", "INTEGER"},
 		{"approvals", "kind", "TEXT"},
 		{"approvals", "project", "TEXT"},
 		{"approvals", "ref", "TEXT"},
@@ -151,15 +163,34 @@ func migrate(db *sql.DB) error {
 		{"approvals", "ask_token", "TEXT"},
 		{"approvals", "head", "TEXT"},
 		{"approvals", "decided_name", "TEXT"},
+		{"jobs", "public", "INTEGER"},
+		{"jobs", "reruns", "INTEGER"},
+		{"jobs", "shipped_commit", "TEXT"}, // not commit_sha: older builds read job_specs' by that name alone
+		{"jobs", "clean", "INTEGER"},
+		{"jobs", "held", "TEXT"},
+		{"jobs", "held_count", "INTEGER"},
+		{"jobs", "not_compared", "TEXT"},
+		{"jobs", "handed", "INTEGER"},
+		{"jobs", "handed_at", "INTEGER"},
 		{"merges", "head", "TEXT"},
 		{"merges", "checked", "TEXT"},
 		{"merges", "nonce", "TEXT"},
+		{"merges", "learned", "TEXT"},
+		{"merges", "note", "TEXT"},
 		{"projects", "close_at", "INTEGER"},
 		{"projects", "closed_at", "INTEGER"},
+		{"projects", "lead_session", "TEXT"},
+		{"projects", "outcome", "TEXT"},
+		{"projects", "close_reason", "TEXT"},
+		{"projects", "contacts", "TEXT"},
+		{"projects", "brief", "TEXT"},
+		{"projects", "contacts_new", "INTEGER"},
 		{"agent_chat_messages", "files", "TEXT"},
 		{"agent_chat_messages", "writer", "TEXT"},
 		{"chat_queue", "whysince", "INTEGER NOT NULL DEFAULT 0"},
+		{"chat_queue", "claude", "TEXT NOT NULL DEFAULT ''"},
 		{"chat_answers", "words", "TEXT NOT NULL DEFAULT ''"},
+		{"requests", "except_people", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, a := range adds {
 		var n int
@@ -177,7 +208,27 @@ func migrate(db *sql.DB) error {
 			}
 		}
 	}
-	return nil
+	return moveShippedCommit(db)
+}
+
+// moveShippedCommit takes jobs.commit_sha, as a few builds called shipped_commit, out of the way: with it, a build that
+// knows only job_specs.commit_sha cannot read a job.
+func moveShippedCommit(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('jobs') WHERE name='commit_sha'`).Scan(&n); err != nil || n == 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{`UPDATE jobs SET shipped_commit=commit_sha WHERE commit_sha IS NOT NULL`, `ALTER TABLE jobs DROP COLUMN commit_sha`} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Close closes the ledger.
@@ -321,6 +372,8 @@ type Quota struct {
 	FiveHour, SevenDay      float64
 	FiveResets, SevenResets time.Time
 	Source                  string // statusline | stopfailure | harness | probe
+	// SignedOut is since when the account's login does not work: its windows are from before. fleetd sets it; it is no column.
+	SignedOut time.Time `json:"signed_out,omitzero"`
 }
 
 // Aged is q as of now: a window whose reset has passed is a new one that no
@@ -674,13 +727,16 @@ type Task struct {
 	// Given is the device from which a member of a group gave the task, "" for
 	// anybody else's, a guest's too. By it their groups are known later.
 	Given string `json:"-"`
+	// AutoClosed: fleetd closed it by itself, its agent having reported it done
+	// (CloseReported). A follow-up opens it again.
+	AutoClosed bool `json:"-"`
 }
 
 // OpenTask records an assignment.
 func (db *DB) OpenTask(id, agent, assigner string, at time.Time) error {
 	_, err := db.sql.Exec(`INSERT INTO tasks(id, agent, assigned, assigner) VALUES(?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET agent=excluded.agent, assigned=excluded.assigned,
-		assigner=excluded.assigner, closed=NULL, outcome=NULL, admin_work=NULL, given=NULL`,
+		assigner=excluded.assigner, closed=NULL, outcome=NULL, admin_work=NULL, given=NULL, auto_closed=NULL`,
 		id, agent, at.Unix(), nullStr(assigner))
 	return err
 }
@@ -701,6 +757,18 @@ func (db *DB) SetTaskGiven(id, device string) error {
 func (db *DB) SetTaskRepo(id, repo string) error {
 	_, err := db.sql.Exec(`UPDATE tasks SET repo=? WHERE id=?`, nullStr(repo), id)
 	return err
+}
+
+// SetTaskBase records the base branch and the commit of it a task was told to start from.
+func (db *DB) SetTaskBase(id, base, commit string) error {
+	_, err := db.sql.Exec(`UPDATE tasks SET base=?, base_commit=? WHERE id=?`, base, commit, id)
+	return err
+}
+
+// TaskBase is what SetTaskBase recorded, "" for none.
+func (db *DB) TaskBase(id string) (base, commit string, err error) {
+	err = db.sql.QueryRow(`SELECT COALESCE(base,''), COALESCE(base_commit,'') FROM tasks WHERE id=?`, id).Scan(&base, &commit)
+	return base, commit, err
 }
 
 // SetTaskModel records the model a task asked for.
@@ -796,8 +864,8 @@ func (db *DB) Task(id string) (*Task, error) {
 	var t Task
 	var as, cl sql.NullInt64
 	err := db.sql.QueryRow(`SELECT id, COALESCE(agent,''), COALESCE(assigner,''), assigned, closed, COALESCE(outcome,''),
-		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), COALESCE(given,'') FROM tasks WHERE id=?`, id).Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl,
-		&t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork, &t.Given)
+		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), COALESCE(given,''), COALESCE(auto_closed,0) FROM tasks WHERE id=?`, id).Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl,
+		&t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork, &t.Given, &t.AutoClosed)
 	if err != nil {
 		return nil, err
 	}
@@ -815,7 +883,7 @@ func (db *DB) Tasks(open bool, agent string, limit int) ([]Task, error) {
 // on the tailnet asked for, from any of their sessions (OwnerOf).
 func (db *DB) TasksBy(open bool, agent, assigner string, limit int) ([]Task, error) {
 	q := `SELECT id, COALESCE(agent,''), COALESCE(assigner,''), assigned, closed, COALESCE(outcome,''),
-		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), COALESCE(given,'') FROM tasks WHERE agent IS NOT NULL AND (?='' OR agent=?)
+		COALESCE(branch,''), COALESCE(pr,''), COALESCE(repo,''), COALESCE(model,''), COALESCE(admin_work,0), COALESCE(given,''), COALESCE(auto_closed,0) FROM tasks WHERE agent IS NOT NULL AND (?='' OR agent=?)
 		AND (?='' OR assigner=? OR assigner LIKE ? ESCAPE '\')`
 	if open {
 		q += ` AND closed IS NULL`
@@ -835,7 +903,7 @@ func (db *DB) TasksBy(open bool, agent, assigner string, limit int) ([]Task, err
 	for rows.Next() {
 		var t Task
 		var as, cl sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl, &t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork, &t.Given); err != nil {
+		if err := rows.Scan(&t.ID, &t.Agent, &t.Assigner, &as, &cl, &t.Outcome, &t.Branch, &t.PR, &t.Repo, &t.Model, &t.AdminWork, &t.Given, &t.AutoClosed); err != nil {
 			return nil, err
 		}
 		t.Assigned, t.Closed = fromUnix(as), fromUnix(cl)
@@ -991,7 +1059,9 @@ func (db *DB) InboxOf(to string, after int64) ([]Relay, error) {
 // TaskReports is what a task's agent wrote under it, to whomever, with an id
 // above after, oldest first.
 func (db *DB) TaskReports(task string, after int64) ([]Relay, error) {
-	return db.taskRelays(`AND sender = (SELECT agent FROM tasks WHERE id=relays.task)`, task, after)
+	// Any slot of its agent: a follow-up may have opened it again on another.
+	return db.taskRelays(`AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=relays.task AND (sender=t.agent OR (sender IS NOT t.assigner
+		AND substr(sender||':', 1, instr(sender||':', ':')) = substr(t.agent||':', 1, instr(t.agent||':', ':')))))`, task, after)
 }
 
 // TaskThread is the whole conversation filed under a task, both directions,
@@ -1027,6 +1097,7 @@ type Question struct {
 	Task     string
 	Agent    string
 	Assigner string
+	To       string // who was asked (Unanswered only)
 	Text     string
 	At       time.Time
 	// Escalated and Alerted are when it went to the orchestrator and when you
@@ -1041,7 +1112,7 @@ type Question struct {
 // has been asked, so its wait has not begun. A question that was held counts
 // from when it was delivered (StampDelivered).
 func (db *DB) Unanswered() ([]Question, error) {
-	rows, err := db.sql.Query(`SELECT r.id, r.task, COALESCE(t.agent,''), COALESCE(t.assigner,''), COALESCE(r.text,''), COALESCE(r.delivered_at, r.at),
+	rows, err := db.sql.Query(`SELECT r.id, r.task, COALESCE(t.agent,''), COALESCE(t.assigner,''), COALESCE(r.recipient,''), COALESCE(r.text,''), COALESCE(r.delivered_at, r.at),
 		r.escalated, r.alerted FROM relays r JOIN tasks t ON t.id = r.task
 		WHERE r.kind=? AND r.sender = t.agent AND t.closed IS NULL
 		AND (COALESCE(r.delivered,0) OR COALESCE(r.error,'') NOT IN (?, ?, ?))
@@ -1056,7 +1127,7 @@ func (db *DB) Unanswered() ([]Question, error) {
 		var q Question
 		var at int64
 		var esc, al sql.NullInt64
-		if err := rows.Scan(&q.ID, &q.Task, &q.Agent, &q.Assigner, &q.Text, &at, &esc, &al); err != nil {
+		if err := rows.Scan(&q.ID, &q.Task, &q.Agent, &q.Assigner, &q.To, &q.Text, &at, &esc, &al); err != nil {
 			return nil, err
 		}
 		q.At, q.Escalated, q.Alerted = time.Unix(at, 0), fromUnix(esc), fromUnix(al)
@@ -1130,6 +1201,15 @@ func (db *DB) Asking(task string) (asking bool, answeredAt time.Time, err error)
 	return false, fromUnix(at), err
 }
 
+// OpenQuestion reports whether a question to or from an agent, asked since
+// then, got no word back from the one who was asked.
+func (db *DB) OpenQuestion(agent string, since time.Time) (open bool, err error) {
+	err = db.sql.QueryRow(`SELECT EXISTS (SELECT 1 FROM relays q WHERE q.kind=? AND q.at>=? AND (q.sender=? OR q.recipient=?)
+		AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.id>q.id AND a.sender=q.recipient AND a.recipient=q.sender))`,
+		KindQuestion, since.Unix(), agent, agent).Scan(&open)
+	return open, err
+}
+
 // MarkEscalated records when a question went to the orchestrator.
 func (db *DB) MarkEscalated(id int64, at time.Time) error {
 	_, err := db.sql.Exec(`UPDATE relays SET escalated=? WHERE id=?`, at.Unix(), id)
@@ -1178,11 +1258,18 @@ func (db *DB) AddRelay(r Relay) error {
 	return err
 }
 
-func (db *DB) addRelay(r Relay) (int64, error) {
+func (db *DB) addRelay(r Relay) (int64, error) { return addRelay(db.sql, r) }
+
+// execer is the ledger, or a transaction on it.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func addRelay(e execer, r Relay) (int64, error) {
 	if r.Kind == "" {
 		r.Kind = KindReport
 	}
-	res, err := db.sql.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind, project, from_task, to_task, reply_to, thread, writer, about)
+	res, err := e.Exec(`INSERT INTO relays(sender, recipient, at, size, delivered, text, error, task, kind, project, from_task, to_task, reply_to, thread, writer, about)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.From, r.To, r.At.Unix(), len(r.Text), r.Delivered, r.Text, nullStr(r.Error), nullStr(r.Task), r.Kind,
 		nullStr(r.Project), nullStr(r.FromTask), nullStr(r.ToTask), nullInt(r.ReplyTo), nullInt(r.Thread), nullStr(r.Writer), nullInt(r.About))
@@ -1356,7 +1443,9 @@ func (db *DB) AlertedRelay(id int64) error {
 type HostSample struct {
 	Container string
 	At        time.Time
-	CPU       float64 // percent
+	CPU       float64 // percent of one core
+	NoCPU     bool    // CPU is not known
+	Cores     float64 // what the container may use at once; 0 when not known
 	MemBytes  int64
 	MemPct    float64
 	// From the streaming reader only; zero when docker did not say.
@@ -1368,7 +1457,7 @@ type HostSample struct {
 // AddHostSample records a sample.
 func (db *DB) AddHostSample(h HostSample) error {
 	_, err := db.sql.Exec(`INSERT INTO host(container, at, cpu, mem_bytes, mem_pct) VALUES(?,?,?,?,?)`,
-		h.Container, h.At.Unix(), h.CPU, h.MemBytes, h.MemPct)
+		h.Container, h.At.Unix(), sql.NullFloat64{Float64: h.CPU, Valid: !h.NoCPU}, h.MemBytes, h.MemPct)
 	return err
 }
 

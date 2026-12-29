@@ -150,7 +150,7 @@ curl -d '{"folder":"shop","title":"Fix the build","model":"opus"}' $F/v1/chat/se
 ```
 
 The name, which is its id, is the prefix that `desk.create` gives you and the title in small letters, with a number when
-it is taken. To choose it, give `name` (letters, digits, `-` and `_`, at most 40; `chat-`, `agent-` and `lead-` are
+it is taken. To choose it, give `name` (letters, digits, `-` and `_`, at most 64; `chat-`, `agent-` and `lead-` are
 fleetd's); 409: there is a session by that name. `dir`, a path, may stand for `folder` when there is a `name`. Without
 `text` the answer comes at once, and the session can be read right away: send the first message with **Write**, which waits
 until Claude Code takes it.
@@ -264,8 +264,9 @@ While Claude Code works, the message is given to it at once and waits there for 
 
 **Messages that wait.** Anybody who may write can write at any moment. A session has one line: the messages of all go in
 one after another, each alone and once, in the order in which fleetd took them. While the session takes none (a dialog
-is up, or somebody's words stand in the input box at its terminal, which are never sent, changed or removed), they wait
-in fleetd's ledger, over a restart too.
+is up, or somebody's words stand in the input box at its terminal, which are never sent or changed), they wait
+in fleetd's ledger, over a restart too. Words there that nobody touched for a minute make room for a message, and stand
+there again after it; if Claude Code ends in between they are lost, and the operators are told so, without the words.
 
 - Send `"queue": true` when your client shows messages that wait. What is not in within 2 s is then answered with
   `{"ok":true,"message":"w-…","queued":true,"why":"box","place":2}`, and goes by itself later.
@@ -282,7 +283,7 @@ in fleetd's ledger, over a restart too.
 
 | `state` | |
 |---|---|
-| `waiting` | it can be taken back. `why`: `behind` others, words in the `box` (with `holds`, who wrote it: a message of the queue that stands there and was not sent; the operators who may write there get a notification, and after 10 minutes also when they are anybody else's words), the session `asks` something, is `starting`, has no input box on its `screen`; `files`: one cannot be fetched, which is tried for 10 minutes; `rights` or `fleet`: they cannot be read, or fleetd failed, and it is tried again |
+| `waiting` | it can be taken back. `why`: `behind` others, words in the `box` (with `holds`, who wrote it: a message of the queue that stands there and was not sent; the operators who may write there get a notification, and after 10 minutes also when they are anybody else's words; words that nobody touched for a minute are put away for a message, and are back after it), the session `asks` something, is `starting`, has no input box on its `screen`; `files`: one cannot be fetched, which is tried for 10 minutes; `rights` or `fleet`: they cannot be read, or fleetd failed, and it is tried again |
 | `going` | it is being typed in. `stands`: it is in the box, and was not sent yet: Enter did nothing, or something may stand beside it. After 3 minutes of that it is `unsure`, and those behind it go on waiting |
 | `sent` | Claude Code has it, and will read it when its turn allows |
 | `expired` | it waited for 6 hours |
@@ -461,6 +462,21 @@ more from an earlier one.
 An answer that cannot be had after three tries is a message that says so. 429 is a limit, and says which: chats open, chats in a day, answers in a day (its text has the time until the next), messages that wait, or requests
 a minute; 409 a session that has ended.
 
+## Why an agent waits
+
+An agent in `GET /v1/board` and `GET /v1/status` whose `state` is `waiting` is idle with a task open. `waits` says why:
+
+```json
+{"name":"agent-02:2","state":"waiting","waits":{"why":"reported","since":"2026-01-02T03:04:05Z","text":"done, report not closed yet"}}
+```
+
+- `why` is `asks` (it wants an answer), `reported` (its report is in, and nothing was sent after it) or `silent` (it
+  stopped without a report). Show a word you do not know as you show `waiting`.
+- `text` is the same in plain English. It never says whom the agent asks, but to the one it asks and to the operators.
+- `state` has no new value, so an older app shows what it did. `waits` is absent from an older fleet, and for the first
+  two minutes after an agent was given something. A finished task closes by itself, by default an hour after its
+  report, and its agent is then `standby`.
+
 ## Watching an agent
 
 With `agents.watch`. `{slot}` is a name as `GET /v1/board` has it; escape its colon: `agent-02%3A2`.
@@ -514,3 +530,140 @@ The first answer counts, whoever gives it, the lead with `fleetctl answer` too: 
 
 The desk's sessions have their place in `GET /v1/chat/sessions`: `workspace`, `{id, name, order}`, of those of kind `lead`
 and `desk`.
+
+## Approvals
+
+What waits for a person's yes or no, on one list: what the fleet's agents and projects ask for, and what the assistant
+(the KARMAX daemon) wants to do and waits for. Who sees and decides which is in
+[FLEET-ACCESS.md](FLEET-ACCESS.md#approvals): `approvals.view` and `approvals.decide`.
+
+| Route | |
+|---|---|
+| `GET /v1/approvals/board` | `open`, the oldest first; `decided`, those of the last 7 days, the newest first; `unread`, the sources that cannot be read now; `more`, how many wait that are not shown. It has an `ETag`; with `If-None-Match` and `?wait=50s` it is held until something changes (304 if nothing does) |
+| `GET /v1/approvals/{id}/detail` | one of them |
+| `POST /v1/approvals/{id}/decide` | `{approve, seen, reason, code}`; the answer is the approval as it is then. With `code_only` it asks for a code and decides nothing, see below |
+
+```sh
+curl $F/v1/approvals/board
+```
+
+```json
+{
+  "open": [
+    {
+      "id": 41, "source": "fleet", "kind": "merge", "title": "shop: merge the new footer", "agent": "lead-shop",
+      "project": "shop", "effect": "Opens this gate for commit 1a2b3c4 alone. …", "args": {},
+      "at": "2026-01-02T03:00:00Z", "expires": "2026-01-03T03:00:00Z", "state": "pending",
+      "seen": "9f2c51d07be3a846", "may_decide": true
+    },
+    {
+      "id": 1099511627783, "source": "assistant", "kind": "assistant",
+      "title": "Pay the invoice of the print shop",
+      "reason": "It is due on Friday and was checked against the order.",
+      "action": "Pay invoice 1042, 120.00 EUR, to Example Print from the main account.",
+      "effect": "The assistant does this once, with the operator's accounts.",
+      "floor": {"state": "on", "rule": "payments or spending money"},
+      "agent": "assistant", "args": {}, "at": "2026-01-02T03:04:05Z", "state": "pending",
+      "seen": "4be0c9a1772d3f58", "may_decide": true, "needs_code": true, "code_only": true
+    }
+  ],
+  "decided": [
+    {
+      "id": 1099511627780, "source": "assistant", "kind": "assistant", "title": "Move the weekly review to Tuesday",
+      "action": "Move the calendar entry \"Weekly review\" to Tuesday, 10:00.",
+      "effect": "The assistant does this once, with the operator's accounts.",
+      "floor": {"state": "off"}, "agent": "assistant", "args": {}, "at": "2026-01-01T09:00:00Z", "state": "ran",
+      "decided": "2026-01-01T09:20:00Z", "decided_by": {"login": "asha@example.com", "name": "Asha Example"},
+      "seen": "c07714fe90ab2d31", "may_decide": false
+    }
+  ],
+  "unread": []
+}
+```
+
+**Every entry** has `source` (`fleet` or `assistant`), `kind` (`karmax`, `merge`, `plan`, `spec`, `view`, `assistant`),
+`title`, `effect` (what a yes does), `at` (since when it waits), `state`, `seen` and `may_decide`; when that is false
+on an open one, `why_not` says why. `id` is a whole number below 2^53, and the same approval keeps it. Show a `kind`,
+`state` or `source` you do not know by its `title`, without buttons.
+
+**An entry of the assistant** has besides:
+
+- `action`: what will be done, in the exact words that a yes is to. fleetd never shortens it: show all of it before the
+  buttons, as plain text. Title, reason and action have at most 20,000 characters together. KARMAX cuts what is longer
+  when it is asked for, and says so at the cut; a yes is to the text as it is then. `masked: true` says that a secret in the words is shown as `[secret]`.
+- `reason`: why, as the assistant put it. It may be missing.
+- `floor`: whether it falls under a rule that always needs a person. `state` is `on`, `off`, or `unknown` when nothing
+  has judged it yet; `rule` names the rule when the one that asked did.
+- `yes_elsewhere`: when it is there, a yes cannot be given here, and it says where. A no can: show only that button.
+- `code_only`: `true` when the code can be asked for alone, see **Decide**. It is missing while KARMAX is too old for it.
+- `agent` is always `assistant`; there is no `project`, `task`, `tool` or `expires`, and `args` is `{}`.
+- `state` is `pending`, `approved` (agreed to; it is about to be done, or being done), `ran`, `failed`, `denied` or
+  `withdrawn` (the one that asked took it back). `note` says in fixed words how it stands where that is not plain, for
+  example that nobody knows whether it was done. What the assistant answered is not in it.
+- `decided_by` is the person who decided through fleetd. Decided elsewhere, `login` is `operator` (their own chat or
+  app) or `policy` (the operator's standing rules let it pass).
+
+What an approval was asked for in, a chat or a mail, is not given. The title, the reason and the action are the
+assistant's own words, and these can quote one.
+
+**Decide:**
+
+```sh
+curl -d '{"code_only":true,"seen":"4be0c9a1772d3f58"}' $F/v1/approvals/1099511627783/decide
+# {"code":"sent"}, or {"code":"not_needed"}
+curl -d '{"approve":true,"seen":"4be0c9a1772d3f58","code":"K7M2P"}' $F/v1/approvals/1099511627783/decide
+# {"id":1099511627783,"source":"assistant","state":"approved","decided_by":{"login":"asha@example.com",…},…}
+curl -d '{"approve":false,"seen":"4be0c9a1772d3f58","reason":"Already paid"}' $F/v1/approvals/1099511627783/decide
+```
+
+- `seen` is that of the entry you show. When the text has changed since, the answer is 409 and nothing is decided: get
+  the entry again, show it anew, and ask again. Never send a new `seen` for the person without showing it.
+- `needs_code`: a yes also takes the code that is in the operator's own chat, under the same request. Ask for the code
+  in a field, and have it sent with `code_only`. One person may have three messages sent in an hour, all together six (a
+  long request takes more than one); then the 403 says so and when the next can be asked for: show its text. After four
+  wrong codes for one request a person can give no yes to it here any more; after ten, from whomever, nobody can, and
+  `yes_elsewhere` says so. Neither takes anything from the operator: their code stays good, and their chat has its own
+  share of messages. A no needs no code.
+- `code_only: true` asks for the code of one of the assistant's, and **is never the yes**. Send it with `seen` alone.
+  200 `{"code":"sent"}`: the code is under the request in the operator's chat, or on its way there. 200
+  `{"code":"not_needed"}`: a yes takes no code now. Nothing was decided and no code sent: have the person press yes
+  anew. Everything else is refused as a yes would be: 403 with why, 409 when it was decided or its text is another, 503
+  when KARMAX does not answer. With `approve: false`, a `reason` or a `code` it is 400. **Never send `approve` beside
+  it**, not even `true`: this fleetd ignores that, but one from before knows no `code_only` and takes it for the yes.
+  For the same reason send it only where the entry has `code_only: true`. Each request is an event of fleetd,
+  `assistant.code`, with who asked, and the operator's chat names them. A yes without
+  the code still has it sent (403), but is a whole yes when none is needed any more: do not use it to ask.
+- `yes_elsewhere` is set too when a word is masked, or can be read as another than it is (turned round, letters of two
+  alphabets): nobody can agree here to what they cannot see. A no is taken.
+- A no needs a `reason`. For the assistant's it has at most 1,000 characters, counted in UTF-16 units (400 when it is longer), is kept with the
+  decision and is not given to the assistant as an instruction. It is shown as it was written, but for secrets. A yes to
+  one of the assistant's takes no `reason`: 400.
+- The first decision counts, wherever it is made; after that it is 409. The same one by the same person again changes
+  nothing and is 200. What was begun is not begun again, not after a restart either.
+- Nobody decides on what they asked for themselves. When it was asked for in another person's chat, or it is not known
+  where, only the operator's side (an admin device of a person whose group names `assistant`) decides, and `why_not` says so. The full token is the assistant's
+  own, and decides none of them.
+- 503: KARMAX does not answer, or cannot do it now. Nothing is known to be decided: read the entry again before you offer
+  it anew.
+
+**When the assistant's cannot be read** (the daemon is off, slow or too old), the board still comes at once with the
+fleet's own, and says so to whoever may see the assistant's:
+
+```json
+{"open": [], "decided": [], "unread": [{"source": "assistant", "why": "the assistant's approvals cannot be read now: KARMAX does not answer"}], "more": []}
+```
+
+Show that line; an empty list alone would say that nothing waits. `unread` is `[]` for everybody else, and also when
+fleetd is not set up to read the assistant's.
+
+**When more wait than are shown.** Of the assistant's the 200 newest that wait are on the board. `more` says how many
+older ones there are, to whoever may see the assistant's; it is `[]` when there are none. Show the number: they come up
+as the newer ones are decided, and the operator has them in their own app.
+
+```json
+{"open": [...], "decided": [...], "unread": [], "more": [{"source": "assistant", "open": 12}]}
+```
+
+**Notifications:** a new one is told once to each person who may decide it, as an `approval` with the link
+`/approvals/{id}` (see [Notifications](FLEET-ACCESS.md#notifications)). For one of the assistant's the text is only "The
+assistant waits for an approval", with nothing of what it is about.

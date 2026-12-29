@@ -86,7 +86,23 @@ func gone(err error) bool {
 	if strings.Contains(m, "error connecting to") {
 		return strings.Contains(m, "(No such file or directory)") || strings.Contains(m, "(Connection refused)")
 	}
-	return strings.Contains(m, "no server running") || strings.Contains(m, "can't find session")
+	// "no current target" is a server without any session, asked for one of them.
+	return strings.Contains(m, "no server running") || strings.Contains(m, "can't find session") || strings.Contains(m, "no current target")
+}
+
+// livingServer is the pid of the tmux server on record when that process still runs, "" when it is gone. One that is
+// just exiting is waited for.
+func (m *Manager) livingServer(ctx context.Context) string {
+	pid, _, _ := strings.Cut(m.st.Server, ".")
+	for range exitingTries {
+		out, err := m.run(ctx, []string{"ps", "-o", "stat=", "-o", "comm=", "-p", pid})
+		stat, comm, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+		if err != nil || strings.HasPrefix(stat, "Z") || !strings.Contains(comm, "tmux") { // or its pid is another's now
+			return ""
+		}
+		time.Sleep(exitingWait)
+	}
+	return pid
 }
 
 // start makes a session, detached, in dir, running argv. When no server
@@ -144,6 +160,8 @@ var ServerOptions = [][]string{
 	{"set", "-g", "focus-events", "on"},
 	{"set", "-s", "escape-time", "10"},
 	{"set", "-s", "set-clipboard", "on"},
+	// The server outlives its last session, so a server that is gone died: it was not emptied by hand (sync).
+	{"set", "-s", "exit-empty", "off"},
 }
 
 // serverOptions sets ServerOptions on the running server, once per server:
@@ -200,6 +218,7 @@ type pane struct {
 	title    string    // the pane's title, as the program in it set it
 	tty      string    // its terminal
 	claude   bool      // a Claude Code with a session file runs in it
+	proc     int       // its process
 	line     string    // what has its terminal now, as kept (run.go); "" when not told
 	shown    string    // its name, as listed
 }
@@ -210,7 +229,9 @@ type pane struct {
 // mark, each behind one of its own, and a mark is new with each call.
 func (m *Manager) panes(ctx context.Context) (map[string]pane, error) {
 	mark := randHex(16)
-	out, err := m.tmux(ctx, "list-sessions", "-F", "#{session_name}\t#{session_attached}\t#{pane_pid}\t#{pane_width}\t#{pane_tty}", ";",
+	m.server = ""
+	out, err := m.tmux(ctx, "display-message", "-p", "#{pid}.#{start_time}", ";",
+		"list-sessions", "-F", "#{session_name}\t#{session_attached}\t#{pane_pid}\t#{pane_width}\t#{pane_tty}", ";",
 		"list-sessions", "-F", mark+"#{session_name}"+mark+"#{pane_current_path}"+mark+"#{pane_title}"+mark)
 	if err != nil {
 		if gone(err) {
@@ -219,7 +240,9 @@ func (m *Manager) panes(ctx context.Context) (map[string]pane, error) {
 		return nil, fmt.Errorf("tmux list-sessions: %w", err)
 	}
 	live := map[string]pane{}
-	list, shown, _ := strings.Cut(string(out), mark)
+	server, rest, _ := strings.Cut(string(out), "\n")
+	m.server = strings.TrimSpace(server)
+	list, shown, _ := strings.Cut(rest, mark)
 	for _, l := range strings.Split(strings.TrimSpace(list), "\n") {
 		f := strings.Split(l, "\t")
 		if len(f) != 5 || f[0] == "" {

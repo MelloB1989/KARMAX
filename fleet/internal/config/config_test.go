@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -640,6 +641,20 @@ func TestASandboxDefaultsToOneSlotAndASmallContainer(t *testing.T) {
 	}
 }
 
+func TestTheAssistantsApprovalsAreOffUntilSet(t *testing.T) {
+	c, err := Parse([]byte(example))
+	if err != nil || c.Karmax.Approvals != nil {
+		t.Fatalf("default = %+v, %v", c.Karmax.Approvals, err)
+	}
+	c, err = Parse([]byte(example + "karmax: {api_url: \"http://192.0.2.7:9091\", approvals: {}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.Karmax.Approvals; a == nil || a.URL != "http://192.0.2.7:9091" || a.TokenEnv != "KARMAX_FLEET_APPROVALS_TOKEN" {
+		t.Fatalf("approvals = %+v", a)
+	}
+}
+
 func TestKarmaxAsksAreOffUntilSetAndDefaultToTheAPI(t *testing.T) {
 	c, err := Parse([]byte(example))
 	if err != nil || c.Karmax.Asks != nil || c.Merge.PushRemote != nil {
@@ -743,9 +758,17 @@ func TestAnInvalidShipDenyGlobFailsTheLoad(t *testing.T) {
 		{`["*.pem", ".ssh/", "[Ss]ecret*"]`, true},
 		{`["[unclosed"]`, false},
 		{`["a\\"]`, false},
-		{`["keys/id_rsa"]`, false},
+		{`["keys/id_rsa"]`, true},
 		{`[""]`, false},
 		{`["/"]`, false},
+		{`[".env*", "!*.example"]`, true},
+		{`["!"]`, false},
+		{`["!__fixtures__/*.pem", "!__fixtures__/*/*.pem", "certs/live/"]`, true},
+		{`["/etc/x.pem"]`, false},
+		{`["a//b"]`, false},
+		{`["../x.pem"]`, false},
+		{`["!__fixtures__/**/*.pem"]`, false},
+		{`["a/[b/c]"]`, false},
 	} {
 		_, err := Parse([]byte(example + "compute: {ship_deny: " + c.deny + "}\n"))
 		if (err == nil) != c.ok {
@@ -825,6 +848,50 @@ func TestWhatKarmaxIsUsedFor(t *testing.T) {
 		}
 		if got := c.KarmaxSays(x.key); got != x.want {
 			t.Errorf("%q: %q, want %q", x.yaml, got, x.want)
+		}
+	}
+}
+
+// On a watched task a tool is open by its full name or not at all: each name that KARMAX has, one by one.
+func TestOnlyNamedToolsAreOpenOnAWatchedTask(t *testing.T) {
+	src, err := os.ReadFile("../../../internal/toolscope/toolscope.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"memory.search", "mem_search", "mem_recent", "tree_search", "tree_navigate", "chat_summaries", "profile_read", "sessions.peek",
+		"whatsapp.read", "slack.history", "google.mail.read", "google.drive.search", "activity.recent", "a.tool.made.tomorrow"}
+	for _, quoted := range regexp.MustCompile("`[^`]*`").FindAllString(string(src), -1) {
+		for _, n := range strings.Fields(strings.Trim(quoted, "`")) {
+			if ValidToolName(n) {
+				names = append(names, n)
+			}
+		}
+	}
+	if len(names) < 150 {
+		t.Fatalf("only %d names of KARMAX's tools were found", len(names))
+	}
+	parse := func(yaml string) Karmax {
+		c, err := Parse([]byte(example + "karmax:\n  " + yaml + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Karmax
+	}
+	for yaml, open := range map[string][]string{
+		"tools: {'google.*': read}":           nil,
+		"watched_tools: []":                   nil,
+		"watched_tools: [web.search, x.read]": {"web.search", "x.read"},
+	} {
+		k := parse(yaml)
+		for _, n := range append(names, "github.read", "web.search", "x.read") {
+			if got := k.OnWatched(n); got != slices.Contains(open, n) {
+				t.Errorf("%s: %s open: %v", yaml, n, got)
+			}
+		}
+	}
+	for _, bad := range []string{"'*'", "'github.*'", "shell.exec", "memory.ingest", "''"} {
+		if _, err := Parse([]byte(example + "karmax:\n  watched_tools: [" + bad + "]\n")); err == nil {
+			t.Errorf("watched_tools %s was accepted", bad)
 		}
 	}
 }

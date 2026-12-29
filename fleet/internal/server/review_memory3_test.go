@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"io"
 	"testing"
 
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
@@ -39,8 +40,8 @@ func TestReview3AWriterInAnotherSessionOfTheOSUser(t *testing.T) {
 func TestReview3TheLeadsDeskCanDoWhatItCould(t *testing.T) {
 	type closer interface {
 		Screen(ctx context.Context, name string, lines int) (string, error)
-		Transcript(ctx context.Context, user, id string) ([]byte, error)
-		Resumable(user, id string) bool
+		CopyTranscript(ctx context.Context, user, id string, w io.Writer) error
+		Resumable(user, id string) (bool, error)
 		End(ctx context.Context, name string) error
 		Running(ctx context.Context, name string) bool
 	}

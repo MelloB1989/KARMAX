@@ -80,16 +80,19 @@ type Worker struct {
 	QuotaAt     time.Time `json:"quota_as_of,omitzero"`
 	// WeekRoom is the account's weekly room: points a day of its weekly
 	// limit left until its 7-day window resets.
-	WeekRoom    float64   `json:"week_room_per_day"`
-	Context     float64   `json:"context_pct"`
-	Low         bool      `json:"low,omitempty"`
-	Reserved    bool      `json:"reserved,omitempty"`
-	Models      []string  `json:"models"`
-	Session     string    `json:"session,omitempty"`
-	Reason      string    `json:"disabled_reason,omitempty"`
-	Cooling     time.Time `json:"cooling_until,omitzero"`
+	WeekRoom float64   `json:"week_room_per_day"`
+	Context  float64   `json:"context_pct"`
+	Low      bool      `json:"low,omitempty"`
+	Reserved bool      `json:"reserved,omitempty"`
+	Models   []string  `json:"models"`
+	Session  string    `json:"session,omitempty"`
+	Reason   string    `json:"disabled_reason,omitempty"`
+	Cooling  time.Time `json:"cooling_until,omitzero"`
+	// SignedOut is since when its account's login does not work: it gets no tasks, and its quota is from before.
+	SignedOut   time.Time `json:"signed_out,omitzero"`
 	Unreachable bool      `json:"unreachable,omitempty"`
 	Rotating    bool      `json:"rotating,omitempty"`
+	Waits       *Waits    `json:"waits,omitempty"` // why it is idle with a task open
 
 	Sandbox  bool     `json:"sandbox,omitempty"`
 	Activity Activity `json:"activity"`
@@ -166,6 +169,8 @@ type Account struct {
 	FiveResets   time.Time `json:"five_hour_resets,omitzero"`
 	SevenResets  time.Time `json:"seven_day_resets,omitzero"`
 	At           time.Time `json:"at,omitzero"`
+	// SignedOut is since when its login does not work: its windows are from before.
+	SignedOut time.Time `json:"signed_out,omitzero"`
 	// BurnPerHour is the 5-hour window's growth in percentage points per
 	// hour, a least-squares fit of the last hour's samples.
 	BurnPerHour float64 `json:"burn_per_hour"`
@@ -176,6 +181,15 @@ type Account struct {
 	// window resets: what fleetd's picks weigh first.
 	WeekRoom float64 `json:"week_room_per_day"`
 	History  []Point `json:"history"` // the 5-hour window's %, last 5 h
+}
+
+// SignedOutNote says for people that a login has not worked since then.
+func SignedOutNote(since time.Time) string {
+	f := "15:04"
+	if time.Since(since) > 20*time.Hour {
+		f = "2 Jan 15:04"
+	}
+	return "signed out, needs a login (since " + since.Local().Format(f) + ")"
 }
 
 // Point is one sample of a series.
@@ -219,21 +233,43 @@ type BuildHostState struct {
 	SeenAt    time.Time `json:"seen_at,omitzero"`
 }
 
+// HostRequest adds a temporary build host.
+type HostRequest struct {
+	Name  string          `json:"name"`
+	Spec  json.RawMessage `json:"spec"` // the keys of a build_hosts entry of fleet.yaml
+	Until time.Time       `json:"until"`
+}
+
+// BuildHost is one build host as fleetctl host ls lists it.
+type BuildHost struct {
+	Name      string     `json:"name"`
+	Temporary bool       `json:"temporary"` // added while fleetd runs, not fleet.yaml's
+	Until     *time.Time `json:"until"`     // when a temporary one is taken away
+	Disabled  bool       `json:"disabled"`  // takes no new jobs
+	Reachable bool       `json:"reachable"`
+	Jobs      int        `json:"jobs"`
+	IdleSince *time.Time `json:"idle_since"` // null while a job runs
+}
+
 // AsleepNote is how a build host that is Asleep reads.
 const AsleepNote = "asleep · wakes on demand"
 
 // Container is one agent container's resources.
 type Container struct {
-	Name     string    `json:"name"`
-	Agent    string    `json:"agent"`
-	Running  bool      `json:"running"`
-	CPU      float64   `json:"cpu_pct"`
-	Mem      int64     `json:"mem"`
-	MemLimit int64     `json:"mem_limit"`
-	Restarts int       `json:"restarts"` // in the last 24 h
-	At       time.Time `json:"at,omitzero"`
-	CPUHist  []Point   `json:"cpu_hist"` // last 60 samples
-	MemHist  []Point   `json:"mem_hist"`
+	Name    string `json:"name"`
+	Agent   string `json:"agent"`
+	Running bool   `json:"running"`
+	// CPU is per cent of one core, on average between fleetd's last two looks
+	// (100 is one core busy all that time), so CPU/100 of Cores are in use.
+	CPU        float64   `json:"cpu_pct"`
+	CPUUnknown bool      `json:"cpu_unknown,omitempty"` // CPU says nothing: no two looks yet
+	Cores      float64   `json:"cores,omitempty"`       // what it may use at once; 0 when not known
+	Mem        int64     `json:"mem"`
+	MemLimit   int64     `json:"mem_limit"`
+	Restarts   int       `json:"restarts"` // in the last 24 h
+	At         time.Time `json:"at,omitzero"`
+	CPUHist    []Point   `json:"cpu_hist"` // last 60 samples
+	MemHist    []Point   `json:"mem_hist"`
 }
 
 // Fleetd is fleetd itself.

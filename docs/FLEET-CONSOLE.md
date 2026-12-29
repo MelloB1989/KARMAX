@@ -199,7 +199,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1` | full, relay, console, guest | `fleetctl api` | the index of every route and the scopes that may call it |
 | `GET /v1/whoami` | full, relay, console, guest, group, sandbox | `fleetctl whoami` | which scope and name this token has (on the tailnet: your login, device and, for a guest, its lent agents) |
 | `GET /v1/x` | full, guest, group | the TUI | the extensions of this fleetd that you may use, each with the APIs you have ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md)); none for a guest |
-| `GET /v1/status` | full, relay, console, guest, group | `fleetctl status`, `ls` | one row per agent (phase, task, idle, model, alerts, quota windows and `week_room_per_day`), plus the orchestrator's quota; a guest's lent agents only. A lead and a guest see that an agent is busy with someone else's task, not which |
+| `GET /v1/status` | full, relay, console, guest, group | `fleetctl status`, `ls` | one row per agent (phase, task, `waits`: why it is idle with a task open, idle, model, alerts, quota windows and `week_room_per_day`), plus the orchestrator's quota; a guest's lent agents only. A lead and a guest see that an agent is busy with someone else's task, not which |
 | `POST /v1/tell` | full, relay, console, sandbox | `fleetctl tell` | deliver a message to a session; to `operator`, a person or a session that assigned a task it is stored in the inbox; `kind` is `report` (default), `question` or `progress` |
 | `POST /v1/ask` | relay, sandbox | `fleetctl ask` | an agent files a question under its task to its assigner and blocks until the answer arrives (`answer`) or `timeout` (default 30m) passes (`timed_out`); it waits for nothing else; while fleetd shuts down it answers 503 (the question stays filed, and is not asked again) |
 | `POST /v1/tasks/{id}/answer` | full, relay, guest, group | `fleetctl answer` | answer the question the task's agent is blocked on: the text is the output of its ask; with nothing blocked it is a follow-up. An agent (relay) may answer only a task it assigned |
@@ -260,6 +260,13 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/notifications/read` | full, guest, group | your own client | mark `ids`, or all up to `upto`, as read |
 | `GET /v1/notifications/settings` | full, guest, group | your own client | the kinds the caller switched off, and their quiet hours |
 | `PUT /v1/notifications/settings` | full, guest, group | your own client | set them |
+| `GET /v1/requests` | full, console, guest, group | `fleetctl request ls` | what people are asked ([FLEET-ACCESS.md](FLEET-ACCESS.md#requests)): all of it for the operator's side, else the caller's own |
+| `GET /v1/requests/{id}` | full, console, guest, group | your own client | one of them |
+| `POST /v1/requests` | full | `fleetctl request` | ask a contact of a project, or a person; a lead for its own project |
+| `POST /v1/requests/{id}/answer` | full, guest, group | `fleetctl request answer`, your own client | answer one: only who was asked |
+| `POST /v1/requests/{id}/withdraw` | full | `fleetctl request withdraw` | nobody has to answer it any more |
+| `POST /v1/requests/{id}/chat` | callback | KARMAX | an answer from a person's own chat |
+| `PUT /v1/projects/{id}/contacts` | full | `fleetctl project contacts` | who is asked about a project |
 | `POST /v1/notifications/send` | full, group | `app.notify` of KARMAX | send a message to a person (`to`: login, email or name) or a `group`; says for each whether it went to devices or is in the inbox alone, and sends nothing when nobody or several people fit |
 | `POST /v1/approvals/{id}/callback` | callback | KARMAX | KARMAX's answer to an approval's ask, with no fleet token: the approval's own callback token (401 with none, 403 when wrong or the approval is not there). Only on the listener `karmax.asks.callback_listen` names (default `api`), 10 a minute per address |
 | `POST /v1/secrets` | full | `fleetctl secret put` | store a secret (`name`, base64 `value`), sealed with fleetd's key; replaces one of that name |
@@ -331,13 +338,14 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/repos/config` | full | `fleetctl repo trust` | every key (`?repo=`) of a repo's git config as the trust prompt shows it, url and credential values hashed, and the `digest` of those lines and the files' bytes; (400) when the config has a key trust never covers |
 | `POST /v1/repos/trust` | full | `fleetctl repo trust` | the operator trusts a repo's git config as they were shown it (`repo`, `from`, `digest`); refused (403) with an agent identity or a session other than the operator's, and (400) when the config changed since it was shown or has a key trust never covers |
 | `GET /v1/projects` | full, console, group | `fleetctl project ls`, `fleetctl tui` (project view) | the projects with milestone progress (`all=1`: archived too); 501 until projects land |
-| `POST /v1/projects` | full | `fleetctl project add` | register a project: fleetd starts its lead on the desk and reads its plan |
+| `POST /v1/projects` | full | `fleetctl project add` | register a project: fleetd starts its lead on the desk and reads its plan. `contacts` are the people its lead may ask, and `brief` ends the lead's first message, also of a lead started anew |
 | `GET /v1/projects/{id}` | full, console, group | `fleetctl project show` | one project: milestones, plan tasks, task links |
 | `POST /v1/projects/{id}/import` | full | `fleetctl project import` | read the plan file from the base branch now |
 | `GET /v1/diff` | full, console | `fleetctl diff`, `fleetctl tui` (task detail) | a task's diff (a project lead's: its project's tasks only), parsed: its branch against its base, a snapshot (`snapshot=N`) or a commit (`commit=H`: one on the branch past its base, or a snapshot's; any other is 404), `path=` and `stat=1`, with its commits and snapshots. A guest gets 403, even for its own task: a diff is the shared repo's code. Snapshots leave out `snapshots.deny` (secrets: `.env*`, keys, `.ssh/`, ...) and files over `max_file_bytes` |
 | `GET /v1/diff/timeline` | full, console | `fleetctl tui` (task detail) | a task's merge-base, commits and snapshots, oldest first |
 | `POST /v1/projects/{id}/dispatch` | full | `fleetctl project dispatch` | run a ready or parked plan task now; its tries start over |
-| `POST /v1/projects/{id}/close` | full | `fleetctl project close` | body `{"now":true}` closes a done project at once; an empty body arms its grace (`projects.close_grace`). 409 when it is not done or already closed |
+| `POST /v1/projects/{id}/close` | full | `fleetctl project close` | body `{"now":true}` closes a done project at once; an empty body arms its grace (`projects.close_grace`). 409 when it is not done or already closed. `{"outcome":"shipped"|"dropped","merged":[plan task ids],"reason":"…"}` closes a project that is over at once: the listed plan tasks become merged, the other unfinished ones cancelled (shipped without `merged`: those in review are merged, and other unfinished ones are a 409). 409 while tasks, merges, approvals or jobs are open, or its lead is in a turn (not with `now`). With an outcome it also takes a project that another tool left `done` or `cancelled`, and `"lead_session"`: the lead's Claude Code session, for a lead that ended before fleetd saw which one it ran (`lead_session` of the project is empty), so that its conversation is kept. 409 when fleetd knows another, when it is the session of another project's lead, or when another desk session runs it; 400 when the session has no transcript; nothing is closed then. `note` says when there was no conversation of the lead to keep, or the lead is not ended yet |
+| `POST /v1/projects/{id}/lead` | full | `fleetctl project lead <id> --restart` | an active project's missing lead started again, in its conversation when it can be resumed; `note` says which. 409 while the lead, or another desk session on its conversation, runs |
 | `POST /v1/projects/{id}/reopen` | full | `fleetctl project reopen` | a closed project active again, its lead resumed in its kept conversation when it can be, else a fresh lead; `note` says which |
 | `GET /v1/projects/{id}/conversation` | full | the TUI's Archive tab | a closed project's kept lead conversation (`LeadConversation`): its turns, oldest first, then its last screen |
 | `GET /v1/projects/{id}/skills` | full | `fleetctl skills lib <id> ls` | the project's skills library (`[]skills.Skill`) for the operator's side. Leads are desk sessions with the operator's key, so they count as the operator; the rule that keeps one project's lead out of another's library applies once leads have keys of their own (future work) |
@@ -347,6 +355,9 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/threads` | full, relay | `fleetctl tell` | a message to another agent or plan task; an agent sends as itself |
 | `POST /v1/block` | full, relay | `fleetctl block` | the agent's task waits on another; the other agent is told |
 | `POST /v1/park` | full, relay | `fleetctl park` | the agent parks its blocked task with a handoff; its slot frees |
+| `GET /v1/hosts` | full | `fleetctl host ls` | the build hosts (`[]fleetapi.BuildHost`): fleet.yaml's and the temporary ones |
+| `POST /v1/hosts` | full | `fleetctl host add` | a temporary build host until its time, once it has answered (`fleetapi.HostRequest`) |
+| `DELETE /v1/hosts/{name}` | full | `fleetctl host rm` | no new job there, wait up to `drain` for its jobs, then forget it; 0s stops them and queues them again; 409 while some still run |
 | `GET /v1/jobs` | full, console, relay | `fleetctl jobs` | compute jobs and build host load (`fleetapi.JobBoard`) |
 | `POST /v1/jobs` | full, relay | `fleetctl job run` | a compute job on a build host |
 | `GET /v1/jobs/{id}` | full, console, relay | `fleetctl job` | one job |
@@ -355,7 +366,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/artifacts` | full, console | `fleetctl artifacts` | artifacts by `project` and `task` |
 | `POST /v1/artifacts` | full, relay | `fleetctl artifacts add` | a file a verified agent uploads for its task (multipart `file`, `kind`) |
 | `GET /v1/merges` | full, console | `fleetctl merge ls` | the merge queue and its gates (`open=1`: open only) |
-| `POST /v1/merges` | full | `fleetctl merge` | queue a task's branch, or merge it once every gate passed |
+| `POST /v1/merges` | full | `fleetctl merge` | queue a task's branch, or merge it once every gate passed; a lead says what it `learned` |
 | `POST /v1/merges/cancel` | full | `fleetctl merge cancel` | end an open merge: its checks, its approval, its worktrees and its ref |
 | `GET /v1/views` | full | `fleetctl tui` (project view) | a project's custom views |
 | `GET /v1/views/{project}/{name}/data` | full | `fleetctl tui` (project view) | a view's sources as fleetd last ran or read them; commands run on fleetd's machine |

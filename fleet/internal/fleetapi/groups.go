@@ -64,4 +64,5 @@ type RosterRow struct {
 	Models      []string `json:"models"`
 	Unreachable bool     `json:"unreachable,omitempty"`
 	Rotating    bool     `json:"rotating,omitempty"`
+	Waits       *Waits   `json:"waits,omitempty"` // Bare
 }

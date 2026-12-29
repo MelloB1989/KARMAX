@@ -33,11 +33,17 @@ func (f *Fleet) ApprovalsChanged() <-chan struct{} { return f.db.ApprovalsChange
 func (f *Fleet) ApprovalsSince(since time.Time) ([]ledger.Approval, error) {
 	f.expire(time.Now())
 	l, err := f.db.ApprovalsSince(since)
-	return f.noted(l), err
+	if err != nil {
+		return nil, err
+	}
+	return append(f.noted(l), f.assist.list(since)...), nil
 }
 
 // ApprovalByID is one approval, ErrNoTask when there is none.
 func (f *Fleet) ApprovalByID(id int64) (ledger.Approval, error) {
+	if ledger.OfAssistant(id) {
+		return f.assist.one(id)
+	}
 	f.expire(time.Now())
 	return f.approval(id)
 }
@@ -54,9 +60,12 @@ func (f *Fleet) ApprovalProject(a ledger.Approval) string {
 // ApprovalView is an approval as who sees it.
 func (f *Fleet) ApprovalView(a ledger.Approval, who Decider) fleetapi.ApprovalItem {
 	who = f.decides(who)
+	if a.Kind == ledger.ApprovalAssistant {
+		return f.assistantView(a, who)
+	}
 	seen := approvalSeen(a) // of what was asked, not of what is shown
 	a.Reason, a.Note = f.Clean(a.Reason), f.Clean(a.Note)
-	out := fleetapi.ApprovalItem{ID: a.ID, Kind: a.Kind, Agent: a.Agent, Task: a.Task, Project: f.ApprovalProject(a), Tool: a.Tool,
+	out := fleetapi.ApprovalItem{ID: a.ID, Source: fleetapi.SourceFleet, Kind: a.Kind, Agent: a.Agent, Task: a.Task, Project: f.ApprovalProject(a), Tool: a.Tool,
 		Reason: a.Reason, At: a.At, Expires: a.Expires, State: a.State, Decided: a.Decided, Note: a.Note, Seen: seen}
 	out.Args, out.Masked = f.maskArgs(a.Args)
 	out.Title, out.Effect = approvalWords(a, out.Args)
@@ -96,6 +105,9 @@ func approvalWords(a ledger.Approval, args json.RawMessage) (title, effect strin
 	case ledger.ApprovalView:
 		return fmt.Sprintf("View %s of project %s wants to run a command on fleetd's host: %s", in.View, a.Project, clip(fleetapi.CommandLine(in.Argv), 500)),
 			fmt.Sprintf("fleetd runs this command on its own host, as its own user, in %s, each time the view is shown, until the command or one of its files changes.", in.Dir)
+	case ledger.ApprovalMemory:
+		return a.Agent + " proposes for the memory all share: " + a.Reason,
+			"The orchestrator saves it in the shared memory, for everybody who may read that."
 	}
 	return firstNonEmpty(a.Reason, a.Tool), "The request is approved."
 }
@@ -160,6 +172,9 @@ func (f *Fleet) maskArgs(raw json.RawMessage) (json.RawMessage, bool) {
 
 // mayDecide is why who may not decide on a, nil when they may.
 func (f *Fleet) mayDecide(a ledger.Approval, who Decider) error {
+	if a.Kind == ledger.ApprovalMemory && !who.Operator {
+		return fmt.Errorf("%w: approval %d is a fact for the memory all share: only an operator decides it", ErrRefused, a.ID)
+	}
 	if who.Vouched && !who.Operator {
 		if a.Kind == ledger.ApprovalKarmax && f.known(a.Agent) != nil {
 			return fmt.Errorf("%w: approval %d was asked for with the full token: only the operator decides it", ErrRefused, a.ID)
@@ -232,6 +247,9 @@ func (f *Fleet) noted(l []ledger.Approval) []ledger.Approval {
 // DecideSeen decides an approval as who saw it: in.Seen is the version they looked at. The same decision by the same
 // person once more changes nothing and is no error; anything else on one already decided is ErrConflict.
 func (f *Fleet) DecideSeen(ctx context.Context, id int64, who Decider, in fleetapi.ApprovalDecide, now time.Time) (ledger.Approval, error) {
+	if in.CodeOnly {
+		return ledger.Approval{}, fmt.Errorf("%w: code_only decides nothing", ErrBadInput)
+	}
 	if in.Approve == nil {
 		return ledger.Approval{}, fmt.Errorf("%w: say approve: true or false", ErrBadInput)
 	}
@@ -241,6 +259,9 @@ func (f *Fleet) DecideSeen(ctx context.Context, id int64, who Decider, in fleeta
 		return ledger.Approval{}, fmt.Errorf("%w: a decision needs seen, the version it was made on", ErrBadInput)
 	case !*in.Approve && reason == "":
 		return ledger.Approval{}, fmt.Errorf("%w: a no needs a reason: the agent is told it", ErrBadInput)
+	}
+	if ledger.OfAssistant(id) {
+		return f.decideAssistant(ctx, id, f.decides(who), in)
 	}
 	f.expire(now)
 	a, err := f.approval(id)
@@ -270,7 +291,7 @@ func (f *Fleet) DecideSeen(ctx context.Context, id int64, who Decider, in fleeta
 	if err != nil {
 		return a, err
 	}
-	if a.Project != "" {
+	if a.Project != "" && a.Kind != ledger.ApprovalMemory {
 		if p, err := f.db.Project(a.Project); err == nil {
 			tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer cancel()

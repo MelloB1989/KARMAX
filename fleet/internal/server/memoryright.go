@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"slices"
 	"strings"
 
@@ -59,6 +58,11 @@ func (is memoryReach) readByOne(login, theirs, as string) memoryReach {
 	return is.readBy(theirs)
 }
 
+// notForAll is noneShared as an error.
+type notForAll struct{ says string }
+
+func (e notForAll) Error() string { return e.says }
+
 // noneShared says why a session gets nothing of what is shared, by group.
 func noneShared(is memoryReach) string {
 	named := func(all []string) string {
@@ -115,7 +119,7 @@ func (g *Groups) SharedAsker(by who.Person, theirs []Grant, admin bool, admins f
 	}
 	is := g.readAlong(memoryReach{Reach: allow.ReachShared, turn: turn}, by.Login, admins, about, reads)
 	if is.None {
-		return outbound.MemoryAsker{}, errors.New(noneShared(is))
+		return outbound.MemoryAsker{}, notForAll{noneShared(is)}
 	}
 	return g.asker(by, is)
 }
@@ -245,17 +249,22 @@ func aboutProfile(profile string) func(allow.Rule) bool {
 	return func(r allow.Rule) bool { return r.Profiles != nil && allow.Has(r.Profiles, profile) }
 }
 
-// ownerReach is what the owner of session o has in session s. A group that
-// takes them in by their domain counts when they started o by it: only then is
-// it known that the device was their own.
+// ownerReach is what the owner of session o has in session s.
 func (g *Groups) ownerReach(o, s fleetapi.DeskSession) string {
+	return reachOf(g.ownerGroups(o), aboutSession(s))
+}
+
+// ownerGroups are the groups of the owner of session o as they are now. One
+// that takes them in by their domain counts when they started o by it: only
+// then is it known that the device was their own.
+func (g *Groups) ownerGroups(o fleetapi.DeskSession) []Grant {
 	by := g.Of(tailnet.Who{Login: o.Owner, StableID: o.OwnerDevice, Shared: true})
 	for _, gr := range g.Of(tailnet.Who{Login: o.Owner, StableID: o.OwnerDevice}) {
 		if slices.Contains(o.Groups, gr.Name) {
 			by = append(by, gr)
 		}
 	}
-	return reachOf(by, aboutSession(s))
+	return by
 }
 
 // actsAs cuts is by the groups whose people may start sessions as the OS user
@@ -281,16 +290,7 @@ func (g *Groups) actsAs(is memoryReach, s fleetapi.DeskSession, login string, ad
 func (g *Groups) writeAs(is memoryReach, s fleetapi.DeskSession, all []fleetapi.DeskSession, login string, admin func(string) bool) (_ memoryReach, some bool) {
 	for name, gr := range g.named() {
 		if !slices.ContainsFunc(all, func(o fleetapi.DeskSession) bool {
-			if o.User != s.User || o.Name == s.Name {
-				return false
-			}
-			if slices.Contains(gr.Access, custom.ChatSend) && slices.Contains(o.Groups, name) && gr.Sessions == "all" && (gr.AsOperator || gr.User == o.User) {
-				return true
-			}
-			about := aboutSession(o)
-			return slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
-				return (r.API == allow.DeskSend || r.API == allow.DeskAnswer) && about(r)
-			})
+			return o.User == s.User && o.Name != s.Name && writesIn(Grant{name, gr}, o)
 		}) {
 			continue
 		}
@@ -299,6 +299,17 @@ func (g *Groups) writeAs(is memoryReach, s fleetapi.DeskSession, all []fleetapi.
 		}
 	}
 	return is, some
+}
+
+// writesIn says of a group whether its people may write or answer in o.
+func writesIn(gr Grant, o fleetapi.DeskSession) bool {
+	if slices.Contains(gr.Access, custom.ChatSend) && slices.Contains(o.Groups, gr.Name) && gr.Sessions == "all" && (gr.AsOperator || gr.User == o.User) {
+		return true
+	}
+	about := aboutSession(o)
+	return slices.ContainsFunc(gr.Allow, func(r allow.Rule) bool {
+		return (r.API == allow.DeskSend || r.API == allow.DeskAnswer) && about(r)
+	})
 }
 
 // DeskReach is the reach of somebody in these groups in a session of the desk,

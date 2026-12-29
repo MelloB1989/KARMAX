@@ -115,6 +115,7 @@ hosts:
     link: ssh
     code: mirror
     ssh: {target: fleet@runner-1.example.com, code_user: git, agent_user: agent, mirror_dir: MIRROR, trust_first_use: true}
+sync: {fresh: false} # fresh_test.go has it on
 orchestrator: {host: kali, token_env: O}
 slots: 1
 agents:

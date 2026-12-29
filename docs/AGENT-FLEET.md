@@ -183,6 +183,51 @@ make your own Kali sessions messageable, but every agent runs in bypass mode as 
 then read `/proc/<pid>/environ` of KARMAX and your shell — their secrets. The anchor keeps agents
 walled off from the host.
 
+### The agents' voice
+
+`voice:` at the top of `fleet.yaml` says what agents write in their own terminal;
+`agents.<name>.voice` overrides it for one agent.
+
+| | the brief's Voice paragraph | the caveman plugin (`CAVEMAN_DEFAULT_MODE`) |
+|---|---|---|
+| `megacave` (the default) | classical Chinese, at most two lines | `megacave` |
+| `english` | English in the voice of the caveman skill, at most two lines at the end of a turn, no recap | `caveman` |
+
+`caveman` is the plugin's English mode whose sentences still read in one pass; its terser
+`ultracave` leaves fragments that a second person at the screen has to puzzle out.
+
+What leaves a session (messages, reports, files, commits) is in full English in both. Any other value is
+an error. Leads and the orchestrator have no voice: the setting does not reach them.
+
+**Changing it on a running fleet** recreates no container and interrupts no turn:
+
+1. Set `voice:` in `fleet.yaml`.
+2. `fleetd -check` reads the file and changes nothing.
+3. `systemctl --user restart fleetd`. fleetd reads `fleet.yaml` only when it starts. The agents'
+   sessions run in their containers and go on meanwhile.
+
+From then on, each time fleetd starts a **new session** in a slot, it first writes the brief and the
+plugin's mode into that container. That new session is the step that makes the voice true:
+
+- A session on a task keeps the brief it read until the task ends. The next task's session has the
+  new one.
+- A standby session with no task is archived and replaced within a few ticks (reason `voice` in the
+  event log), unless a person is at its pane.
+- A slot's open session is not touched when its sibling switches, though they share the files. But
+  the plugin notes its mode per session and goes by that note on a compaction or a resume, so a
+  switch to `english` changes every noted `megacave` in the container to `caveman`: the sibling's
+  next prompt, compaction or resume asks for English. A switch to `megacave` leaves the notes alone.
+
+Do not run `fleetctl up` for this. The brief is also in each container's environment, so `fleetctl up
+--plan` and the live check's `plan` row show a pending "brief changed" once `fleetctl render` has
+run. `fleetctl up --when-idle` settles it whenever recreating suits you; an image built with this
+setting then starts in the right voice by itself. Until then a container that restarts comes up with
+its old files, and the next new session fleetd starts there puts them right.
+
+**The way back** is the same three steps with `voice: megacave`, or without the key. Do it before
+going back to a fleetd that does not know the setting: that one ignores the key and leaves the
+containers' files as they are.
+
 ## Subscriptions — one per agent
 
 - `fleet.yaml` binds each agent to a subscription: `agent-03: { host: kali, token_env:
@@ -279,6 +324,50 @@ Code runs carries the session's id in `CLAUDE_CODE_SESSION_ID`, and claude itsel
 | `StopFailure: authentication_failed / billing_error / account_on_hold` | `disabled`, alert you once |
 
 All thresholds live in `fleet.yaml`.
+
+### An idle agent with a task open
+
+Its state is `waiting`, and `waits` says which of three it is, since when, and in plain words
+(`fleetctl ls`, the TUI, the console, `/v1/status`, `/v1/snapshot` and `/v1/board`):
+
+| `why` | Words | Means |
+|---|---|---|
+| `asks` | asks you / asks `<giver>` | its last word is a question, or its report says it needs something |
+| `reported` | done, report not closed yet | its last word is a final report, and nothing was sent after it |
+| `reported` | reported, but does not say it is done | a report fleetd cannot read as finished; it is never closed by itself |
+| `silent` | stopped without a report | it owes a word on the last message to it |
+
+A report is read as finished only when it has `needs: none` or ends in `done`, and nothing in it says otherwise.
+
+**fleetd closes a finished task by itself** after `close_reported_after`:
+
+    tasks: {close_reported_after: 1h}     # in fleet.yaml; the default. 0 turns this, the reminders and opening again off
+
+- The time runs from the report, from any later message to the agent, or from the start of this fleetd, whichever is
+  last. A restart therefore closes nothing early.
+- The task stays open while the agent works or asks (a background command counts as work), while a job, a merge or an
+  approval of it is not finished, while its commits are not in canonical, and until its report has reached whoever gave
+  it. A lead's task also waits for a turn of the lead after the report.
+- It also stays open while any message for the agent is not delivered, and while anybody waits for its answer: a
+  `question` or a `blocker` sent to it, before or after the report. A progress note, a question back or a reply to an
+  earlier message is no answer. `waits.open` says what keeps it open.
+- At most five tasks close per tick. The first start that finds finished tasks alerts the operators once: how many
+  close in an hour, how to keep one, and how to switch it off.
+- The giver finds one line in the task's thread. It starts no turn. The task's secret grants end, and the line names them.
+- `fleetctl followup <id>` opens such a task again, in the session that worked on it, on a free slot of the same agent.
+  With no free slot, or no kept session, it says so and what to do. A task closed with `fleetctl done` stays closed.
+  The reply names the secret grants that ended, for they do not come back by themselves.
+- Bringing the session back takes a while. Follow-ups that come meanwhile wait for it, in order; other messages to that
+  slot are held and go to the session that is brought back. The ledger records the reopening, so a fleetd that starts
+  after a stop in between finishes it, or closes the task as it was and says so in the thread.
+
+**One that asks** is reminded of once to the one it asked after the same time, and once more to the orchestrator
+after as long again. That is whoever gave the task, unless the agent wrote to somebody else: then the giver is told
+nothing of it. Nothing about a guest's task is told to the orchestrator.
+
+Whom an agent asks, and whose message keeps its task open, only the operator's side sees, and the one it asks. Others who
+may see the task see that it waits and why, without names (`fleetapi.Waits.For`).
+
 
 **Messages are not lost to a restart or an outage.** Every relay is written to the ledger *before* it is sent
 and marked delivered after, so a brief fleetd was typing when it stopped (a power cut, a deploy)
@@ -455,7 +544,7 @@ Three documented Claude Code taps, configured in the image, plus what fleetd obs
 | **Status line** | Per account: `rate_limits.five_hour` / `seven_day` → `used_percentage`, `resets_at`. Per session: `context_window.used_percentage`, `cost.total_cost_usd` (list-price estimate), model, `session_id`, cwd. | `statusLine` command = a 5-line script that writes the stdin JSON atomically to `~/.claude/fleet/status.json` and prints a short line. `refreshInterval: 30` keeps idle sessions reporting. Claude Code also refreshes it when a window passes `resets_at`. |
 | **Hooks** | Activity timeline: `SessionStart`, `UserPromptSubmit`, `PostToolUse` (name + success only), `Stop`, `StopFailure` (+ error type), `Notification`, `SessionEnd`. | One hook script appends one JSON line per event to `~/.claude/fleet/events.jsonl` — session id, event, time, a few fields. |
 | **OpenTelemetry** | Authoritative accounting: `api_request` (model, input/output/cache tokens, cost, duration), `api_error`, `tool_result`, plus counters for sessions, lines changed, commits, PRs, active time. | `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_{METRICS,LOGS}_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, endpoint = fleetd's OTLP receiver, `OTEL_RESOURCE_ATTRIBUTES=fleet.agent=agent-03,fleet.host=kali`. Prompts, responses and tool parameters stay **redacted** (the default) — the transcript is the full record, and it is archived. |
-| fleetd, from outside | Liveness, busy/idle (`claude agents --json`), pane alive, container CPU/RAM (`docker stats`), restarts, OOM kills, image and Claude Code version, disk use of `/work` and `~/.claude`. | Polled every 30 s through the exec prefix. |
+| fleetd, from outside | Liveness, busy/idle (`claude agents --json`), pane alive, container CPU (the cgroup counter, averaged between two looks; 100 % is one core) and RAM (`docker stats`), restarts, OOM kills, image and Claude Code version, disk use of `/work` and `~/.claude`. | Polled every 30 s through the exec prefix. |
 
 Files inside the container are only a buffer: fleetd ingests them each tick and truncates
 what it has stored.
@@ -523,7 +612,7 @@ From: session agent-03, for Ada Example <ada@example.com>
 | **The orchestrator, pushed** | fleetd POSTs state changes (`fleet.agent.cooling`, `.quota_held`, `.quota_reset`, `.disabled`, `.stale`, `.idle_on_task`, `.crashed`) to a KARMAX **webhook route** — `webhooks.routes` in `karmax.yaml` already turns a POST into a bus event — so they arrive as orchestrator turns. Existing feature, no daemon code. |
 | **You, at a terminal** | `fleetctl ls` (AGENT HOST STATE TASK IDLE 5H% RESET 7D% WEEK ROOM CTX% MODELS), `fleetctl quota` (each account's windows and week room, and the agents their quota holds back, until when), `fleetctl quota wait [<agent>…]` (until a hold lifts; exit 4 at `--timeout`, 12 h), `fleetctl events agent-03 --since 2h`, `fleetctl usage --by agent --since 7d`, `fleetctl history agent-03`. All take `--json`. |
 | **You, in the KARMAX app** | A **Fleet** dashboard, created once with KARMAX's existing `dashboard` tool. fleetd rewrites its `data/*.json` under `~/.karmax/dashboards/<id>/` every tick; the app renders straight off those files. No daemon code. |
-| **Quota holds** | An agent is held back from new tasks by its quota while it is rate-limited (`cooling`), `low` (5 h ≥ `low_5h`) or `reserved` (7 d ≥ `reserved_7d`); its slots share the hold. Slot 1's tick tells the orchestrator once when a low or reserved hold begins (`quota_held`, with when it lifts; a rate limit is told as `cooling`) and once when the hold lifts (`quota_reset`), even if the agent was down or out of reach at the reset (`quota_held` in its state remembers the hold until its end is told). Claude sessions, which get no pushes, run `fleetctl quota wait` in the background. Short of a hold, the week decides who gets work: `week_room_per_day` is on every row of `status --json`, every candidate of `pick`, and every account in the TUI's Quota tab (WEEK ROOM: amber under half a fresh week's pace, red under a quarter). The fleet skill and the orchestrator's brief say how to spend the weeks. A status line has the windows only as of a session's last turn, so fleetd also reads each account's live windows itself every `quota_probe` (default 1m, at least 20s, negative is off; one token of Haiku asked with the agent's own token, the answer's rate-limit headers read, source `probe` in `fleetctl quota`): the Quota tab, the Fleet cards and the pick always have the newest of the two. `r` in the Quota tab (or `fleetctl quota refresh`) reads every account now, the orchestrator's too (by this machine's Claude login). |
+| **Quota holds** | An agent is held back from new tasks by its quota while it is rate-limited (`cooling`), `low` (5 h ≥ `low_5h`) or `reserved` (7 d ≥ `reserved_7d`); its slots share the hold. Slot 1's tick tells the orchestrator once when a low or reserved hold begins (`quota_held`, with when it lifts; a rate limit is told as `cooling`) and once when the hold lifts (`quota_reset`), even if the agent was down or out of reach at the reset (`quota_held` in its state remembers the hold until its end is told). Claude sessions, which get no pushes, run `fleetctl quota wait` in the background. Short of a hold, the week decides who gets work: `week_room_per_day` is on every row of `status --json`, every candidate of `pick`, and every account in the TUI's Quota tab (WEEK ROOM: amber under half a fresh week's pace, red under a quarter). The fleet skill and the orchestrator's brief say how to spend the weeks. A status line has the windows only as of a session's last turn, so fleetd also reads each account's live windows itself every `quota_probe` (default 1m, at least 20s, negative is off; one token of Haiku asked with the agent's own token, the answer's rate-limit headers read, source `probe` in `fleetctl quota`): the Quota tab, the Fleet cards and the pick always have the newest of the two. `r` in the Quota tab (or `fleetctl quota refresh`) reads every account now, the orchestrator's too (by this machine's Claude login). <br><br>An account whose Claude login no longer works is held too, as `signed out, needs a login`, with the time since when in `ls`, `quota`, the TUI and the API in place of its old quota. In doubt it is not held. Only the API's own JSON error (HTTP 401 or 403, `authentication_error` or `permission_error`) counts as a refusal, never a proxy's page, a 5xx or a timeout, and only refusals in a row at least 2 minutes apart hold: of the quota probe, or of the login in the agent's container. A session's authentication error, or a message that did not get through for the login, has fleetd try that login in the container (one token of Haiku, with `curl`). While an account is held its login is tried there every 5 minutes, and the hold ends when it works, when a session there ends a turn well, when the container has another login, or by `fleetctl enable <agent>`; a hold of the probe also ends at a good probe. When all logins heard of lately are refused, or most of them began to be within 10 minutes, nobody is held for it, or within 5 minutes after it, and you are told once: that the provider refuses all logins, or, while others work, which accounts are refused and what to do for each; those are held once that has lasted 2 hours. You are told once per dead login, and once when it has worked again, whatever ended the hold in between. A run that cannot start on its agent, because the login is dead or the session could not be put on the run's model, goes on to another agent with its files: at most two others for one run, whatever the causes, none twice, and the answer names each agent passed over and why. For a dead login a run that named its agent (`--agent`) stays with it, the giver is told at once, and the brief goes out when the login works. |
 | **You, on your phone** | `karmax notify` for the few things worth a push: an agent disabled, all agents cooling, a crash loop, a 7-day window ≥ 90 %. |
 
 ## Putting the fleet to work from any Claude session
@@ -536,7 +625,7 @@ fleet and read it back by task id, without knowing which agent is free:
     fleetctl wait --task <id>                 # blocks until the agent reports
     fleetctl result <id>                      # reports, branch commits, state
     fleetctl followup <id> "<fix this>"       # or: fleetctl cancel <id>
-    fleetctl done --task <id>                 # after reviewing and merging
+    fleetctl done --task <id>                 # after reviewing and merging; a forgotten one closes by itself
 
 The skill carries the whole loop (briefs, fan-out, review rules, exit codes), so a fresh session that
 sees a task it can delegate knows how.
@@ -544,7 +633,8 @@ sees a task it can delegate knows how.
 ## The operator's memory, read-only
 
 The orchestrator keeps the operator's long-term memory in a gitloom namespace. fleetd lets the fleet read it
-(`memory:` in fleet.yaml; no section, no memory):
+(`memory:` in fleet.yaml; without `url`, `key_env` and `namespace` there is none, and the operator's side and its tasks can have
+[the shared memory](#memory-in-peoples-sessions) in its place):
 
     memory:
       url: http://127.0.0.1:8787     # gitloom on fleetd's host
@@ -610,6 +700,19 @@ fleet.yaml says `wide: true`.
 - **`memory keep` is refused.** `memory suggest` hands the text to the orchestrator with the writer's name; nothing is shared before a yes.
 - **A session's rules** say how to search, once a group has the right. The persona (`persona:` in fleet.yaml) needs none of this, and this needs no persona.
 
+**A project's lead** is nobody's session, so it is not read for who wrote: in each turn it has the shared section, when everybody who may read it has
+the right to that, and the notes of its own project, always. `fleetd -check` warns of each group whose missing right takes the shared part from a lead.
+
+- **A project's notes** are fleetd's own: each merged or finished step with its agent's last report, each decided gate, each answer to a question, and
+  what the lead says with `--learned` (`--learned none` for nothing), which its merge and its `done` of a plan task need. What an operator writes is not
+  filed, only that a gate was approved or denied. They are in fleet.db, stay when the project
+  is closed, and are told to that project's lead, and to its agents by `fleetctl memory recall` while everybody who may watch them sees the project.
+  What an agent says on a task of the operator's side is left out: it may come from the operator's memory.
+- **`memory suggest` in a lead's session** writes to nobody. It waits 30 days, at most 50 of one project at once, in the list of approvals (`memory.share`) for an operator, whose yes goes
+  to the orchestrator that saves it.
+- **An agent on an operator's task** has the operator's memory only while nobody else may watch that agent. Else it has the shared one, or none, and of KARMAX's
+  tools only those that `karmax.watched_tools` names.
+
 What follows on people's own notes, and the tables, is for `wide: true`.
 
 - **Who asks** is what fleetd knows: the caller whose message it typed in, or whose Enter came through it. A `From:` line in a text
@@ -673,6 +776,20 @@ is started again.
   `sessions` that can name a lead: `lead-shop`, `lead-*`, `*`), because that lead can give work to an agent beside this one in its container. One
   such person without the right, and no agent has the shared memory on these tasks: give them `memory.recall` with `reach: shared`, or narrow
   the entry. Where all of them have it, nothing changes.
+- **A task of the operator's side** (the orchestrator, an admin, their sessions) has the operator's own memory where fleet.yaml names one
+  (`namespace`), and only that. Where it does not, but has a `boundary`, such a task has the shared memory in its place, with the limits
+  above: 5 notes beside the brief, none in a sandbox, and none when somebody without the right reaches the agent. More people count here:
+  who may watch the agent on any project, whoever runs commands as the operator (`as_operator`), whoever may read, write or answer in a
+  session of the desk that runs as the operator or in any lead's (`desk.view` too: a task can be filed under a project later), and whoever
+  sees the agent's calls for the operator's accounts (`approvals.view`, unless its `agents` or `kinds` leave them out). Whoever started a
+  session that runs as the operator counts by their rights now, also when their group has lost `as_operator` since.
+- **Rights are checked when notes are fetched.** What already stands in a transcript stays there: whoever may read that session later reads it too.
+- **The operator's side itself** has the shared memory there too. An admin at their own device is a person like any other: by their login, and
+  only when a group of theirs has `memory.recall`; else the answer says why not. The full token and the operator's name nobody: they are
+  answered as a task of the operator's is that no agent has, so not while somebody without the right may read one of the operator's sessions.
+  A session of the desk keeps the rule of its own above.
+- On a fleet without the operator's own memory, `fleetctl memory recall` says in its first line that it asked the shared one; with `--json`
+  it is `asked: shared`. Elsewhere both are as ever, and `fleetctl whoami` says which memory it is.
 - **While customize.yaml is bad or is being changed, nobody has it**, from the first moment.
 
 In karmax.yaml:
@@ -967,6 +1084,7 @@ the tools for them, under the operator's rules:
         linkedin.post: deny
         github.*: write
         x.post: deny
+      watched_tools: []                  # the default; full names of the tools open on an operator's task that others may watch
 
 ## Project approvals — the operator's alone
 
@@ -1344,8 +1462,12 @@ desk:
   its directory, Claude Code with `claude --resume <its session> <its other arguments>` (whatever chose a
   session at the launch, `--resume`, `--continue`, `--session-id`, is replaced). A session never written to
   has no transcript to resume, so it starts afresh with the same id. One that cannot come back (its
-  directory is gone) is listed with why, until you end it. On the same boot, a session that is not running
-  was closed by you (you exited its shell, or killed it): it is forgotten, never brought back.
+  directory is gone) is listed with why, until you end it. A tmux server that died on the same boot counts as
+  a restart: it is set to outlive its last session (`exit-empty off`), so one that is gone was not emptied by
+  hand. On the same server, a session that is not running was closed by you (you exited its shell, or killed
+  it): it is forgotten, never brought back. That holds for a project's lead too: the operator is told once, its
+  conversation is kept, and `fleetctl project lead <id> --restart` resumes it. If the server still runs but
+  its socket's file is gone, nothing is made again: the sessions show why, and `kill -USR1 <pid>` makes the socket.
 - **Workspaces.** Sessions are grouped in workspaces (at least one; a desk.json from before them puts
   every session in Main), each with a name and a layout (`tabs`, `columns`, `rows`, `grid`, `main`) that
   the window shows it in. A session's workspace, its place in it and a label (the name shown; tmux's name
@@ -1505,6 +1627,138 @@ console and agents. A guest device and a sandbox are refused.
 with them and the command that installs them, so the agent has the skill
 before it reads the task. Skills an agent installs live in its own
 `~/.claude/skills` volume and outlast its sessions.
+
+## Skills and checks by rule
+
+fleetd can choose a task's skills itself, and hold the work to checks that are
+code. A library is a directory of skills with a `rules.yaml` beside them:
+
+```yaml
+skills:
+  library: [~/.karmax/fleet/library, ~/KARMAX/packaging/fleet/library]   # default: none, and no rules
+```
+
+`packaging/fleet/library` has seven general skills and `rules.example.yaml`,
+with made-up repositories. Copy the example as `rules.yaml` into a directory
+of your own, and list both. The files are read each time they are needed.
+
+Rules that check nothing are loud. A file that does not parse, a second YAML
+document in one, a `rules.yml` with no `rules.yaml` beside it, or a library
+without a single rule is an error: the last good rules stay in force and the
+operator is alerted once. With none read since fleetd started, nothing is
+dispatched and no merge passes until they are. A pattern with `.*` or `.+` in
+it is a warning, as it also matches a run that tests less. When no rule is
+about a task or a merge, or it has no kind in a repo whose rules go by kind,
+the lead is told and the merge notes "no rule applies: nothing was checked".
+
+A rule matches on `repos` (globs of the path under the code directory),
+`kinds` (`fleetctl run --kind K`, or `kind:` on a plan task) and `paths`. It
+gives `skills`, up to five `core` lines and `checks`.
+
+- **At dispatch** (a run of the operator's side or a lead, and every plan
+  task) the skills are installed, and the core lines go into the brief itself.
+  A rule for paths is announced with its paths, for it is not known yet what
+  the task will touch. A running session lists a new skill only some 20
+  seconds later, so the brief names the files to read. A skill a rule names
+  comes from the library, also when the project has one of that name. A plan
+  task that cannot start (a missing skill, broken rules, a kind no rule knows)
+  stays ready with the reason in its note, is tried again, and its lead is
+  told once.
+- **A plan task that reaches no agent** (its skills do not install, its brief
+  does not get through) is told to its lead once, after three runs in a row,
+  with the error. fleetd goes on trying, less and less often, up to every 30
+  minutes, and the task goes on by itself once a run gets through. `fleetctl
+  project dispatch` runs it at once.
+- **On the report** fleetd compares the rules with the real diff. A report
+  that lacks something fails in the agent's `tell` with the reasons. After
+  three times, or when it was queued while fleetd was away, it is delivered
+  with a note of what it lacks: a report is never lost.
+- **At the merge gate** the same checks run again before the plan's own. What
+  cannot be checked (rules that do not read, a git that fails) is nobody's
+  failed work: the merge stays pending with the reason, is tried again, and
+  the lead is told once of each kind of trouble. A check job that ended
+  without testing anything (lost, cancelled, never placed within
+  `compute.queue_timeout`), or whose files could not be compared with the
+  commit (`not_compared`), is queued again, three times in all; then the merge
+  waits until its lead queues it again with `fleetctl merge <task> --queue`. A
+  check that ran into its timeout is the change's own failure, and the message
+  says that it was the timeout. A check that passed
+  without a test of the commit, held back by the host for its name (as
+  `.env.test.ts`), holds the merge until the test is renamed; so does one
+  without more such files than fleetd names, for a test may be among them. One that passed
+  on otherwise different files is noted on the merge. A corrected report on the same commit runs the gate
+  again. Merges that people make on the forge
+  are outside it: require `fleet-check` and the forge's own checks there.
+
+| Check | Holds when |
+|---|---|
+| `tests` | a source change brings a test, or a commit has the trailer `No-Tests: <reason>`; no new skip or `.only` |
+| `report` | the report has its branch and commit, a tests line and the proof |
+| `job` | the jobs the report names are the task's, ended 0, and ran on exactly the files of the reported commit; it names at least one |
+| `browser` | such a job left `browser-results.json` (Playwright's json report) with a test passed and none failed |
+
+`report` alone proves nothing: it reads what the agent wrote. A rule that wants
+the tests to have run has `job` too.
+
+A job counts by what fleetd shipped, not by what git in the agent's container
+says: every file is compared with the commit's own, so a change hidden by
+skip-worktree, assume-unchanged or `status.showUntrackedFiles=no` shows.
+Files that `compute.ship_deny` holds back by their own names are allowed and
+stand in the note, unless one looks like a test or there are too many to name.
+
+A job whose files could not be compared (`not_compared` says which and why) is
+nobody's failed work. A report that names one is delivered with a note. At the
+merge gate fleetd runs its command itself on the commit, three runs in all
+with the agent's; when none proves the commit, the merge waits and the lead is
+told once. A job that ran with secrets is not run so, for they were granted to
+the agent's task and not to fleetd: the lead is told at once to have it run
+once more and reported.
+
+A job that ended 0 proves only what its command does: `true` ends 0 too. So a
+rule names the commands that count for its `job` and `browser` checks:
+
+```yaml
+    checks: [job]
+    commands: ["go test -race ./...", "cd web && npm test"]   # the exact text
+    command_patterns: ['go test( -race)? \./\.\.\.']           # a regular expression for the whole command
+```
+
+The command is the one fleetd recorded; run below the worktree's top it begins
+with `cd <dir> && `. What a pattern matches must be a single command: one with
+`;`, `|`, `&`, a redirection, `$`, a bracket or `#` in it never counts by a
+pattern, only as exact text. One of the rule's commands is enough; two that
+must both run are two rules. The brief tells the agent which count. Without
+either, any command counts and the report is delivered with the note "command
+not checked". What the command runs is in the repository (a `Makefile`, a
+script), so a change to that is the reviewer's to see.
+
+The first also runs in a repository's CI, with the whole history checked out:
+
+    go build -o fleet-check ./cmd/fleet-check          # in fleet/
+    fleet-check tests --base origin/main --head HEAD   # 0 holds, 1 does not, 2 could not tell
+
+It runs git as fleetd does, and answers 2 for a repository whose own
+`.git/config` includes another file or names a program. In GitHub Actions give
+`actions/checkout` `persist-credentials: false`, as some versions keep the
+token in an included file.
+
+Of skips, `.skip`, `.only`, `it['skip']`, `xit`, `@pytest.mark.skip` and
+`@unittest.skip` are always red. One that can depend on the machine (Go's
+`t.Skip`, `pytest.mark.skipif`, `skipTest`) is red unless a commit has a
+`No-Tests: <reason>` trailer. Words in strings and comments do not count.
+
+What the `tests` check does not see yet, and a reviewer must:
+
+- a test file deleted with no source changed
+- assertions removed from a test, or a test changed only in a comment
+- source put into a directory that is named like one for tests, as `spec/`
+- a change of only `.sql` or `.sh` files
+
+It is also red for a generated file ("Code generated … DO NOT EDIT") whose name
+does not say so; `No-Tests:` is the way past.
+
+A plan without `checks` passes the gate's CI step unchecked. With
+`require_checks: true` in `plan.yaml` such a merge waits, and the lead is told.
 
 ## Every session knows KARMAX — the `karmax` skill and `fleetctl karmax ask`
 

@@ -61,7 +61,7 @@ Not good: tell the agent what to fix, then wait again:
     fleetctl wait --task 20261012-fix-the-redirect-after-3f2a     # waits for the answer to the follow-up
 
 `wait --task` always waits for a reply to your latest message on the task (the brief, or the last
-follow-up); a reply that came before you started waiting is returned at once.
+follow-up); a reply that came before you started waiting is returned at once. Close a finished task yourself; one reported done that you forget closes after an hour, and a `followup` opens it again.
 
 ### Wait in the background
 
@@ -137,7 +137,7 @@ The answer is the output of the agent's `ask`, so it carries on in the same turn
 waiting (its ask timed out) the answer is sent as a follow-up; a `followup` while it waits is its answer
 too. A question nobody answers within ten minutes goes to the orchestrator, which may answer it; after
 that, one alert goes to the operator. Progress notes (`[progress]`) need no reply.
-A follow-up needs an open task. If the agent cannot be reached (its host is down or cut off), fleetd keeps
+A follow-up needs an open task, or one fleetd closed by itself. If the agent cannot be reached (its host is down or cut off), fleetd keeps
 it and prints `queued: …`: it reaches the agent when the agent is back. Do not send it again.
 
 To stop work: `fleetctl cancel <task> --reason "no longer needed"`. It presses Esc in the agent's session, tells it

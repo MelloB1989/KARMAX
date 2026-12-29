@@ -114,7 +114,7 @@ func board(ops Ops, read *boardPlans, rules []allow.Rule, now time.Time) (fleeta
 		if !shown {
 			continue
 		}
-		b := fleetapi.BoardRow{Name: row.Agent, State: row.State}
+		b := fleetapi.BoardRow{Name: row.Agent, State: row.State, Waits: row.Waits.Bare()}
 		if row.Task == "" {
 			b.Since = now.Add(-time.Duration(row.IdleS) * time.Second).UTC().Truncate(time.Second)
 		} else if t := tasks[row.Task]; whole {

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
 // FleetdClient is the console's door to fleetd, with the console-scope
@@ -114,6 +116,8 @@ type fleetdRow struct {
 	Models     []string  `json:"models"`
 	Session    string    `json:"session"`
 	RecordedAt time.Time `json:"recorded_at"`
+
+	Waits *fleetapi.Waits `json:"waits"`
 
 	ContextPct     float64   `json:"context_pct"`
 	FiveHourPct    float64   `json:"five_hour_pct"`

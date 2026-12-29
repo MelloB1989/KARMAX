@@ -1,6 +1,7 @@
 package fleetctl
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,13 +23,14 @@ import (
 // delivered text are fleetd's to decide.
 func runCmd(args []string) error {
 	from := sessionName()
-	var repo, agent, task, briefFile, model, project string
+	var repo, agent, task, briefFile, model, project, kind string
 	var queue, timeout time.Duration
 	var wait, asJSON bool
 	var attach, withSkills repeated
 	_, pos, err := flags("run", args, func(fs *flag.FlagSet) {
 		fs.Var(&withSkills, "skill", "")
 		fs.StringVar(&project, "project", "", "")
+		fs.StringVar(&kind, "kind", "", "")
 		fs.StringVar(&repo, "repo", "", "")
 		fs.StringVar(&agent, "agent", "", "")
 		fs.StringVar(&task, "task", "", "")
@@ -44,7 +46,7 @@ func runCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	const usage = `run <brief…|-> [--repo R] [--agent A] [--model M] [--skill S]… [--project P] [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]`
+	const usage = `run <brief…|-> [--repo R] [--agent A] [--model M] [--skill S]… [--project P] [--kind K] [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]`
 	var brief string
 	switch {
 	case briefFile != "":
@@ -86,15 +88,18 @@ func runCmd(args []string) error {
 	if project != "" {
 		req["project"] = project
 	}
+	if kind != "" {
+		req["kind"] = kind // what the fleet's rules know the work as
+	}
 	if len(attach) > 0 {
 		req["attach"] = true // placed now, briefed once the files are in
 	}
 	if model != "" {
 		req["model"] = model
 	}
+	c.timeout = queue + daemon.FreshHold + 6*time.Minute // fleetd waits for the repo's source too
 	if queue > 0 {
 		req["queue"] = queue.String()
-		c.timeout = queue + 6*time.Minute
 	}
 	var rep daemon.RunReply
 	if err := doAgain(c, "POST", "/v1/run", req, &rep); err != nil {
@@ -113,7 +118,7 @@ func runCmd(args []string) error {
 		return err
 	}
 	if len(attach) > 0 {
-		if err := attachAndBrief(c, rep, attach, brief, repo, from); err != nil {
+		if err := attachAndBrief(c, &rep, attach, brief, repo, from); err != nil {
 			return err
 		}
 	}
@@ -156,11 +161,15 @@ func runCmd(args []string) error {
 // attachAndBrief copies the files into the task's inbox, then has fleetd
 // deliver the brief. When the files fail to arrive the task is closed as
 // undelivered: the agent was never told of it.
-func attachAndBrief(c *client, rep daemon.RunReply, paths []string, brief, repo, from string) error {
+func attachAndBrief(c *client, rep *daemon.RunReply, paths []string, brief, repo, from string) error {
+	var got daemon.RunReply
 	_, err := upload(context.Background(), c, rep.Agent, strings.TrimSuffix(daemon.Inbox(rep.Task), "/"), paths)
 	if err == nil {
-		err = c.do("POST", "/v1/tasks/"+url.PathEscape(rep.Task)+"/brief", map[string]string{"brief": brief, "repo": repo, "from": from}, nil)
+		err = c.do("POST", "/v1/tasks/"+url.PathEscape(rep.Task)+"/brief", map[string]string{"brief": brief, "repo": repo, "from": from}, &got)
 		if err == nil {
+			if got.Agent != "" { // where the brief is, and why there
+				rep.Agent, rep.Why = got.Agent, cmp.Or(got.Why, rep.Why)
+			}
 			return nil
 		}
 	}

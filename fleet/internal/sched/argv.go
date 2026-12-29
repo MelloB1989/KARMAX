@@ -29,9 +29,13 @@ rc=$?
 echo "$rc" > ` + JobExit + `.tmp && mv -f ` + JobExit + `.tmp ` + JobExit + `
 exit "$rc"`
 
-// depDirs come from the dependency cache, never from the worktree; being
-// excluded also keeps rsync --delete off them.
+// depDirs come from the dependency cache, never from the worktree.
 var depDirs = []string{"node_modules/", ".venv/"}
+
+// InDepDir reports whether a file of a worktree is in a dependency directory, which is never shipped.
+func InDepDir(name string) bool {
+	return slices.ContainsFunc(depDirs, func(d string) bool { return strings.Contains("/"+name, "/"+d) })
+}
 
 // Mount binds a host path into a job container.
 type Mount struct {
@@ -49,6 +53,7 @@ type Container struct {
 	Task  string
 	Agent string
 	State string
+	Owner string // Config.OwnerOn of the fleetd that started it; empty from one that did not say
 }
 
 var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -80,6 +85,9 @@ func (c Config) RunArgs(h Host, j Job, image, jobDir string, mounts []Mount) ([]
 	}
 	a := append(slices.Clone(h.Exec), "run", "-d", "--init", "--name", ContainerName(j.ID),
 		"--label", LabelJob+"="+j.ID, "--label", LabelTask+"="+j.Task, "--label", LabelAgent+"="+j.Agent)
+	if c.Owner != "" {
+		a = append(a, "--label", LabelOwner+"="+c.OwnerOn(h.Name))
+	}
 	if j.Ask.CPU > 0 {
 		a = append(a, "--cpus", strconv.FormatFloat(j.Ask.CPU, 'f', -1, 64))
 	}
@@ -157,11 +165,20 @@ func (c Config) ExitArgs(h Host, jobID string) ([]string, error) {
 	return append(c.helper(h, false, bind(dir, dir, true)), "cat", path.Join(dir, "exit")), nil
 }
 
+// RecordArgs is the argv that prints that same exit code when nothing but the record may be left of the job, and an
+// empty line when there is none: an error is then never an answer.
+func (c Config) RecordArgs(h Host, jobID string) ([]string, error) {
+	if err := c.checkHelper(h, jobID); err != nil {
+		return nil, err
+	}
+	return append(c.helper(h, false, bind(c.jobRoot(), c.jobRoot(), true)), "sh", "-c",
+		`if [ -f "$1" ]; then cat "$1"; else echo; fi`, "sh", path.Join(c.JobDir(jobID), "exit")), nil
+}
+
 // RsyncTo is the argv that ships a worktree, uncommitted files included, to
-// the job's src dir on the host. filter, when set, is a file of rsync rules
-// the caller wrote; no rule is ever read from the tree, so a link in it is
-// never followed for one.
-func (c Config) RsyncTo(h Host, jobID, worktree, filter string) ([]string, error) {
+// the job's src dir on the host: all of it and nothing else, for what may
+// ship was decided when the caller filled it. rsync gets no rule of any kind.
+func (c Config) RsyncTo(h Host, jobID, worktree string) ([]string, error) {
 	if err := c.checkHelper(h, jobID); err != nil {
 		return nil, err
 	}
@@ -170,16 +187,18 @@ func (c Config) RsyncTo(h Host, jobID, worktree, filter string) ([]string, error
 	}
 	// No --mkpath: macOS's rsync lacks it, so the remote shell makes the dir.
 	src := path.Join(c.JobDir(jobID), "src")
-	a := []string{"rsync", "-rlpt", "--compress", "--delete", "--exclude=.git"}
-	for _, d := range depDirs {
-		a = append(a, "--exclude="+d)
+	return []string{"rsync", "-rlpt", "--compress", "--delete",
+		"--rsh=" + c.rsh(h, []string{"sh", "-c", `mkdir -p "$0" && exec "$@"`, src}, bind(c.jobRoot(), c.jobRoot(), false)),
+		strings.TrimSuffix(worktree, "/") + "/", "env:" + src + "/"}, nil
+}
+
+// CountArgs is the argv that prints how many files and links, dirs aside, the job's src dir on the host holds.
+func (c Config) CountArgs(h Host, jobID string) ([]string, error) {
+	if err := c.checkHelper(h, jobID); err != nil {
+		return nil, err
 	}
-	if filter != "" {
-		a = append(a, "--filter=merge "+filter)
-	}
-	a = append(a, "--rsh="+c.rsh(h, []string{"sh", "-c", `mkdir -p "$0" && exec "$@"`, src}, bind(c.jobRoot(), c.jobRoot(), false)),
-		strings.TrimSuffix(worktree, "/")+"/", "env:"+src+"/")
-	return a, nil
+	dir := c.JobDir(jobID)
+	return append(c.helper(h, false, bind(dir, dir, true)), "sh", "-c", `find "$0" ! -type d -print0 | tr -dc '\000' | wc -c`, path.Join(dir, "src")), nil
 }
 
 // RsyncFrom is the argv that pulls the job's artifacts/ back into dest; a
@@ -283,7 +302,7 @@ func WaitArgs(h Host, jobID string) []string {
 	return append(slices.Clone(h.Exec), "wait", ContainerName(jobID))
 }
 
-const scanFormat = `{{.ID}}\t{{.Names}}\t{{.Label "fleet.job"}}\t{{.Label "fleet.task"}}\t{{.Label "fleet.agent"}}\t{{.State}}`
+const scanFormat = `{{.ID}}\t{{.Names}}\t{{.Label "fleet.job"}}\t{{.Label "fleet.task"}}\t{{.Label "fleet.agent"}}\t{{.State}}\t{{.Label "fleet.owner"}}`
 
 // OrphanScanArgs is the argv that lists every job container on a host, in
 // the format ParseContainers reads.
@@ -300,10 +319,10 @@ func ParseContainers(out string) ([]Container, error) {
 			continue
 		}
 		f := strings.Split(line, "\t")
-		if len(f) != 6 || f[0] == "" {
-			return nil, fmt.Errorf("sched: container list line %d: want 6 fields, got %d", n+1, len(f))
+		if len(f) != 7 || f[0] == "" {
+			return nil, fmt.Errorf("sched: container list line %d: want 7 fields, got %d", n+1, len(f))
 		}
-		cs = append(cs, Container{ID: f[0], Name: f[1], Job: f[2], Task: f[3], Agent: f[4], State: f[5]})
+		cs = append(cs, Container{ID: f[0], Name: f[1], Job: f[2], Task: f[3], Agent: f[4], State: f[5], Owner: f[6]})
 	}
 	return cs, nil
 }

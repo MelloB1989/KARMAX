@@ -4,11 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
@@ -240,6 +241,43 @@ func TestQueueBoxedIsTold(t *testing.T) {
 	}
 }
 
+type lossyDesk struct {
+	fakeSessions
+	lost []desk.LostWords
+}
+
+func (d *lossyDesk) LostWords() []desk.LostWords { return slices.Clone(d.lost) }
+func (d *lossyDesk) ToldLost(l desk.LostWords) {
+	d.lost = slices.DeleteFunc(d.lost, func(o desk.LostWords) bool { return o.At.Equal(l.At) })
+}
+
+// Words that went with a Claude Code are told to the operators once, by the session's name, also when that is gone.
+func TestLostWordsAreTold(t *testing.T) {
+	for _, there := range []bool{true, false} {
+		m := newNotifyRig(t)
+		s := fleetapi.DeskSession{Name: "lead-x", Label: "the shop", Claude: "c1"}
+		d := &lossyDesk{lost: []desk.LostWords{{Session: s, At: time.Now()}}}
+		if there {
+			d.l.Sessions = []fleetapi.DeskSession{s}
+		}
+		x := &Notices{N: m.notes, Of: m.fleet, Desk: d, Log: t.Logf}
+		for range 2 {
+			if err := x.Look(context.Background(), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := m.kinds(opIP); strings.Count(got, fleetapi.NotifyQuestion) != 1 || len(d.lost) != 0 {
+			t.Errorf("there %v: told %q, left %+v", there, got, d.lost)
+		}
+		if all := fmt.Sprint(m.inbox(opIP).Items); !strings.Contains(all, "in the session the shop, and had not sent, were lost") {
+			t.Errorf("it says %s", all)
+		}
+		if all := fmt.Sprint(m.inbox(bobIP).Items); strings.Contains(all, "were lost") {
+			t.Errorf("Bob is told: %s", all)
+		}
+	}
+}
+
 func TestQueueSumOfWhatClaudeCodeWrites(t *testing.T) {
 	t.Parallel()
 	for sent, has := range map[string]string{
@@ -257,17 +295,36 @@ func TestQueueSumOfWhatClaudeCodeWrites(t *testing.T) {
 	}
 }
 
+// hangsUpWhenAsked is the context of a request whose client hangs up right
+// after the queue asked whether it had, and was told that it had not.
+type hangsUpWhenAsked struct {
+	context.Context
+	hangUp func()
+}
+
+func (c hangsUpWhenAsked) Err() error {
+	defer c.hangUp()
+	return c.Context.Err()
+}
+
 // The client hangs up at the moment at which the box is free: its message goes
 // in, or is taken out and the next try goes in, and nothing is typed for a
-// request that was over before its turn.
+// request that was over before its turn. The desk makes the moment, so that a
+// slow machine does not move it.
 func TestQueueHungUpAsTheBoxIsFree(t *testing.T) {
 	t.Parallel()
 	c := newQueueRig(t)
+	hooks := func(mayAt func(string), goes func()) {
+		c.desk.mu.Lock()
+		defer c.desk.mu.Unlock()
+		c.desk.mayAt, c.desk.goes = mayAt, goes
+	}
 	in, out := 0, 0
-	for i := range 200 {
+	for i := range 100 {
 		c.desk.blocks(fleetapi.WhyBox)
 		text, ip := fmt.Sprintf("message %d", i), writerIP(i%5+1) // each may ask only so often in a minute
 		ctx, hangUp := context.WithCancel(context.Background())
+		t.Cleanup(hangUp)
 		first := make(chan struct{})
 		go func() {
 			defer close(first)
@@ -283,19 +340,34 @@ func TestQueueHungUpAsTheBoxIsFree(t *testing.T) {
 			}
 			return len(all) == 1
 		})
-		var both sync.WaitGroup
-		both.Go(func() {
-			time.Sleep(time.Duration(i%20) * time.Millisecond / 2) // before, while and after its turn comes
+		want := "" // either
+		switch i % 4 {
+		case 0: // before its turn
+			want = ledger.QueueBack
 			hangUp()
-		})
-		both.Go(func() {
-			c.desk.blocks("")
-			c.q.wake("chat-mate")
-		})
-		both.Wait()
+		case 1: // as its turn comes
+			want = ledger.QueueBack
+			hooks(func(string) { hangUp() }, nil)
+		case 2: // right after the queue saw that it had not: who is first in the ledger has it
+			c.q.mu.Lock()
+			c.q.asking[id] = hangsUpWhenAsked{c.q.asking[id], hangUp}
+			c.q.mu.Unlock()
+		case 3: // while it is typed in
+			want = ledger.QueueSent
+			hooks(nil, hangUp)
+		}
+		c.desk.blocks("")
+		c.q.wake("chat-mate")
 		<-first
 		var x ledger.Queued
 		c.until("it is over", func() bool { x, _ = c.db.QueuedByID(id); return x.Over() })
+		hooks(nil, nil)
+		if ctx.Err() == nil {
+			t.Fatalf("message %d (%s): nobody hung up", i, x.State)
+		}
+		if want != "" && x.State != want {
+			t.Fatalf("message %d is %s, want %s", i, x.State, want)
+		}
 		switch x.State {
 		case ledger.QueueSent:
 			in++
@@ -311,9 +383,7 @@ func TestQueueHungUpAsTheBoxIsFree(t *testing.T) {
 			t.Fatalf("message %d (%s): typed in %q", i, x.State, got[min(i, len(got)):])
 		}
 	}
-	if t.Logf("%d went in, %d were taken out", in, out); in == 0 || out == 0 {
-		t.Error("never the same moment")
-	}
+	t.Logf("%d went in, %d were taken out", in, out)
 }
 
 // Its turn comes, and its client has hung up already, before anything else noticed that.
@@ -334,5 +404,83 @@ func TestQueueNothingIsTypedForARequestThatIsOver(t *testing.T) {
 	})
 	if got := c.desk.got(); len(got) != 0 {
 		t.Errorf("typed in: %q", got)
+	}
+}
+
+// What Claude Code had stays sent, unless it was surely taken out unread.
+func TestQueueSentUntilItIsTakenOut(t *testing.T) {
+	t.Parallel()
+	c := newQueueRig(t)
+	c.stop() // its own looks would be in between
+	db, err := ledger.Open(c.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c.q.DB = db
+	went := time.Now().Add(-time.Minute)
+	line := func(op string, at time.Time) string {
+		if op == "user" {
+			return fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"yes"}}`+"\n", at.UTC().Format(time.RFC3339Nano))
+		}
+		return fmt.Sprintf(`{"type":"queue-operation","operation":%q,"timestamp":%q,"content":"yes"}`+"\n", op, at.UTC().Format(time.RFC3339Nano))
+	}
+	before, after := went.Add(-2*time.Second), went.Add(time.Second)
+	for i, x := range []struct {
+		name, lines, claude string
+		fate                desk.Fate
+		state               string
+	}{
+		{"nowhere", "", "claude-mate", desk.FateNone, ledger.QueueSent},
+		{"read", line("user", after), "claude-mate", desk.FateRead, ledger.QueueSent},
+		{"waits", line("enqueue", after), "claude-mate", desk.FateWaits, ledger.QueueSent},
+		{"taken back", line("enqueue", after) + line("popAll", after), "claude-mate", desk.FateTaken, ledger.QueueUnsure},
+		{"taken back in another transcript", line("enqueue", after) + line("popAll", after), "claude-before", desk.FateTaken, ledger.QueueSent},
+		{"it went where that was not noted", line("enqueue", after) + line("popAll", after), "", desk.FateTaken, ledger.QueueSent},
+		{"the same words from just before are read", line("enqueue", before) + line("dequeue", after) + line("user", after), "claude-mate", desk.FateNone, ledger.QueueSent},
+		{"and these too", line("enqueue", before) + line("dequeue", after) + line("user", after) + line("user", after), "claude-mate", desk.FateRead, ledger.QueueSent},
+	} {
+		c.f.mu.Lock()
+		c.f.transcript["claude-mate"] = x.lines
+		s := c.f.sessions[4]
+		c.f.mu.Unlock()
+		q, err := db.Enqueue(ledger.Queued{ID: fmt.Sprintf("w-%d", i), Session: "chat-mate", Of: deskAt(s).Of, Login: "w1@example.com", Stays: true, Text: "yes", At: went}, 50, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueueInto(q.ID, x.claude); err != nil {
+			t.Fatal(err)
+		}
+		if is, err := db.QueueGo(q.ID, queueSum("yes"), went); !is || err != nil {
+			t.Fatal(is, err)
+		}
+		if q, err = db.QueuedByID(q.ID); err != nil {
+			t.Fatal(err)
+		}
+		if fate, err := c.q.fate(t.Context(), s, q); err != nil || fate != x.fate {
+			t.Errorf("%s: fate %v %v", x.name, fate, err)
+		}
+		if is, err := db.QueueMove(q.ID, ledger.QueueSent, "", went, ledger.QueueGoing); !is || err != nil {
+			t.Fatal(is, err)
+		}
+		had, gone := map[string]bool{}, map[string]time.Time{}
+		if err := c.q.lose(t.Context(), had, gone); err != nil {
+			t.Fatal(err)
+		}
+		if q, _ = db.QueuedByID(q.ID); q.State != ledger.QueueSent {
+			t.Errorf("%s: %s at the first look", x.name, q.State)
+		}
+		for id := range gone {
+			gone[id] = time.Now().Add(-queueProof)
+		}
+		if err := c.q.lose(t.Context(), had, gone); err != nil {
+			t.Fatal(err)
+		}
+		if q, _ = db.QueuedByID(q.ID); q.State != x.state {
+			t.Errorf("%s: %s, not %s", x.name, q.State, x.state)
+		}
+		if _, err := db.QueueMove(q.ID, ledger.QueueBack, "", time.Now(), ledger.QueueSent, ledger.QueueUnsure); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

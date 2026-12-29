@@ -59,8 +59,15 @@ func (f *Fleet) leadDesk() LeadDesk {
 	return f.proj.desk
 }
 
+// SetAsksOfLead sets what says that somebody else asks people about a project whose lead was ended (exthost.Hosts).
+func (f *Fleet) SetAsksOfLead(ask func(ctx context.Context, project string) (asks, notYet bool)) {
+	f.proj.mu.Lock()
+	defer f.proj.mu.Unlock()
+	f.proj.asksOfLead = ask
+}
+
 // leadName is the desk session a project's lead runs in.
-func leadName(project string) string { return "lead-" + project }
+func leadName(project string) string { return fleetapi.LeadPrefix + project }
 
 // leadStart is how a lead starts: Resume is a Claude Code session to resume, Note a message sent after the brief.
 type leadStart struct{ Resume, Note string }
@@ -119,6 +126,7 @@ func (f *Fleet) startLeadWith(ctx context.Context, p ledger.Project, how leadSta
 		f.Log("lead %s: the %s skill: %v", p.ID, leadSkillName, err)
 	}
 	p.Lead = s.Name
+	f.sawLead(p, firstNonEmpty(how.Resume, s.Claude))
 	f.goPass(&f.proj.wg, func(ctx context.Context) { f.briefLeadSoon(ctx, p, how.Note) })
 	return s.Name, nil
 }
@@ -136,10 +144,24 @@ func (f *Fleet) installLeadSkill(ctx context.Context, d LeadDesk) error {
 // leadBrief is the lead's first message: its project, where its plan and specs are, and its skill.
 func (f *Fleet) leadBrief(p ledger.Project) string {
 	plan := firstNonEmpty(p.PlanPath, f.cfg.Projects.PlanPath)
-	return fmt.Sprintf("You are %s, the lead of project %s: repo %s, base %s. Its plan is %s in the repo, read from %s; "+
+	people, err := f.db.ProjectPeople(p.ID)
+	if err != nil {
+		f.Log("the contacts and brief of %s: %v", p.ID, err)
+	}
+	approves := "The operator approves the breakdown and every spec change. "
+	if people.Brief != "" {
+		approves = "" // the brief says who does
+	}
+	text := fmt.Sprintf("You are %s, the lead of project %s: repo %s, base %s. Its plan is %s in the repo, read from %s; "+
 		"its specs are under the plan's specs: dir (default %s). Use the %s skill: it is your manual, with every fleetctl "+
-		"command you need. The operator approves the breakdown and every spec change. Start with: fleetctl project show %s",
-		leadOf(p), p.ID, p.Repo, p.Base, plan, p.Base, f.cfg.Projects.SpecsDir, leadSkillName, p.ID)
+		"command you need. %sBefore you decide something, look it up: "+
+		"fleetctl memory recall \"<a few words>\" has the project's own notes and what all share. Start with: fleetctl project show %s",
+		leadOf(p), p.ID, p.Repo, p.Base, plan, p.Base, f.cfg.Projects.SpecsDir, leadSkillName, approves, p.ID)
+	text += contactLines(people.Contacts)
+	if people.Brief != "" {
+		text += "\n\n" + people.Brief
+	}
+	return text
 }
 
 // leadBriefTries and leadBriefEvery pace the first brief while the lead's Claude Code starts and cannot take it yet.
@@ -205,16 +227,35 @@ func (f *Fleet) briefLead(ctx context.Context, p ledger.Project) error {
 	if _, err := f.leadToken(p.ID); err != nil { // also checks the id is a file name
 		return err
 	}
-	leadBriefMu.Lock()
-	defer leadBriefMu.Unlock()
 	file := filepath.Join(f.leadsDir(), p.ID+".briefed")
-	if b, err := os.ReadFile(file); err == nil && string(b) == key {
+	briefed := func() bool {
+		b, err := os.ReadFile(file)
+		return err == nil && string(b) == key
+	}
+	if briefed() {
 		return nil
 	}
-	if err := f.tellLeadDesk(ctx, d, p.Lead, f.leadBrief(p)); err != nil {
+	bases := f.leadBases(ctx, p) // fresh.go; before the lock, as it may wait for a source
+	leadBriefMu.Lock()
+	defer leadBriefMu.Unlock()
+	if briefed() {
+		return nil
+	}
+	people, err := f.db.ProjectPeople(p.ID)
+	if err != nil { // it goes out once: whole, or later
+		return err
+	}
+	text := f.leadBrief(p)
+	if bases != "" {
+		text += "\n\n" + syncNotePrefix + bases
+	}
+	if err := f.tellLeadDesk(ctx, d, p.Lead, text); err != nil {
 		return err
 	}
 	f.event(p.Lead, "fleet.lead_briefed", "", map[string]string{"project": p.ID})
+	if err := f.db.ContactsHeard(p.ID, people); err != nil {
+		f.Log("contacts of %s: %v", p.ID, err)
+	}
 	return os.WriteFile(file, []byte(key), 0o600)
 }
 
@@ -388,12 +429,10 @@ func (f *Fleet) leadProject(from string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, q := range all {
-		if leadOf(q) == from {
-			return q.ID, nil
-		}
+	if q := leadCalled(all, from); q != nil {
+		return q.ID, nil
 	}
-	if p, ok := strings.CutPrefix(from, "lead-"); ok && p != "" {
+	if p, ok := strings.CutPrefix(from, fleetapi.LeadPrefix); ok && p != "" {
 		return p, nil
 	}
 	return "", nil

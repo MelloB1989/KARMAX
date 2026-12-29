@@ -8,6 +8,10 @@ describe("phaseLook", () => {
   it("follows the spec table row for row", () => {
     expect(phaseLook("working", [])).toEqual({ color: palette.amber, label: "working", pulse: false });
     expect(phaseLook("waiting", [])).toEqual({ color: palette.cyan, label: "task open, idle", pulse: true });
+    expect(phaseLook("waiting", [], { why: "asks", text: "asks you" })).toEqual({ color: palette.cyan, label: "asks you", pulse: true });
+    expect(phaseLook("waiting", [], { why: "reported", text: "done, report not closed yet" })).toMatchObject({ color: palette.dim, pulse: false });
+    expect(phaseLook("waiting", [], { why: "silent", text: "stopped without a report" })).toMatchObject({ color: palette.alert, label: "stopped without a report" });
+    expect(phaseLook("waiting", [], { why: "novel", text: "something newer" })).toMatchObject({ color: palette.cyan, label: "something newer" });
     expect(phaseLook("standby", null)).toMatchObject({ color: palette.dim, pulse: false });
     expect(phaseLook("cooling", [])).toMatchObject({ color: palette.frost, label: "cooling" });
     expect(phaseLook("disabled", [])).toMatchObject({ color: palette.grey, label: "disabled" });

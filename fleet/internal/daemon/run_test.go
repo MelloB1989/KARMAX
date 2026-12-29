@@ -15,7 +15,8 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
-const poolYAML = `home: /h
+const poolYAML = `sync: {fresh: false} # fresh_test.go has it on
+home: /h
 hosts: {kali: {exec: [docker]}, pc2: {exec: [docker, --context, pc2]}}
 orchestrator: {host: kali, token_env: O}
 slots: 1

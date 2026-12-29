@@ -12,7 +12,7 @@ export {
   type SessionGroup,
   type SessionItem,
 } from './session-groups';
-export { boardSchema, highestUse, quotaSchema, type Agent, type Quota } from './board';
+export { boardSchema, highestUse, quotaSchema, type Agent, type Quota, type Waits } from './board';
 export {
   deskOf,
   foldersSchema,
@@ -31,7 +31,7 @@ export { FilterRow } from './parts/filter-row';
 export { GroupHead } from './parts/group-head';
 export { SessionList, SessionRow, SwipeAct, type SessionWords } from './parts/session-list';
 export { SlideToConfirm, type SlideLook } from './parts/slide-to-confirm';
-export { agentGroups, placeOfAgent, type AgentPlace } from './agent-groups';
+export { agentGroups, placeOfAgent, wantsAnswer, type AgentPlace } from './agent-groups';
 export {
   approvalBoardSchema,
   decideApproval,

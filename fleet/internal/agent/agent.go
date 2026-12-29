@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/observe"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 	"github.com/MelloB1989/karmax/fleet/internal/target"
@@ -68,6 +69,9 @@ type Agent struct {
 	// LockDir is where reads are locked in the container; "" is /tmp, which
 	// no other container shares.
 	LockDir string
+	// Voice is the agent's voice in fleet.yaml, and Brief its CLAUDE.md in
+	// that voice: a fresh session starts in them. "" leaves both alone.
+	Voice, Brief string
 }
 
 // PaneOf is the tmux session a slot's claude runs in.
@@ -133,7 +137,18 @@ fi
 // share its container.
 //
 // $1 is the slot's pane, $2 its directory (slotDirs).
+//
+// cpu: what the container's cgroup has used (usage_usec), the host's uptime
+// then, and its cpu.max; read with builtins alone.
 const snapshotScript = slotDirs + `P="$HOME/.claude/projects"
+echo ==cpu==
+{
+  u= t= m=
+  while read -r k v; do [ "$k" = usage_usec ] && u=$v && break; done < /sys/fs/cgroup/cpu.stat
+  read -r t _ < /proc/uptime
+  read -r m < /sys/fs/cgroup/cpu.max
+  echo "$u $t $m"
+} 2>/dev/null
 echo ==pane==
 tmux list-panes -t "=$1:" -F '#{pane_pid}' 2>/dev/null | head -n1
 echo ==boot==
@@ -147,20 +162,36 @@ echo ==screen==
 tmux capture-pane -p -t "=$1:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 40
 echo ==current==
 cat "$W/current" 2>/dev/null; echo
+echo ==voice==
+cat "$W/voice" 2>/dev/null; echo
 echo ==agents==
 ` + sessionsScript + `echo
 echo ==owners==
-for f in "$HOME"/.claude/sessions/*.json; do
-  [ -e "$f" ] || continue
-  p=${f##*/}; p=${p%.json}
-  # A dead session's file stays behind, hundreds over weeks: a builtin test
-  # skips it, where reading it costs five processes, every worker, every tick.
-  [ -r "/proc/$p/environ" ] || continue
-  e=$(tr '\0' '\n' 2>/dev/null < /proc/$p/environ) # stderr first: the shell opens the file
-  a=$(printf '%s\n' "$e" | sed -n 's/^FLEET_AGENT=//p')
-  r=$(printf '%s\n' "$e" | sed -n 's/^FLEET_ROLE=//p')
-  echo "$p $a $r"
-done
+(
+  set --
+  for f in "$HOME"/.claude/sessions/*.json; do
+    p=${f##*/}; p=${p%.json}
+    # A dead session's file stays behind, hundreds over weeks: a builtin test
+    # skips it.
+    [ -r "/proc/$p/environ" ] && set -- "$@" "/proc/$p/environ"
+  done
+  [ $# -gt 0 ] || exit 0
+  # One grep reads them all: processes for each session, in every slot of every
+  # container, every tick, were most of what a look costs.
+  LC_ALL=C grep -azsHE '^FLEET_(AGENT|ROLE)=' "$@" | tr '\0' '\n' | {
+    q= a= r=
+    while IFS= read -r l; do
+      case "$l" in /proc/*/environ:FLEET_*) ;; *) continue ;; esac
+      p=${l#/proc/}; p=${p%%/*}
+      [ "$p" = "$q" ] || { [ -z "$q" ] || echo "$q $a $r"; q=$p a= r=; }
+      case "$l" in
+        */environ:FLEET_AGENT=*) a=${l#*=} ;;
+        */environ:FLEET_ROLE=*) r=${l#*=} ;;
+      esac
+    done
+    [ -z "$q" ] || echo "$q $a $r"
+  }
+)
 echo ==status==
 cat "$H/status.json" 2>/dev/null; echo
 echo ==outbox==
@@ -196,6 +227,11 @@ func (a *Agent) Observe(ctx context.Context, now time.Time) (reconcile.Obs, erro
 	}
 	o, err := parseSnapshot(a.Name, out, now)
 	o.ContainerUp = true
+	was := strings.TrimSpace(sections(out)["voice"])
+	if was == "" {
+		was = config.VoiceMegacave // never switched
+	}
+	o.StaleVoice = a.Voice != "" && a.Voice != was
 	return o, err
 }
 
@@ -232,6 +268,31 @@ func sections(b []byte) map[string]string {
 	return out
 }
 
+// cpuCounter reads the snapshot's cpu section: nil when it is not whole. The
+// host's own cgroup has no cpu.max, so it is never taken for a container's.
+func cpuCounter(s string) *reconcile.CPUCounter {
+	f := strings.Fields(s)
+	if len(f) != 4 {
+		return nil
+	}
+	usage, err := strconv.ParseInt(f[0], 10, 64)
+	up, err2 := strconv.ParseFloat(f[1], 64)
+	period, err3 := strconv.ParseFloat(f[3], 64)
+	if err != nil || err2 != nil || err3 != nil || period <= 0 {
+		return nil
+	}
+	c := &reconcile.CPUCounter{Usage: time.Duration(usage) * time.Microsecond, Uptime: time.Duration(up * float64(time.Second))}
+	if f[2] != "max" {
+		quota, err := strconv.ParseFloat(f[2], 64)
+		c.Cores = quota / period
+		// A guest's container may print anything, and JSON has no NaN or Inf.
+		if err != nil || !(c.Cores > 0 && c.Cores < 1e6) {
+			return nil
+		}
+	}
+	return c
+}
+
 func parseSnapshot(name string, b []byte, now time.Time) (reconcile.Obs, error) {
 	o := reconcile.Obs{Now: now}
 	sec := sections(b)
@@ -241,6 +302,7 @@ func parseSnapshot(name string, b []byte, now time.Time) (reconcile.Obs, error) 
 			o.Proc = boot + "/" + strconv.Itoa(pid)
 		}
 	}
+	o.CPU = cpuCounter(sec["cpu"])
 	owners := map[int][2]string{}
 	for _, l := range strings.Split(sec["owners"], "\n") {
 		f := strings.Fields(l)
@@ -323,10 +385,45 @@ for f in "$@"; do case "$f" in */*|.*) ;; *) rm -f -- "$f" ;; esac; done`, a.slo
 	return err
 }
 
+// voiceScript puts the container in the voice the next session starts in ($5,
+// its plugin mode $6, its brief $7) and notes it as the slot's. The files are
+// the container's, not its image's or its environment's, so nothing is
+// recreated; they are written only when the mode is not already the one
+// wanted. Slots share them: a sibling's open session keeps the brief it read
+// and the mode the plugin noted for it. But a noted megacave (or its old name,
+// wenyan) becomes the new mode when that is another: the plugin reads the note,
+// not the settings, when a session compacts or resumes, and would bring the
+// Chinese back. The settings go last: they say the rest is in place.
+const voiceScript = `if [ "$3" = fresh ] && [ -n "${5:-}" ]; then
+  C="$HOME/.claude"
+  if [ "$6" != megacave ]; then
+    for f in "$C/.caveman-active" "$C/.caveman-active.prev" "$C"/.caveman-sessions/*.mode "$C"/.caveman-sessions/*.prev; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      case $(cat "$f") in megacave | wenyan*) (umask 077; printf '%s' "$6" > "$f.$$") && mv "$f.$$" "$f" || exit 1 ;; esac
+    done
+  fi
+  if [ -f "$C/settings.json" ] && [ "$(jq -r '.env.CAVEMAN_DEFAULT_MODE // ""' "$C/settings.json")" != "$6" ]; then
+    printf '%s' "$7" > "$C/CLAUDE.md.$$" && mv "$C/CLAUDE.md.$$" "$C/CLAUDE.md" &&
+      jq --arg m "$6" '.env.CAVEMAN_DEFAULT_MODE = $m' "$C/settings.json" > "$C/settings.json.$$" &&
+      mv "$C/settings.json.$$" "$C/settings.json" || exit 1
+  fi
+  printf '%s\n' "$5" > "$W/voice" || exit 1
+fi
+`
+
+// pluginMode is the caveman plugin's CAVEMAN_DEFAULT_MODE in a voice.
+func pluginMode(voice string) string {
+	if voice == config.VoiceEnglish {
+		return "caveman"
+	}
+	return "megacave"
+}
+
 // next writes the slot's next and kills its pane, so agent-run starts the
 // next session. mode ($3) is resume (with a session id, $4), fresh, or
 // continue. A sibling slot's pane is not touched.
 const nextScript = slotDirs + `mkdir -p "$W"
+` + voiceScript + `
 case "$3" in
   resume) printf '%s' "$4" > "$W/next" ;;
   fresh) : > "$W/next" ;;
@@ -378,9 +475,13 @@ func (a *Agent) KillSessionProcs(ctx context.Context, sid string) (int, error) {
 // container's, so fleetd has slot 1 do it.
 func (a *Agent) Start(ctx context.Context) error { return a.C.Start(ctx) }
 
-// Fresh restarts the pane on a brand-new session.
+// Fresh restarts the pane on a brand-new session, in the agent's voice.
 func (a *Agent) Fresh(ctx context.Context) error {
-	_, err := a.C.Sh(ctx, nextScript, a.slotArgs("fresh", "")...)
+	args := []string{"fresh", ""}
+	if a.Voice != "" {
+		args = append(args, a.Voice, pluginMode(a.Voice), a.Brief)
+	}
+	_, err := a.C.Sh(ctx, nextScript, a.slotArgs(args...)...)
 	return err
 }
 
@@ -702,6 +803,10 @@ var ErrUnsent = errors.New("the relay ended before its model sent the message")
 
 type asFileKey struct{}
 
+// ErrSignedOut is a relay whose claude the API refused for its login: nothing
+// gets through on this account until it is logged in again.
+var ErrSignedOut = errors.New("its Claude login was refused")
+
 // AsFile is ctx for a Relay that lays the message down as a file at once,
 // where it can, as its model did not get to sending the whole of it.
 func AsFile(ctx context.Context) context.Context { return context.WithValue(ctx, asFileKey{}, true) }
@@ -935,7 +1040,7 @@ func (a *Agent) relayWords(ctx context.Context, to, from, message string) error 
 	}
 	out, err := a.C.RunInEnv(ctx, env, strings.NewReader(prompt), argv...)
 	said := sent(out, to, message)
-	if err == nil || said == nil || errors.Is(said, ErrWrongSession) || errors.Is(said, ErrOtherWords) || errors.Is(said, ErrUnsent) {
+	if err == nil || said == nil || errors.Is(said, ErrWrongSession) || errors.Is(said, ErrOtherWords) || errors.Is(said, ErrUnsent) || errors.Is(said, ErrSignedOut) {
 		return said // also when the relay was cut short, or gave up, after that
 	}
 	if errors.Is(said, errNothing) && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
@@ -1031,6 +1136,7 @@ func sent(out []byte, to, message string) error {
 	astray := ""                  // one of those that went through
 	// arrived: the right words; wrong: others did; refused: others were kept back; away: nobody took the right ones.
 	arrived, wrong, refused, away := false, false, false, false
+	signedOut := false                           // the API refused the login
 	ended, notTaken, down := false, false, false // the model did; the API refused the request; the API or the receiver could not be reached
 	why := "the relay sent nothing"
 	sc := bufio.NewScanner(bytes.NewReader(out))
@@ -1048,9 +1154,13 @@ func sent(out []byte, to, message string) error {
 			down = true
 		case line.Type == "assistant" && string(line.Error) == `"billing_error"`:
 			down = true // no credit left: a 400 too, but not the message's fault
+		case line.Type == "assistant" && string(line.Error) == `"authentication_failed"`:
+			signedOut = true
 		case line.Type == "result":
 			ended = !line.IsError || line.Subtype == "error_max_turns" || line.StopReason == "refusal" || line.TerminalReason == "prompt_too_long"
 			notTaken = string(line.APIErrorStatus) == "400" && !down
+			signedOut = line.IsError && (signedOut || string(line.APIErrorStatus) == "401" || string(line.APIErrorStatus) == "403" ||
+				strings.Contains(line.Result, "Not logged in") || strings.Contains(line.Result, "Please run /login"))
 		}
 		for _, b := range line.Message.Content {
 			switch b.Type {
@@ -1109,6 +1219,8 @@ func sent(out []byte, to, message string) error {
 		return fmt.Errorf("relay to %s: not delivered: %w: %s", to, ErrOtherWords, clip(why, 300))
 	}
 	switch {
+	case signedOut && len(calls) == 0:
+		return fmt.Errorf("relay to %s: not delivered: %w: %s", to, ErrSignedOut, clip(why, 300))
 	case ended && len(calls) == 0:
 		return fmt.Errorf("relay to %s: not delivered: %w: %s", to, ErrOtherWords, clip(why, 300))
 	case notTaken && len(calls) == 0:

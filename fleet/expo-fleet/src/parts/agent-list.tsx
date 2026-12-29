@@ -1,9 +1,10 @@
-import type { Agent } from '../board';
+import type { Agent, Waits } from '../board';
+import { wantsAnswer } from '../agent-groups';
 import { Line } from './line';
 
 export type AgentWords = {
-  /** What an agent without a task does, by its state. */
-  state: (state: string) => string;
+  /** What an agent without a task does, by its state; `waits` is why one that has a task is idle, from a fleet that tells. */
+  state: (state: string, waits?: Waits) => string;
   ago: (time: string) => string;
 };
 
@@ -18,14 +19,14 @@ export function AgentList({
 }: {
   agents: readonly Agent[];
   words: AgentWords;
-  /** Only for an agent that waits for an answer. */
+  /** Only for an agent that is idle with a task open. */
   onOpen?: (agent: Agent) => void;
 }) {
   return [...agents]
     .sort((a, b) => place(a) - place(b))
     .map((agent) => {
       const waits = agent.state === 'waiting';
-      const state = words.state(agent.state);
+      const state = words.state(agent.state, agent.waits);
       const busy = waits || agent.state === 'working';
       return (
         <Line
@@ -35,7 +36,7 @@ export function AgentList({
             busy && agent.title ? (waits ? `${agent.name}, ${state}` : agent.name) : state
           }
           fact={agent.since ? words.ago(agent.since) : undefined}
-          dot={waits ? 'waits' : agent.state === 'down' ? 'broken' : agent.state === 'working' ? 'live' : undefined}
+          dot={wantsAnswer(agent) ? 'waits' : agent.state === 'down' ? 'broken' : agent.state === 'working' ? 'live' : undefined}
           onPress={waits && onOpen ? () => onOpen(agent) : undefined}
           testID={`agent-${agent.name}`}
         />

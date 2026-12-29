@@ -15,7 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
 
-const projectUsage = `project add <id> --repo R [--plan P] [--base B] | project ls [--all] | project show <id> | project import <id> | project dispatch <id> <plan-task> | project close <id> [--now] | project reopen <id>`
+const projectUsage = `project add <id> --repo R [--plan P] [--base B] [--contacts FILE] [--brief FILE] | project contacts <id> <file.json> | project ls [--all] | project show <id> | project import <id> | project dispatch <id> <plan-task> | project close <id> [--now] [--outcome shipped|dropped [--merged a,b] [--reason R]] | project reopen <id> | project lead <id> --restart`
 
 // projectCmd is project, threads, block and park: big projects, their links and their agents' threads.
 func projectCmd(cmd string, args []string) error {
@@ -34,18 +34,33 @@ func projectCmd(cmd string, args []string) error {
 	switch sub {
 	case "add":
 		var in fleetapi.ProjectAdd
+		var contacts, brief string
 		_, pos, err := flags("project add", args, func(fs *flag.FlagSet) {
 			fs.StringVar(&in.Repo, "repo", "", "")
 			fs.StringVar(&in.Plan, "plan", "", "")
 			fs.StringVar(&in.Base, "base", "", "")
+			fs.StringVar(&contacts, "contacts", "", "")
+			fs.StringVar(&brief, "brief", "", "")
 		})
 		if err != nil {
 			return err
 		}
 		if len(pos) < 1 || in.Repo == "" {
-			return errors.New("usage: fleetctl project add <id> --repo R [--plan P] [--base B]")
+			return errors.New("usage: fleetctl project add <id> --repo R [--plan P] [--base B] [--contacts FILE] [--brief FILE]")
 		}
 		in.ID = pos[0]
+		if contacts != "" {
+			if in.Contacts, err = contactsFile(contacts); err != nil {
+				return err
+			}
+		}
+		if brief != "" {
+			b, err := os.ReadFile(brief)
+			if err != nil {
+				return err
+			}
+			in.Brief = string(b)
+		}
 		c, err := newClient()
 		if err != nil {
 			return err
@@ -58,6 +73,23 @@ func projectCmd(cmd string, args []string) error {
 		if s.Note != "" {
 			fmt.Println("note: " + s.Note)
 		}
+		return nil
+	case "contacts":
+		if len(args) != 2 {
+			return errors.New("usage: fleetctl project contacts <id> <file.json>")
+		}
+		l, err := contactsFile(args[1])
+		if err != nil {
+			return err
+		}
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		if err := c.do("PUT", fleetapi.PathProject+url.PathEscape(args[0])+"/contacts", l, &l); err != nil {
+			return err
+		}
+		fmt.Printf("%s has %d contacts\n", args[0], len(l))
 		return nil
 	case "ls":
 		var all, asJSON bool
@@ -128,12 +160,25 @@ func projectCmd(cmd string, args []string) error {
 		fmt.Printf("%s: %s, task %s on %s\n", pt.ID, pt.State, dash(pt.Task), dash(pt.Agent))
 		return nil
 	case "close":
-		var now bool
-		_, pos, err := flags("project close", args, func(fs *flag.FlagSet) { fs.BoolVar(&now, "now", false, "") })
+		var in fleetapi.ProjectClose
+		_, pos, err := flags("project close", args, func(fs *flag.FlagSet) {
+			fs.BoolVar(&in.Now, "now", false, "")
+			fs.StringVar(&in.Outcome, "outcome", "", "")
+			fs.StringVar(&in.Reason, "reason", "", "")
+			fs.Func("merged", "", func(v string) error {
+				in.Merged = append([]string{}, in.Merged...)
+				for _, id := range strings.Split(v, ",") {
+					if id = strings.TrimSpace(id); id != "" {
+						in.Merged = append(in.Merged, id)
+					}
+				}
+				return nil
+			})
+		})
 		if err != nil {
 			return err
 		}
-		if err := need(pos, 1, "project close <id> [--now]"); err != nil {
+		if err := need(pos, 1, "project close <id> [--now] [--outcome shipped|dropped [--merged a,b] [--reason R]]"); err != nil {
 			return err
 		}
 		c, err := newClient()
@@ -141,14 +186,38 @@ func projectCmd(cmd string, args []string) error {
 			return err
 		}
 		var s fleetapi.ProjectSummary
-		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/close", fleetapi.ProjectClose{Now: now}, &s); err != nil {
+		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/close", in, &s); err != nil {
 			return err
 		}
-		if s.State == fleetapi.ProjectClosed {
+		if s.State == fleetapi.ProjectClosed && s.Note != "" {
+			fmt.Printf("closed %s: %s\n", s.ID, s.Note)
+		} else if s.State == fleetapi.ProjectClosed {
 			fmt.Printf("closed %s: its lead's conversation is kept; fleetctl project reopen %s brings it back\n", s.ID, s.ID)
 		} else {
 			fmt.Printf("%s closes at %s unless more work is added; --now closes it at once\n", s.ID, clock(s.CloseAt))
 		}
+		return nil
+	case "lead":
+		var restart bool
+		_, pos, err := flags("project lead", args, func(fs *flag.FlagSet) { fs.BoolVar(&restart, "restart", false, "") })
+		if err != nil {
+			return err
+		}
+		if err := need(pos, 1, "project lead <id> --restart"); err != nil {
+			return err
+		}
+		if !restart {
+			return errors.New("usage: fleetctl project lead <id> --restart")
+		}
+		c, err := newClient()
+		if err != nil {
+			return err
+		}
+		var s fleetapi.ProjectSummary
+		if err := c.do("POST", fleetapi.PathProject+url.PathEscape(pos[0])+"/lead", nil, &s); err != nil {
+			return err
+		}
+		fmt.Printf("restarted the lead of %s: %s, %s\n", s.ID, dash(s.Lead), s.Note)
 		return nil
 	case "reopen":
 		_, pos, err := flags("project reopen", args, func(*flag.FlagSet) {})
@@ -169,13 +238,16 @@ func projectCmd(cmd string, args []string) error {
 		fmt.Printf("reopened %s: lead %s, %s\n", s.ID, dash(s.Lead), s.Note)
 		return nil
 	}
-	return fmt.Errorf("unknown project command %q (want add, ls, show, import, dispatch, close or reopen)", sub)
+	return fmt.Errorf("unknown project command %q (want add, ls, show, import, dispatch, close, reopen or lead)", sub)
 }
 
 // stateLine is a project's state, with when it closes or closed.
 func stateLine(p fleetapi.ProjectSummary) string {
 	switch {
 	case p.State == fleetapi.ProjectClosed:
+		if p.Outcome != "" {
+			return "closed, " + p.Outcome + " " + clock(p.ClosedAt)
+		}
 		return "closed " + clock(p.ClosedAt)
 	case !p.CloseAt.IsZero():
 		return p.State + ", closes " + clock(p.CloseAt)
@@ -206,8 +278,22 @@ func leadLine(p fleetapi.ProjectSummary) string {
 func printProject(out io.Writer, d fleetapi.ProjectDetail) error {
 	s := d.Summary
 	fmt.Fprintf(out, "%s  %s  repo %s  base %s  plan %s  lead %s\n", s.ID, stateLine(s), s.Repo, s.Base, dash(shortSHA(s.PlanCommit)), leadLine(s))
+	if s.Source != "" {
+		last := "never fetched"
+		if !s.Fetched.IsZero() {
+			last = fmt.Sprintf("last fetched %s, %d min ago", clock(s.Fetched), int(time.Since(s.Fetched).Minutes()))
+		}
+		fmt.Fprintf(out, "source %s, %s\n", s.Source, last)
+	}
 	fmt.Fprintf(out, "%d/%d merged, %d blocked, %d parked, %d in the merge queue, %d approvals, %d jobs running, %d queued\n",
 		s.Counts["merged"], total(s.Counts), s.Blocked, s.Parked, s.Queue, s.Approvals, s.Jobs, s.JobsQueued)
+	for _, c := range d.Contacts {
+		fmt.Fprintf(out, "%s: %s", c.Role, firstOf(c.Name, c.Login, c.Email))
+		if len(c.AskAbout) > 0 {
+			fmt.Fprintf(out, " (ask about %s)", strings.Join(c.AskAbout, ", "))
+		}
+		fmt.Fprintln(out)
+	}
 	for _, m := range s.Milestones {
 		fmt.Fprintf(out, "\n%s  %s  %s  %d/%d merged\n", m.ID, m.Title, m.State, m.Done, m.Total)
 		w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)

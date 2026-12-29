@@ -18,6 +18,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/notify"
@@ -59,6 +60,7 @@ type Notifier struct {
 	// What the desk and the agents had at the last look, by session and by chat: nil before the first.
 	sessions map[string]fleetapi.DeskSession
 	chats    map[string]ChatAnswers
+	requests *Requests
 	reads    ExtensionReads
 
 	watchOnce sync.Once
@@ -238,18 +240,24 @@ func (n *Notifier) shows(ctx context.Context, c *Caller, l []ledger.Notification
 			may["x:"+from+":"+k] = true
 		}
 	}
+	people := sync.OnceValues(n.people)
 	for _, x := range l {
 		ok, err := false, error(nil)
-		switch x.Kind {
-		case fleetapi.NotifyMessage:
+		id := ledger.RequestOf(x.Key)
+		if id != 0 {
+			ok, err = n.showsRequest(ctx, c, id, people)
+		}
+		switch kind := x.Kind; {
+		case id != 0:
+		case kind == fleetapi.NotifyMessage:
 			ok = true
-		case fleetapi.NotifyApproval:
+		case kind == fleetapi.NotifyApproval:
 			ok, err = n.showsApproval(c, x.Key)
-		case fleetapi.NotifyQuestion:
+		case kind == fleetapi.NotifyQuestion:
 			ok, err = n.showsQuestion(c, x.Key, now)
-		case fleetapi.NotifyAnswer:
+		case kind == fleetapi.NotifyAnswer:
 			ok, err = n.showsAnswer(c, x.Key)
-		case fleetapi.NotifyChange:
+		case kind == fleetapi.NotifyChange:
 			if strings.HasPrefix(x.Key, queueKeys) || strings.HasPrefix(x.Key, hungKeys) { // of their own message, and it names nothing
 				ok = true
 			} else if from, _, is := changeKey(x); is && c.uses(from) {
@@ -292,6 +300,9 @@ func (n *Notifier) showsApproval(c *Caller, key string) (bool, error) {
 	if !ok || err != nil {
 		return false, err
 	}
+	if ledger.OfAssistant(id) { // by kind alone, so that it is known while the assistant is away
+		return sightOf(desk, c).given(allow.ApprovalsView, anyOfAssistant), nil
+	}
 	a, err := desk.ApprovalByID(id)
 	if errors.Is(err, daemon.ErrNoTask) {
 		return false, nil
@@ -309,6 +320,18 @@ func (n *Notifier) showsQuestion(c *Caller, key string, now time.Time) (bool, er
 		}
 		s, there := n.sessions[name]
 		return there && frees(c, s), nil
+	}
+	if rest, ok := strings.CutPrefix(key, lostKeys); ok {
+		name := rest[:max(0, strings.LastIndex(rest, ":"))]
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if n.sessions == nil {
+			return false, errNotLooked
+		}
+		if s, there := n.sessions[name]; there {
+			return frees(c, s), nil
+		}
+		return ofAdmin(c), nil
 	}
 	if rest, ok := strings.CutPrefix(key, "asked:"); ok {
 		name := rest[:max(0, strings.LastIndex(rest, ":"))]
@@ -821,7 +844,8 @@ type Notices struct {
 
 const (
 	noticesEvery = 5 * time.Second
-	// callPatience is how long the orchestrator has for a tool call of an agent before people are told of it.
+	// callPatience is how long the orchestrator has for a tool call of an agent before people are told of it, and
+	// KARMAX's own policy for what the assistant asks for.
 	callPatience = 30 * time.Second
 )
 
@@ -891,18 +915,20 @@ func (x *Notices) settle(prefix string, open map[string]bool) error {
 }
 
 func (x *Notices) approvals(all map[string]known, now time.Time) error {
+	hides := func() bool { return x.Of.AssistantUnread() != "" || x.Of.AssistantMore() > 0 }
+	away := hides()
 	l, err := x.Of.ApprovalsSince(now)
 	if err != nil {
 		return err
 	}
 	open := map[string]bool{}
 	for _, a := range l {
-		if a.State != ledger.Pending {
+		if a.State != ledger.Pending || a.Kind == ledger.ApprovalMemory { // which waits in the list and calls nobody
 			continue
 		}
 		key := fmt.Sprintf("approval:%d", a.ID)
 		open[key] = true
-		if a.Kind == ledger.ApprovalKarmax && now.Sub(a.At) < callPatience {
+		if (a.Kind == ledger.ApprovalKarmax || a.Kind == ledger.ApprovalAssistant) && now.Sub(a.At) < callPatience {
 			continue
 		}
 		view := x.Of.ApprovalView(a, daemon.Decider{})
@@ -920,12 +946,24 @@ func (x *Notices) approvals(all map[string]known, now time.Time) error {
 				if _, ok := daemon.Deed(a.Tool, view.Args); ok { // plain words, which name no tool, receiver or content
 					note.Title, note.Body = view.Title, ""
 				}
+			case ledger.ApprovalAssistant:
+				note.Title, note.Body = "The assistant waits for an approval", "" // its words can quote a private chat
 			case ledger.ApprovalView:
 				note.Title, note.Body = "Project "+a.Project+" waits for an approval to run a command", "" // no command in a push
 			default:
 				note.Title = "Project " + a.Project + " waits for an approval"
 			}
 			err = errors.Join(err, x.tell(login, short(note)))
+		}
+	}
+	if away || hides() { // asked before and after the list: what is not on it may wait still
+		keys, kerr := x.N.svc.DB.WaitingKeys("approval:")
+		err = errors.Join(err, kerr)
+		for _, k := range keys {
+			if id, ok := numbered(k, "approval:"); ok && ledger.OfAssistant(id) {
+				a, gone := x.Of.ApprovalByID(id)
+				open[k] = open[k] || gone != nil || a.State == ledger.Pending
+			}
 		}
 	}
 	return errors.Join(err, x.settle("approval:", open))
@@ -964,7 +1002,7 @@ func (x *Notices) questions(ctx context.Context, all map[string]known, now time.
 	if x.Desk == nil || lerr != nil {
 		return errors.Join(err, lerr)
 	}
-	err = errors.Join(err, x.stuck(all, sessions, now))
+	err = errors.Join(err, x.stuck(all, sessions, now), x.lost(all, sessions))
 	open = map[string]bool{}
 	for _, s := range l.Sessions {
 		if !s.AskedAt.IsZero() {
@@ -1051,6 +1089,42 @@ func (x *Notices) queued() error {
 			err = errors.Join(err, e)
 		} else if !is {
 			err = errors.Join(err, x.N.svc.Settle(k))
+		}
+	}
+	return err
+}
+
+// lostKeys are the keys of what is told of words that were lost: "lost:<session>:<when, in ms>".
+const lostKeys = "lost:"
+
+// lost tells the operators once that words which somebody had typed at a
+// session's terminal went with its Claude Code. What they were is not known.
+func (x *Notices) lost(all map[string]known, sessions map[string]fleetapi.DeskSession) (err error) {
+	d, ok := x.Desk.(interface {
+		LostWords() []desk.LostWords
+		ToldLost(desk.LostWords)
+	})
+	if !ok {
+		return nil
+	}
+	for _, l := range d.LostWords() {
+		s, link := l.Session, ""
+		if _, there := sessions[s.Name]; there {
+			link = "/chat/" + s.Name
+		}
+		told, failed := false, false
+		for login, p := range all {
+			if !p.any(func(c *Caller) bool { return frees(c, s) }) {
+				continue
+			}
+			told = true
+			if e := x.tell(login, short(notify.Note{Kind: fleetapi.NotifyQuestion, Key: fmt.Sprintf("%s%s:%d", lostKeys, s.Name, l.At.UnixMilli()), Title: "Unsent words in a session were lost",
+				Body: "Words that somebody had typed in the session " + sessionTitle(s) + ", and had not sent, were lost when its Claude Code ended.", Link: link})); e != nil {
+				err, failed = errors.Join(err, e), true
+			}
+		}
+		if told && !failed {
+			d.ToldLost(l)
 		}
 	}
 	return err

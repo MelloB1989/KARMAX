@@ -229,19 +229,11 @@ func TestTheDenyListIgnoresCaseAndKeepsBackKeystoresAndSSH(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "main.go")); err != nil {
 		t.Error(err)
 	}
-	for _, c := range []struct{ in, want string }{
-		{"*.pem", "*.[pP][eE][mM]"},
-		{".ssh/", ".[sS][sS][hH]/"},
-		{"[Ss]ecret?", "[Ss][eE][cC][rR][eE][tT]?"},
-		{`\*x`, `\*[xX]`},
-		{"[]a]b", "[]a][bB]"},
-	} {
-		if got := foldCase(c.in); got != c.want {
-			t.Errorf("foldCase(%q) = %q, want %q", c.in, got, c.want)
+	for name, want := range map[string]bool{".env": true, ".env.example": false, "a/.ENV.Sample": false, ".npmrc.template": false,
+		".env.example/id_rsa": true, ".ssh/config.example": true, ".env.examples": true} {
+		if _, got := shipDenied(name, config.DefaultShipDeny); got != want {
+			t.Errorf("%s denied: %v", name, got)
 		}
-	}
-	if f := rsyncFilter([]string{"*.jks"}); f != "- .git\n- *.[jJ][kK][sS]\n" {
-		t.Errorf("rsync filter %q", f)
 	}
 }
 
@@ -392,5 +384,23 @@ func TestAHostWithNoWakeIsNotWokenAndItsJobWaits(t *testing.T) {
 	f.tickJobs(context.Background(), t0.Add(time.Second))
 	if got := jobState(t, f, j.ID); got.State != ledger.JobQueued || pings != 0 {
 		t.Errorf("job %s, %d pings", got.State, pings)
+	}
+}
+
+func TestAShipDenyPatternMayNameADirectory(t *testing.T) {
+	t.Parallel()
+	deny := append(slices.Clone(config.DefaultShipDeny), "!__fixtures__/*.pem", "!__fixtures__/*/*.pem", "certs/live/", "conf/*.json", "!conf/pub*.json")
+	paths := map[string]bool{ // denied
+		"x.pem": true, "a/x.pem": true, "__fixtures__/x.pem": false, "a/__fixtures__/x.pem": false, "a/__FIXTURES__/X.PEM": false,
+		"a/__fixtures__/tls/x.pem": false, "a/__fixtures__/tls/deep/x.pem": true, "a/my__fixtures__/x.pem": true,
+		"a/__fixtures__/x.key": true, "a/__fixtures__/.env": true, "__fixtures__.pem": true,
+		".ssh/__fixtures__/x.pem": true, "a/dir.pem/__fixtures__/x.pem": true, "a/__fixtures__/dir.pem/id_rsa": true,
+		"certs/live/a.txt": true, "a/certs/live/b/c.txt": true, "live/a.txt": false, "certs/a.txt": false, "mycerts/live/a.txt": false,
+		"conf/a.json": true, "conf/public.json": false, "a.json": false, "conf/deep/a.json": false,
+	}
+	for p, want := range paths {
+		if _, got := shipDenied(p, deny); got != want {
+			t.Errorf("%s denied: %v, want %v", p, got, want)
+		}
 	}
 }

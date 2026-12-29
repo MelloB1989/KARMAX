@@ -59,7 +59,8 @@ const (
 )
 
 func classOf(kind string) string {
-	if kind == fleetapi.NotifyApproval || kind == fleetapi.NotifyQuestion {
+	switch kind {
+	case fleetapi.NotifyApproval, fleetapi.NotifyQuestion, fleetapi.RequestUAT, fleetapi.RequestReview, fleetapi.RequestBlocked:
 		return classWaits
 	}
 	return classOther
@@ -91,7 +92,9 @@ type Service struct {
 	Known func(Device) (bool, error)
 	// Shows is Shows for a device, asked as a push goes out. nil: it may read all.
 	Shows func(context.Context, Device, []ledger.Notification) (may, unsure []ledger.Notification, err error)
-	Now   func() time.Time // a test's own
+	// Requests fills in what an inbox's items are as requests.
+	Requests func(login string, items []fleetapi.Notification, of []ledger.Notification) error
+	Now      func() time.Time // a test's own
 
 	mu   sync.Mutex
 	busy map[string]*sync.Mutex // by login: one push to a person at a time
@@ -184,10 +187,16 @@ func (s *Service) Tell(ctx context.Context, to []string, n Note) (map[string]Tol
 	return out, nil
 }
 
+// Ready is a note as an inbox takes it: without secrets, and checked.
+func (s *Service) Ready(n Note) (Note, error) {
+	n.Title, n.Body = oneLine(s.clean(n.Title)), strings.TrimSpace(s.clean(n.Body))
+	return n, n.Check()
+}
+
 // file puts a note into each login's inbox and says its id there, 0 when its key was told before.
 func (s *Service) file(to []string, n Note, due time.Time) (map[string]int64, error) {
-	n.Title, n.Body = oneLine(s.clean(n.Title)), strings.TrimSpace(s.clean(n.Body))
-	if err := n.Check(); err != nil {
+	n, err := s.Ready(n)
+	if err != nil {
 		return nil, err
 	}
 	out := map[string]int64{}
@@ -342,6 +351,24 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 		return 0, why
 	}
 
+	var ids []int64
+	for _, n := range due {
+		if r := ledger.RequestOf(n.Key); r != 0 {
+			ids = append(ids, r)
+		}
+	}
+	requests, err := s.DB.RequestsByID(ids)
+	if err != nil {
+		s.log("notifications: ledger: %v", err)
+		mark(due, ledger.PushWaits, now.Add(retryAfter), failed)
+		return 0, failed
+	}
+	loud := map[int64]bool{} // no quiet hours hold it back
+	for i, n := range due {
+		if r, ok := requests[ledger.RequestOf(n.Key)]; ok {
+			due[i].Kind, loud[n.ID] = r.Kind, r.Urgent
+		}
+	}
 	quiet, full := set.quietUntil(now), map[string]time.Time{}
 	for _, class := range []string{classWaits, classOther} {
 		past, err := s.DB.Pushes(login, class, now.Add(-time.Hour))
@@ -361,7 +388,7 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 		switch {
 		case slices.Contains(set.Off, n.Kind):
 			mark(one, ledger.PushNone, now, "they switched pushes of this kind off")
-		case !quiet.IsZero() && !(n.Kind == fleetapi.NotifyApproval && set.Approvals):
+		case !quiet.IsZero() && !loud[n.ID] && !(n.Kind == fleetapi.NotifyApproval && set.Approvals):
 			mark(one, ledger.PushWaits, quiet, "it is their quiet time until "+quiet.Format("15:04 MST")+"; their devices are told then")
 		case many:
 			mark(one, ledger.PushWaits, at, "they had many in the last hour; their devices are told at "+at.Format("15:04 MST"))
@@ -568,13 +595,16 @@ func (s *Service) push(due []ledger.Notification) Message {
 			}
 		}
 	case same:
-		m.Title = fmt.Sprintf(map[string]string{fleetapi.NotifyApproval: "%d approvals wait", fleetapi.NotifyQuestion: "%d questions wait for you",
-			fleetapi.NotifyAnswer: "%d chats have answered", fleetapi.NotifyChange: "%d things of yours have changed"}[last.Kind], len(due))
+		m.Title = fmt.Sprintf(cmp.Or(map[string]string{fleetapi.NotifyApproval: "%d approvals wait", fleetapi.NotifyQuestion: "%d questions wait for you",
+			fleetapi.NotifyAnswer: "%d chats have answered", fleetapi.NotifyChange: "%d things of yours have changed"}[last.Kind], "%d new notifications"), len(due))
 		if last.Kind == fleetapi.NotifyMessage {
 			m.Title = fmt.Sprintf("%d new messages", len(due))
 		}
 	default:
 		m.Title = fmt.Sprintf("%d new notifications", len(due))
+	}
+	if i := slices.IndexFunc(due, func(n ledger.Notification) bool { return n.Kind == fleetapi.RequestBlocked }); i >= 0 && len(due) > 1 && s.Content != ContentNone {
+		m.Title = fmt.Sprintf("%s, and %d more", one(due[i]), len(due)-1) // who is blocked comes first
 	}
 	if len(due) > 1 {
 		m.Data = map[string]any{"count": len(due)}
@@ -704,7 +734,10 @@ func (s *Service) Inbox(login string, before int64, name func(login string) stri
 		}
 		out.Items = append(out.Items, x)
 	}
-	return out, nil
+	if s.Requests != nil {
+		err = s.Requests(login, out.Items, l)
+	}
+	return out, err
 }
 
 // Read marks these of a login's as read, or all up to upto, as far as shows shows them: what a device may not read
@@ -813,6 +846,20 @@ func pushText(s string, most int) string {
 }
 
 // oneLine is s on one line, without what would hide or turn text round.
+// Line is s as one line, without what is not seen: control characters, and those that turn its direction.
+func Line(s string) string { return oneLine(s) }
+
+// Text is Line of each line of s.
+func Text(s string) string {
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n").Replace(s)
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || r == '\u200d' || !unicode.Is(unicode.C, r) {
+			return r
+		}
+		return -1
+	}, s))
+}
+
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
 		switch {

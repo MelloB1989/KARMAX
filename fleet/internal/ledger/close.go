@@ -29,15 +29,88 @@ func (db *DB) CancelClose(project string) (bool, error) {
 	return db.changed(`UPDATE projects SET close_at=NULL WHERE id=? AND close_at IS NOT NULL`, project)
 }
 
-// CloseProject moves an active project to closed; true on the first call.
-func (db *DB) CloseProject(project string, at time.Time) (bool, error) {
-	return db.changed(`UPDATE projects SET state=?, closed_at=?, close_at=NULL, updated=? WHERE id=? AND state=?`,
-		ProjectClosed, at.Unix(), at.Unix(), project, ProjectActive)
+// How the operator says a project ended.
+const (
+	OutcomeShipped = "shipped"
+	OutcomeDropped = "dropped"
+)
+
+// StillOpen refuses a close: work was given since the caller looked.
+type StillOpen struct{ Work OpenWork }
+
+func (e StillOpen) Error() string { return "still has work: " + e.Work.String() }
+
+// CloseProject moves an active project to closed; true on the first call. Work that is open in that moment, the
+// project's or given by its leads, refuses it (StillOpen); an unanswered question does not.
+func (db *DB) CloseProject(project string, at time.Time, leads ...string) (bool, error) {
+	return db.closeProject(project, at, "", "", leads, []any{ProjectActive}, nil)
+}
+
+// CloseProjectAs is CloseProject with an outcome, which settles the plan in the same step: the plan tasks in merged are
+// merged, every other unfinished one is cancelled, and a milestone is done when one of its tasks is merged, else cancelled.
+// It also takes a project another tool left done or cancelled. A session is noted as the lead's where none is.
+func (db *DB) CloseProjectAs(project, outcome, reason, session string, merged, leads []string, at time.Time) (bool, error) {
+	return db.closeProject(project, at, outcome, reason, leads, []any{ProjectActive, ProjectDone, ProjectCancelled}, func(tx *sql.Tx) error {
+		if session != "" {
+			if _, err := tx.Exec(`UPDATE projects SET lead_session=? WHERE id=? AND COALESCE(lead_session,'')=''`, session, project); err != nil {
+				return err
+			}
+		}
+		for _, id := range merged {
+			if _, err := tx.Exec(`UPDATE plan_tasks SET state=?, updated=? WHERE project=? AND id=? AND state<>?`,
+				PlanMerged, at.Unix(), project, id, PlanMerged); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE plan_tasks SET state=?, updated=? WHERE project=? AND state NOT IN (?,?)`,
+			PlanCancelled, at.Unix(), project, PlanMerged, PlanCancelled); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE milestones SET updated=?, state=CASE WHEN EXISTS (SELECT 1 FROM plan_tasks t
+			WHERE t.project=milestones.project AND t.milestone=milestones.id AND t.state=?) THEN ? ELSE ? END
+			WHERE project=? AND state NOT IN (?,?)`,
+			at.Unix(), PlanMerged, MilestoneDone, MilestoneCancelled, project, MilestoneDone, MilestoneCancelled)
+		return err
+	})
+}
+
+func (db *DB) closeProject(project string, at time.Time, outcome, reason string, leads []string, from []any, settle func(*sql.Tx) error) (bool, error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	w, err := openWork(tx, project, leads)
+	if err != nil {
+		return false, err
+	}
+	if w.Questions, w.QuestionAt = 0, (time.Time{}); !w.None() {
+		return false, StillOpen{w}
+	}
+	res, err := tx.Exec(`UPDATE projects SET state=?, closed_at=?, close_at=NULL, updated=?, outcome=?, close_reason=? WHERE id=? AND state IN (`+placeholders(len(from))+`)`,
+		append([]any{ProjectClosed, at.Unix(), at.Unix(), nullStr(outcome), nullStr(reason), project}, from...)...)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if settle != nil {
+		if err := settle(tx); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
+}
+
+// SetLeadSession records the Claude Code session a project's lead was seen in; true when it is another than before.
+func (db *DB) SetLeadSession(project, session string) (bool, error) {
+	return db.changed(`UPDATE projects SET lead_session=? WHERE id=? AND COALESCE(lead_session,'')<>?`, session, project, session)
 }
 
 // ReopenProject moves a closed project back to active, clearing both stamps; true on the first call.
 func (db *DB) ReopenProject(project string, at time.Time) (bool, error) {
-	return db.changed(`UPDATE projects SET state=?, closed_at=NULL, close_at=NULL, updated=? WHERE id=? AND state=?`,
+	return db.changed(`UPDATE projects SET state=?, closed_at=NULL, close_at=NULL, outcome=NULL, close_reason=NULL, updated=? WHERE id=? AND state=?`,
 		ProjectActive, at.Unix(), project, ProjectClosed)
 }
 
@@ -89,6 +162,12 @@ func (w OpenWork) String() string {
 // session's and the name its token acts as). A question is answered by a later message to a lead that replies to
 // it, is on its thread, is on its task, or, for a question on neither, is an answer or comes from whom it asked.
 func (db *DB) ProjectOpenWork(project string, leads []string) (OpenWork, error) {
+	return openWork(db.sql, project, leads)
+}
+
+func openWork(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, project string, leads []string) (OpenWork, error) {
 	var names []any
 	for _, l := range leads {
 		if l != "" {
@@ -107,17 +186,17 @@ func (db *DB) ProjectOpenWork(project string, leads []string) (OpenWork, error) 
 	}{
 		{&w.Tasks, `SELECT count(*) FROM tasks WHERE closed IS NULL AND (project=? OR assigner IN ` + in + `)`, append([]any{project}, names...)},
 		{&w.Merges, `SELECT count(*) FROM merges WHERE project=? AND state IN (?,?,?)`, []any{project, MergeWaiting, MergeReady, MergeRunning}},
-		{&w.Approvals, `SELECT count(*) FROM approvals WHERE project=? AND state=?`, []any{project, Pending}},
+		{&w.Approvals, `SELECT count(*) FROM approvals WHERE project=? AND state=? AND COALESCE(kind,'')<>?`, []any{project, Pending, ApprovalMemory}},
 		{&w.Jobs, `SELECT count(*) FROM jobs WHERE project=? AND state IN (?,?,?)`, []any{project, JobQueued, JobStarting, JobRunning}},
 	} {
-		if err := db.sql.QueryRow(c.q, c.args...).Scan(c.n); err != nil {
+		if err := q.QueryRow(c.q, c.args...).Scan(c.n); err != nil {
 			return OpenWork{}, err
 		}
 	}
 	var at sql.NullInt64
 	args := append(append(names, KindQuestion), names...)
 	args = append(args, KindAnswer)
-	err := db.sql.QueryRow(`SELECT count(*), max(q.at) FROM relays q WHERE q.sender IN `+in+` AND q.kind=?
+	err := q.QueryRow(`SELECT count(*), max(q.at) FROM relays q WHERE q.sender IN `+in+` AND q.kind=?
 		AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.recipient IN `+in+` AND a.id>q.id
 			AND (a.reply_to=q.id OR (q.thread IS NOT NULL AND a.thread=q.thread) OR (q.task IS NOT NULL AND a.task=q.task)
 				OR (q.thread IS NULL AND q.task IS NULL AND (a.kind=? OR a.sender=q.recipient))))`, args...).Scan(&w.Questions, &at)
@@ -131,6 +210,13 @@ func (db *DB) ProjectOpenWork(project string, leads []string) (OpenWork, error) 
 // RearmClose moves an active project's pending close to at; true when it had one.
 func (db *DB) RearmClose(project string, at time.Time) (bool, error) {
 	return db.changed(`UPDATE projects SET close_at=? WHERE id=? AND state=? AND close_at IS NOT NULL`, at.Unix(), project, ProjectActive)
+}
+
+// KeepLeadArchive records what a later try kept of a project's lead: its session, directory, last words and error.
+func (db *DB) KeepLeadArchive(a LeadArchive) error {
+	_, err := db.sql.Exec(`UPDATE lead_archives SET session=?, dir=?, last_line=?, error=? WHERE id=?`,
+		nullStr(a.Session), a.Dir, nullStr(a.LastLine), nullStr(a.Error), a.ID)
+	return err
 }
 
 // SetLeadArchiveError records what went wrong closing a project's lead.

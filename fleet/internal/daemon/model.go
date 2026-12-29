@@ -247,7 +247,7 @@ func (f *Fleet) applyModel(ctx context.Context, name string, b Box, st reconcile
 	asked := st.ModelAsked == want && st.ModelAskedKey == key
 	if asked && (st.ModelAsks >= modelAskMax || !idle || now.Sub(st.ModelAskedAt) < modelAskAgain) {
 		if !st.AttachedAt.Equal(now) { // else the dialog is that person's to answer
-			f.answerSwitch(ctx, name, b)
+			f.answerSwitch(ctx, name, b, want)
 		}
 		if st.ModelAsks >= modelAskMax && now.Sub(st.ModelAskedAt) >= modelAskGrace {
 			f.modelAlert(ctx, name, &st, "model", fmt.Sprintf("%s was asked for %s and still shows %s", name, want, st.Model), now)
@@ -312,11 +312,12 @@ func (f *Fleet) setModelNow(ctx context.Context, name, undone string, patient bo
 		return nil // switched a moment ago: the status line has yet to show it
 	}
 	if err := f.switchModel(ctx, f.box(name), want, patient); err != nil {
+		f.leaveSwitch(ctx, name)
 		if held := (*paneTaken)(nil); errors.As(err, &held) {
 			st.Taken = held.why // so that the next pick passes it over; the tick looks again
 			f.setState(st)
 		}
-		if text := name + "'s pane shows a model switch dialog fleetd does not know; it pressed nothing, and " + undone; errors.Is(err, errUnknownDialog) && f.firstAlert(text, time.Now()) {
+		if text := name + "'s pane shows a model switch dialog fleetd does not know; it did not confirm it, and " + undone; errors.Is(err, errUnknownDialog) && f.firstAlert(text, time.Now()) {
 			f.alert(ctx, name, text)
 		}
 		return fmt.Errorf("model %s for %s: %w", want, name, err)
@@ -360,6 +361,12 @@ func (f *Fleet) modelFor(name, model string) string {
 	return firstNonEmpty(model, f.wantedModel(name, reconcile.State{}).Wanted)
 }
 
+// notSwitched is a brief that was not typed because its session is not on the task's model.
+type notSwitched struct{ err error }
+
+func (e *notSwitched) Error() string { return e.err.Error() }
+func (e *notSwitched) Unwrap() error { return e.err }
+
 // needsSwitch says a free session must get a /model before a task that wants model ("" for none) is briefed. Without one
 // a session whose model is not known yet runs the agent's default, and one that would not take its model is left at that:
 // you were told, and the task named no model.
@@ -381,8 +388,11 @@ func (f *Fleet) briefModel(ctx context.Context, name, model string, patient bool
 		return nil
 	}
 	err := f.setModelNow(ctx, name, "its task was not briefed", patient)
-	if err == nil || model != "" || errors.Is(err, errUnknownDialog) || errors.As(err, new(*paneTaken)) || ctx.Err() != nil {
+	if err == nil || errors.As(err, new(*paneTaken)) || ctx.Err() != nil {
 		return err
+	}
+	if model != "" || errors.Is(err, errUnknownDialog) || errors.Is(err, errDialogStays) {
+		return &notSwitched{err}
 	}
 	f.Log("brief: %v; it goes in on the model %s has", err, name)
 	return nil
@@ -419,14 +429,17 @@ var (
 // its options, and the key hint a version may put under them.
 var (
 	dialogOption = regexp.MustCompile(`^\s*(❯\s*)?([1-9])\.\s+(.*?)\s*$`)
-	yesLabel     = regexp.MustCompile(`^Yes, switch to \S.*$`)
-	dialogHint   = regexp.MustCompile(`^(Enter|↵)\b[^·]*·\s*Esc to \w+( · .*)?$`)
+	yesLabel     = regexp.MustCompile(`^Yes, switch to (\S.*)$`)
+	dialogHint   = regexp.MustCompile(`(?i)^(Enter|↵)\b[^·]*·\s*Esc to \w+( · .*)?$`)
 )
 
 // dialogFoot is how many lines of note a dialog may have under its title: more, and the title is in the transcript.
 const dialogFoot = 10
 
-var errUnknownDialog = errors.New("the screen shows a switch dialog fleetd does not know; it pressed nothing")
+var (
+	errUnknownDialog = errors.New("the screen shows a switch dialog fleetd does not know; it did not confirm it")
+	errDialogStays   = errors.New("the switch dialog is still there after its answer")
+)
 
 // switchTitle is the line of the screen that is the switch dialog's title, or -1: the last "Switch model?" line, at
 // the foot of the screen with no input box under it. The same words in the transcript (a diff, a peer's message) are
@@ -463,8 +476,9 @@ func showsSwitch(screen string) bool {
 }
 
 // switchYes is the key that answers yes to the switch dialog at the foot of screen: "1", only when its notes are
-// followed by exactly the options 1 (selected, "Yes, switch to …") and 2 ("No…"), and after them nothing but a key hint.
-func switchYes(screen string) (string, bool) {
+// followed by exactly the options 1 (selected, "Yes, switch to …" the model fleetd asked for, want) and 2 ("No…"), and
+// after them nothing but a key hint.
+func switchYes(screen, want string) (string, bool) {
 	lines := strings.Split(screen, "\n")
 	title := switchTitle(lines)
 	if title < 0 {
@@ -484,6 +498,9 @@ func switchYes(screen string) (string, bool) {
 	if len(opts) != 2 || opts[0][2] != "1" || opts[0][1] == "" || !yesLabel.MatchString(opts[0][3]) ||
 		opts[1][2] != "2" || !strings.HasPrefix(opts[1][3], "No") {
 		return "", false
+	}
+	if exact, bare, _ := names(yesLabel.FindStringSubmatch(opts[0][3])[1], want); !exact && !bare {
+		return "", false // a switch someone else asked for
 	}
 	return "1", true
 }
@@ -511,9 +528,18 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string, patient boo
 		switch {
 		case screen == "":
 		case showsSwitch(screen):
-			key, ok := switchYes(screen)
+			key, ok := switchYes(screen, want)
 			if !ok {
 				return errUnknownDialog
+			}
+			if taken, err = b.Taken(ctx); err != nil {
+				return err
+			}
+			if taken != "" && !patient {
+				return &paneTaken{taken}
+			}
+			if taken != "" {
+				break // never a key into a person's pane
 			}
 			if answered < 2 {
 				err := b.Keys(ctx, key)
@@ -546,6 +572,9 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string, patient boo
 			if taken != "" {
 				return &paneTaken{taken}
 			}
+			if showsSwitch(screen) {
+				return errDialogStays
+			}
 			return fmt.Errorf("the screen did not show the switch in %s", f.modelWait)
 		}
 		select {
@@ -556,18 +585,35 @@ func (f *Fleet) switchModel(ctx context.Context, b Box, want string, patient boo
 	}
 }
 
-// answerSwitch answers yes when the pane shows the switch dialog a /model of the tick's opened.
-func (f *Fleet) answerSwitch(ctx context.Context, name string, b Box) {
+// leaveSwitch presses Escape at a switch dialog that was not got past, so that it does not hold the session.
+func (f *Fleet) leaveSwitch(ctx context.Context, name string) {
+	b := f.box(name)
+	if screen, err := b.Peek(ctx, 40); err != nil || !showsSwitch(screen) {
+		return
+	}
+	if taken, err := b.Taken(ctx); err != nil || taken != "" {
+		return // a person's to answer
+	}
+	if err := b.Keys(ctx, "Escape"); err != nil {
+		f.Log("model %s: leave the switch: %v", name, err)
+	}
+}
+
+// answerSwitch answers yes when the pane shows the switch dialog the tick's /model want opened.
+func (f *Fleet) answerSwitch(ctx context.Context, name string, b Box, want string) {
 	screen, err := b.Peek(ctx, 40)
 	if err != nil || !showsSwitch(screen) {
 		return
 	}
-	key, ok := switchYes(screen)
+	key, ok := switchYes(screen, want)
 	if !ok {
 		if text := name + "'s pane shows a model switch dialog fleetd does not know; it pressed nothing: answer it in the pane"; f.firstAlert(text, time.Now()) {
 			f.alert(ctx, name, text)
 		}
 		return
+	}
+	if taken, err := b.Taken(ctx); err != nil || taken != "" {
+		return // a person's to answer
 	}
 	if err := b.Keys(ctx, key); err != nil {
 		f.Log("model %s: answer the switch: %v", name, err)

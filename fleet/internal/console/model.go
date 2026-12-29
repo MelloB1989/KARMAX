@@ -97,6 +97,8 @@ type Agent struct {
 	Models     []string  `json:"models"`
 	Session    string    `json:"session,omitempty"`
 	RecordedAt time.Time `json:"recorded_at"`
+	// Waits is why it is idle with a task open.
+	Waits *fleetapi.Waits `json:"waits,omitempty"`
 
 	// From the status line (live, 5 s); for an agent on another host, the
 	// quota is fleetd's and StatuslineAt is when fleetd last knew it.

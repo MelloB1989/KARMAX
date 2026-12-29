@@ -32,9 +32,33 @@ func (f *Fleet) openTask(id string) (*ledger.Task, error) {
 }
 
 // Followup relays more instructions to the agent working a task. The task
-// must be open. When the agent is blocked on a question (fleetctl ask) the
-// text is its answer instead: the output of its ask, not a new message.
+// must be open, or one fleetd closed by itself, which opens again. When the
+// agent is blocked on a question (fleetctl ask) the text is its answer
+// instead: the output of its ask, not a new message. Follow-ups to one task go
+// one after another, in the order they came (followTurn).
 func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.Time) error {
+	if f.cfg.Tasks.CloseAfter() <= 0 { // nothing closes by itself, and nothing opens again
+		return f.followup(ctx, task, from, text, "", now)
+	}
+	defer f.followStart(task)() // standing.go: it is not closed meanwhile
+	next, err := f.followTurn(ctx, task)
+	if err != nil {
+		return err
+	}
+	defer next()
+	f.sentBy(task, from)
+	defer f.sentBy(task, "")
+	note, err := f.reopenReported(ctx, task, from, now) // reopen_task.go
+	if err != nil {
+		return err
+	}
+	// From here the follow-up is on the ledger, or its sender gets an error.
+	defer func() { f.logErr("reopening of "+task, f.db.EndReopening(task, false)) }()
+	return f.followup(ctx, task, from, text, note, now)
+}
+
+// followup is Followup to a task that is open; note is what fleetd adds under it.
+func (f *Fleet) followup(ctx context.Context, task, from, text, note string, now time.Time) error {
 	t, err := f.openTask(task)
 	if err != nil {
 		return err
@@ -43,7 +67,19 @@ func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.
 		return nil
 	}
 	f.modelWhenIdle(ctx, t.Agent)
-	return f.send(ctx, from, t.Agent, own(fmt.Sprintf("Task %s follow-up from %s. ", task, from))+text, task, now)
+	q, qerr := f.OpenQuestion(task) // read before this answers it
+	if qerr != nil {
+		f.Log("ledger: the question on %s: %v", task, qerr)
+	}
+	msg := own(fmt.Sprintf("Task %s follow-up from %s. ", task, from)) + text
+	if note != "" {
+		msg += own(syncNoteMark + note)
+	}
+	err = f.send(ctx, from, t.Agent, msg, task, now)
+	if held := (*Held)(nil); err == nil || errors.As(err, &held) {
+		f.noteAnswer(q, from, text, now) // projectnotes.go
+	}
+	return err
 }
 
 // Cancel stops an agent's work on a task: it presses Escape in the agent's
@@ -52,6 +88,13 @@ func (f *Fleet) Followup(ctx context.Context, task, from, text string, now time.
 // but the task is closed regardless: the caller no longer wants it.
 func (f *Fleet) Cancel(ctx context.Context, task, from, reason string, now time.Time) error {
 	t, err := f.openTask(task)
+	if errors.Is(err, ErrNoTask) {
+		if f.cancelWaiting(task) { // fresh.go: a run that waits is on no ledger yet
+			f.event("", "fleet.cancel", "", map[string]string{"task": task, "by": from})
+			return nil
+		}
+		t, err = f.openTask(task) // or it was placed just now
+	}
 	if err != nil {
 		return err
 	}

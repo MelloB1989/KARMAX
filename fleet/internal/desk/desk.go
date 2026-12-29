@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/term"
@@ -140,9 +141,13 @@ type Manager struct {
 	branches branchCache           // cwd → git branch
 	held     heldCache             // what each tree holds open, where that is slow (run.go)
 	swept    time.Time             // pastes were last swept
+	server   string                // the tmux server panes last saw, as "pid.start", "" for none (m.mu)
 	optsSet  bool                  // the server's options are set (serverOptions)
 	models   modelList
-	saying   sayLocks             // one message at a time into a session (say.go)
+	saying   sayLocks // one message at a time into a session (say.go)
+	draftMu  sync.Mutex
+	drafts   map[string]draft     // what stands in input boxes, by session (stash.go)
+	stashAt  map[string]time.Time // when a ctrl+s was last pressed there, or was to be (stash.go)
 	gates    userGates            // calls as sessions' own users (bounded.go)
 	laying   userGates            // those with files, which may take long (files.go)
 	files    userFiles            // their Claude Code session files, as last read (bounded.go)
@@ -152,12 +157,16 @@ type Manager struct {
 
 // state is desk.json.
 type state struct {
-	Boot       string      `json:"boot_id"`
+	Boot string `json:"boot_id"`
+	// Server is the tmux server the sessions run on, once it is set to outlive its last session (ServerOptions).
+	Server     string      `json:"tmux_server,omitempty"`
 	Workspaces []workspace `json:"workspaces"` // in their order
 	Sessions   []record    `json:"sessions"`   // in their order
 	// Owners are the logins that ever had a session as an OS user, "" for the
 	// desk's own: the files of theirs outlive the sessions.
 	Owners map[string][]string `json:"owners,omitempty"`
+	// Lost are the lost words that nobody was told of yet (stash.go).
+	Lost []LostWords `json:"lost_words,omitempty"`
 }
 
 // owned notes whose a session is.
@@ -215,6 +224,8 @@ type record struct {
 	// Device is the StableID that request came from, and Groups the groups of customize.yaml that let it in, none for an admin's.
 	Device string   `json:"device,omitempty"`
 	Groups []string `json:"groups,omitempty"`
+	// Aside is what is put away of the words in its input box (stash.go).
+	Aside *aside `json:"aside,omitempty"`
 }
 
 // hookSettingsFile is new with each change of hooks: a running session keeps the file it was started with.
@@ -273,6 +284,7 @@ func (m *Manager) Run(ctx context.Context) {
 		m.serverOptions(ctx)
 		m.sweep()
 		m.mu.Unlock()
+		m.allBack(ctx)
 		if why != last && why != "" { // once per new failure, not every tick
 			m.logf("%s", why)
 		}
@@ -294,9 +306,9 @@ func (m *Manager) Sync(ctx context.Context) error {
 }
 
 // sync brings the record and tmux in line, and returns what runs. On a new
-// boot, every session not running is made again, in order. On the same
-// boot, one not running was closed, and is forgotten. Each running session's
-// Claude Code session is followed. m.mu is held.
+// boot, or when the tmux server died, every session not running is made
+// again, in order. Otherwise one not running was closed, and is forgotten.
+// Each running session's Claude Code session is followed. m.mu is held.
 func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 	m.loadAll()
 	scanProcs()
@@ -305,12 +317,24 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 		return nil, err
 	}
 	changed := false
-	if boot := m.BootID(); m.st.Boot != boot {
+	boot := m.BootID()
+	died := m.st.Server != "" && m.server != m.st.Server
+	if died && m.st.Boot == boot {
+		if pid := m.livingServer(ctx); pid != "" { // its sessions run on: made again, each would run twice
+			return nil, fmt.Errorf("the tmux server %s still runs, but its socket is gone or another server's: kill -USR1 %s makes it again", pid, pid)
+		}
+		m.logf("the tmux server %s is gone: its sessions are made again", m.st.Server)
+	}
+	if died || m.st.Boot != boot {
 		waiting := false
 		for i := range m.st.Sessions {
 			r := &m.st.Sessions[i]
 			if _, up := live[r.Name]; up {
 				continue
+			}
+			if r.Aside != nil {
+				m.lose(r)
+				changed = true
 			}
 			if !m.mayComeBack(*r) {
 				waiting = true // at a later sync: the others do not wait for its user
@@ -330,7 +354,7 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			m.logf("%s: restored in %s: %s", r.Name, dir, cliOf(r.current()))
 		}
 		if !waiting {
-			m.st.Boot, m.asked = boot, nil
+			m.st.Boot, m.st.Server, m.asked = boot, "", nil
 		}
 		changed = true
 		if live, err = m.panes(ctx); err != nil {
@@ -344,6 +368,9 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 				keep = append(keep, r)
 				continue
 			}
+			if r.Aside != nil {
+				m.lose(&r)
+			}
 			m.logf("%s: closed", r.Name)
 			m.forgetNote(r.Name)
 			delete(m.pending, r.Name)
@@ -352,11 +379,19 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 		m.st.Sessions = keep
 		m.renumber()
 	}
+	// While some still wait to be made again, the server that died stays the one on record.
+	if m.st.Server == "" && m.optsSet && m.server != "" {
+		m.st.Server, changed = m.server, true
+	}
 	for i := range m.st.Sessions {
 		r := &m.st.Sessions[i]
 		p, up := live[r.Name]
 		if !up {
 			continue
+		}
+		if r.Aside != nil && r.Aside.gone() {
+			m.lose(r)
+			changed = true
 		}
 		look := m.sessionOf
 		if r.User != "" {
@@ -368,7 +403,7 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 			if c.ID != r.Claude {
 				r.Claude, changed = c.ID, true
 			}
-			p.claude = true
+			p.claude, p.proc = true, c.PID
 			p.busy = c.Status == "busy"
 			p.status = claudeStatus(c.Status)
 			p.dialog = p.status == fleetapi.StatusWaiting && c.WaitingFor == "dialog open"
@@ -453,16 +488,29 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 		return fleetapi.DeskSession{}, err
 	}
 	name := c.Name
-	if strings.TrimSpace(name) == "" && !c.Exact {
+	made := strings.TrimSpace(name) == "" && !c.Exact // named after its folder, which may be cut to fit
+	if made {
 		name = filepath.Base(dir)
 	}
-	switch clean := cleanName(name); {
+	clean := cleanName(name)
+	if n := len(clean); n > fleetapi.MaxSessionName {
+		if !made {
+			return fleetapi.DeskSession{}, tooLong(name, utf8.RuneCountInString(name))
+		}
+		clean = shortName(clean, fleetapi.MaxSessionName)
+	}
+	switch {
 	case c.Exact && clean != name:
-		return fleetapi.DeskSession{}, invalidf("name %q: want at most 40 letters, digits, single - and _", name)
+		return fleetapi.DeskSession{}, invalidf("name %q: want at most %d letters, digits, single - and _", name, fleetapi.MaxSessionName)
 	case c.Exact && m.unique(name, live) != name:
 		return fleetapi.DeskSession{}, fmt.Errorf("%w: %q", ErrTaken, name)
 	default:
-		name = m.unique(clean, live)
+		if name = m.unique(clean, live); len(name) > fleetapi.MaxSessionName {
+			if !made {
+				return fleetapi.DeskSession{}, fmt.Errorf("%w: %q, and %q has %d characters: at most %d are allowed", ErrTaken, clean, name, len(name), fleetapi.MaxSessionName)
+			}
+			name = m.unique(shortName(clean, fleetapi.MaxSessionName-4), live) // room for -2 to -999
+		}
 	}
 	ws := c.Workspace
 	if ws == "" {
@@ -526,13 +574,19 @@ func cleanName(s string) string {
 		n = strings.ReplaceAll(n, "--", "-")
 	}
 	n = strings.Trim(n, "-_")
-	if len(n) > 40 {
-		n = strings.Trim(n[:40], "-_")
-	}
 	if n == "" {
 		return "desk"
 	}
 	return n
+}
+
+// shortName is the start of a clean name that fits in n letters.
+func shortName(clean string, n int) string {
+	return strings.Trim(clean[:min(len(clean), n)], "-_")
+}
+
+func tooLong(name string, n int) error {
+	return invalidf("name %q has %d characters: at most %d are allowed", name, n, fleetapi.MaxSessionName)
 }
 
 // unique is name, or name-2, name-3…: one no session has, recorded or on

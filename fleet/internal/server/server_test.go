@@ -104,8 +104,14 @@ func (f *fake) Close(name, task, outcome, branch, pr string, _ time.Time) error 
 	f.calls = append(f.calls, "close "+name+" "+task+" "+outcome+" "+branch)
 	return nil
 }
-func (f *fake) Followup(_ context.Context, task, from, text string, _ time.Time) error {
+func (f *fake) Followup(ctx context.Context, task, from, text string, _ time.Time) error {
 	f.calls = append(f.calls, "followup "+task+" "+from+" "+text)
+	if task == "T-grants" || task == "T-grants-away" {
+		daemon.FollowReplyOf(ctx).Warning = "open again without deploykey"
+	}
+	if task == "T-grants-away" {
+		return &daemon.Held{To: "agent-03", Cause: fmt.Errorf("its host pc2 does not answer")}
+	}
 	if task == "T-closed" {
 		return fmt.Errorf("%w: task %s is closed", daemon.ErrConflict, task)
 	}
@@ -706,5 +712,21 @@ func TestDoneByTaskNeedsAgentOrTask(t *testing.T) {
 	}
 	if w := do(t, h, "POST", "/v1/done", "full", `{}`); w.Code != 400 {
 		t.Fatalf("done with nothing = %d", w.Code)
+	}
+}
+
+// Whoever opens a task again is told what it has no more, also when the
+// follow-up itself waits for its agent.
+func TestAFollowupsReplyNamesTheEndedGrants(t *testing.T) {
+	t.Parallel()
+	h := Handler(&fake{}, Tokens{Full: "full"}, nil)
+	for task, code := range map[string]int{"T-grants": 200, "T-grants-away": 202} {
+		rec := do(t, h, "POST", "/v1/tasks/"+task+"/followup", "full", `{"text":"deploy it"}`)
+		if rec.Code != code || !strings.Contains(rec.Body.String(), "deploykey") {
+			t.Fatalf("%s: %d %s", task, rec.Code, rec.Body)
+		}
+	}
+	if rec := do(t, h, "POST", "/v1/tasks/T1/followup", "full", `{"text":"go on"}`); strings.Contains(rec.Body.String(), "warning") {
+		t.Fatalf("a warning about nothing: %s", rec.Body)
 	}
 }

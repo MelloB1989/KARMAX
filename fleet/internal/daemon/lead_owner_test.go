@@ -30,6 +30,7 @@ func TestAMembersSessionIsNoLead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		f.Settle() // its brief is on the way
 		hd.fakeDesk.told = nil
 		f.SetLeadDesk(otherDesk{hd.fakeDesk, label})
 		f.tellLead(ctx, *p, "merge 7 (branch fleet/x) is held: SECRET REASON", t0)
