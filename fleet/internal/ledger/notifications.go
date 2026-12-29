@@ -349,6 +349,7 @@ func (db *DB) TrimNotifications(old, unseen, now time.Time) error {
 		`DELETE FROM notify_pushes WHERE at<?`:                                               day,
 		`DELETE FROM requests WHERE state<>'open' AND tell=0 AND max(created, closed)<?`:     now.Add(-requestsFor).Unix(),
 		`DELETE FROM request_people WHERE at<? AND request NOT IN (SELECT id FROM requests)`: now.Unix(),
+		`DELETE FROM reminders WHERE at<? AND chat NOT IN ('waits','closing')`:               old.Unix(),
 	} {
 		if _, err := db.sql.Exec(q, at); err != nil {
 			return err

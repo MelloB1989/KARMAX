@@ -287,6 +287,7 @@ POST /v1/approvals/{id}/approve
 POST /v1/approvals/{id}/deny
 POST /v1/approvals/{id}/callback
 POST /v1/requests
+POST /v1/requests/{id}/change
 POST /v1/requests/{id}/withdraw
 POST /v1/requests/{id}/chat
 PUT /v1/projects/{id}/contacts

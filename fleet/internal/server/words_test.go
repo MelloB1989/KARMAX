@@ -61,6 +61,7 @@ var noWords = map[string]string{
 	"/v1/requests":                                  "a request: people read it",
 	"/v1/requests/{id}/answer":                      "the asker is told it in fleetd's own message, quoted: daemon's TestALeadStartsWithItsContactsAndBrief",
 	"/v1/requests/{id}/withdraw":                    "nothing",
+	"/v1/requests/{id}/change":                      "nothing",
 	"/v1/requests/{id}/chat":                        "an answer, told as the one above",
 	"/v1/projects/{id}/contacts":                    "names, one line each",
 	"/v1/approvals/{id}/callback":                   "decision",

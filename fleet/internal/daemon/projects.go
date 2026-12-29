@@ -119,6 +119,7 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 		f.closeCheck(ctx, p.ID, now)
 		if cur, err := f.db.Project(p.ID); err == nil { // closeCheck may have closed it
 			f.nudgeLead(ctx, *cur, now)
+			f.tellOpenRequests(ctx, *cur, now) // leadnext.go
 		}
 	}
 	f.proj.mu.Lock()

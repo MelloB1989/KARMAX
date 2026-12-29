@@ -12,7 +12,7 @@ import (
 const (
 	PathRequests = "/v1/requests" // GET [?state=open|closed&project=<id>]: RequestList; POST RequestAdd: Request
 	PathRequest  = "/v1/requests/"
-	// {id}: GET Request; {id}/answer: POST RequestReply: Request, or 409 with RequestConflict; {id}/withdraw: POST; {id}/chat: POST RequestReply, KARMAX's, with the token of one
+	// {id}: GET Request; {id}/answer: POST RequestReply: Request, or 409 with RequestConflict; {id}/withdraw: POST; {id}/change: POST RequestChange: Request, under a new id; {id}/chat: POST RequestReply, KARMAX's, with the token of one
 	// person's message
 )
 
@@ -116,7 +116,18 @@ type RequestAdd struct {
 	Authority string          `json:"authority,omitempty"` // default fleet
 	Deadline  time.Time       `json:"deadline,omitzero"`
 	Urgent    bool            `json:"urgent,omitempty"` // its clock runs at night too
-	Except    []string        `json:"except,omitempty"` // logins or emails of those who are never asked, now or later
+	// Holds are the plan tasks of the project that wait for the answer; a review holds work only when it names some.
+	Holds      []string `json:"holds,omitempty"`
+	Production bool     `json:"production,omitempty"` // of an urgent one: people are reminded at night too
+	Except     []string `json:"except,omitempty"`     // logins or emails of those who are never asked, now or later
+}
+
+// RequestChange says an open request otherwise, or asks somebody else instead (POST {id}/change): what is empty stays.
+type RequestChange struct {
+	To    string   `json:"to,omitempty"`
+	Title string   `json:"title,omitempty"`
+	Body  string   `json:"body,omitempty"`
+	Holds []string `json:"holds,omitempty"`
 }
 
 // RequestAnswer is how a request ended.
@@ -191,5 +202,7 @@ type Request struct {
 	Created  time.Time      `json:"created"`
 	Deadline time.Time      `json:"deadline,omitzero"`
 	Existing bool           `json:"existing,omitempty"` // its key was there already: nothing new was sent
+	Holds    []string       `json:"holds,omitempty"`    // the plan tasks that wait for it
+	Remind   time.Time      `json:"remind,omitzero"`    // when everybody who was asked is reminded
 	Note     string         `json:"note,omitempty"`     // what became of it otherwise than asked
 }

@@ -125,7 +125,9 @@ func TestWhatIsAskedOfAllOperatorsComesToOneChatAfterTheOther(t *testing.T) {
 			was := len(m.chat.sent)
 			m.step()
 			for _, x := range m.chat.sent[was:] {
-				out = append(out, fmt.Sprintf("%d %s", minute, x.Email))
+				if !ledger.IsReminder(x.Key) { // reminders_test.go
+					out = append(out, fmt.Sprintf("%d %s", minute, x.Email))
+				}
 			}
 		}
 		if len(m.chat.closed) != len(out) {
