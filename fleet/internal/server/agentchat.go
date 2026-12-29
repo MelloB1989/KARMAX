@@ -75,7 +75,8 @@ type profileRight struct {
 }
 
 func (a agentChats) rights(c *Caller, m *agentchat.Manager) (out []profileRight) {
-	names := slices.Sorted(maps.Keys(m.Config().Profiles))
+	conf := m.Config()
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(conf.Profiles)), func(n string) bool { return !conf.Profiles[n].For(c.Login) })
 	if c.Role == string(fleetapi.RoleAdmin) && !c.Own {
 		return []profileRight{{ruled{Rule: allow.Rule{API: allow.AgentsChat, Sessions: "all", Open: fleetapi.ChatMaxOpen, Day: 1000}}, names}}
 	}
@@ -92,8 +93,12 @@ func (a agentChats) rights(c *Caller, m *agentchat.Manager) (out []profileRight)
 }
 
 // may says the caller may use a chat: their own of a profile they still have,
-// or anybody's of a profile an entry gives with sessions: all.
+// or anybody's of a profile an entry gives with sessions: all. A profile's
+// people bound an admin too.
 func (a agentChats) may(c *Caller, m *agentchat.Manager, x agentchat.Chat) bool {
+	if !m.Config().Profiles[x.Profile].For(c.Login) {
+		return false
+	}
 	mine := strings.EqualFold(x.Owner, c.Login)
 	return slices.ContainsFunc(a.rights(c, m), func(r profileRight) bool {
 		return (mine || r.All()) && (slices.Contains(r.names, x.Profile) || c.Role == string(fleetapi.RoleAdmin))
@@ -591,6 +596,9 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 
 // chatRules are the entries that give a chat's owner its profile, from the device it was started on.
 func (g *Groups) chatRules(x agentchat.Chat) (out []allow.Rule) {
+	if !g.Config().Profiles[x.Profile].For(x.Owner) {
+		return nil
+	}
 	for _, gr := range g.Of(tailnet.Who{Login: x.Owner, StableID: x.Device, Shared: x.Shared}) {
 		for _, r := range gr.Allow {
 			if r.API == allow.AgentsChat && allow.Has(r.Profiles, x.Profile) {
@@ -602,10 +610,10 @@ func (g *Groups) chatRules(x agentchat.Chat) (out []allow.Rule) {
 }
 
 // MayChat says a chat's owner still has the right to it by the groups; an
-// admin's is asked of admin.
+// admin's is asked of admin. Neither is enough when the profile names its people without them.
 func (g *Groups) MayChat(x agentchat.Chat, admin func(stableID string) bool) bool {
 	if x.Admin {
-		return admin(x.Device)
+		return admin(x.Device) && g.Config().Profiles[x.Profile].For(x.Owner)
 	}
 	return len(g.chatRules(x)) > 0
 }

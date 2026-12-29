@@ -219,6 +219,7 @@ profiles:
   dev: {about: "A chat with your own access", devpod: true, brief: dev.md}   # idle: 30m, keep: 90d
 ```
 
+With `people: [ada@example.com]` the profile is for these logins alone, admins too: they must have the right by a group or as an admin as well.
 Such a profile has no `agents`, `repos`, `tools` or `commands`: Claude Code has all its tools, and the devpod is the bound.
 
 # Security

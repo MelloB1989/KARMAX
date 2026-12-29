@@ -58,7 +58,7 @@ func (a agentChats) devpod(w http.ResponseWriter, r *http.Request, m *agentchat.
 	x, ok := m.Get(id)
 	o, pods := a.devpodOps()
 	own := ok && ownPod(c, x) && a.may(c, m, x)
-	reads := isAccess && r.Method == http.MethodGet && c.Role == string(fleetapi.RoleAdmin) // the record has names alone
+	reads := isAccess && r.Method == http.MethodGet && c.Role == string(fleetapi.RoleAdmin) && m.Config().Profiles[x.Profile].For(c.Login) // the record has names alone
 	if !ok || pods == nil || m.PodState(id) == nil || !own && !reads {
 		return nil, true, noChat(id)
 	}

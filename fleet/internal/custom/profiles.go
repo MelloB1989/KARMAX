@@ -47,6 +47,14 @@ type Profile struct {
 	Commands map[string]Command `yaml:"commands,omitempty"`
 	// Devpod runs each chat in a temporary container of its own (docs/DEVPODS.md), in place of Agents.
 	Devpod bool `yaml:"devpod,omitempty"`
+	// People are the only logins that may use the profile, admins too, beside
+	// the right that a group gives; everybody who has that right when it is not set.
+	People []string `yaml:"people,omitempty"`
+}
+
+// For says that the profile's People leave a login in.
+func (p Profile) For(login string) bool {
+	return len(p.People) == 0 || slices.ContainsFunc(p.People, func(l string) bool { return strings.EqualFold(l, login) })
 }
 
 // Folder is a folder of files served read-only.
@@ -167,7 +175,7 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 		if !plainName.MatchString(name) {
 			bad("", "a profile's name is lowercase letters, digits, - and _")
 		}
-		for _, k := range []string{"agents", "repos", "tools", "exclude"} {
+		for _, k := range []string{"agents", "repos", "tools", "exclude", "people"} {
 			if c.written(at+"."+k) && !c.written(at+"."+k+".0") {
 				bad(k, "%s is empty", k)
 			}
@@ -194,6 +202,11 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 		for _, t := range p.Tools {
 			if !slices.Contains(ChatTools, t) {
 				bad("tools", "tool %q: want some of %s", t, strings.Join(ChatTools, ", "))
+			}
+		}
+		for _, l := range p.People {
+			if l == "" || strings.ContainsAny(l, " \t\n*,") {
+				bad("people", "people: %q is no login", l)
 			}
 		}
 		for _, x := range p.Exclude {

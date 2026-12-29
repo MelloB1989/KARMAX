@@ -147,7 +147,7 @@ func newPodRig(t *testing.T) (*memberRig, *agentchat.Manager, podOps, *podDocker
 
 func (m *memberRig) pod(id, state string) (s fleetapi.ChatSession) {
 	m.t.Helper()
-	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		s = fleetapi.ChatSession{}
 		_ = json.Unmarshal(m.do(adaIP, "GET", chats+"/"+id, "").Body.Bytes(), &s)
 		if s.Devpod != nil && s.Devpod.State == state {
@@ -281,6 +281,57 @@ func TestADevpodsAccessIsItsOwnersAlone(t *testing.T) {
 		}
 		break
 	}
+}
+
+// A profile's people are the only ones who list it, start with it or reach its chats, admins too.
+func TestAProfileIsForItsPeopleAlone(t *testing.T) {
+	m, man, _, _ := newPodRig(t)
+	mine := m.chat(adaIP, `{"profile":"dev","text":"hello"}`).ID
+	admins := m.chat(opIP, `{"profile":"dev","text":"hello"}`).ID
+	m.pod(mine, api.Running)
+	m.codes(opIP, map[string]int{"GET " + chats + "/" + mine + "/messages": 200, "GET " + chats + "/" + mine + "/access": 200})
+	only := func(login string) {
+		t.Helper()
+		m.write(strings.Replace(podGroups, "{devpod: true}", "{devpod: true, people: ["+login+"]}", 1))
+		if p := man.Config().Profiles["dev"]; len(p.People) != 1 || p.People[0] != login {
+			t.Fatalf("the file was not taken: %+v", p)
+		}
+	}
+	shut := func(ip, id string) {
+		t.Helper()
+		if b := m.do(ip, "GET", "/v1/chat/profiles", "").Body.String(); strings.Contains(b, `"dev"`) {
+			t.Errorf("%s has the profile: %s", ip, b)
+		}
+		if b := m.do(ip, "GET", chats, "").Body.String(); strings.Contains(b, id) {
+			t.Errorf("%s has the chat in the list: %s", ip, b)
+		}
+		if rec := m.do(ip, "POST", chats, `{"profile":"dev","text":"hello"}`); rec.Code != 403 {
+			t.Errorf("%s starts one: %d %s", ip, rec.Code, rec.Body)
+		}
+		one := chats + "/" + id
+		for _, ask := range []string{"GET " + one, "PATCH " + one, "DELETE " + one, "GET " + one + "/messages", "POST " + one + "/messages", "GET " + one + "/stream",
+			"POST " + one + "/stop", "GET " + one + "/access", "PUT " + one + "/access", "DELETE " + one + "/access", "POST " + one + "/access/a0", "GET " + one + "/backup", "PUT " + one + "/backup"} {
+			method, path, _ := strings.Cut(ask, " ")
+			if rec := m.do(ip, method, path, `{"text":"x"}`); rec.Code != 404 && rec.Code != 405 {
+				t.Errorf("%s %s: %d %s", ip, ask, rec.Code, rec.Body)
+			}
+		}
+	}
+	only("ada@example.com")
+	shut(opIP, mine)
+	shut(opIP, admins)
+	shut(bobIP, mine) // whose group has sessions: all
+	m.codes(adaIP, map[string]int{"GET " + chats + "/" + mine + "/messages": 200, "GET " + chats + "/" + mine + "/access": 200})
+	if b := m.do(adaIP, "GET", "/v1/chat/profiles", "").Body.String(); !strings.Contains(b, `"dev"`) {
+		t.Errorf("ada has not the profile: %s", b)
+	}
+	for id, may := range map[string]bool{mine: true, admins: false} { // no turn for one who is not named any more
+		if c, _ := man.Get(id); man.May(c) != may {
+			t.Errorf("a turn of %s: %v", c.Owner, !may)
+		}
+	}
+	only("somebody@example.com")
+	shut(adaIP, mine)
 }
 
 func TestADevpodIsGoneAndComesBack(t *testing.T) {
