@@ -101,13 +101,16 @@ func LeftOut(cfg *config.Config, env map[string]string, agent string) bool {
 	return err == nil
 }
 
-// RenderedLogin is what an agent logs in with since the last render.
-func RenderedLogin(cfg *config.Config, agent string) string {
+// RenderedLogin is what an agent logs in with since the last render, "" when nothing was rendered for it.
+func RenderedLogin(cfg *config.Config, agent string) (string, error) {
 	env, err := outbound.ReadEnv(filepath.Join(RenderDir(cfg), "agents", agent+".env"))
-	if err != nil {
-		return ""
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
 	}
-	return env["CLAUDE_CODE_OAUTH_TOKEN"]
+	if err != nil {
+		return "", err
+	}
+	return env["CLAUDE_CODE_OAUTH_TOKEN"], nil
 }
 
 // withLogins is cfg and env with the given logins in place of the agents' own.
