@@ -165,7 +165,9 @@ A VM as above for containers that hold people's own access, with no agents and n
 - **No swap and no service account.** The startup script checks all of this at every start, the 5 GB with
   a container it makes and removes. If any of it does not hold, it stops the containers and docker. A step that fails before
   that check leaves docker as it is, behind the network rules, without which it does not run. In both cases `up` and `start`
-  (the wake command) fail with the reason: both wait until the host is ready. The account that wakes it needs
+  (the wake command) fail with the reason: both wait until the host is ready.
+  With `--wake`, as `ssh-config` prints it, `start` ends after 100 seconds at the latest with "still starting", a success:
+  fleetd gives the command 2 minutes, and then asks docker until `wake_timeout`. The account that wakes it needs
   `compute.instances.getGuestAttributes` for that, besides the permissions in `fleet/docs/build-host-wake.md`. Never give it
   `compute.instances.setMetadata`: who may set the startup script is root on the host.
 - **`--idle-stop`** counts from the last container's end, so it comes on top of the time after which fleetd ends one.

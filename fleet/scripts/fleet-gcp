@@ -16,7 +16,7 @@
 #   fleet-gcp ls
 #   fleet-gcp net-down [--network fleet-net] [--yes]
 #   fleet-gcp stop NAME
-#   fleet-gcp start NAME [--types T1,T2,…] [--ondemand-fallback]
+#   fleet-gcp start NAME [--wake] [--types T1,T2,…] [--ondemand-fallback]
 #   fleet-gcp ssh-config NAME [--identity FILE] [--role runner|build, for --dry-run]
 #
 # --ssh-from is IPv4 CIDRs only (find yours with `curl -4 ifconfig.me`) and is REQUIRED when `up`
@@ -58,6 +58,8 @@ disk=200 spot=0 idle='' yes=0 ssh_from='' ssh_add='' ssh_key='' user=fleet ident
 agent_user=agent code_user=fleet-git mirror_dir=/srv/fleet/mirror restart=0
 uid='' gid='' code='' home='' want_role='' ephemeral=0
 wait_secs=${FLEET_GCP_WAIT:-600}
+wake=0 # start --wake: fleetd ends its wake command after 2 minutes, and then asks docker itself
+wake_secs=${FLEET_GCP_WAKE_WAIT:-100} # from the command's own start
 
 conf=${FLEET_CONFIG:-$HOME/.karmax/fleet/fleet.yaml}
 conf_key() { [ -r "$conf" ] && awk -v k="$1" '$1==k":"{sub(/^[^:]*:[ \t]*/,""); sub(/[ \t]*#.*/,""); gsub(/["'\'']/,""); print; exit}' "$conf" || true; }
@@ -102,6 +104,7 @@ while [ $# -gt 0 ]; do
     --disk) disk=${2:?}; shift 2 ;;
     --network) network=${2:?}; shift 2 ;;
     --spot) spot=1; shift ;;
+    --wake) wake=1; shift ;;
     --idle-stop) idle=${2:?}; shift 2 ;;
     --ssh-from) ssh_from=${2:?}; shift 2 ;;
     --ssh-from-add) ssh_add=${2:?}; shift 2 ;;
@@ -175,11 +178,12 @@ merge_ranges() { printf '%s,%s\n' "$1" "$2" | tr ',' '\n' | awk 'NF && !seen[$0]
 guest_attr() { gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path "fleet/$1" --format 'value(value)' 2>/dev/null || true; }
 
 # wait_ready ID | --since TIME: until the startup script run for config ID, or one that began at TIME
-# or later, reports fleet/ready ok; failed ends it.
+# or later, reports fleet/ready ok; failed ends it. For a wake "still starting" is no failure.
 # Each up or reconfigure sets a new fleet-config-id, so the ready of an earlier run never counts.
 wait_ready() {
   local end=$((SECONDS + wait_secs)) st why n at mine poll=10
   [ "$1" != --since ] || poll=3 # somebody waits for it
+  [ "$wake" = 0 ] || end=$wake_secs
   while :; do
     mine=0
     if [ "$1" = --since ]; then
@@ -198,7 +202,8 @@ wait_ready() {
         die "the startup script failed: ${why:-no reason given}; see: gcloud compute instances get-serial-port-output $name --zone $zone"
       fi
     fi
-    [ $SECONDS -lt $end ] || die "not ready after ${wait_secs}s: gcloud compute instances get-serial-port-output $name --zone $zone"
+    if [ "$wake" = 1 ] && [ $SECONDS -ge "$end" ]; then echo "fleet-gcp: $name is still starting: it runs, and has not said yet whether it is ready"; return 0; fi
+    [ $SECONDS -lt "$end" ] || die "not ready after ${wait_secs}s: gcloud compute instances get-serial-port-output $name --zone $zone"
     sleep "${FLEET_GCP_POLL:-$poll}"
   done
 }
@@ -550,7 +555,7 @@ ssh-config)
 name: $name
 ssh: $user@$ip
 host_key: "$hk"
-wake: [fleet-gcp, start, $name, --zone, $zone, --project, ${project:-<project>}]
+wake: [fleet-gcp, start, $name, --zone, $zone, --project, ${project:-<project>}, --wake]
 OUT
   elif [ "$r" = build ]; then
     cat <<OUT

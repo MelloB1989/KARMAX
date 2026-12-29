@@ -65,7 +65,7 @@ has devpods "$out" "fleet-idle-stop=1800"
 lacks devpods "$out" "SPOT"
 lacks devpods "$out" "fleet-job-root"
 out=$(fg ssh-config devpods-1 --dry-run --role devpods --project example-proj 2>&1)
-has devpods-config "$out" "wake: [fleet-gcp, start, devpods-1, --zone, asia-south1-a, --project, example-proj]"
+has devpods-config "$out" "wake: [fleet-gcp, start, devpods-1, --zone, asia-south1-a, --project, example-proj, --wake]"
 has devpods-config "$out" 'host_key: "ssh-ed25519 AAAA<HOST_KEY>"'
 lacks devpods-config "$out" "build_hosts:"
 lacks devpods-config "$out" "agent-NN:"
@@ -706,7 +706,7 @@ has startup-order "$(grep -E '^(idle_stop_timer|dpkg_mend|install_packages|if .*
 
 # start of a devpods host waits for the ready of this start, and sets no metadata
 mkdir -p "$t/state-pod"
-pod_start() { FAKE_STATE=$t/state-pod FAKE_ROLE=devpods FAKE_TYPE=e2-highmem-4 FLEET_GCP_POLL=0 live start devpods-1; }
+pod_start() { FAKE_STATE=$t/state-pod FAKE_ROLE=devpods FAKE_TYPE=e2-highmem-4 FLEET_GCP_POLL=0 live start devpods-1 "$@"; }
 : >"$t/live.log"
 out=$(FAKE_STATUS=TERMINATED FAKE_AT=2026-01-02T03:04:25 FAKE_READY=ok pod_start && echo came-back)
 has pod-start "$out" "came-back"
@@ -728,6 +728,16 @@ for at in 2026-01-02T03:04:04 2026-01-01T23:59:59 ''; do
   out=$(FAKE_STATUS=TERMINATED FAKE_AT=$at FAKE_READY=ok FLEET_GCP_WAIT=1 pod_start)
   has "pod-start-stale '$at'" "$out" "not ready after 1s"
 done
+# a wake ends in time: still starting is no failure, a failed check is one
+rm -f "$t/state-pod/status"
+out=$(FAKE_STATUS=TERMINATED FAKE_AT='' FAKE_READY=ok FLEET_GCP_WAKE_WAIT=1 pod_start --wake && echo came-back)
+has pod-wake-slow "$out" "still starting"; has pod-wake-slow "$out" "came-back"
+rm -f "$t/state-pod/status"
+out=$(FAKE_STATUS=TERMINATED FAKE_AT=2026-01-02T03:04:25 pod_start --wake && echo came-back)
+has pod-wake-failed "$out" "the startup script failed"; lacks pod-wake-failed "$out" "came-back"
+rm -f "$t/state-pod/status"
+out=$(FAKE_STATUS=TERMINATED FAKE_AT=2026-01-02T03:04:25 FAKE_READY=ok pod_start --wake && echo came-back)
+has pod-wake-ready "$out" "came-back"; lacks pod-wake-ready "$out" "still starting"
 : >"$t/live.log"; rm -f "$t/state-pod/status"
 out=$(FAKE_STATUS=TERMINATED FAKE_DENIED=1 FAKE_READY=ok pod_start && echo came-back)
 has pod-start-denied "$out" "compute.instances.getGuestAttributes"
