@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -73,6 +75,11 @@ func (m *Manager) join(id, text string, files []fleetapi.ChatFile, by Writer, fi
 
 // say files a message of a person's in a chat that has not ended. m.mu is held.
 func (m *Manager) say(c *Chat, text string, files []fleetapi.ChatFile, by Writer, filed *ledger.ChatAsk, now time.Time) error {
+	return m.sayAs(c, text, files, by, filed, now, clip(text))
+}
+
+// sayAs is say; answer is what stands as the answer when a question is open.
+func (m *Manager) sayAs(c *Chat, text string, files []fleetapi.ChatFile, by Writer, filed *ledger.ChatAsk, now time.Time, answer string) error {
 	if err := m.spent(*c, now); err != nil {
 		return err
 	}
@@ -95,6 +102,9 @@ func (m *Manager) say(c *Chat, text string, files []fleetapi.ChatFile, by Writer
 		return ErrTooMany{fmt.Errorf("%d messages wait for an answer in this chat already", n)}
 	}
 	x := *c
+	if x.Said == 0 {
+		x.name(text)
+	}
 	x.Last = now.UTC()
 	if x.Said <= x.Answered {
 		x.Since = now.UTC()
@@ -103,11 +113,67 @@ func (m *Manager) say(c *Chat, text string, files []fleetapi.ChatFile, by Writer
 	if !strings.EqualFold(by.Login, x.Owner) {
 		x.Others = append(x.Others, written{Writer: by}) // file gives it its message's id
 	}
-	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, By: &by.Person, Files: files}, filed); err != nil {
+	if err := m.file(x, &ledger.ChatMessage{Role: fleetapi.TurnUser, Text: text, At: now, By: &by.Person, Files: files, More: x.answered(by.Person, answer)}, filed); err != nil {
 		return err
 	}
 	m.wake()
 	return nil
+}
+
+// titleWords is how long a title of a first message's words is, in characters.
+const titleWords = 60
+
+// name gives a chat that its owner gave no title one: the first words of text.
+func (c *Chat) name(text string) {
+	if c.Title != c.Profile {
+		return
+	}
+	var out string
+	for _, w := range strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }) {
+		if out == "" {
+			if r := []rune(w); len(r) > titleWords {
+				w = string(r[:titleWords-1]) + "…"
+			}
+			out = w
+		} else if utf8.RuneCountInString(out)+1+utf8.RuneCountInString(w) <= titleWords {
+			out += " " + w
+		} else {
+			break
+		}
+	}
+	if len(out) <= MaxTitle {
+		c.Title = cmp.Or(out, c.Title)
+	}
+}
+
+// MaxTitle bounds a title, in bytes.
+const MaxTitle = 200
+
+// CheckTitle says what is wrong with a title that a person gives.
+func CheckTitle(s string) error {
+	if len(s) > MaxTitle || strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return fmt.Errorf("title: at most %d bytes of one line", MaxTitle)
+	}
+	return nil
+}
+
+// SetTitle renames a chat.
+func (m *Manager) SetTitle(id, title string, still func() error) (Chat, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.chats[id]
+	if c == nil {
+		return Chat{}, ledger.ErrNoChat
+	}
+	if err := still(); err != nil {
+		return Chat{}, err
+	}
+	x := *c
+	x.Title = title
+	if err := m.save(x); err != nil {
+		return Chat{}, err
+	}
+	return *m.chats[id], nil
 }
 
 // SetSubject gives a chat that has no subject one, once. allowed is asked with

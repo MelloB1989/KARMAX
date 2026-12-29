@@ -24,6 +24,9 @@ func (f *Fleet) SetAgentChats(m *agentchat.Manager, host func(agent string) agen
 	m.Allows = f.chatAllows
 	m.Here, m.About = func() []string { return ChatRepos(f.cfg.Code) }, f.chatAbout
 	m.Stale = f.staleFrom
+	if m.Mask == nil {
+		m.Mask = f.AgentWatch().Masker
+	}
 	m.Fetch, m.Floor = f.chatFetch, f.cfg.ChatFetch.FloorBytes()
 	m.Pool, m.Lend, m.Sessions = f.chatPool, f.chatLend, filepath.Join(f.cfg.StateDir, "chat-sessions")
 	if m.Log == nil {

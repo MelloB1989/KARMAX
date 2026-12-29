@@ -222,7 +222,9 @@ func chatPageOf(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, p chatP
 		return empty, nil
 	}
 	line := func(at int64) ([]byte, error) { return d.TranscriptFrom(ctx, s.User, s.Claude, at, chatPiece) }
-	out, begins, err := pageBefore(transcriptOf(ctx, d, s), line, s.Claude, p, deskSeen(ctx, d, s))
+	seen := deskSeen(ctx, d, s)
+	seen.ends = map[string]callEnd{}
+	out, begins, err := pageBefore(transcriptOf(ctx, d, s), line, s.Claude, p, seen)
 	switch {
 	case errors.Is(err, os.ErrNotExist): // nothing was said yet
 		if p.before == "" {
@@ -236,6 +238,11 @@ func chatPageOf(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, p chatP
 		return empty, nil
 	}
 	out.Status = chatStatus(s)
+	from := int64(0)
+	if older, err := parseDeskPos(*out.Older); err == nil {
+		from = older.at
+	}
+	out.Ended = endedCalls(ctx, d, s, from, out.Messages, seen)
 	return out, nil
 }
 

@@ -317,6 +317,9 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/chat/sessions/{id}/messages/{message}/out` | tailscale | your own client | take a message that stands unsent in the input box out of it: its writer, or an admin |
 | `POST /v1/chat/sessions/{id}/answer` | tailscale | your own client | answer the question it asks |
 | `POST /v1/chat/sessions/{id}/settings` | tailscale | your own client | switch its model or effort, from its next turn on |
+| `POST /v1/chat/sessions/{id}/stop` | tailscale | your own client | end the answer that is being written, and not the session |
+| `POST /v1/chat/sessions/{id}/read` | tailscale | your own client | how far the caller has read a chat with an agent |
+| `GET /v1/chat/sessions/{id}/tools/{call}` | tailscale | your own client | one call of a tool, with what went in and out |
 | `GET /v1/agents/{slot}/chat` | tailscale | your own client | what a slot is at, for `agents.watch` |
 | `GET /v1/agents/{slot}/chat/messages` | tailscale | your own client | its session's messages, held open for new ones |
 | `GET /v1/agents/{slot}/chat/stream` | tailscale | your own client | it as it goes, `text/event-stream`, from one task to the next |

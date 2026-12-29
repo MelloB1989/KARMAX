@@ -323,8 +323,9 @@ other work meanwhile, and do not ask twice: `fleetctl request ls` shows what is
 open.
 
 A question or a choice for a person **always** goes out this way, with a
-`--choice id=label` for each choice, and in `--body` what you recommend and
-what waits for it. A comment on an issue reaches nobody: write it in addition,
+`--choice id=label` for each choice, `--suggest <id> --why "<one line>"` for the
+one you recommend, and in `--body` what waits for it. They may answer in their own
+words instead. A comment on an issue reaches nobody: write it in addition,
 and write the answer there too.
 
 What cannot be undone (delete, deploy, send, pay, merge) you ask with
