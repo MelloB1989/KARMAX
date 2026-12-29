@@ -169,7 +169,7 @@ func SentForRequest(st *store.Store, log *zap.Logger, t store.AgentTurn, since t
 		if _, seen := others[s.Turn]; seen || slices.Contains(its, s.Turn) {
 			continue
 		}
-		other, err := turnOfAnother(st, t, s.Turn)
+		other, err := turnOfAnother(st, t.EventID, s.Turn)
 		if err != nil {
 			log.Warn("could not read what a turn that sent was for", zap.String("turn", s.Turn), zap.Error(err))
 		}
@@ -233,12 +233,12 @@ func onLedger(ledger []comms.SendRecord, r store.StoredChannelMessage) bool {
 }
 
 // turnOfAnother reports whether the turn the ledger knows by id is shown to have
-// worked on something else than t's request.
-func turnOfAnother(st *store.Store, t store.AgentTurn, id string) (bool, error) {
+// worked on something else than request.
+func turnOfAnother(st *store.Store, request, id string) (bool, error) {
 	if strings.HasPrefix(id, WorkflowTurn) {
 		// A workflow's question sends under an id its request does not know: any
-		// of those may be this one's, if it is such a question.
-		return t.EventKind != RequestAsk, nil
+		// of those may be this one's, or of a workflow that this one started.
+		return false, nil
 	}
 	events, err := store.ReadTwice(func() ([]string, error) { return st.EventsOfBatch(id) })
 	if err != nil {
@@ -248,7 +248,7 @@ func turnOfAnother(st *store.Store, t store.AgentTurn, id string) (bool, error) 
 		events = []string{id} // no lane turn: it goes by its event's id
 	}
 	for _, e := range events {
-		if others, err := eventOfAnother(st, t.EventID, e); err != nil || !others {
+		if others, err := eventOfAnother(st, request, e); err != nil || !others {
 			return false, err
 		}
 	}
@@ -256,8 +256,9 @@ func turnOfAnother(st *store.Store, t store.AgentTurn, id string) (bool, error) 
 }
 
 // eventOfAnother reports whether an event is shown to be about something else
-// than request. The end of a delegation never is: which request it was started
-// for is written down as a guess when several are in flight (delegationOrigin).
+// than request. Only a message and another request are: anything else, such as a
+// scheduled job, a timer or the end of a delegation, the request may have
+// started itself, and nothing reliable says whether it did.
 func eventOfAnother(st *store.Store, request, event string) (bool, error) {
 	if event == request {
 		return false, nil
@@ -270,7 +271,14 @@ func eventOfAnother(st *store.Store, request, event string) (bool, error) {
 		f.turn, f.ok, err = st.AgentTurnByEvent(event)
 		return f, err
 	})
-	return err == nil && row.ok && row.turn.EventKind != string(bus.EventDelegationDone), err
+	if err != nil || !row.ok {
+		return false, err
+	}
+	switch row.turn.EventKind {
+	case string(bus.EventCommsMessage), RequestAsk, RequestChat:
+		return true, nil
+	}
+	return false, nil
 }
 
 // besideBeforeStart says whether something else may have been at work at a time

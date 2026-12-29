@@ -509,6 +509,59 @@ func TestATaskIsToldWhatItsRequestsDelegationsLedToSending(t *testing.T) {
 	}
 }
 
+// A request may start a scheduled job, a timer or a workflow, and what their
+// turns sent may be its doing. A message and another request are not.
+func TestATaskIsToldWhatItsRequestMayHaveStarted(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	for _, kind := range []string{agent.RequestChat, agent.RequestAsk, string(bus.EventCommsMessage)} {
+		t.Run(kind, func(t *testing.T) {
+			rt := sessionRuntime(t)
+			row := interruptedRequest(t, rt, "req-starts", kind)
+			journalledTurn(t, rt, "job-1", bus.EventScheduledJob, nil)
+			journalledTurn(t, rt, "timer-1", bus.EventTimerFired, nil)
+			journalledTurn(t, rt, "webhook-1", bus.EventWebhookFired, nil)
+			journalledTurn(t, rt, "evt-other", bus.EventCommsMessage, nil)
+			interruptedRequest(t, rt, "ask-other", agent.RequestAsk)
+			interruptedRequest(t, rt, "chat-other", agent.RequestChat)
+			for id, events := range map[string][]string{"lane-job": {"evt-other", "job-1"}, "lane-message": {"evt-other"}} {
+				if err := rt.store.StartTurnBatch(store.TurnBatch{ID: id, AgentID: "nexus", EventIDs: events, Lanes: []string{"x"}, StartedAt: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sends := []struct {
+				turn string
+				told bool
+			}{
+				{"job-1", true},
+				{"timer-1", true},
+				{"webhook-1", true},
+				{agent.WorkflowTurn + "1", true},
+				{"lane-job", true},
+				{"lane-message", false},
+				{"evt-other", false},
+				{"ask-other", false},
+				{"chat-other", false},
+			}
+			for i, s := range sends {
+				wentOut(t, rt, i, "", "a-client", "sent by "+s.turn, s.turn)
+				onTheWire(t, rt, "on its way by "+s.turn, s.turn, comms.SendPending, true)
+			}
+			own, perhaps := agent.SentForRequest(rt.store, rt.log, row, row.StartedAt)
+			if len(own) != 0 {
+				t.Errorf("told as the request's own: %q", own)
+			}
+			told := strings.Join(perhaps, "\n")
+			for _, s := range sends {
+				for _, text := range []string{"sent by ", "on its way by "} {
+					if strings.Contains(told, `"`+text+s.turn+`"`) != s.told {
+						t.Errorf("%s%s: told should be %v: %s", text, s.turn, s.told, told)
+					}
+				}
+			}
+		})
+	}
+}
+
 // onTheWire puts a send on the ledger alone, as a process leaves it that dies
 // before the message's row is stored.
 func onTheWire(t *testing.T, rt *KarmaxRuntime, text, turn string, state comms.SendState, wire bool) {
