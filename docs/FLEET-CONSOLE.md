@@ -372,7 +372,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/hosts` | full | `fleetctl host ls` | the build hosts (`[]fleetapi.BuildHost`): fleet.yaml's and the temporary ones |
 | `POST /v1/hosts` | full | `fleetctl host add` | a temporary build host until its time, once it has answered (`fleetapi.HostRequest`) |
 | `DELETE /v1/hosts/{name}` | full | `fleetctl host rm` | no new job there, wait up to `drain` for its jobs, then forget it; 0s stops them and queues them again; 409 while some still run |
-| `GET /v1/jobs` | full, console, relay | `fleetctl jobs` | compute jobs and build host load (`fleetapi.JobBoard`) |
+| `GET /v1/jobs` | full, console, relay | `fleetctl jobs`, `fleetctl job ls` | compute jobs, why each queued one waits (`why`), and build host load (`fleetapi.JobBoard`) |
 | `POST /v1/jobs` | full, relay | `fleetctl job run` | a compute job on a build host |
 | `GET /v1/jobs/{id}` | full, console, relay | `fleetctl job` | one job |
 | `POST /v1/jobs/{id}/cancel` | full, relay | `fleetctl job cancel` | stop a job and clean up after it |

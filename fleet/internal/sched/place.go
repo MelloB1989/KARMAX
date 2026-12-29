@@ -162,10 +162,12 @@ func Place(cfg Config, hosts []Host, active, queue []Job, past Past, now time.Ti
 			order = slices.Insert(slices.Delete(order, at, at+1), 0, j) // it goes first, or its host is kept for nothing
 		}
 	}
+	type young struct {
+		ask Ask
+		is  []int
+	}
+	var ahead []young // jobs before this one that have no room either, and have not waited long
 	for _, j := range order {
-		if j.Queued.IsZero() || now.Sub(j.Queued) < cfg.starveAfter() {
-			continue
-		}
 		if cause, _ := capped(j); cause != "" {
 			continue
 		}
@@ -173,6 +175,17 @@ func Place(cfg Config, hosts []Host, active, queue []Job, past Past, now time.Ti
 		if len(is) == 0 || slices.ContainsFunc(is, func(i int) bool {
 			_, ok := score(hosts[i], used[i], j.Ask, oc)
 			return ok || keeps[i] != nil
+		}) {
+			continue
+		}
+		if j.Queued.IsZero() || now.Sub(j.Queued) < cfg.starveAfter() {
+			ahead = append(ahead, young{j.Ask, is})
+			continue
+		}
+		// Where one before it needs as much, no smaller job passes this one: it only waits for its turn.
+		if slices.ContainsFunc(ahead, func(y young) bool {
+			return y.ask.CPU >= j.Ask.CPU && y.ask.MemMB >= j.Ask.MemMB && y.ask.DiskMB >= j.Ask.DiskMB &&
+				!slices.ContainsFunc(is, func(i int) bool { return !slices.Contains(y.is, i) })
 		}) {
 			continue
 		}

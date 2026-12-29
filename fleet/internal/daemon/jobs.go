@@ -1218,7 +1218,7 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 		}
 	}
 	if len(queue) == 0 {
-		f.waits(sched.Past{}, nil)
+		f.setWaits(sched.Past{}, nil)
 		return
 	}
 	sc := f.schedConfig()
@@ -1233,7 +1233,7 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 	}
 	f.saveKeeps(past.Keeps, plan.Keeps)
 	past.Keeps = plan.Keeps
-	defer func() { f.waits(past, why) }()
+	defer func() { f.setWaits(past, why) }()
 	placed := map[string]bool{}
 	for _, p := range plan.Placed {
 		if f.placeJob(byID[p.Job], p.Host, perHost, now) {
@@ -1344,8 +1344,8 @@ func (f *Fleet) saveKeeps(was, is []sched.Keep) {
 	}
 }
 
-// waits remembers what the last placement went by and why it left jobs in the queue.
-func (f *Fleet) waits(past sched.Past, why map[string]string) {
+// setWaits remembers what the last placement went by and why it left jobs in the queue.
+func (f *Fleet) setWaits(past sched.Past, why map[string]string) {
 	f.sched.mu.Lock()
 	f.sched.past, f.sched.why = past, why
 	f.sched.mu.Unlock()
