@@ -36,6 +36,7 @@ const (
 
 	tokenFile  = "owner.token"
 	listenFile = "listen"
+	lockFile   = "lock" // held while a host runs
 )
 
 // Tailscale is what the host asks of tailscaled: *tailnet.Local.
@@ -203,7 +204,7 @@ func Run(ctx context.Context, o Options) error {
 	defer ln.Close()
 	loopback = ln.Addr().String()
 	_, port, _ := net.SplitHostPort(loopback)
-	unlock, err := lock(filepath.Join(o.Dir, "lock"))
+	unlock, err := lock(filepath.Join(o.Dir, lockFile))
 	if err != nil {
 		return err
 	}
@@ -425,13 +426,33 @@ func taken(ctx context.Context, addr string, err error) error {
 	return errors.New("this machine already serves a desk (fleetd): add it with fleetdesk hosts add")
 }
 
+// Running says that a host runs on the state in dir: it holds the folder's
+// lock. The owner's token is sent only then, for its port is anybody's while
+// it is down.
+func Running(dir string) bool {
+	f, err := os.Open(filepath.Join(dir, lockFile))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+}
+
 // lock is one host per state folder, whatever its port.
 func lock(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	for range 10 { // Running holds it for a moment
+		if err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	if err != nil {
 		f.Close()
 		return nil, fmt.Errorf("another fleetdesk host uses %s", filepath.Dir(path))
 	}

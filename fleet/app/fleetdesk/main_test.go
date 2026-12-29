@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/MelloB1989/karmax/fleet/internal/deskhost"
@@ -64,7 +65,42 @@ func fakeHost(t *testing.T, h string, code int, answer any) *[]fleetapi.AccessCh
 		os.WriteFile(filepath.Join(dir, "listen"), []byte(strings.TrimPrefix(s.URL, "http://")), 0o600)); err != nil {
 		t.Fatal(err)
 	}
+	lock, err := os.Create(filepath.Join(dir, "lock")) // as a host that runs holds it
+	if err == nil {
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
 	return &got
+}
+
+// The token goes to a host that runs, never to whatever else has its port.
+func TestTheTokenIsSentOnlyToAHostThatRuns(t *testing.T) {
+	h, asked := home(t), false
+	s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
+	defer s.Close()
+	dir := filepath.Join(h, ".config", "fleetdesk", "host")
+	if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, "owner.token"), []byte(testToken), 0o600),
+		os.WriteFile(filepath.Join(dir, "listen"), []byte(strings.TrimPrefix(s.URL, "http://")), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string) {
+		for _, args := range [][]string{{"host", "ls"}, {"host", "deny", "x"}, {"host", "forget", "x"}, {"host", "allow", "x", "--yes"}} {
+			if _, err := fleetdesk(args...); err == nil || !strings.Contains(err.Error(), "does not run") {
+				t.Errorf("%s, %v: %v", when, args, err)
+			}
+		}
+	}
+	check("no lock was ever made")
+	if err := os.WriteFile(filepath.Join(dir, "lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("the lock is free")
+	if asked {
+		t.Error("something else on the port was asked")
+	}
 }
 
 func TestHostWordsReachTheHost(t *testing.T) {

@@ -104,6 +104,8 @@ func tailscale() deskhost.Tailscale {
 	return &tailnet.Local{Socket: "/var/run/tailscale/tailscaled.sock"}
 }
 
+var errNotRunning = errors.New("the host does not run, so no device gets in: start it with fleetdesk host")
+
 // ask is a request to the host that runs on this machine, for its devices.
 func ask(ctx context.Context, dir, method string, in, out any) error {
 	tok, err := deskhost.Token(dir)
@@ -112,6 +114,9 @@ func ask(ctx context.Context, dir, method string, in, out any) error {
 	}
 	if err != nil {
 		return err
+	}
+	if !deskhost.Running(dir) {
+		return errNotRunning
 	}
 	b, err := json.Marshal(in)
 	if err != nil {
@@ -128,7 +133,7 @@ func ask(ctx context.Context, dir, method string, in, out any) error {
 	c := &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := c.Do(req)
 	if errors.Is(err, syscall.ECONNREFUSED) {
-		return errors.New("the host does not run, so no device gets in: start it with fleetdesk host")
+		return errNotRunning
 	}
 	if err != nil {
 		return err
