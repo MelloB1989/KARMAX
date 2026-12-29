@@ -1137,6 +1137,24 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		return l, nil
 	})
+	route("DELETE "+api.PathList+"/{chat}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		o, err := opsAs[interface {
+			EndDevpod(ctx context.Context, chat, by string) error
+		}](ops)
+		if err != nil {
+			return nil, err
+		}
+		by := "operator"
+		if c := callerOf(r); c != nil && c.Login != "" {
+			by = c.Login
+		}
+		if err := o.EndDevpod(r.Context(), r.PathValue("chat"), by); errors.Is(err, daemon.ErrNoDevpod) {
+			return nil, notFound{err}
+		} else if err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+	})
 	route("GET /v1/quota", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		qs, err := ops.Quota()
 		if all, lent := lentAgents(r); !all && err == nil {

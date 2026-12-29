@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -117,3 +118,18 @@ func (f *Fleet) DevpodList() (api.List, error) {
 	}
 	return f.devpods.List(), nil
 }
+
+// EndDevpod destroys a chat's devpod alone, for an admin.
+func (f *Fleet) EndDevpod(ctx context.Context, chat, by string) error {
+	if f.devpods == nil || !f.devpods.Has(chat) {
+		return ErrNoDevpod
+	}
+	if err := f.devpods.End(ctx, chat); err != nil {
+		return err
+	}
+	f.Log("devpod of chat %s: ended by %s", chat, by)
+	return f.db.AddDevpodAccess(chat, api.Record{Time: time.Now(), Login: by, How: api.Ended})
+}
+
+// ErrNoDevpod is a chat without a devpod now.
+var ErrNoDevpod = errors.New("this chat has no devpod now")

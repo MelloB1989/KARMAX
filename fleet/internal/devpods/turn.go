@@ -119,6 +119,13 @@ func (m *Manager) Stop(ctx context.Context, chat, turn string) error {
 	return err
 }
 
+// Has says a chat has a devpod, or waits for one.
+func (m *Manager) Has(chat string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pods[chat] != nil
+}
+
 // End destroys the chat's devpod.
 func (m *Manager) End(ctx context.Context, chat string) error {
 	m.mu.Lock()

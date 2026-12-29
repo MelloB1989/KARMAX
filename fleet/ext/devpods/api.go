@@ -15,7 +15,8 @@ const (
 	PathBackup = "/backup"
 )
 
-// PathList: GET is List, for operators.
+// PathList: GET is List, for operators. DELETE + "/{chat}" ends a chat's
+// devpod: the chat goes on when its owner gives back the backup.
 const PathList = "/v1/devpods"
 
 // Events of a chat's stream when it is opened with ?access=1, which is what
@@ -86,6 +87,7 @@ const (
 	Late     = "late"
 	Gone     = "gone"  // the devpod asks no more
 	Wiped    = "wiped" // of a Record alone
+	Ended    = "ended" // of a Record alone: an admin, who is its Login, ended the devpod
 )
 
 // Access is what a chat may have, is asking for and had. No value is in it.

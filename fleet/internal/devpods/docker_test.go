@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +22,8 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/who"
 )
 
-// These run against a real docker, with the devpod's image, and leave nothing:
+// These run against a real docker, with the devpod's image, one at a time (a
+// manager removes the devpods it does not know), and leave nothing:
 //
 //	DEVPODS_TEST_IMAGE=fleet-devpod:latest go test ./internal/devpods -run Docker
 //
@@ -41,7 +43,7 @@ n=$(cat "$p/$new.jsonl" 2>/dev/null | wc -l)
 out=$(bash -c "$(sed -n 's/.*run: //p' <<< "$in" | tail -n 1)" 2>&1)
 jq -cn --arg i "$in" --arg o "$out" --arg l "$login" '{in: $i, out: $o, login: $l}' >> "$p/$new.jsonl"
 jq -cn --arg o "$out" '{type: "assistant", message: {content: [{type: "text", text: $o}]}}'
-jq -cn --arg o "$n before; ${login:0:9}; $out" '{type: "result", subtype: "success", is_error: false, result: $o}'
+jq -cn --arg o "$n before, login of ${#login}: $out" '{type: "result", subtype: "success", is_error: false, result: $o}'
 `
 
 type podRig struct {
@@ -49,7 +51,7 @@ type podRig struct {
 	pods  *Manager
 	chats *agentchat.Manager
 	rooms []accounts.Account
-	idle  string
+	idle  atomic.Value
 }
 
 func fakeLogin(account string) string { return "sk-ant-oat01-" + account + strings.Repeat("Zq7", 20) }
@@ -80,7 +82,7 @@ func newPodRig(t *testing.T, rooms ...accounts.Account) *podRig {
 	conf := custom.Config{Profiles: map[string]custom.Profile{"dev": {Devpod: true}}}
 	r.chats = &agentchat.Manager{DB: db, Dir: dir, Config: func() custom.Config {
 		p := conf.Profiles["dev"]
-		p.Idle = r.idle
+		p.Idle, _ = r.idle.Load().(string)
 		return custom.Config{Profiles: map[string]custom.Profile{"dev": p}}
 	}, Log: t.Logf, May: func(agentchat.Chat) bool { return true }, Free: func(string) (string, bool) { return "", false }}
 	b := access.New(time.Now, func(chat string, rec api.Record) { _ = db.AddDevpodAccess(chat, rec) })
@@ -205,7 +207,7 @@ func TestDockerAChatIsSavedAndResumed(t *testing.T) {
 	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10})
 	const setup = `git clone -q https://github.com/octocat/Hello-World.git r && cd r && git config user.email ada@example.com && git config user.name ada && git checkout -q -b topic && echo one > one && git add one && git commit -qm one && echo two > two && echo changed >> README && git status --short | wc -l`
 	id := r.open("ada", "run: "+setup)
-	if got := r.answer(id, 1); got != "0 before; [masked]; 2" && !strings.HasSuffix(got, "; 2") || strings.Contains(got, fakeLogin("a1")) {
+	if got := r.answer(id, 1); got != fmt.Sprintf("0 before, login of %d: 2", len(fakeLogin("a1"))) {
 		t.Fatalf("answer %q", got)
 	}
 	if s := r.chats.PodState(id); s == nil || s.State != api.Running {
@@ -241,10 +243,10 @@ func TestDockerAChatIsSavedAndResumed(t *testing.T) {
 	}
 
 	// It is destroyed as it sleeps, and nothing of it is left.
-	r.idle = "1s"
+	r.idle.Store("1s")
 	r.until("gone", func() bool { s := r.chats.PodState(id); return s.State == api.Lost && s.Backup == sum })
 	r.until("no container", func() bool { l, err := r.pods.list(context.Background()); return err == nil && len(l) == 0 })
-	r.idle = ""
+	r.idle.Store("")
 	r.send(id, "run: cd r && git log --format=%s -1 && git branch --show-current && cat one two && tail -n 1 README && ls")
 	time.Sleep(3 * time.Second)
 	if _, _, why := r.chats.Status(id); !strings.Contains(why, "backup") {
@@ -321,5 +323,62 @@ func TestDockerTwelveAtOnceOnSixAccounts(t *testing.T) {
 			continue
 		}
 		r.answer(id, 1)
+	}
+}
+
+func TestDockerTheNetworkAndTheUsers(t *testing.T) {
+	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10})
+	a, b := r.open("ada", "run: echo a"), r.open("bob", "run: echo b")
+	r.answer(a, 1)
+	r.answer(b, 1)
+	r.backup(a, "")
+	r.backup(b, "")
+	ip, err := r.pods.docker(context.Background(), nil, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{.Gateway}}{{end}}", name(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, host, _ := strings.Cut(strings.TrimSpace(string(ip)), " ")
+	if got := r.in(b, "nohup python3 -m http.server 8099 > /dev/null 2>&1 & sleep 1; curl -s -m 3 -o /dev/null -w %{http_code} http://127.0.0.1:8099/"); got != "200" {
+		t.Fatalf("the other's own server: %q", got)
+	}
+	for _, at := range []string{other + ":8099", host + ":22", "169.254.169.254:80", "10.0.0.1:80", "192.168.0.1:80", "100.100.100.100:53"} {
+		if got := r.in(a, "timeout 3 bash -c 'exec 3<>/dev/tcp/"+strings.ReplaceAll(at, ":", "/")+"' 2>/dev/null && echo open || echo closed"); got != "closed" {
+			t.Errorf("%s from a devpod: %s", at, got)
+		}
+	}
+	if got := r.in(a, "curl -s -m 10 -o /dev/null -w %{http_code} https://github.com"); got != "200" {
+		t.Errorf("the internet: %q", got)
+	}
+	if got := r.in(a, "kill -9 1 7 2>&1 | wc -l; cat /proc/1/environ 2>&1 | wc -c; sudo -n id 2>/dev/null; id -u; grep -c 'CapEff:.0*$' /proc/self/status"); !strings.HasSuffix(got, "10002\n1") {
+		t.Errorf("the user: %q", got)
+	}
+	if got := r.in(a, "echo alive"); got != "alive" {
+		t.Errorf("devpod-link could be stopped: %q", got)
+	}
+	if out, err := r.pods.docker(context.Background(), nil, "inspect", name(a)); err != nil || strings.Contains(string(out), "sk-ant") {
+		t.Errorf("docker inspect has the login (%v)", err)
+	}
+}
+
+func TestDockerARestartOfFleetdKeepsDevpods(t *testing.T) {
+	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10})
+	id := r.open("ada", "run: echo a > a; echo made")
+	r.answer(id, 1)
+	r.backup(id, "")
+	again := &Manager{Config: r.pods.Config, Docker: target.Exec{}, Awake: r.pods.Awake, Rooms: r.pods.Rooms, Login: fakeLogin,
+		Live: r.pods.Live, Changed: func() {}, Broker: access.New(time.Now, nil), Log: t.Logf}
+	if _, known := again.State(id); known {
+		t.Error("it is known before the machine was asked")
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { again.Run(ctx); close(done) }()
+	defer func() { stop(); <-done }()
+	r.until("it is known again", func() bool { s, known := again.State(id); return known && s == api.Running })
+	if l := again.List(); len(l.Devpods) != 1 || l.Devpods[0].Account != "a1" || l.Devpods[0].Owner != "ada" {
+		t.Errorf("listed %+v", l)
+	}
+	if got := r.in(id, "cat work/a"); got != "a" {
+		t.Errorf("its files: %q", got)
 	}
 }

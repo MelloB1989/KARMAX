@@ -63,7 +63,7 @@ func (m *Manager) podState(c *Chat) *devpods.State {
 	switch {
 	case state != "":
 		return &devpods.State{State: state}
-	case c.Pod == nil:
+	case !c.hadPod():
 		return &devpods.State{State: devpods.None}
 	case !known && c.On == PodAgent:
 		return &devpods.State{State: devpods.Starting}
@@ -71,12 +71,15 @@ func (m *Manager) podState(c *Chat) *devpods.State {
 	return &devpods.State{State: devpods.Lost, Backup: c.Pod.Backup}
 }
 
+// hadPod says that something is lost with a chat's devpod: before its first answer nothing is.
+func (c *Chat) hadPod() bool { return c.Pod != nil && (c.Pod.Backup != "" || c.Session != "") }
+
 // podFor is PodAgent when a chat that waits has its devpod, and asks for it when not. m.mu is held.
 func (m *Manager) podFor(c *Chat, p custom.Profile, now time.Time) string {
 	if !p.Devpod || m.Pods == nil {
 		return ""
 	}
-	if state, known := m.Pods.State(c.ID); state == "" && c.Pod != nil {
+	if state, known := m.Pods.State(c.ID); state == "" && c.hadPod() {
 		if !known {
 			m.Pods.Find()
 			return ""
