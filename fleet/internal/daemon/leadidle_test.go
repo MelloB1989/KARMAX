@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
@@ -16,6 +17,7 @@ import (
 type idleDesk struct {
 	*homeDesk
 	status string
+	shells bool
 	ended  time.Time
 }
 
@@ -26,6 +28,7 @@ func (d *idleDesk) List(ctx context.Context, n int) (fleetapi.DeskList, error) {
 	for i := range l.Sessions {
 		s := &l.Sessions[i]
 		s.Label, s.Status, s.Busy = "lead wordcount", d.status, d.status == fleetapi.StatusWorking
+		s.Shells = d.shells
 		s.Note = &fleetapi.DeskNote{Kind: fleetapi.NoteDone, At: d.ended}
 	}
 	return l, err
@@ -166,7 +169,7 @@ func TestALeadThatWorksOrWaitsIsNotTold(t *testing.T) {
 	}
 }
 
-func TestWhatALeadDealtWithBeginsTheRoundsAnew(t *testing.T) {
+func TestWhatALeadDealtWithIsOutAndTheRestKeepsItsRounds(t *testing.T) {
 	t.Parallel()
 	f, d, _, p := idleFleet(t)
 	if err := f.assign("agent-05", "T2", p.Lead, t0); err != nil {
@@ -185,8 +188,8 @@ func TestWhatALeadDealtWithBeginsTheRoundsAnew(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.is(fleetapi.StatusIdle, after(21))
-	at, texts = nudges(t, f, d, p, 21, 40)
-	if !slices.Equal(at, []int{31}) || strings.Contains(texts[0], "T2") {
+	at, texts = nudges(t, f, d, p, 21, 60)
+	if !slices.Equal(at, []int{43}) || strings.Contains(texts[0], "T2") {
 		t.Errorf("told at %v: %q", at, texts)
 	}
 }
@@ -208,7 +211,7 @@ func TestALeadIsToldOfAReadyPlanTaskOnlyWhileAnAgentIsFree(t *testing.T) {
 		t.Errorf("told at %v: %q", at, texts)
 	}
 	f.cfg.Projects.AutoDispatch = ptr(true)
-	if err := f.db.SetLeadIdle(p.ID, ledger.LeadIdle{}); err != nil {
+	if err := f.db.ForgetLeadNudges(p.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	if at, texts := nudges(t, f, d, p, 200, 220); len(at) != 0 {
@@ -276,5 +279,225 @@ func TestThePlansPassNudgesAndStandingDoesNot(t *testing.T) {
 	f.remind(t.Context(), "agent-03", s, s.at, time.Hour, after(500))
 	if l := d.toldLead(); len(l) != n {
 		t.Errorf("reminded too: %q", l[n:])
+	}
+}
+
+// busyFor has agent-03 in a turn, with no new message, or out of it.
+func busyFor(f *Fleet, on bool) {
+	set(f, "agent-03", func(s *reconcile.State) {
+		if s.Phase = reconcile.Standby; on {
+			s.Phase = reconcile.Working
+		}
+	})
+}
+
+// Whatever happens around a report, the lead is told of it 3 times and the operator once, until it does something.
+func TestATurnOfTheAgentsOrAnotherWordDoesNotBeginTheRoundsAnew(t *testing.T) {
+	t.Parallel()
+	for name, around := range map[string]func(t *testing.T, f *Fleet, p ledger.Project, m int){
+		"a turn an hour": func(_ *testing.T, f *Fleet, _ ledger.Project, m int) { busyFor(f, m%60 < 5) },
+		"another report an hour": func(t *testing.T, f *Fleet, p ledger.Project, m int) {
+			if m%60 == 0 {
+				writes(t, f, p.Lead, "", "still finished", after(m))
+				wakes(f, after(m))
+			}
+		},
+		"a progress note": func(t *testing.T, f *Fleet, p ledger.Project, m int) {
+			if m%60 == 0 {
+				writes(t, f, p.Lead, ledger.KindProgress, "tidying", after(m))
+			}
+		},
+		"a peer's word": func(t *testing.T, f *Fleet, _ ledger.Project, m int) {
+			if m%60 == 0 {
+				if err := f.db.AddRelay(ledger.Relay{From: "agent-05", To: "agent-03", Task: "T1", Text: "hi", At: after(m), Delivered: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, d, _, p := idleFleet(t)
+			writes(t, f, p.Lead, "", "finished", after(1))
+			wakes(f, after(2))
+			var at []int
+			alerts := len(alertsOf(f))
+			for m := 3; m <= 12*60; m++ {
+				around(t, f, p, m)
+				l, _ := nudges(t, f, d, p, m, m)
+				at = append(at, l...)
+			}
+			if len(at) != 3 {
+				t.Errorf("the lead was told %d times, at %v", len(at), at)
+			}
+			if l := alertsOf(f)[alerts:]; len(l) != 1 || !strings.Contains(l[0], "task T1") {
+				t.Errorf("the operator was told %q", l)
+			}
+			busyFor(f, false)
+			// A follow-up is an act: the report after it is another thing.
+			if err := f.db.AddRelay(ledger.Relay{From: p.Lead, To: "agent-03", Task: "T1", Text: "more", At: after(800), Delivered: true}); err != nil {
+				t.Fatal(err)
+			}
+			writes(t, f, p.Lead, "", "more is done", after(801))
+			wakes(f, after(802))
+			if at, _ := nudges(t, f, d, p, 802, 830); len(at) != 1 {
+				t.Errorf("after a follow-up and a new report told at %v", at)
+			}
+		})
+	}
+}
+
+func TestAFailedMergeQueuedAgainIsAnAct(t *testing.T) {
+	t.Parallel()
+	f, _, _, p := idleFleet(t)
+	n := ledger.LeadNudge{Told: 4, At: t0}
+	if err := f.db.SetLeadNudges(p.ID, map[string]ledger.LeadNudge{"report:T1:1:1": n, "report:T10:1:1": n}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := f.db.AddMerge(ledger.Merge{Project: p.ID, Task: "T1", Repo: "wordcount", Branch: "b", Base: "main", At: t0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.requeue(t.Context(), &p, &ledger.Merge{ID: id, Project: p.ID, Task: "T1", State: ledger.MergeFailed, Review: ledger.GatePassed, CI: ledger.GatePassed}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := f.db.LeadNudges(p.ID); err != nil || len(l) != 1 || l["report:T10:1:1"].Told != 4 {
+		t.Errorf("%v, %v", l, err)
+	}
+}
+
+// A lead that left a command running waits for it, for 2 hours at most.
+func TestALeadWhoseCommandRunsWaitsTwoHoursAtMost(t *testing.T) {
+	t.Parallel()
+	for name, status := range map[string]string{"a shell": fleetapi.StatusIdle, "a turn's work": fleetapi.StatusBackground} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, d, _, p := idleFleet(t)
+			writes(t, f, p.Lead, "", "finished", after(1))
+			wakes(f, after(2))
+			d.is(status, t0)
+			d.shells = status == fleetapi.StatusIdle
+			at, texts := nudges(t, f, d, p, 3, 160)
+			if !slices.Equal(at, []int{120, 150}) {
+				t.Fatalf("told at %v, want at 120 and 150", at)
+			}
+			if !strings.Contains(texts[0], "Your background command still runs since your turn ended at 8 Oct 12:00 UTC") || strings.Contains(texts[1], "background command") {
+				t.Errorf("want its command named once: %q", texts)
+			}
+		})
+	}
+	f, d, _, p := idleFleet(t)
+	writes(t, f, p.Lead, "", "finished", after(1))
+	wakes(f, after(2))
+	d.shells = true
+	at, _ := nudges(t, f, d, p, 3, 60)
+	d.shells = false
+	if l, _ := nudges(t, f, d, p, 61, 70); len(at) != 0 || !slices.Equal(l, []int{61}) {
+		t.Errorf("told at %v while it ran and at %v after it", at, l)
+	}
+}
+
+// The next task of the same agent is no act on the one before.
+func TestTheNextTaskIsNoActOnTheOneBefore(t *testing.T) {
+	t.Parallel()
+	f, _, _, p := idleFleet(t)
+	writes(t, f, p.Lead, "", "finished", after(1))
+	for _, task := range []string{"T2", ""} {
+		if err := f.db.AddRelay(ledger.Relay{From: p.Lead, To: "agent-03", Task: task, Text: "next", At: after(30), Delivered: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.CloseTask("T1", after(20), "done", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		tk, err := f.db.Task("T1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i, err := f.taskForLead(p, tk, nil, after(60)); err != nil || i == nil || i.key != "report:T1:"+strings.Split(i.key, ":")[2]+":0" {
+			t.Errorf("after a word about %q: %+v, %v", task, i, err)
+		}
+	}
+}
+
+// A question of the lead to a person counts for 4 waking hours, and for what waits for the answer.
+func TestAnOldQuestionToAPersonDoesNotSilenceTheRest(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		task  string // the question's
+		asked int
+		want  []int
+	}{
+		"about this task":             {"T1", 3, []int{243, 273}}, // 4 hours later
+		"about another task":          {"T2", 3, []int{12, 42, 162}},
+		"about nothing in particular": {"", 3, []int{243, 273}},
+		"from before the report":      {"", 0, []int{12, 42, 162}},
+		"about this task, 3 days old": {"T1", -3 * 24 * 60, []int{12, 42, 162}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, d, _, p := idleFleet(t)
+			if err := f.db.AddRelay(ledger.Relay{From: p.Lead, To: ledger.Operator, Task: c.task, Kind: ledger.KindQuestion, Text: "ship?", At: after(c.asked), Delivered: true}); err != nil {
+				t.Fatal(err)
+			}
+			writes(t, f, p.Lead, "", "finished", after(1))
+			wakes(f, after(2))
+			if at, texts := nudges(t, f, d, p, 2, 300); !slices.Equal(at, c.want) {
+				t.Errorf("told at %v, want %v: %q", at, c.want, texts)
+			}
+		})
+	}
+}
+
+// The lead is told at any hour, a person from 8 in the morning.
+func TestTheOperatorHearsOfAnIdleLeadInTheMorning(t *testing.T) {
+	t.Parallel()
+	f, d, _, p := idleFleet(t)
+	writes(t, f, p.Lead, "", "finished", after(7*60))
+	wakes(f, after(7*60+1))
+	alerts := len(alertsOf(f))
+	if at, _ := nudges(t, f, d, p, 7*60+1, 20*60-1); len(at) != 3 { // from 19:00 to 7:59
+		t.Errorf("the lead was told at %v", at)
+	}
+	if l := alertsOf(f)[alerts:]; len(l) != 0 {
+		t.Fatalf("a person was told at night: %q", l)
+	}
+	nudges(t, f, d, p, 20*60, 21*60)
+	if l := alertsOf(f)[alerts:]; len(l) != 1 || !strings.Contains(l[0], "task T1") {
+		t.Errorf("in the morning told %q", l)
+	}
+}
+
+func TestATaskOutsideThePlanIsOutOnceTheLeadReadItBack(t *testing.T) {
+	t.Parallel()
+	f, d, _, p := idleFleet(t)
+	writes(t, f, p.Lead, "", "finished", after(1))
+	wakes(f, after(2))
+	if at, texts := nudges(t, f, d, p, 2, 20); len(at) != 1 || !strings.Contains(texts[0], "fleetctl result T1") {
+		t.Fatalf("told at %v: %q", at, texts)
+	}
+	r, err := f.Result("T1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.LeadRead(p.ID, "T1", r.Reports)
+	if at, texts := nudges(t, f, d, p, 21, 400); len(at) != 0 {
+		t.Errorf("told at %v: %q", at, texts)
+	}
+}
+
+// remind_leads is the switch, not close_reported_after.
+func TestTheReminderHasItsOwnSwitch(t *testing.T) {
+	t.Parallel()
+	f, d, _, p := idleFleet(t)
+	var never config.OffDuration
+	f.cfg.Tasks.CloseReportedAfter = &never
+	writes(t, f, p.Lead, "", "finished", after(1))
+	wakes(f, after(2))
+	if at, _ := nudges(t, f, d, p, 2, 20); len(at) != 1 {
+		t.Errorf("told at %v with closing off", at)
+	}
+	f.cfg.Tasks.RemindLeads = ptr(false)
+	if at, _ := nudges(t, f, d, p, 21, 100); len(at) != 0 {
+		t.Errorf("told at %v though switched off", at)
 	}
 }

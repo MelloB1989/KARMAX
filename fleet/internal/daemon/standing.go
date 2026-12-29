@@ -363,10 +363,10 @@ func (f *Fleet) closeStanding(ctx context.Context, name string, s *standing, due
 	if !due {
 		return ledger.Kept{}, false
 	}
-	if read, err := f.leadHasRead(ctx, s); err != nil {
+	if read, err := f.leadHasRead(s); err != nil {
 		return kept("its lead cannot be looked at: "+err.Error(), "its lead has not read the report yet")
 	} else if !read {
-		return kept(t.Assigner+" has had no turn since the report", "its lead has not read the report yet")
+		return kept(t.Assigner+" has neither read the report (fleetctl result "+t.ID+") nor acted on it", "its lead has not read the report yet")
 	}
 	f.stand.mu.Lock()
 	wait, why := f.stand.retry[t.ID], f.stand.open[t.ID]
@@ -389,34 +389,36 @@ func (f *Fleet) closeStanding(ctx context.Context, name string, s *standing, due
 	return ledger.Kept{}, f.closeReported(name, s, now)
 }
 
-// leadHasRead says that a project's lead who gave the task has dealt with the
-// report: it read it (wait --new), wrote to someone since, or ended a turn
-// since. Anybody else's report was theirs once it was handed over.
-func (f *Fleet) leadHasRead(ctx context.Context, s *standing) (bool, error) {
-	lead := s.task.Assigner
-	if p, err := f.leadProject(lead); err != nil || p == "" {
+// resultCursor is the reader under which the ledger keeps what of a task a project's lead has read back (LeadRead).
+func resultCursor(project string) string { return "result:" + project }
+
+// LeadRead records that a project's lead read a task back (fleetctl result), with these reports.
+func (f *Fleet) LeadRead(project, task string, reports []ledger.Relay) {
+	if len(reports) > 0 {
+		f.logErr("ledger: what the lead of "+project+" read", f.db.SetCursor(task, resultCursor(project), reports[len(reports)-1].ID))
+	}
+}
+
+// leadHasRead says that a project's lead who gave the task has dealt with the report: it read the task back since, or
+// had its branch merged. That its session was told of the report, or that it wrote something, does not show that. A
+// follow-up needs no look here: the report is no longer the last word then. Anybody else's report was theirs once it
+// was handed over.
+func (f *Fleet) leadHasRead(s *standing) (bool, error) {
+	p, err := f.leadProject(s.task.Assigner)
+	if err != nil || p == "" {
 		return err == nil, err
 	}
-	if seen, err := f.db.Cursor(s.task.ID, lead); err != nil || seen >= s.Last.ID {
+	if seen, err := f.db.Cursor(s.task.ID, resultCursor(p)); err != nil || seen >= s.Last.ID {
 		return err == nil, err
 	}
-	if wrote, err := f.db.WroteSince(lead, s.Last.ID); err != nil || wrote {
-		return err == nil, err
-	}
-	d := f.leadDesk()
-	if d == nil {
-		return false, nil
-	}
-	l, err := d.List(ctx, 0)
-	if err != nil {
-		return false, err
-	}
-	for _, x := range l.Sessions {
-		if x.Name == lead && x.Owner == "" {
-			return !x.Busy && x.Note != nil && x.Note.Kind == fleetapi.NoteDone && x.Note.At.After(s.at), nil
-		}
-	}
-	return false, nil
+	ms, err := f.db.Merges(p, false)
+	return err == nil && mergedSince(ms, s.task.ID, s.Last.At), err
+}
+
+func mergedSince(ms []ledger.Merge, task string, at time.Time) bool {
+	return slices.ContainsFunc(ms, func(m ledger.Merge) bool {
+		return m.Task == task && m.State == ledger.MergeMerged && !m.Merged.Before(at)
+	})
 }
 
 // stillAway brings what a task's agent left on its host into canonical, as
@@ -500,7 +502,7 @@ func (f *Fleet) remind(ctx context.Context, name string, s *standing, asked time
 	if !s.RemindedUp.IsZero() || now.Before(asked.Add(after)) {
 		return
 	}
-	if id, err := f.leadProject(to); err != nil || id != "" {
+	if id, err := f.leadProject(to); err != nil || id != "" && f.cfg.Tasks.RemindsLeads() {
 		f.logErr("ledger", err)
 		return // a lead is told while it stands idle, with all else that waits for it (leadidle.go)
 	}

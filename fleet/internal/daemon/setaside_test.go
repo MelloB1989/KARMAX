@@ -175,3 +175,109 @@ func TestEnableAndANewLoginEndSettingAside(t *testing.T) {
 		t.Error("enable did not end it")
 	}
 }
+
+// A try without an answer proves nothing: it does not keep an agent aside for ever.
+func TestSetAsideEndsWhenTheTriesGetNoAnswer(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		say    string
+		proof  func(f *Fleet, account string, at time.Time)
+		backAt int // minutes; -1 for never
+	}{
+		"no answer":                      {sayProxy, nil, 31},
+		"no answer, then a quota probe":  {sayProxy, func(f *Fleet, a string, at time.Time) { f.probeWorked(context.Background(), a, at) }, 10},
+		"no answer, then a relay":        {sayProxy, func(f *Fleet, _ string, at time.Time) { f.relayLogin(context.Background(), "agent-01", nil, at) }, 10},
+		"the answer is no, and a probe":  {sayRefused, func(f *Fleet, a string, at time.Time) { f.probeWorked(context.Background(), a, at) }, -1},
+		"the answer is no, then a relay": {sayRefused, func(f *Fleet, _ string, at time.Time) { f.relayLogin(context.Background(), "agent-01", nil, at) }, 10},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, boxes := newPool(t)
+			asking(f, boxes, c.say)
+			f.setAside(t.Context(), "agent-01", t0)
+			account, back := f.worker("agent-01").Account, -1
+			for m := 1; m <= 90 && back < 0; m++ {
+				if m == 10 && c.proof != nil {
+					c.proof(f, account, after(m))
+				}
+				tries(f, after(m))
+				if f.ineligible(signedRow(t, f, "agent-01")) == "" {
+					back = m
+				}
+			}
+			if back != c.backAt {
+				t.Errorf("back after %d minutes, want %d", back, c.backAt)
+			}
+			if l := alertsOf(f); c.backAt == 10 && (len(l) == 0 || !strings.Contains(l[len(l)-1], "works again")) || c.backAt == 31 && len(l) != 1 {
+				t.Errorf("told %q", l)
+			}
+		})
+	}
+}
+
+// A probe that worked between the start and the first try counts once that try gets no answer.
+func TestAProbeBeforeTheFirstTryCounts(t *testing.T) {
+	t.Parallel()
+	f, boxes := newPool(t)
+	asking(f, boxes, sayProxy)
+	f.setAside(t.Context(), "agent-01", t0)
+	f.probeWorked(t.Context(), f.worker("agent-01").Account, t0.Add(10*time.Second))
+	if signedRow(t, f, "agent-01").SetAside.IsZero() {
+		t.Error("back before its own login was tried")
+	}
+	tries(f, t0.Add(30*time.Second))
+	if r := signedRow(t, f, "agent-01"); f.ineligible(r) != "" {
+		t.Errorf("not back: %s", f.ineligible(r))
+	}
+}
+
+// At night an agent is set aside all the same, and a person hears of it in the morning, if it still is.
+func TestASetAsideAtNightIsToldInTheMorning(t *testing.T) {
+	t.Parallel()
+	night, morning := t0.Add(12*time.Hour), t0.Add(20*time.Hour) // midnight, 8:00
+	for name, c := range map[string]struct {
+		toldAt, backAt time.Time
+		want           []string
+	}{
+		"back before the morning": {night, night.Add(time.Hour), nil},
+		"back later":              {night, morning.Add(time.Hour), []string{"is set aside", "works again"}},
+		"told in the evening":     {t0, night, []string{"is set aside", "works again"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, boxes := newPool(t)
+			a := asking(f, boxes, sayRefused)
+			a.answer(sayProxy)
+			f.setAside(t.Context(), "agent-01", c.toldAt)
+			if signedRow(t, f, "agent-01").SetAside.IsZero() {
+				t.Fatal("not set aside")
+			}
+			before := len(alertsOf(f))
+			quiet := func(at time.Time) {
+				if n := len(alertsOf(f)); !f.cfg.Requests.Awake(at) && n != before {
+					t.Errorf("told at %s: %q", at, alertsOf(f))
+				}
+			}
+			quiet(c.toldAt)
+			for at := c.toldAt.Add(time.Minute); at.Before(morning.Add(2 * time.Hour)); at = at.Add(10 * time.Minute) {
+				if !at.Before(c.backAt) {
+					f.loginWorked(t.Context(), "agent-01", at)
+				} else {
+					f.setAside(t.Context(), "agent-01", at)
+				}
+				f.checkLogins(at)
+				f.loginWG.Wait()
+				quiet(at)
+			}
+			l := alertsOf(f)
+			if len(l) != len(c.want) {
+				t.Fatalf("told %q, want %q", l, c.want)
+			}
+			for i, w := range c.want {
+				if !strings.Contains(l[i], w) {
+					t.Errorf("told %q, want %q", l[i], w)
+				}
+			}
+		})
+	}
+}

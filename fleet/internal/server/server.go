@@ -1055,7 +1055,13 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if err := own(r, ops, r.PathValue("id")); err != nil {
 			return nil, err
 		}
-		return ops.Result(r.PathValue("id"))
+		res, err := ops.Result(r.PathValue("id"))
+		if p, ok := leadOf(r); ok && err == nil {
+			if l, ok := ops.(leadReader); ok {
+				l.LeadRead(p, res.Task.ID, res.Reports)
+			}
+		}
+		return res, err
 	}, and(readers, guest)...)
 	route("GET /v1/guide", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return map[string]string{"text": guide.Text()}, nil
@@ -1785,6 +1791,11 @@ type leadKey struct{}
 func leadOf(r *http.Request) (string, bool) {
 	p, ok := r.Context().Value(leadKey{}).(string)
 	return p, ok && p != ""
+}
+
+// leadReader hears that a project's lead read a task back (*daemon.Fleet).
+type leadReader interface {
+	LeadRead(project, task string, reports []ledger.Relay)
 }
 
 type leadNameKey struct{}

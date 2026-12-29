@@ -14,7 +14,12 @@ type Tasks struct {
 	// that asks may go unanswered before a reminder. Default 1h; 0 is off: then
 	// a follow-up opens no closed task again either.
 	CloseReportedAfter *OffDuration `yaml:"close_reported_after"`
+	// RemindLeads tells a project's lead that stands idle of what waits for it, and then the operator; on unless false.
+	RemindLeads *bool `yaml:"remind_leads"`
 }
+
+// RemindsLeads is RemindLeads with its default.
+func (t Tasks) RemindsLeads() bool { return t.RemindLeads == nil || *t.RemindLeads }
 
 // OffDuration is a duration that may be a bare 0, for off.
 type OffDuration time.Duration

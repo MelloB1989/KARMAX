@@ -104,6 +104,30 @@ func TestALeadReachesOnlyItsOwnTasks(t *testing.T) {
 	}
 }
 
+// readFake hears what a lead read back.
+type readFake struct {
+	leadFake
+	read *[]string
+}
+
+func (f readFake) LeadRead(project, task string, _ []ledger.Relay) {
+	*f.read = append(*f.read, project+" "+task)
+}
+
+// A task that its lead reads back is noted as read; anybody else's look is not.
+func TestALeadsResultIsNotedAsRead(t *testing.T) {
+	t.Parallel()
+	f, tok := leadHandler()
+	var read []string
+	h := Handler(readFake{leadFake{f}, &read}, tok, nil)
+	for _, c := range [][2]string{{"full", "T-own"}, {"lead-token", "T-web"}, {"lead-token", "T-own"}} {
+		do(t, h, "GET", "/v1/tasks/"+c[1], c[0], "")
+	}
+	if !slices.Equal(read, []string{"shop T-own"}) {
+		t.Errorf("read %q", read)
+	}
+}
+
 // A lead's lists are its own: its tasks, its inbox.
 func TestALeadsListsAreItsOwn(t *testing.T) {
 	t.Parallel()

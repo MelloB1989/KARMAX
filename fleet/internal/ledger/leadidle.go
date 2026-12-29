@@ -2,45 +2,89 @@ package ledger
 
 import (
 	"database/sql"
-	"errors"
-	"strings"
 	"time"
 )
 
-// lead_idle is how often fleetd told an idle lead of what waits for it, and of what (daemon/leadidle.go).
+// lead_nudges is how often fleetd told of a thing that waits for a project's idle lead (daemon/leadidle.go). A row stays
+// when its thing is out of sight for a while.
 const leadIdleSchema = `
-CREATE TABLE IF NOT EXISTS lead_idle (project TEXT PRIMARY KEY, keys TEXT NOT NULL, rounds INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS lead_nudges (project TEXT NOT NULL, key TEXT NOT NULL, told INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (project, key));
 `
 
-// LeadIdle is what an idle lead was told: Keys name the things, Rounds counts the times, At is the last one.
-type LeadIdle struct {
-	Keys   []string
-	Rounds int
-	At     time.Time
+// LeadNudge is how many times fleetd told of one thing, and when last.
+type LeadNudge struct {
+	Told int
+	At   time.Time
 }
 
-// LeadIdle reads what a project's idle lead was told; zero when nothing.
-func (db *DB) LeadIdle(project string) (LeadIdle, error) {
-	var l LeadIdle
-	var keys string
-	var at int64
-	err := db.sql.QueryRow(`SELECT keys, rounds, at FROM lead_idle WHERE project=?`, project).Scan(&keys, &l.Rounds, &at)
-	if errors.Is(err, sql.ErrNoRows) {
-		return l, nil
+// LeadNudges reads what fleetd told of a project's things, by their keys.
+func (db *DB) LeadNudges(project string) (map[string]LeadNudge, error) {
+	rows, err := db.sql.Query(`SELECT key, told, at FROM lead_nudges WHERE project=?`, project)
+	if err != nil {
+		return nil, err
 	}
-	l.Keys, l.At = strings.Fields(keys), time.Unix(at, 0)
-	return l, err
+	defer rows.Close()
+	out := map[string]LeadNudge{}
+	for rows.Next() {
+		var key string
+		var n LeadNudge
+		var at int64
+		if err := rows.Scan(&key, &n.Told, &at); err != nil {
+			return nil, err
+		}
+		n.At = time.Unix(at, 0)
+		out[key] = n
+	}
+	return out, rows.Err()
 }
 
-// SetLeadIdle records what a project's idle lead was told; no rounds forgets it.
-func (db *DB) SetLeadIdle(project string, l LeadIdle) error {
-	if l.Rounds == 0 {
-		_, err := db.sql.Exec(`DELETE FROM lead_idle WHERE project=?`, project)
+// SetLeadNudges records what fleetd told of a project's things, all or none; one told of 0 times is forgotten.
+func (db *DB) SetLeadNudges(project string, ns map[string]LeadNudge) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
 		return err
 	}
-	_, err := db.sql.Exec(`INSERT OR REPLACE INTO lead_idle(project, keys, rounds, at) VALUES(?,?,?,?)`,
-		project, strings.Join(l.Keys, " "), l.Rounds, l.At.Unix())
+	defer tx.Rollback()
+	for key, n := range ns {
+		if n.Told == 0 {
+			_, err = tx.Exec(`DELETE FROM lead_nudges WHERE project=? AND key=?`, project, key)
+		} else {
+			_, err = tx.Exec(`INSERT OR REPLACE INTO lead_nudges(project, key, told, at) VALUES(?,?,?,?)`, project, key, n.Told, n.At.Unix())
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ForgetLeadNudges forgets the things of a project whose key begins with prefix.
+func (db *DB) ForgetLeadNudges(project, prefix string) error {
+	_, err := db.sql.Exec(`DELETE FROM lead_nudges WHERE project=? AND substr(key, 1, ?)=?`, project, len(prefix), prefix)
 	return err
+}
+
+// WordsAbout is what was filed under a task, and what else its agent was sent since the first of that, oldest first and
+// without the texts. What never got to its receiver is left out.
+func (db *DB) WordsAbout(task, agent string) ([]Relay, error) {
+	rows, err := db.sql.Query(`SELECT id, COALESCE(sender,''), COALESCE(recipient,''), at, COALESCE(kind,'report'), COALESCE(task,'') FROM relays
+		WHERE (task=? OR recipient=? AND id>(SELECT MIN(id) FROM relays WHERE task=?))
+		AND (sender=? OR COALESCE(delivered,0) OR error IN (?,?,?)) ORDER BY id`, task, agent, task, agent, Sending, Interrupted, Held)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Relay
+	for rows.Next() {
+		var r Relay
+		var at int64
+		if err := rows.Scan(&r.ID, &r.From, &r.To, &at, &r.Kind, &r.Task); err != nil {
+			return nil, err
+		}
+		r.At = time.Unix(at, 0)
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // LeadToldLately says that a lead's session was told of a message after since, or is still to be (lead_mail).
@@ -51,40 +95,52 @@ func (db *DB) LeadToldLately(project string, relay int64, since time.Time) (bool
 	return is, err
 }
 
-// LeadAwaits says what a project's lead, by any of its names, waits for: "a build" (a job of its own, or a merge's
-// checks) or "a person" (a request or an approval it asked for, or its unanswered question to a person or to one of
-// people); "" for nothing.
-func (db *DB) LeadAwaits(project string, leads, people []string, now time.Time) (string, error) {
+// LeadBuilds says that a project's lead, by any of its names, waits for a build: a job of its own, or a merge's checks.
+func (db *DB) LeadBuilds(project string, leads []string) (bool, error) {
+	args := append([]any{project, MergeRunning, MergeWaiting, GatePending, JobQueued, JobStarting, JobRunning}, idsOf(leads, func(s string) string { return s })...)
+	var is bool
+	err := db.sql.QueryRow(`SELECT EXISTS (SELECT 1 FROM merges WHERE project=? AND (state=? OR state=? AND ci=? AND COALESCE(ci_job,'')<>''))
+		OR EXISTS (SELECT 1 FROM jobs WHERE state IN (?,?,?) AND agent IN (`+placeholders(len(leads))+`))`, args...).Scan(&is)
+	return is, err
+}
+
+// LeadAsk is what a lead asked a person and has no answer to; Task is the task it is about, "" when it names none.
+type LeadAsk struct {
+	Task string
+	At   time.Time
+}
+
+// LeadAsks is what a project's lead, by any of its names, asked a person, or one of people, and has no answer to: a
+// request, an approval or a question.
+func (db *DB) LeadAsks(project string, leads, people []string, now time.Time) ([]LeadAsk, error) {
 	in := "(" + placeholders(len(leads)) + ")"
 	names := idsOf(leads, func(s string) string { return s })
-	args := func(l ...any) []any { return l }
-	asked := append(append(args(KindQuestion), names...), idsOf(people, func(s string) string { return s })...)
-	asked = append(append(asked, names...), KindAnswer)
-	for _, c := range []struct {
-		what, q string
-		args    []any
-	}{
-		{"a build", `SELECT 1 FROM jobs WHERE state IN (?,?,?) AND agent IN ` + in, append(args(JobQueued, JobStarting, JobRunning), names...)},
-		{"a build", `SELECT 1 FROM merges WHERE project=? AND (state=? OR state=? AND ci=? AND COALESCE(ci_job,'')<>'')`,
-			args(project, MergeRunning, MergeWaiting, GatePending)},
-		{"a person", `SELECT 1 FROM requests WHERE project=? AND state='open' AND asker IN ` + in, append(args(project), names...)},
-		{"a person", `SELECT 1 FROM approvals WHERE state=? AND expires>? AND COALESCE(kind,'')<>? AND agent IN ` + in, append(args(Pending, now.Unix(), ApprovalMemory), names...)},
-		// Answered as in openWork.
-		{"a person", `SELECT 1 FROM relays q WHERE q.kind=? AND q.sender IN ` + in + `
-			AND (q.recipient LIKE '%@%' OR q.recipient IN (` + placeholders(len(people)) + `))
-			AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.recipient IN ` + in + ` AND a.id>q.id
-				AND (a.reply_to=q.id OR (q.thread IS NOT NULL AND a.thread=q.thread) OR (q.task IS NOT NULL AND a.task=q.task)
-					OR (q.thread IS NULL AND q.task IS NULL AND (a.kind=? OR a.sender=q.recipient))))`, asked},
-	} {
-		var is bool
-		if err := db.sql.QueryRow(`SELECT EXISTS (`+c.q+`)`, c.args...).Scan(&is); err != nil {
-			return "", err
-		}
-		if is {
-			return c.what, nil
-		}
+	args := append([]any{project}, names...)
+	args = append(append(args, Pending, now.Unix(), ApprovalMemory), names...)
+	args = append(append(append(args, KindQuestion), names...), idsOf(people, func(s string) string { return s })...)
+	args = append(append(args, names...), KindAnswer)
+	rows, err := db.sql.Query(`SELECT '', created FROM requests WHERE project=? AND state='open' AND asker IN `+in+`
+		UNION ALL SELECT COALESCE(task,''), at FROM approvals WHERE state=? AND expires>? AND COALESCE(kind,'')<>? AND agent IN `+in+`
+		UNION ALL SELECT COALESCE(q.task,''), q.at FROM relays q WHERE q.kind=? AND q.sender IN `+in+`
+			AND (q.recipient LIKE '%@%' OR q.recipient IN (`+placeholders(len(people))+`))
+			AND NOT EXISTS (SELECT 1 FROM relays a WHERE a.recipient IN `+in+` AND a.id>q.id
+				AND (a.reply_to=q.id OR (q.thread IS NOT NULL AND a.thread=q.thread) OR (q.task IS NOT NULL AND a.task=q.task AND a.sender IS NOT (SELECT agent FROM tasks WHERE id=q.task))
+					OR (q.thread IS NULL AND q.task IS NULL AND (a.kind=? OR a.sender=q.recipient))))`, args...) // answered as in openWork, but not by the word of the task's agent
+	if err != nil {
+		return nil, err
 	}
-	return "", nil
+	defer rows.Close()
+	var out []LeadAsk
+	for rows.Next() {
+		var q LeadAsk
+		var at int64
+		if err := rows.Scan(&q.Task, &at); err != nil {
+			return nil, err
+		}
+		q.At = time.Unix(at, 0)
+		out = append(out, q)
+	}
+	return out, rows.Err()
 }
 
 // EscalatedAt is when the orchestrator was told that a question waits (MarkEscalated), zero when it was not.

@@ -503,17 +503,23 @@ func (d *turnDesk) set(turn time.Time, busy bool) {
 	d.turn, d.busy = turn, busy
 }
 
-func TestALeadsTaskClosesOnlyAfterATurnOfTheLead(t *testing.T) {
+func TestALeadsTaskClosesOnlyOnceTheLeadDealtWithIt(t *testing.T) {
 	t.Parallel()
 	for name, turn := range map[string]func(t *testing.T, f *Fleet, d *turnDesk){
-		"it ended a turn": func(_ *testing.T, _ *Fleet, d *turnDesk) { d.set(t0.Add(70*time.Minute), false) },
-		"it read it": func(t *testing.T, f *Fleet, _ *turnDesk) {
-			if err := f.db.SetCursor("T1", "lead-shop", 1000); err != nil {
+		"it read it back": func(t *testing.T, f *Fleet, _ *turnDesk) {
+			r, err := f.Result("T1")
+			if err != nil {
 				t.Fatal(err)
 			}
+			f.LeadRead("shop", "T1", r.Reports)
 		},
-		"it wrote since": func(t *testing.T, f *Fleet, _ *turnDesk) {
-			if err := f.Tell(context.Background(), "lead-shop", "agent-05", "go on", t0.Add(70*time.Minute)); err != nil {
+		"it had the branch merged": func(t *testing.T, f *Fleet, _ *turnDesk) {
+			id, err := f.db.AddMerge(ledger.Merge{Project: "shop", Task: "T1", Repo: "shop", Branch: "b", Base: "main", At: t0.Add(70 * time.Minute)})
+			if err == nil {
+				at := t0.Add(71 * time.Minute)
+				err = f.db.UpdateMerge(id, ledger.MergeUpdate{State: ptr(ledger.MergeMerged), Merged: &at}, at)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -525,17 +531,23 @@ func TestALeadsTaskClosesOnlyAfterATurnOfTheLead(t *testing.T) {
 			f.SetLeadDesk(d)
 			says(t, f, "lead-shop", finalReport, "", t0.Add(time.Minute))
 			now := tick(f, 90*time.Minute)
-			if w := rowOf(f, "agent-03", now).Waits; !taskOpen(t, f, "T1") || w == nil || !strings.Contains(w.Open, "no turn since") {
+			if w := rowOf(f, "agent-03", now).Waits; !taskOpen(t, f, "T1") || w == nil || !strings.Contains(w.Open, "neither read the report") {
 				t.Fatalf("waits = %+v", w)
 			}
-			d.set(t0, true)
-			if tick(f, 91*time.Minute); !taskOpen(t, f, "T1") {
-				t.Fatal("closed in the lead's turn")
+			// A turn, a word to somebody and a wait that handed the report over are no act on it.
+			d.set(t0.Add(80*time.Minute), false)
+			if err := f.Tell(context.Background(), "lead-shop", "agent-05", "go on", t0.Add(80*time.Minute)); err != nil {
+				t.Fatal(err)
 			}
-			d.set(t0, false)
+			if err := f.db.SetCursor("T1", "lead-shop", 1000); err != nil {
+				t.Fatal(err)
+			}
+			if tick(f, 91*time.Minute); !taskOpen(t, f, "T1") {
+				t.Fatal("closed unread")
+			}
 			turn(t, f, d)
 			if tick(f, 92*time.Minute); taskOpen(t, f, "T1") {
-				t.Fatal("still open after the lead's turn")
+				t.Fatal("still open after the lead dealt with it")
 			}
 		})
 	}

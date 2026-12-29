@@ -588,9 +588,11 @@ type DeadLogin struct {
 	ProbeTold   bool `json:"probe_told,omitempty"`
 	SessionTold bool `json:"session_told,omitempty"`
 	// Aside is since when the account's workers are passed over because a task could not start on one for its login:
-	// before the login counts as dead, and until it works. AsideTold is as ProbeTold.
+	// before the login counts as dead, and until it works. AsideTold is as ProbeTold; AsideBack says you are still to be
+	// told that it works again. Of both you are told outside the quiet hours only.
 	Aside     time.Time `json:"aside,omitzero"`
 	AsideTold bool      `json:"aside_told,omitempty"`
+	AsideBack bool      `json:"aside_back,omitempty"`
 	// On is the worker whose container's login was refused, Refused when, and
 	// Print tells that login from the next one (a hash).
 	On      string    `json:"on,omitempty"`

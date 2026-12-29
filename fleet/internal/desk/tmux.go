@@ -221,6 +221,7 @@ type pane struct {
 	proc     int       // its process
 	line     string    // what has its terminal now, as kept (run.go); "" when not told
 	shown    string    // its name, as listed
+	shells   bool      // its turn is over, and commands it started run on
 }
 
 // panes is every session on the server, in one call; none when no server
