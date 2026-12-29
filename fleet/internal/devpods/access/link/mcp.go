@@ -60,7 +60,7 @@ func (q question) check() error {
 		label := strings.TrimSpace(c.Label)
 		if label == "" {
 			errs = append(errs, errors.New(at+"label is missing"))
-		} else if slices.Contains(labels, label) {
+		} else if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, label) }) {
 			errs = append(errs, errors.New(at+"its label is there twice"))
 		}
 		labels = append(labels, label)

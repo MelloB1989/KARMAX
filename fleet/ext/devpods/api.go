@@ -133,12 +133,13 @@ const (
 // List is every devpod there is.
 type List struct {
 	Devpods []Devpod `json:"devpods"`
-	Waiting int      `json:"waiting"` // chats in the queue
+	Waiting int      `json:"waiting"` // people in the queue
 }
 
+// Devpod is one person's, with all their chats that are open.
 type Devpod struct {
-	Chat    string    `json:"chat"`
 	Owner   string    `json:"owner"`
+	Chats   int       `json:"chats"` // of the owner's, in it or on their way in
 	State   string    `json:"state"`
 	Account string    `json:"account"`       // the fleet's account it runs on
 	Use     *float64  `json:"use,omitempty"` // of that account's nearest limit, in percent; left out when it is not known

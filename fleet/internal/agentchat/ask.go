@@ -160,7 +160,7 @@ func readAsk(s string) (*fleetapi.ChatQuestion, error) {
 			return nil, fmt.Errorf("choice %d has no label", i+1)
 		}
 		if slices.ContainsFunc(in.Choices[:i], func(p fleetapi.ChatOption) bool { return strings.EqualFold(p.Label, o.Label) }) {
-			return nil, fmt.Errorf("two choices are called %q", o.Label)
+			return nil, fmt.Errorf("choice %d has the label of another one", i+1)
 		}
 		if o.Suggested {
 			suggested++

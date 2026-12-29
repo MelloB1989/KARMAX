@@ -35,7 +35,7 @@ func TestADevpodsBriefSaysHowToAsk(t *testing.T) {
 	if err := (&Manager{}).prepare(context.Background(), h, Turn{Files: "sum"}, custom.Profile{Devpod: true}, "Be kind."); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Be kind.", "/home/dev/work/RESTORE.md", "mcp__fleet__ask"} {
+	for _, want := range []string{"Be kind.", "~/work/RESTORE.md", "mcp__fleet__ask"} {
 		if !strings.Contains(h.got, want) {
 			t.Errorf("the brief lacks %q", want)
 		}

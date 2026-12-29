@@ -189,9 +189,9 @@ devpods:
   # per_account: 2         # on one Claude account at once
   # accounts: []           # the only accounts to use; default all of the agents'
   # cpu: 2                 # at most; cpu_share: 0.5 is what one has while the others are busy
-  # mem_gb: 2
+  # mem_gb: 3
   # disk_gb: 5
-  # processes: 256
+  # processes: 512
   # dns: [1.1.1.1, 8.8.8.8]   # public addresses: private ones cannot be reached from a devpod
 ```
 

@@ -3,9 +3,10 @@
 # masked is no part of it, and without the mask there is no backup.
 set -eu; set -o pipefail; umask 077
 chat=$1 session=$2 most=$3
-o=/home/dev/.devpod/export
-p=/home/dev/.claude/projects/-home-dev-work
-rm -rf /home/dev/.devpod/export; mkdir "$o" "$o/session" "$o/git"
+work=$HOME/work o=$HOME/.devpod/export kept=$HOME/.devpod/kept
+p=$HOME/.claude/projects/${work//[^A-Za-z0-9]/-}
+cd "$HOME"
+rm -rf .devpod/export; mkdir "$o" "$o/session" "$o/git"
 # masked FROM TO: 0 when nothing was masked, 3 when something was; it ends the script on any other.
 masked() {
   local r=0
@@ -22,21 +23,28 @@ while IFS= read -r -d '' f; do # what its subagents wrote
 done < <(find "$p" -mindepth 2 -type f -size -20M -print0)
 
 left='[]' git='[]' n=0
+# What the last backup could not give is still said while its note is there.
+if [ -e "$work/RESTORE.md" ] && [ -e "$kept/left.json" ]; then left=$(jq -c . "$kept/left.json"); fi
 leave() { left=$(jq -c --arg p "$1" --arg w "$2" '. + [{path: $p, why: $w}]' <<< "$left"); }
 export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
+declare -A first # a repo's own folder → its first checkout: the others are worktrees of that one
 while IFS= read -r -d '' g; do
-  r=${g%/.git}; at=${r#/home/dev/work}; at=${at#/}; at=${at:-.}
+  r=${g%/.git}; at=${r#"$work"}; at=${at#/}; at=${at:-.}
   n=$((n + 1))
   cd "$r"
+  if ! repo=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then leave "$at" "git cannot read it"; continue; fi
   head=$(git rev-parse -q --verify HEAD || :)
   url=$(git remote get-url origin 2>/dev/null || :)
   if [ -z "$head" ]; then leave "$at" "it has no commit"; continue; fi
-  if [ -n "$(git rev-list -n 1 --branches HEAD --not --remotes)" ]; then
+  of=${first[$repo]:-}
+  if [ -z "$of" ]; then first[$repo]=$at refs=(--branches HEAD) not=(--remotes)
+  else refs=(HEAD) not=(--branches --remotes); fi # its branches are in the first one's
+  if [ -n "$(git rev-list -n 1 "${refs[@]}" --not "${not[@]}")" ]; then
     # A bundle is compressed, so the mask is asked about what is in it.
-    if ! git log -p --binary --text --format=raw --branches HEAD --not --remotes > "$o/log"; then
+    if ! git log -p --binary --text --format=raw "${refs[@]}" --not --remotes > "$o/log"; then
       leave "$at" "its unpushed commits could not be read"
     elif masked "$o/log" /dev/null; then
-      git bundle create -q "$o/git/$n.bundle" --branches HEAD --not --remotes || leave "$at" "its commits could not be bundled"
+      git bundle create -q "$o/git/$n.bundle" "${refs[@]}" --not --remotes || leave "$at" "its commits could not be bundled"
     else leave "$at" "its unpushed commits have a value in them that was handed over"; fi
   fi
   : > "$o/diff"; : > "$o/text"
@@ -48,9 +56,21 @@ while IFS= read -r -d '' g; do
       else leave "$at" "what is not committed has a value in it that was handed over"; fi
     fi
   else leave "$at" "what is not committed could not be read"; fi
-  git=$(jq -c --arg n "$n" --arg p "$at" --arg u "$url" --arg h "$head" --arg b "$(git symbolic-ref -q --short HEAD || :)" \
-    '. + [{n: $n, path: $p, url: $u, head: $h, branch: $b}]' <<< "$git")
-done < <(find /home/dev/work -maxdepth 4 -name .git -type d -prune -print0 | sort -z)
+  git=$(jq -c --arg n "$n" --arg p "$at" --arg u "$url" --arg h "$head" --arg b "$(git symbolic-ref -q --short HEAD || :)" --arg of "$of" \
+    '. + [{n: $n, path: $p, url: $u, head: $h, branch: $b, of: $of}]' <<< "$git")
+done < <(for t in d f; do find "$work" -maxdepth 4 -name .git -type $t -prune -print0 | sort -z; done)
+# What could not be put back the last time goes along until its files in ~/work/restore are removed.
+for e in "$kept"/*.entry; do
+  k=${e##*/}; k=${k%.entry}
+  [ -e "$e" ] && { [ -e "$work/restore/$k.bundle" ] || [ -e "$work/restore/$k.diff" ]; } || continue
+  n=$((n + 1)); at=$(jq -r .path "$e")
+  for x in bundle diff; do
+    [ -e "$kept/$k.$x" ] || continue
+    if masked "$kept/$k.$x" /dev/null; then cp "$kept/$k.$x" "$o/git/$n.$x"
+    else leave "$at" "its $x from the last backup has a value in it that was handed over"; fi
+  done
+  git=$(jq -c --arg n "$n" --slurpfile e "$e" '. + [$e[0] + {n: $n}]' <<< "$git")
+done
 cd "$o"
 pack() {
   jq -cn --arg c "$chat" --arg s "$session" --argjson g "$git" --argjson l "$left" '{v: 1, chat: $c, session: $s, git: $g, left_out: $l}' > manifest.raw
@@ -59,14 +79,15 @@ pack() {
 }
 pack
 if [ "$(stat -c %s backup.part)" -gt "$most" ]; then # the chat itself is worth more than nothing
-  rm -rf /home/dev/.devpod/export/git; mkdir git
+  rm -rf ./git; mkdir git
   leave . "with the work of its checkouts it is too large"; git='[]'; pack
 fi
 size=$(stat -c %s backup.part)
 [ "$size" -le "$most" ] || { echo "the session alone has $size bytes" >&2; exit 1; }
 sum=$(sha256sum < backup.part)
 sum=${sum%% *}
-mv backup.part "/home/dev/.devpod/backup-$sum.tar.gz"
-find /home/dev/.devpod -maxdepth 1 -name 'backup-*.tar.gz' ! -name "backup-$sum.tar.gz" -delete
-rm -rf /home/dev/.devpod/export
+mv backup.part "$HOME/.devpod/backup-$sum.tar.gz"
+cd "$HOME"
+find .devpod -maxdepth 1 -name 'backup-*.tar.gz' ! -name "backup-$sum.tar.gz" -delete
+rm -rf .devpod/export
 echo "$sum $size"

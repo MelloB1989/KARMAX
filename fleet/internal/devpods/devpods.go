@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,9 +29,13 @@ import (
 
 const (
 	linkUser = "10001:10001"
-	devUser  = "10002:10002"
+	// Each chat in a devpod is a user of its own, from firstUser on. No number is
+	// given twice in one devpod, and the image has names for no more than these.
+	firstUser = 10101
+	lastUser  = 10299
 
 	label   = "karmax.devpod"
+	owner   = "devpods.owner"
 	network = "devpods"
 	bridge  = "devpods0" // as net.nft has it
 
@@ -48,7 +54,7 @@ var netRules string
 type Config struct {
 	Exec       []string // the docker CLI prefix that reaches the machine
 	Image      string
-	Max        int // devpods at once
+	Max        int // devpods at once, each a person's
 	PerAccount int
 	Accounts   []string // the only ones to use, all when empty
 	CPU        float64  // at most; CPUShare while the others are busy
@@ -73,7 +79,7 @@ type Manager struct {
 	Login func(account string) string
 	// Use is how much of each account's nearest limit is used, in percent; nil when nobody knows.
 	Use func() map[string]*float64
-	// Live says a chat may have a devpod: one that has none is destroyed.
+	// Live says a chat may be in a devpod: one with none that may is destroyed.
 	Live func(chat string) bool
 	// Changed says that a chat's devpod is in another state.
 	Changed func()
@@ -81,7 +87,7 @@ type Manager struct {
 	Log     func(format string, args ...any)
 
 	mu      sync.Mutex
-	pods    map[string]*pod
+	pods    map[string]*pod      // by their owner's login, as key has it
 	limited map[string]time.Time // account → no turn before
 	why     map[string]string    // chat → why its last devpod did not start
 	find    bool                 // somebody waits to know which run
@@ -92,38 +98,38 @@ type Manager struct {
 	wg      sync.WaitGroup
 }
 
+// pod is one person's devpod, with all their chats in it.
 type pod struct {
-	chat, owner string
+	owner       string // as key has it
 	account     string // "" waits for one
 	state       string
 	asked       time.Time // since when it waits, or was asked for
 	since, last time.Time
-	backup      string // a file to begin from, removed once it is laid out
 	next        time.Time
 	tries       int
 	busy        bool // it is made, given another login or destroyed now
 	stop        context.CancelFunc
+	chats       map[string]*room
+	user        int // the last number given to a chat
 }
 
-func name(chat string) string { return "devpod-" + chat }
+// key is the one spelling of a login.
+func key(login string) string { return strings.ToLower(strings.TrimSpace(login)) }
+
+// name is a devpod's container: docker itself has no second one of a person's.
+func name(owner string) string {
+	sum := sha256.Sum256([]byte(owner))
+	return "devpod-" + hex.EncodeToString(sum[:8])
+}
 
 // docker runs one command of docker on the machine.
 func (m *Manager) docker(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
 	return m.Docker.Run(ctx, append(slices.Clone(m.Exec), args...), stdin)
 }
 
-// in runs a script in a devpod as devUser.
-func (m *Manager) in(ctx context.Context, stdin io.Reader, chat, script string, args ...string) ([]byte, error) {
-	return m.docker(ctx, stdin, inArgv(chat, script, args...)...)
-}
-
-func inArgv(chat, script string, args ...string) []string {
-	return append([]string{"exec", "-i", "-u", devUser, "-e", "HOME=/home/dev", "-w", "/home/dev", name(chat), "bash", "-c", script, "devpod"}, args...)
-}
-
 // noPod says that an error of docker's is a container that is not there, not a machine that does not answer.
 func noPod(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "No such container") || strings.Contains(err.Error(), "is not running"))
+	return errors.Is(err, errNoRoom) || err != nil && (strings.Contains(err.Error(), "No such container") || strings.Contains(err.Error(), "is not running"))
 }
 
 // Run looks after the devpods until ctx ends. They live on: the next fleetd finds them.
@@ -147,22 +153,26 @@ func (m *Manager) init() {
 	}
 }
 
-// Need asks for a chat's devpod, and says whether it can take a turn now.
-// Those that wait get theirs in the order they asked in.
+// Need asks for a chat's place in its owner's devpod, and says whether it can
+// take a turn now. People who wait get a devpod in the order they asked in.
 func (m *Manager) Need(chat, owner string, now time.Time) (ready bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.init()
-	p := m.pods[chat]
-	if p == nil {
-		m.pods[chat] = &pod{chat: chat, owner: owner, asked: now}
+	p := m.pod(owner, now)
+	r := p.chats[chat]
+	if r == nil {
+		p.chats[chat] = &room{chat: chat}
 		return false
 	}
 	if p.state != devpods.Running || p.busy || p.account == "" { // without an account it waits for another's login
 		return false
 	}
-	if m.limited[p.account].After(now) { // another account's login for this turn
+	if m.limited[p.account].After(now) { // another account's login for the next turns: those that run end on the old one
 		p.account, p.asked = "", now
+		return false
+	}
+	if !r.ready || r.busy || r.over {
 		return false
 	}
 	p.last = now
@@ -176,47 +186,50 @@ func (m *Manager) Find() {
 	m.find = true
 }
 
-// ErrThere is a backup for a chat that has a devpod.
+// ErrThere is a backup for a chat that is in a devpod.
 var ErrThere = errors.New("this chat has a devpod: a backup is taken when it is gone")
 
-// Restore asks for a new devpod made from a backup's file, which is the
-// manager's from then on when there is no error.
+// Restore asks for a chat's place made from a backup's file, in its owner's
+// devpod or a new one. The file is the manager's when there is no error.
 func (m *Manager) Restore(chat, owner, file string, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.init()
-	if p := m.pods[chat]; p != nil && (p.state != "" || p.busy || p.backup != "") {
+	p := m.pod(owner, now)
+	if r := p.chats[chat]; r != nil && (r.user != 0 || r.busy || r.backup != "") { // one that is on its way out too
 		return ErrThere
 	}
-	m.pods[chat] = &pod{chat: chat, owner: owner, asked: now, backup: file}
+	p.chats[chat] = &room{chat: chat, backup: file}
 	return nil
 }
 
-// State is a chat's devpod's: "" when there is none, and known is false while
+// State is a chat's devpod's: "" when the chat is in none, and known is false while
 // that cannot be said, because the machine has not answered since fleetd started.
 func (m *Manager) State(chat string) (state string, known bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	p := m.pods[chat]
+	p, r := m.room(chat)
 	switch {
-	case p == nil:
+	case r == nil:
 		return "", m.adopted
-	case p.state == "" && (p.account != "" || p.backup != ""):
+	case r.over:
+		return "", true
+	case p.state == "" && p.account == "" && r.backup == "":
+		return "", true
+	case p.state != devpods.Running || !r.ready:
 		return devpods.Starting, true
 	}
-	return p.state, true
+	return devpods.Running, true
 }
 
-// Place is a chat's place among those that wait for a devpod or an account, 0
-// when it does not; why is what kept its last start from working.
+// Place is the place of a chat's owner among those that wait for a devpod or an
+// account, 0 when they do not; why is what kept the chat's last start from working.
 func (m *Manager) Place(chat string) (place int, why string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	why = m.why[chat]
-	for i, p := range m.waiting() {
-		if p.chat == chat {
-			return i + 1, why
-		}
+	if p, r := m.room(chat); p != nil && !r.over {
+		return slices.Index(m.waiting(), p) + 1, why
 	}
 	return 0, why
 }
@@ -227,7 +240,7 @@ func (m *Manager) waiting() (out []*pod) {
 			out = append(out, p)
 		}
 	}
-	slices.SortFunc(out, func(a, b *pod) int { return cmp.Or(a.asked.Compare(b.asked), cmp.Compare(a.chat, b.chat)) })
+	slices.SortFunc(out, func(a, b *pod) int { return cmp.Or(a.asked.Compare(b.asked), cmp.Compare(a.owner, b.owner)) })
 	return out
 }
 
@@ -241,7 +254,10 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 	if sync {
 		m.synced = now
 	}
-	chats := slices.Collect(maps.Keys(m.pods))
+	var chats []string
+	for _, p := range m.pods {
+		chats = slices.AppendSeq(chats, maps.Keys(p.chats))
+	}
 	m.mu.Unlock()
 	dead := map[string]bool{}
 	for _, chat := range chats { // asked without the lock: who answers has one of their own
@@ -273,16 +289,21 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 		rooms[i].Limited = rooms[i].Limited || m.limited[rooms[i].Name].After(now)
 	}
 	open, made := map[string]int{}, 0
-	for chat, p := range m.pods {
-		if !p.busy && dead[chat] {
+	for _, p := range m.pods {
+		over := true
+		for chat, r := range p.chats {
+			over = over && dead[chat] && !r.busy
+		}
+		if over && !p.busy {
 			if p.state == "" { // nothing was made for it
-				m.forget(p)
+				m.forget(p, false)
 			} else if !now.Before(p.next) {
 				p.next = now.Add(syncEvery) // when its machine does not answer
-				m.do(p, func() { _ = m.destroy(ctx, chat) })
+				m.do(p, func() { _ = m.destroy(ctx, p) })
 			}
 			continue // what is on its way out keeps nobody waiting
 		}
+		m.rooms(ctx, p, dead, now)
 		if p.account != "" {
 			open[p.account]++
 		}
@@ -327,17 +348,41 @@ func (m *Manager) do(p *pod, f func()) {
 	}()
 }
 
-// forget drops what is known of a devpod that is not there. m.mu is held.
-func (m *Manager) forget(p *pod) {
+// forget drops a devpod that is not there. The chats that were not in it yet
+// keep their place, for a new one, unless it was given up. m.mu is held.
+func (m *Manager) forget(p *pod, keep bool) {
 	if p.stop != nil {
 		p.stop()
 	}
-	if p.backup != "" {
-		os.Remove(p.backup)
+	if m.pods[p.owner] != p {
+		return
 	}
-	if m.pods[p.chat] == p {
-		delete(m.pods, p.chat)
+	delete(m.pods, p.owner)
+	next := &pod{owner: p.owner, asked: time.Now(), chats: map[string]*room{}}
+	for chat, r := range p.chats {
+		switch {
+		case keep && r.user == 0 && !r.busy:
+			next.chats[chat] = r
+		case r.backup != "":
+			os.Remove(r.backup)
+		}
 	}
+	if len(next.chats) > 0 {
+		m.pods[p.owner] = next
+	}
+}
+
+// still says that nothing is done to a devpod or to a chat in it now. m.mu is held.
+func (p *pod) still() bool { return !p.busy && p.rest() }
+
+// rest says that nothing is done to a chat in a devpod now. m.mu is held.
+func (p *pod) rest() bool {
+	for _, r := range p.chats {
+		if r.busy {
+			return false
+		}
+	}
+	return true
 }
 
 // start makes a devpod; one that does not start is tried again, then given up.
@@ -348,21 +393,22 @@ func (m *Manager) start(ctx context.Context, p *pod) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.pods[p.chat] != p { // destroyed meanwhile
+	if m.pods[p.owner] != p { // destroyed meanwhile
 		return
 	}
 	if err == nil {
-		delete(m.why, p.chat)
 		p.state, p.tries = devpods.Running, 0
 		p.since, p.last = time.Now(), time.Now()
 		return
 	}
-	m.Log("devpod of chat %s on %s: it did not start: %v", p.chat, p.account, err)
+	m.Log("devpod of %s on %s: it did not start: %v", p.owner, p.account, err)
 	p.tries++
 	p.next = time.Now().Add(time.Duration(p.tries) * 10 * time.Second)
 	if p.tries >= makeTries {
-		m.why[p.chat] = "its devpod did not start"
-		m.forget(p)
+		for chat := range p.chats {
+			m.why[chat] = "its devpod did not start"
+		}
+		m.forget(p, false)
 	}
 }
 
@@ -379,11 +425,11 @@ func (m *Manager) make(ctx context.Context, p *pod) (err error) {
 		case <-time.After(5 * time.Second):
 		}
 	}
-	if err := m.adopt(ctx, p); err != nil {
+	if err := m.adopt(ctx); err != nil {
 		return err
 	}
 	m.mu.Lock()
-	ran, backup := !p.since.IsZero(), p.backup
+	ran := !p.since.IsZero()
 	m.mu.Unlock()
 	if ran { // it ran all along: fleetd was started anew
 		return nil
@@ -392,7 +438,7 @@ func (m *Manager) make(ctx context.Context, p *pod) (err error) {
 		if err != nil {
 			gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
-			if rerr := m.remove(gctx, p.chat); rerr != nil {
+			if rerr := m.remove(gctx, p.owner); rerr != nil {
 				err = errors.Join(err, rerr)
 			}
 		}
@@ -400,7 +446,7 @@ func (m *Manager) make(ctx context.Context, p *pod) (err error) {
 	if err := m.guard(ctx); err != nil {
 		return fmt.Errorf("its network is not guarded, so it is not started: %w", err)
 	}
-	if err := m.remove(ctx, p.chat); err != nil { // what an earlier try left
+	if err := m.remove(ctx, p.owner); err != nil { // what an earlier try left
 		return err
 	}
 	_, err = m.docker(ctx, nil, m.runArgs(p)...)
@@ -412,46 +458,27 @@ func (m *Manager) make(ctx context.Context, p *pod) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := m.login(ctx, p.chat, p.account); err != nil {
+	if err := m.login(ctx, p.owner, p.account); err != nil {
 		return err
 	}
 	m.link(ctx, p)
-	if backup != "" {
-		f, err := os.Open(backup)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		if _, err := m.in(ctx, f, p.chat, importScript); err != nil {
-			return fmt.Errorf("its backup: %w", err)
-		}
-	}
-	if err := m.mark(ctx, p.chat, p.account); err != nil {
-		return err
-	}
-	if backup != "" { // only now: another try needs it
-		os.Remove(backup)
-		m.mu.Lock()
-		p.backup = ""
-		m.mu.Unlock()
-	}
-	return nil
+	return m.mark(ctx, p.owner, p.account)
 }
 
 // mark says in a devpod which account it is on. It is the last step of making
-// one: adopt takes on none without it, for it may lack its login or its files.
+// one: adopt takes on none without it, for it may lack its login.
 // Only linkUser can write there.
-func (m *Manager) mark(ctx context.Context, chat, account string) error {
-	_, err := m.docker(ctx, nil, "exec", "-u", linkUser, name(chat), "sh", "-c",
+func (m *Manager) mark(ctx context.Context, owner, account string) error {
+	_, err := m.docker(ctx, nil, "exec", "-u", linkUser, name(owner), "sh", "-c",
 		`printf %s "$1" > /run/devpod/account.part && mv /run/devpod/account.part /run/devpod/account`, "devpod", account)
 	return err
 }
 
 // marked is the account of a devpod that is whole, "" for one that is not.
-func (m *Manager) marked(ctx context.Context, chat string) (string, error) {
+func (m *Manager) marked(ctx context.Context, owner string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	b, err := m.docker(ctx, nil, "exec", "-u", linkUser, name(chat), "sh", "-c", "cat /run/devpod/account 2>/dev/null || :")
+	b, err := m.docker(ctx, nil, "exec", "-u", linkUser, name(owner), "sh", "-c", "cat /run/devpod/account 2>/dev/null || :")
 	return strings.TrimSpace(string(b)), err
 }
 
@@ -460,8 +487,8 @@ func (m *Manager) marked(ctx context.Context, chat string) (string, error) {
 func (m *Manager) runArgs(p *pod) []string {
 	n := func(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 	mem := strconv.FormatInt(int64(m.MemGB*1024), 10) + "m"
-	args := []string{"run", "-d", "--rm", "--init", "--name", name(p.chat), "--hostname", "devpod",
-		"--label", label + "=1", "--label", label + ".chat=" + p.chat, "--label", label + ".owner=" + p.owner,
+	args := []string{"run", "-d", "--rm", "--init", "--name", name(p.owner), "--hostname", "devpod",
+		"--label", label + "=1", "--label", owner + "=" + p.owner,
 		"--user", linkUser, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ipc", "private", "--cgroupns", "private",
 		"--cpus", n(m.CPU), "--cpu-shares", strconv.Itoa(int(m.CPUShare * 1024)), "--memory", mem, "--memory-swap", mem, "--pids-limit", strconv.Itoa(m.Processes), "--ulimit", "core=0",
 		"--network", network, "--log-driver", "none",
@@ -496,32 +523,32 @@ func (m *Manager) guard(ctx context.Context) error {
 }
 
 // login puts an account's Claude login into a devpod.
-func (m *Manager) login(ctx context.Context, chat, account string) error {
+func (m *Manager) login(ctx context.Context, owner, account string) error {
 	l := m.Login(account)
 	if l == "" {
 		return fmt.Errorf("%s has no login of its own to give", account)
 	}
-	_, err := m.docker(ctx, strings.NewReader(l), "exec", "-i", "-u", linkUser, name(chat), "devpod-link", "login", "set")
+	_, err := m.docker(ctx, strings.NewReader(l), "exec", "-i", "-u", linkUser, name(owner), "devpod-link", "login", "set")
 	return err
 }
 
 func (m *Manager) relogin(ctx context.Context, p *pod, account string) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	err := m.mark(ctx, p.chat, account) // first: adopt gives a devpod the login of the account it is marked with
+	err := m.mark(ctx, p.owner, account) // first: adopt gives a devpod the login of the account it is marked with
 	if err == nil {
-		err = m.login(ctx, p.chat, account)
+		err = m.login(ctx, p.owner, account)
 	}
 	if err == nil {
-		m.Log("devpod of chat %s: it goes on with the login of %s", p.chat, account)
+		m.Log("devpod of %s: it goes on with the login of %s", p.owner, account)
 		return
 	}
-	m.Log("devpod of chat %s: the login of %s: %v", p.chat, account, err)
+	m.Log("devpod of %s: the login of %s: %v", p.owner, account, err)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p.account = ""
-	if noPod(err) {
-		m.forget(p)
+	if noPod(err) && p.rest() {
+		m.forget(p, true)
 	}
 }
 
@@ -540,16 +567,16 @@ func (m *Manager) link(ctx context.Context, p *pod) {
 			fromPod, out := io.Pipe()
 			lctx, cancel := context.WithCancel(ctx)
 			go func() {
-				_, err := m.Docker.Stream(lctx, append(slices.Clone(m.Exec), "exec", "-i", "-u", linkUser, name(p.chat), "devpod-link", "attach"), in, out)
+				_, err := m.Docker.Stream(lctx, append(slices.Clone(m.Exec), "exec", "-i", "-u", linkUser, name(p.owner), "devpod-link", "attach"), in, out)
 				out.CloseWithError(cmp.Or(err, io.EOF))
 				in.Close()
 			}()
-			err := m.Broker.Link(lctx, p.chat, toPod, fromPod)
+			err := m.Broker.Link(lctx, p.owner, toPod, fromPod)
 			cancel()
 			toPod.Close()
 			fromPod.Close()
 			if ctx.Err() == nil && err != nil {
-				m.Log("devpod of chat %s: its link: %v", p.chat, err)
+				m.Log("devpod of %s: its link: %v", p.owner, err)
 			}
 			select {
 			case <-ctx.Done():
@@ -560,10 +587,11 @@ func (m *Manager) link(ctx context.Context, p *pod) {
 }
 
 type listed struct {
-	chat, owner, state string
-	size               float64 // GB, when it was asked for
+	state string
+	size  float64 // GB, when it was asked for
 }
 
+// list has the devpods that the machine has, by owner.
 func (m *Manager) list(ctx context.Context, more ...string) (map[string]listed, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -577,18 +605,10 @@ func (m *Manager) list(ctx context.Context, more ...string) (map[string]listed, 
 		if err := json.Unmarshal(s.Bytes(), &r); err != nil {
 			return nil, err
 		}
-		l := listed{state: r.State, size: gigabytes(r.Size)}
 		for kv := range strings.SplitSeq(r.Labels, ",") {
-			k, v, _ := strings.Cut(kv, "=")
-			switch k {
-			case label + ".chat":
-				l.chat = v
-			case label + ".owner":
-				l.owner = v
+			if k, v, _ := strings.Cut(kv, "="); k == owner && v != "" {
+				out[v] = listed{state: r.State, size: gigabytes(r.Size)}
 			}
-		}
-		if l.chat != "" {
-			out[l.chat] = l
 		}
 	}
 	return out, nil
@@ -606,9 +626,10 @@ func gigabytes(s string) float64 {
 	return 0
 }
 
-// adopt takes on the devpods that ran before fleetd started. begun, when it is
-// one that starts, may turn out to be one of them.
-func (m *Manager) adopt(ctx context.Context, begun *pod) error {
+// adopt takes on the devpods that ran before fleetd started, with the chats in
+// them. One that is asked for meanwhile turns out to be one of them: nothing is
+// made before this is done.
+func (m *Manager) adopt(ctx context.Context) error {
 	m.mu.Lock()
 	done := m.adopted
 	m.mu.Unlock()
@@ -619,20 +640,28 @@ func (m *Manager) adopt(ctx context.Context, begun *pod) error {
 	if err != nil {
 		return err
 	}
-	on := map[string]string{}
-	for chat, l := range there {
+	type found struct {
+		account string
+		chats   []*room
+	}
+	on := map[string]found{}
+	for owner, l := range there {
 		if l.state != "running" {
 			continue
 		}
-		account, err := m.marked(ctx, chat)
+		var is found
+		is.account, err = m.marked(ctx, owner)
+		if err == nil && is.account != "" {
+			is.chats, err = m.inside(ctx, owner)
+		}
 		if err != nil && !noPod(err) {
 			if _, lerr := m.list(ctx); lerr != nil {
 				return lerr // the machine is away: nothing is known
 			}
-			m.Log("devpod of chat %s: nothing can be run in it: %v", chat, err)
+			m.Log("devpod of %s: nothing can be run in it: %v", owner, err)
 		}
-		if err == nil && account != "" {
-			on[chat] = account
+		if err == nil && is.account != "" { // else half made, or broken: sync removes it, and it is gone
+			on[owner] = is
 		}
 	}
 	var linked []*pod
@@ -642,27 +671,32 @@ func (m *Manager) adopt(ctx context.Context, begun *pod) error {
 		return nil
 	}
 	m.adopted = true
-	for chat, l := range there {
-		if on[chat] == "" { // half made, or broken: sync removes it, and its chat's devpod is gone
-			continue
-		}
-		p := m.pods[chat]
-		if p != nil && (p.backup != "" || p.busy && p != begun) {
-			continue // it is made anew
-		}
+	for owner, is := range on {
+		p := m.pods[owner]
 		if p == nil {
-			p = &pod{chat: chat}
-			m.pods[chat] = p
+			p = &pod{owner: owner, chats: map[string]*room{}}
+			m.pods[owner] = p
 		}
-		p.owner, p.account, p.state = l.owner, on[chat], devpods.Running
+		p.account, p.state = is.account, devpods.Running
 		p.since, p.last = time.Now(), time.Now()
+		for _, r := range is.chats {
+			p.user = max(p.user, r.user)
+			if r.chat == "" { // it ended
+				continue
+			}
+			if was := p.chats[r.chat]; was != nil {
+				r.backup = was.backup
+				r.ready = r.ready && r.backup == ""
+			}
+			p.chats[r.chat] = r // one that is not whole is cleared and laid out anew
+		}
 		linked = append(linked, p)
 	}
 	m.mu.Unlock()
 	for _, p := range linked {
 		m.link(ctx, p)
-		if err := m.login(ctx, p.chat, on[p.chat]); err != nil {
-			m.Log("devpod of chat %s: the login of %s: %v", p.chat, on[p.chat], err)
+		if err := m.login(ctx, p.owner, on[p.owner].account); err != nil {
+			m.Log("devpod of %s: the login of %s: %v", p.owner, on[p.owner].account, err)
 		}
 	}
 	m.Changed()
@@ -671,7 +705,7 @@ func (m *Manager) adopt(ctx context.Context, begun *pod) error {
 
 // sync holds what is known against what the machine runs.
 func (m *Manager) sync(ctx context.Context) {
-	if m.adopt(ctx, nil) != nil {
+	if m.adopt(ctx) != nil {
 		return // it is away: nothing is known to be gone
 	}
 	began := time.Now()
@@ -685,54 +719,76 @@ func (m *Manager) sync(ctx context.Context) {
 	}
 	m.mu.Lock()
 	var stray, gone []string
-	for chat := range there {
-		if m.pods[chat] == nil {
-			stray = append(stray, chat)
+	for owner := range there {
+		if m.pods[owner] == nil {
+			stray = append(stray, owner)
 		}
 	}
-	for chat, p := range m.pods {
-		if l := there[chat]; l.size > float64(m.DiskGB) && !p.busy {
-			m.Log("devpod of chat %s: it has %.1f GB on disk, of at most %d: it is destroyed", chat, l.size, m.DiskGB)
-			m.why[chat] = fmt.Sprintf("its devpod had more than %d GB on disk", m.DiskGB)
-			m.do(p, func() { _ = m.destroy(ctx, chat) })
+	for owner, p := range m.pods {
+		if !p.still() || p.state != devpods.Running {
 			continue
 		}
-		if _, ok := there[chat]; !ok && !p.busy && p.state == devpods.Running && p.since.Before(began) {
-			m.Log("devpod of chat %s: it is not there any more", chat)
-			gone = append(gone, chat)
-			m.forget(p)
+		l, ok := there[owner]
+		if l.size > float64(m.DiskGB) {
+			m.Log("devpod of %s: it has %.1f GB on disk, of at most %d: it is destroyed", owner, l.size, m.DiskGB)
+			for chat := range p.chats {
+				m.why[chat] = fmt.Sprintf("its devpod had more than %d GB on disk", m.DiskGB)
+			}
+			m.do(p, func() { _ = m.destroy(ctx, p) })
+		} else if !ok && p.since.Before(began) {
+			m.Log("devpod of %s: it is not there any more", owner)
+			gone = append(gone, p.one())
+			m.forget(p, true)
 		}
 	}
 	m.mu.Unlock()
 	for _, chat := range gone {
-		m.Broker.Wipe(chat)
+		m.wipe(chat)
 	}
-	for _, chat := range stray {
-		if err := m.remove(ctx, chat); err != nil {
-			m.Log("devpod of chat %s: it is nobody's, and could not be removed: %v", chat, err)
+	for _, owner := range stray {
+		if err := m.remove(ctx, owner); err != nil {
+			m.Log("devpod of %s: nobody asked for it, and it could not be removed: %v", owner, err)
 		}
 	}
 	m.Changed()
 }
 
-func (m *Manager) remove(ctx context.Context, chat string) error {
-	if _, err := m.docker(ctx, nil, "rm", "-f", "-v", name(chat)); err != nil && !noPod(err) && !strings.Contains(err.Error(), "already in progress") {
+func (m *Manager) remove(ctx context.Context, owner string) error {
+	if _, err := m.docker(ctx, nil, "rm", "-f", "-v", name(owner)); err != nil && !noPod(err) && !strings.Contains(err.Error(), "already in progress") {
 		return err
 	}
 	return nil
 }
 
+// one is any of the chats in a devpod, "" for none. m.mu is held.
+func (p *pod) one() string {
+	for chat, r := range p.chats {
+		if r.user != 0 {
+			return chat
+		}
+	}
+	return ""
+}
+
+// wipe takes back all that a person handed over, by any of their chats.
+func (m *Manager) wipe(chat string) {
+	if chat != "" {
+		m.Broker.Wipe(chat)
+	}
+}
+
 // destroy ends a devpod with all that is in it.
-func (m *Manager) destroy(ctx context.Context, chat string) error {
-	m.Broker.Wipe(chat)
-	if err := m.remove(ctx, chat); err != nil {
+func (m *Manager) destroy(ctx context.Context, p *pod) error {
+	m.mu.Lock()
+	chat := p.one()
+	m.mu.Unlock()
+	m.wipe(chat)
+	if err := m.remove(ctx, p.owner); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if p := m.pods[chat]; p != nil {
-		m.forget(p)
-	}
+	m.forget(p, true)
 	return nil
 }
 
@@ -745,11 +801,11 @@ func (m *Manager) Forget(chat string) {
 	m.Broker.End(chat)
 }
 
-// Limited keeps a chat's account from devpods for a while: its next turn has another's login.
+// Limited keeps a chat's account from devpods for a while: the next turn in its devpod has another's login.
 func (m *Manager) Limited(chat string, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if p := m.pods[chat]; p != nil && p.account != "" {
+	if p, _ := m.room(chat); p != nil && p.account != "" {
 		m.limited[p.account] = now.Add(limitWait)
 	}
 }
@@ -769,9 +825,9 @@ func (m *Manager) List() devpods.List {
 	out := devpods.List{Devpods: []devpods.Devpod{}, Waiting: len(m.waiting())}
 	for _, p := range m.pods {
 		if p.state != "" {
-			out.Devpods = append(out.Devpods, devpods.Devpod{Chat: p.chat, Owner: p.owner, State: p.state, Account: p.account, Use: use[p.account], Since: cmp.Or(p.since, p.asked), Last: cmp.Or(p.last, p.asked)})
+			out.Devpods = append(out.Devpods, devpods.Devpod{Owner: p.owner, Chats: len(p.chats), State: p.state, Account: p.account, Use: use[p.account], Since: cmp.Or(p.since, p.asked), Last: cmp.Or(p.last, p.asked)})
 		}
 	}
-	slices.SortFunc(out.Devpods, func(a, b devpods.Devpod) int { return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.Chat, b.Chat)) })
+	slices.SortFunc(out.Devpods, func(a, b devpods.Devpod) int { return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.Owner, b.Owner)) })
 	return out
 }

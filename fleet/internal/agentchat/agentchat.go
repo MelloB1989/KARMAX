@@ -807,7 +807,7 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			continue
 		}
 		p, set := m.chosen(*c, p)
-		agent, last := m.podFor(c, p, now), ""
+		agent, last := m.podFor(c, p, now, whose[key(PodAgent, c)]), ""
 		for _, a := range m.agentsWith(p, set, true) { // the one that has the chat, else the one with the fewest turns
 			if why, _ := m.free(a, now); why != "" || runs[a] >= p.SlotsOf() {
 				continue
@@ -1234,7 +1234,9 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 		var did []fleetapi.ToolCallWhole
 		if r := m.turnRead(ctx, c, 10*time.Second); r != nil {
 			did = r.did(false)
-			m.podAsk(c, r)
+			if not := m.podAsk(c, r); not != "" {
+				s.Text = strings.TrimSpace(s.Text + "\n\n" + not)
+			}
 			if x, _ := m.Get(c.ID); x.Turn != nil && x.Turn.Ask != nil { // its words stand above the question, wherever it asked
 				s.Text = cmp.Or(clipTo(r.whole(), askWords), s.Text)
 			}

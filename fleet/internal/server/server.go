@@ -1137,9 +1137,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		return l, nil
 	}, full)
-	route("DELETE "+api.PathList+"/{chat}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+	route("DELETE "+api.PathList+"/{owner}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		o, err := opsAs[interface {
-			EndDevpod(ctx context.Context, chat, by string) error
+			EndDevpod(ctx context.Context, owner, by string) error
 		}](ops)
 		if err != nil {
 			return nil, err
@@ -1148,7 +1148,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if c := callerOf(r); c != nil && c.Login != "" {
 			by = c.Login
 		}
-		if err := o.EndDevpod(r.Context(), r.PathValue("chat"), by); errors.Is(err, daemon.ErrNoDevpod) {
+		if err := o.EndDevpod(r.Context(), r.PathValue("owner"), by); errors.Is(err, daemon.ErrNoDevpod) {
 			return nil, notFound{err}
 		} else if err != nil {
 			return nil, err

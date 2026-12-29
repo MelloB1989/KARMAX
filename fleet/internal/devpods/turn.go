@@ -42,7 +42,7 @@ const (
 // meant is said by the chat.
 var _ agentchat.Host = (*Manager)(nil)
 
-// Prepare lays out a chat's brief. The user id is of no use here: a devpod has one chat.
+// Prepare lays out a chat's brief. The user id is of no use here: a devpod has numbers of its own.
 func (m *Manager) Prepare(ctx context.Context, chat string, _ int, files io.Reader) error {
 	_, err := m.in(ctx, files, chat, prepareScript)
 	return err
@@ -66,7 +66,9 @@ func (m *Manager) Start(ctx context.Context, t agentchat.Turn) error {
 func (m *Manager) Look(ctx context.Context, chat, turn string) (agentchat.Seen, error) {
 	b, err := m.in(ctx, nil, chat, lookScript, turn, strconv.Itoa(maxAnswer), lookSeconds)
 	if noPod(err) {
-		m.lost(chat)
+		if !errors.Is(err, errNoRoom) {
+			m.lost(chat)
+		}
 		return agentchat.Seen{State: "died", Err: "its devpod is gone"}, nil
 	}
 	if err != nil {
@@ -79,18 +81,31 @@ func (m *Manager) Look(ctx context.Context, chat, turn string) (agentchat.Seen, 
 	return s, err
 }
 
-// lost forgets a devpod that docker does not have.
+// lost forgets a chat's devpod that docker does not have.
 func (m *Manager) lost(chat string) {
 	m.mu.Lock()
-	p := m.pods[chat]
-	gone := p != nil && !p.busy
+	p, _ := m.room(chat)
+	gone := p != nil && p.still()
 	if gone {
-		m.forget(p)
+		m.forget(p, true)
 	}
 	m.mu.Unlock()
 	if gone {
-		m.Broker.Wipe(chat)
+		m.wipe(chat)
 	}
+}
+
+// stream runs a script as a chat's user, with what it writes given on as it comes.
+func (m *Manager) stream(ctx context.Context, in io.Reader, w io.Writer, what, chat, script string, args ...string) error {
+	argv, err := m.argv(chat, script, args...)
+	if err != nil {
+		return err
+	}
+	res, err := m.Docker.Stream(ctx, append(slices.Clone(m.Exec), argv...), in, w)
+	if err == nil && res.Exit != 0 {
+		err = fmt.Errorf("%s ended with %d: %.200s", what, res.Exit, res.Stderr)
+	}
+	return err
 }
 
 // Tail is agentchat.Tailer's: what a turn writes, masked in the devpod.
@@ -104,14 +119,10 @@ func (m *Manager) Tail(ctx context.Context, chat, turn string, w io.Writer) erro
 	if _, err := w.Write([]byte("\n")); err != nil {
 		return err
 	}
-	res, err := m.Docker.Stream(ctx, append(slices.Clone(m.Exec), inArgv(chat, tailScript, turn)...), stay, w)
-	if err == nil && res.Exit != 0 {
-		err = fmt.Errorf("following a turn ended with %d: %.200s", res.Exit, res.Stderr)
-	}
-	return err
+	return m.stream(ctx, stay, w, "following a turn", chat, tailScript, turn)
 }
 
-const wroteScript = `cd /home/dev/.devpod/turns && [ -e "$1.started" ] || exit 1
+const wroteScript = `cd "$HOME/.devpod/turns" && [ -e "$1.started" ] || exit 1
 devpod-link mask --stream-json < "$1.out"; r=$?
 [ $r = 0 ] || [ $r = 3 ] || exit 1
 `
@@ -121,45 +132,12 @@ func (m *Manager) Wrote(ctx context.Context, chat, turn string, w io.Writer) err
 	if _, err := w.Write([]byte("\n")); err != nil {
 		return err
 	}
-	res, err := m.Docker.Stream(ctx, append(slices.Clone(m.Exec), inArgv(chat, wroteScript, turn)...), bytes.NewReader(nil), w)
-	if err == nil && res.Exit != 0 {
-		err = fmt.Errorf("reading a turn ended with %d: %.200s", res.Exit, res.Stderr)
-	}
-	return err
+	return m.stream(ctx, bytes.NewReader(nil), w, "reading a turn", chat, wroteScript, turn)
 }
 
 // Stop ends a turn: what it said until then is there.
 func (m *Manager) Stop(ctx context.Context, chat, turn string) error {
 	_, err := m.in(ctx, nil, chat, stopScript, turn)
-	return err
-}
-
-// Has says a chat has a devpod, or waits for one.
-func (m *Manager) Has(chat string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.pods[chat] != nil
-}
-
-// End destroys the chat's devpod.
-func (m *Manager) End(ctx context.Context, chat string) error {
-	m.mu.Lock()
-	m.init()
-	p := m.pods[chat]
-	if p != nil && p.busy {
-		m.mu.Unlock()
-		return errors.New("its devpod is being made or destroyed: later")
-	}
-	if p != nil {
-		p.busy = true
-	}
-	m.mu.Unlock()
-	err := m.destroy(ctx, chat)
-	if p != nil {
-		m.mu.Lock()
-		p.busy = false
-		m.mu.Unlock()
-	}
 	return err
 }
 
@@ -179,9 +157,5 @@ func (m *Manager) Export(ctx context.Context, chat, session string, most int64) 
 
 // Backup writes the backup with a sum out of the devpod, which has the last one.
 func (m *Manager) Backup(ctx context.Context, chat, sum string, w io.Writer) error {
-	res, err := m.Docker.Stream(ctx, append(slices.Clone(m.Exec), inArgv(chat, `exec cat "/home/dev/.devpod/backup-$1.tar.gz"`, sum)...), bytes.NewReader(nil), w)
-	if err == nil && res.Exit != 0 {
-		err = fmt.Errorf("the backup ended with %d: %.200s", res.Exit, res.Stderr)
-	}
-	return err
+	return m.stream(ctx, bytes.NewReader(nil), w, "the backup", chat, `exec cat "$HOME/.devpod/backup-$1.tar.gz"`, sum)
 }

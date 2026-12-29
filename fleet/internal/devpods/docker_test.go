@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
   case $1 in --session-id) new=$2; shift ;; --resume) prev=$2; shift ;; esac; shift
 done
 login=$(cat <&3); exec 3<&-
-p=$HOME/.claude/projects/-home-dev-work; mkdir -p "$p"
+p=$HOME/.claude/projects/${PWD//[^A-Za-z0-9]/-}
 [ -z "$prev" ] || cat "$p/$prev.jsonl" > "$p/$new.jsonl"
 in=$(cat)
 n=$(cat "$p/$new.jsonl" 2>/dev/null | wc -l)
@@ -86,8 +86,8 @@ func newPodRig(t *testing.T, rooms ...accounts.Account) *podRig {
 		return custom.Config{Profiles: map[string]custom.Profile{"dev": p}}
 	}, Log: t.Logf, May: func(agentchat.Chat) bool { return true }, Free: func(string) (string, bool) { return "", false }}
 	b := access.New(time.Now, func(chat string, rec api.Record) { _ = db.AddDevpodAccess(chat, rec) })
-	b.Owner = func(chat string) string { c, _ := r.chats.Get(chat); return c.Owner }
-	r.pods = &Manager{Config: Config{Exec: docker, Image: fake, Max: 12, PerAccount: 2, CPU: 2, CPUShare: 0.5, MemGB: 0.5, DiskGB: 1, Processes: 256, DNS: []string{"1.1.1.1"}},
+	b.Owner = func(chat string) string { c, _ := r.chats.Get(chat); return strings.ToLower(c.Owner) }
+	r.pods = &Manager{Config: Config{Exec: docker, Image: fake, Max: 12, PerAccount: 2, CPU: 2, CPUShare: 0.5, MemGB: 0.5, DiskGB: 1, Processes: 512, DNS: []string{"1.1.1.1"}},
 		Docker: target.Exec{}, Awake: func(context.Context) bool { return true }, Rooms: func() []accounts.Account { return r.rooms }, Login: fakeLogin,
 		Live: r.chats.PodLive, Changed: r.chats.PodChanged, Broker: b, Log: t.Logf}
 	b.Notify = r.pods.Notify
@@ -104,8 +104,8 @@ func newPodRig(t *testing.T, rooms ...accounts.Account) *podRig {
 		<-podsDone
 		<-chatsDone
 		there, _ := r.pods.list(ctx)
-		for chat := range there {
-			_ = r.pods.remove(ctx, chat)
+		for owner := range there {
+			_ = r.pods.remove(ctx, owner)
 		}
 		_, _ = r.pods.docker(ctx, nil, "rmi", "-f", fake)
 		db.Close()
@@ -171,7 +171,7 @@ func (r *podRig) backup(id, not string) string {
 }
 
 func (r *podRig) in(id, script string) string {
-	out, err := r.pods.in(context.Background(), nil, id, script)
+	out, err := r.pods.in(context.Background(), nil, id, `cd "$HOME"; `+script)
 	return strings.TrimSpace(string(out) + fmt.Sprint(map[bool]any{true: "", false: err}[err == nil]))
 }
 
@@ -237,7 +237,7 @@ func TestDockerAChatIsSavedAndResumed(t *testing.T) {
 	if err != nil || is.Chat != id {
 		t.Fatalf("%+v %v", is, err)
 	}
-	open := r.in(id, `cd /tmp && mkdir x && cd x && tar xzf /home/dev/.devpod/backup-*.tar.gz && cat session.jsonl manifest.json git/*.diff; git -C /home/dev/work/r bundle verify /tmp/x/git/1.bundle 2>&1 | head -3`)
+	open := r.in(id, `cd /tmp && mkdir x && cd x && tar xzf $HOME/.devpod/backup-*.tar.gz && cat session.jsonl manifest.json git/*.diff; git -C $HOME/work/r bundle verify /tmp/x/git/1.bundle 2>&1 | head -3`)
 	if strings.Contains(open, madeUp) || strings.Contains(open, fakeLogin("a1")) || !strings.Contains(open, "[masked]") || !strings.Contains(open, "+two") {
 		t.Errorf("the backup: %s", open)
 	}
@@ -333,7 +333,7 @@ func TestDockerTheNetworkAndTheUsers(t *testing.T) {
 	r.answer(b, 1)
 	r.backup(a, "")
 	r.backup(b, "")
-	ip, err := r.pods.docker(context.Background(), nil, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{.Gateway}}{{end}}", name(b))
+	ip, err := r.pods.docker(context.Background(), nil, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{.Gateway}}{{end}}", name("bob"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,13 +349,13 @@ func TestDockerTheNetworkAndTheUsers(t *testing.T) {
 	if got := r.in(a, "curl -s -m 10 -o /dev/null -w %{http_code} https://github.com"); got != "200" {
 		t.Errorf("the internet: %q", got)
 	}
-	if got := r.in(a, "kill -9 1 7 2>&1 | wc -l; cat /proc/1/environ 2>&1 | wc -c; sudo -n id 2>/dev/null; id -u; grep -c 'CapEff:.0*$' /proc/self/status"); !strings.HasSuffix(got, "10002\n1") {
+	if got := r.in(a, "kill -9 1 7 2>&1 | wc -l; cat /proc/1/environ 2>&1 | wc -c; sudo -n id 2>/dev/null; id -u; grep -c 'CapEff:.0*$' /proc/self/status"); !strings.HasSuffix(got, "10101\n1") {
 		t.Errorf("the user: %q", got)
 	}
 	if got := r.in(a, "echo alive"); got != "alive" {
 		t.Errorf("devpod-link could be stopped: %q", got)
 	}
-	if out, err := r.pods.docker(context.Background(), nil, "inspect", name(a)); err != nil || strings.Contains(string(out), "sk-ant") {
+	if out, err := r.pods.docker(context.Background(), nil, "inspect", name("ada")); err != nil || strings.Contains(string(out), "sk-ant") {
 		t.Errorf("docker inspect has the login (%v)", err)
 	}
 }
@@ -387,7 +387,7 @@ func TestDockerARestartOfFleetdKeepsDevpods(t *testing.T) {
 	}
 
 	// One that fleetd was making as it was killed has no mark, whatever else it has.
-	if _, err := r.pods.docker(ctx, nil, "exec", "-u", linkUser, name(id), "rm", "/run/devpod/account"); err != nil {
+	if _, err := r.pods.docker(ctx, nil, "exec", "-u", linkUser, name("ada"), "rm", "/run/devpod/account"); err != nil {
 		t.Fatal(err)
 	}
 	third := &Manager{Config: r.pods.Config, Docker: target.Exec{}, Awake: r.pods.Awake, Rooms: r.pods.Rooms, Login: fakeLogin,
@@ -483,5 +483,152 @@ func TestDockerATurnIsFollowedAndStopped(t *testing.T) {
 	}
 	if s, err := r.pods.Look(ctx, id, "9-9"); err != nil || s.State != "done" {
 		t.Errorf("a stopped turn: %+v %v", s, err)
+	}
+}
+
+// saved is a chat's last backup, on its owner's computer.
+func (r *podRig) saved(id string) (file, session string) {
+	r.Helper()
+	c, _ := r.chats.Get(id)
+	var b bytes.Buffer
+	if err := r.pods.Backup(context.Background(), id, c.Pod.Backup, &b); err != nil {
+		r.Fatal(err)
+	}
+	is, err := ReadManifest(bytes.NewReader(b.Bytes()))
+	if err != nil {
+		r.Fatal(err)
+	}
+	file = filepath.Join(r.TempDir(), "b")
+	if err := os.WriteFile(file, b.Bytes(), 0o600); err != nil {
+		r.Fatal(err)
+	}
+	return file, is.Session
+}
+
+func TestDockerOneDevpodForAllChatsOfAPerson(t *testing.T) {
+	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10}, accounts.Account{Name: "a2", WeekRoom: 5})
+	var ids []string
+	for i := range 4 { // at one moment, and the login is one however it is spelled
+		ids = append(ids, r.open([]string{"ada", "Ada"}[i%2], "run: echo mine > mine; until [ -e go ]; do sleep 0.2; done; id -u"))
+	}
+	runs := func() (n int, waits string) {
+		for _, id := range ids {
+			if c, _ := r.chats.Get(id); c.Turn != nil && c.Turn.Live {
+				n++
+			} else if _, _, why := r.chats.Status(id); c.Turn == nil && strings.Contains(why, "3 of your chats have a turn") {
+				waits = id
+			}
+		}
+		return n, waits
+	}
+	waits := ""
+	r.until("three run and one waits with a word", func() bool { n, w := runs(); waits = w; return n == 3 && w != "" })
+	if l, err := r.pods.list(context.Background()); err != nil || len(l) != 1 {
+		t.Fatalf("devpods: %v %v", l, err)
+	}
+	if l := r.pods.List(); len(l.Devpods) != 1 || l.Devpods[0].Chats != 4 || l.Devpods[0].Owner != "ada" {
+		t.Errorf("listed: %+v", l)
+	}
+	var on []string
+	for _, id := range ids {
+		if id != waits {
+			on = append(on, id)
+		}
+	}
+	a, b, c := on[0], on[1], on[2]
+	// One chat can neither read, nor end, nor pass for another.
+	got := r.in(a, "cat /work/"+b+"/work/mine 2>/dev/null; ls /work/"+b+" 2>/dev/null; pkill -KILL sleep; for p in $(pgrep -x claude); do cat /proc/$p/environ 2>/dev/null; done | tr '\\0' '\\n' | grep -c ^HOME=; echo x 2>/dev/null > /run/devpod/chats/10199; ls /run/devpod/chats 2>/dev/null")
+	if got != "1" {
+		t.Errorf("one chat has of another: %q", got)
+	}
+	// A stop ends that chat's turn alone, and the one that waited is next.
+	turn, _ := r.chats.Get(a)
+	if err := r.pods.Stop(context.Background(), a, turn.Turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.until("the fourth runs", func() bool { x, _ := r.chats.Get(waits); return x.Turn != nil && x.Turn.Live })
+	for _, id := range []string{b, c} {
+		if x, _ := r.chats.Get(id); x.Turn == nil {
+			t.Errorf("%s was ended by the stop of another", id)
+		}
+	}
+	// The account runs out: the next turn has another login, those that run go on.
+	r.pods.Limited(b, time.Now())
+	for _, id := range []string{b, c, waits} {
+		r.in(id, "touch work/go")
+	}
+	users := map[string]bool{}
+	for _, id := range []string{b, c, waits} {
+		text := r.answer(id, 1)
+		users[text[strings.LastIndex(text, " ")+1:]] = true
+		r.backup(id, "")
+	}
+	if len(users) != 3 {
+		t.Errorf("their users: %v", users)
+	}
+	first, _ := r.chats.Get(b)
+	r.send(b, "run: echo again; git init -q own; cd own; git config user.name ada; git config user.email ada@example.com; echo 1 > f; git add f; git commit -qm base; git worktree add -q -b side ../side; echo loose > ../side/loose; echo kept > ../side/f")
+	if text := r.answer(b, 2); !strings.HasPrefix(text, "1 before") {
+		t.Errorf("after the login was changed: %q", text)
+	}
+	r.backup(b, first.Pod.Backup)
+	if l := r.pods.List(); l.Devpods[0].Account != "a2" {
+		t.Errorf("it is on %s", l.Devpods[0].Account)
+	}
+	// One that ends leaves nothing, and the others stay.
+	file, session := r.saved(b)
+	if err := r.pods.End(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	r.until("its place is gone", func() bool { s, _ := r.pods.State(b); return s == "" })
+	if got := r.in(c, "[ ! -e /work/"+b+" ] && cat work/mine"); got != "mine" {
+		t.Errorf("after another's end: %q", got)
+	}
+	// It comes back into the devpod that runs, as another user.
+	if err := r.chats.PodRestore(b, session, file, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r.send(b, "run: id -u; ls; cat own/f side/f side/loose; git -C side branch --show-current; git -C own worktree list | wc -l")
+	if text := r.answer(b, 3); !strings.HasPrefix(text, "2 before") || !strings.HasSuffix(text, "10105\nown\nside\n1\nkept\nloose\nside\n2") {
+		t.Errorf("resumed beside the others: %q; %s", text, r.in(b, "cat work/RESTORE.md"))
+	}
+	// They sleep together: none while one has a turn, and the devpod ends with them.
+	r.send(c, "run: sleep 6")
+	r.until("its turn", func() bool { x, _ := r.chats.Get(c); return x.Turn != nil && x.Turn.Live })
+	r.idle.Store("1s")
+	time.Sleep(3 * time.Second)
+	if s := r.chats.PodState(b); s.State != api.Running {
+		t.Errorf("one sleeps while another has a turn: %+v", s)
+	}
+	r.until("no container", func() bool { l, err := r.pods.list(context.Background()); return err == nil && len(l) == 0 })
+}
+
+// What could not be put back is in the next backup too, until its files are removed.
+func TestDockerWorkThatIsNotBackGoesAlong(t *testing.T) {
+	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10})
+	id := r.open("ada", "run: git clone -q https://github.com/octocat/Hello-World.git r 2> /dev/null; cd r; git config user.name ada; git config user.email ada@example.com; echo one > one; git add one; git commit -qm one; echo two > two; git remote set-url origin https://192.0.2.1:1/none.git")
+	r.answer(id, 1)
+	sum := r.backup(id, "")
+	for n := 2; n < 4; n++ {
+		file, session := r.saved(id)
+		if err := r.pods.End(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		r.until("gone", func() bool { return r.chats.PodState(id).State == api.Lost })
+		if err := r.chats.PodRestore(id, session, file, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		r.send(id, "run: ls restore; grep -c 'could not be cloned' RESTORE.md; cat restore/*.diff | grep -c '^+two'")
+		if text := r.answer(id, n); !strings.HasSuffix(text, "1.bundle\n1.diff\n1\n1") {
+			t.Fatalf("resumed %d times: %q", n-1, text)
+		}
+		sum = r.backup(id, sum)
+	}
+	r.send(id, "run: rm -r restore RESTORE.md")
+	r.answer(id, 4)
+	r.backup(id, sum)
+	file, _ := r.saved(id)
+	if out, err := (target.Exec{}).Run(context.Background(), []string{"tar", "tzf", file}, nil); err != nil || strings.Contains(string(out), ".bundle") {
+		t.Errorf("after they were removed: %s %v", out, err)
 	}
 }

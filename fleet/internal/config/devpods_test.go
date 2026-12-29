@@ -25,7 +25,7 @@ func TestDevpods(t *testing.T) {
 	if err := c.devpodsValidate(); err != nil {
 		t.Fatal(err)
 	}
-	if d := c.Devpods; d.Max != 12 || d.PerAccount != 2 || d.MemGB != 2 || d.DiskGB != 5 || d.CPU != 2 || d.CPUShare != 0.5 || d.Processes != 256 {
+	if d := c.Devpods; d.Max != 12 || d.PerAccount != 2 || d.MemGB != 3 || d.DiskGB != 5 || d.CPU != 2 || d.CPUShare != 0.5 || d.Processes != 512 {
 		t.Errorf("defaults %+v", d)
 	}
 }

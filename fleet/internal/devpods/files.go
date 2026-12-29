@@ -9,24 +9,24 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/attach"
 )
 
-// The files a person attaches lie in the devpod's /home/dev/work/files. The
+// The files a person attaches lie in the devpod's ~/work/files. The
 // manager lays them out before each turn, so a backup leaves them out.
 var _ agentchat.FileHost = (*Manager)(nil)
 
-const lacksScript = `cd /home/dev/work || exit 1
+const lacksScript = `cd "$HOME/work" || exit 1
 for p; do [ -f "$p" ] && [ ! -L "$p" ] || printf '%s\n' "$p"; done
 `
 
 var layFileScript = `umask 077
 size=$1 most=$2
-mkdir -p /home/dev/work/files /home/dev/.devpod || exit 1
-d=/home/dev/work/files
+cd "$HOME" && mkdir -p work/files .devpod || exit 1
+d=$HOME/work/files
 ` + attach.Room + `set -eu
-rm -rf /home/dev/.devpod/files; mkdir /home/dev/.devpod/files
-tar -xi --no-same-owner --no-same-permissions -C /home/dev/.devpod/files
-find /home/dev/.devpod/files ! -type f ! -type d -delete
-cp -R /home/dev/.devpod/files/files/. /home/dev/work/files/
-rm -rf /home/dev/.devpod/files
+rm -rf .devpod/files; mkdir .devpod/files
+tar -xi --no-same-owner --no-same-permissions -C .devpod/files
+find .devpod/files ! -type f ! -type d -delete
+cp -R .devpod/files/files/. work/files/
+rm -rf .devpod/files
 `
 
 func (m *Manager) Lacks(ctx context.Context, chat string, paths []string) ([]string, error) {

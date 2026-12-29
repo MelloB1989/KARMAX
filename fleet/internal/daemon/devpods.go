@@ -119,17 +119,24 @@ func (f *Fleet) DevpodList() (api.List, error) {
 	return f.devpods.List(), nil
 }
 
-// EndDevpod destroys a chat's devpod alone, for an admin.
-func (f *Fleet) EndDevpod(ctx context.Context, chat, by string) error {
-	if f.devpods == nil || !f.devpods.Has(chat) {
+// EndDevpod destroys a person's devpod, for an admin; their chats stay.
+func (f *Fleet) EndDevpod(ctx context.Context, owner, by string) error {
+	if f.devpods == nil {
 		return ErrNoDevpod
 	}
-	if err := f.devpods.End(ctx, chat); err != nil {
+	chats, err := f.devpods.Destroy(ctx, owner)
+	if err != nil {
 		return err
 	}
-	f.Log("devpod of chat %s: ended by %s", chat, by)
-	return f.db.AddDevpodAccess(chat, api.Record{Time: time.Now(), Login: by, How: api.Ended})
+	if len(chats) == 0 {
+		return ErrNoDevpod
+	}
+	f.Log("devpod of %s: ended by %s", owner, by)
+	for _, chat := range chats {
+		err = errors.Join(err, f.db.AddDevpodAccess(chat, api.Record{Time: time.Now(), Login: by, How: api.Ended}))
+	}
+	return err
 }
 
-// ErrNoDevpod is a chat without a devpod now.
-var ErrNoDevpod = errors.New("this chat has no devpod now")
+// ErrNoDevpod is a person without a devpod now.
+var ErrNoDevpod = errors.New("this person has no devpod now")

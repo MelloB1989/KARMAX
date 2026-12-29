@@ -18,7 +18,7 @@ type Devpods struct {
 	PerAccount int `yaml:"per_account"`
 	// Accounts are the only accounts to use, by the agents' account names; default every agent's.
 	Accounts []string `yaml:"accounts"`
-	// CPU, MemGB, DiskGB and Processes are the most one devpod has; default 2, 2, 5 and 256 (threads count).
+	// CPU, MemGB, DiskGB and Processes are the most one devpod has; default 2, 3, 5 and 512 (threads count).
 	// CPUShare is what it has at least while the others are busy; default 0.5.
 	CPU       float64 `yaml:"cpu"`
 	CPUShare  float64 `yaml:"cpu_share"`
@@ -41,7 +41,7 @@ func (d *Devpods) defaults() {
 	or(&d.Max, 12)
 	or(&d.PerAccount, 2)
 	or(&d.DiskGB, 5)
-	or(&d.Processes, 256)
+	or(&d.Processes, 512)
 	if d.CPU == 0 {
 		d.CPU = 2
 	}
@@ -49,7 +49,7 @@ func (d *Devpods) defaults() {
 		d.CPUShare = 0.5
 	}
 	if d.MemGB == 0 {
-		d.MemGB = 2
+		d.MemGB = 3
 	}
 	if d.Image == "" {
 		d.Image = "fleet-devpod:latest"

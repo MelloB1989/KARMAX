@@ -89,13 +89,13 @@ func devpodsLs(args []string) error {
 			fmt.Println("No devpod runs.")
 		} else {
 			w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(w, "CHAT\tWHO\tSTATE\tACCOUNT\tUSE\tSINCE\tLAST")
+			fmt.Fprintln(w, "WHO\tCHATS\tSTATE\tACCOUNT\tUSE\tSINCE\tLAST")
 			for _, d := range l.Devpods {
 				use := "-"
 				if d.Use != nil {
 					use = fmt.Sprintf("%.0f%%", *d.Use)
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d.Chat, d.Owner, d.State, dash(d.Account), use, clock(d.Since), clock(d.Last))
+				fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n", d.Owner, d.Chats, d.State, dash(d.Account), use, clock(d.Since), clock(d.Last))
 			}
 			if err := w.Flush(); err != nil {
 				return err

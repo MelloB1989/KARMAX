@@ -1,4 +1,4 @@
-cd /home/dev/.devpod/turns 2>/dev/null || { echo none; exit 0; }
+cd "$HOME/.devpod/turns" 2>/dev/null || { echo none; exit 0; }
 t=$1
 [ -e "$t.started" ] || { echo none; exit 0; }
 if [ ! -e "$t.code" ]; then

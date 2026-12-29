@@ -1,4 +1,4 @@
-cd /home/dev/.devpod/turns && [ -e "$1.started" ] || exit 1
+cd "$HOME/.devpod/turns" && [ -e "$1.started" ] || exit 1
 t=$1
 # It ends with the turn, or with its stdin: fleetd cannot end a process in here.
 exec 3<&0

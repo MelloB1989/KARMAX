@@ -29,6 +29,8 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
+const adaPath = "Ada@example.com" // a login is found however it is spelled
+
 const podGroups = `groups:
   developers:
     logins: [ada@example.com]
@@ -95,11 +97,11 @@ func (o podOps) Devpods() *devpods.Manager                      { return o.pods 
 func (o podOps) DevpodRecord(chat string) ([]api.Record, error) { return o.db.DevpodAccess(chat, 200) }
 func (o podOps) DevpodSpool() (*os.File, error)                 { return os.CreateTemp(o.dir, "backup-*") }
 func (o podOps) DevpodList() (api.List, error)                  { return o.pods.List(), nil }
-func (o podOps) EndDevpod(ctx context.Context, chat, by string) error {
-	if !o.pods.Has(chat) {
-		return daemon.ErrNoDevpod
+func (o podOps) EndDevpod(ctx context.Context, owner, by string) error {
+	if chats, err := o.pods.Destroy(ctx, owner); err != nil || len(chats) > 0 {
+		return err
 	}
-	return o.pods.End(ctx, chat)
+	return daemon.ErrNoDevpod
 }
 
 func podBackup(chat, session string) []byte {
@@ -203,7 +205,7 @@ func TestADevpodsAccessIsItsOwnersAlone(t *testing.T) {
 	}
 	m.codes(opIP, map[string]int{"GET " + one + "/access": 200, "GET /v1/devpods": 200})
 	m.codes(bobIP, map[string]int{"GET " + one + "/access": 404, "GET /v1/devpods": 403})
-	m.codes(adaIP, map[string]int{"GET /v1/devpods": 403, "DELETE /v1/devpods/" + id: 403})
+	m.codes(adaIP, map[string]int{"GET /v1/devpods": 403, "DELETE /v1/devpods/" + adaPath: 403})
 	admin := streamOf(t, m.h, opIP, one+"/stream?access=1", "")
 
 	type got struct {
@@ -279,13 +281,13 @@ func TestADevpodIsGoneAndComesBack(t *testing.T) {
 	if rec := m.do(adaIP, "PUT", one+"/backup", string(good)); rec.Code != 409 {
 		t.Errorf("a backup while it runs: %d %s", rec.Code, rec.Body)
 	}
-	if rec := m.do(opIP, "DELETE", "/v1/devpods/"+id, ""); rec.Code != 200 {
+	if rec := m.do(opIP, "DELETE", "/v1/devpods/"+adaPath, ""); rec.Code != 200 {
 		t.Errorf("an admin ends it: %d %s", rec.Code, rec.Body)
 	}
 	if s := m.pod(id, api.Lost); s.Devpod.Backup != sum || s.Status == fleetapi.ChatEnded {
 		t.Errorf("gone: %+v %+v", s, s.Devpod)
 	}
-	if rec := m.do(opIP, "DELETE", "/v1/devpods/"+id, ""); rec.Code != 404 {
+	if rec := m.do(opIP, "DELETE", "/v1/devpods/"+adaPath, ""); rec.Code != 404 {
 		t.Errorf("an admin ends it again: %d", rec.Code)
 	}
 	m.codes(adaIP, map[string]int{"GET " + one + "/backup": 409})
@@ -312,7 +314,7 @@ func TestADevpodIsGoneAndComesBack(t *testing.T) {
 	}
 
 	// Without a backup it goes on from its messages when its owner says so.
-	m.do(opIP, "DELETE", "/v1/devpods/"+id, "")
+	m.do(opIP, "DELETE", "/v1/devpods/"+adaPath, "")
 	m.pod(id, api.Lost)
 	if rec := m.do(adaIP, "POST", one+"/messages", `{"text":"and now?","fresh":true}`); rec.Code != 200 {
 		t.Errorf("fresh: %d %s", rec.Code, rec.Body)
@@ -350,5 +352,19 @@ func TestAQuestionFromADevpod(t *testing.T) {
 	}
 	if e := s.podEvent("question"); !strings.Contains(e.data, `"answered":true`) || !strings.Contains(e.data, "Blue") {
 		t.Errorf("over: %+v", e)
+	}
+	// What the tool let through and fleetd does not is said in the chat, without its text.
+	d.mu.Lock()
+	d.wrote = strings.ReplaceAll(call("t4", "RED")+result("t4", "false"), "Which one?", "Which secret word?")
+	d.mu.Unlock()
+	m.do(adaIP, "POST", one+"/messages", `{"text":"and now"}`)
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		body := m.do(adaIP, "GET", one+"/messages", "").Body.String()
+		if strings.Contains(body, "A question could not be shown: choice 2 has the label of another one") {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("nothing is said of it: %s", body)
+		}
 	}
 }

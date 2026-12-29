@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -77,8 +78,31 @@ func (m *Manager) podState(c *Chat) *devpods.State {
 // hadPod says that something is lost with a chat's devpod: before its first answer nothing is.
 func (c *Chat) hadPod() bool { return c.Pod != nil && (c.Pod.Backup != "" || c.Session != "") }
 
-// podFor is PodAgent when a chat that waits has its devpod, and asks for it when not. m.mu is held.
-func (m *Manager) podFor(c *Chat, p custom.Profile, now time.Time) string {
+// podTurns is how many turns run at once in one devpod, which is all of a person's.
+const podTurns = 3
+
+// podQuiet is how long no chat has had a word in the devpod that a chat is in:
+// they sleep together, and the devpod ends with them. m.mu is held.
+func (m *Manager) podQuiet(c Chat, now time.Time) time.Duration {
+	quiet := c.quiet(now)
+	if c.Pod == nil {
+		return quiet
+	}
+	for _, x := range m.chats {
+		switch {
+		case x.Pod == nil || !x.Ended.IsZero() || !strings.EqualFold(x.Owner, c.Owner):
+		case x.Turn != nil:
+			return 0
+		default:
+			quiet = min(quiet, x.quiet(now))
+		}
+	}
+	return quiet
+}
+
+// podFor is PodAgent when a chat that waits can have a turn in its owner's
+// devpod, where so many run now, and asks for its place there when it has none. m.mu is held.
+func (m *Manager) podFor(c *Chat, p custom.Profile, now time.Time, run int) string {
 	if !p.Devpod || m.Pods == nil {
 		return ""
 	}
@@ -91,7 +115,7 @@ func (m *Manager) podFor(c *Chat, p custom.Profile, now time.Time) string {
 			return "" // it is gone: its owner sends the backup, or says to begin without
 		}
 	}
-	if !m.Pods.Need(c.ID, c.Owner, now) {
+	if !m.Pods.Need(c.ID, c.Owner, now) || run >= podTurns {
 		return ""
 	}
 	if c.Pod == nil {
@@ -116,6 +140,21 @@ func (m *Manager) podStatus(c *Chat) (status string, place int, why string) {
 			why += "; "
 		}
 		return fleetapi.ChatPaused, 0, why + podGone
+	case s.State == devpods.Running:
+		run, before := 0, 1
+		for _, x := range m.chats {
+			if x.Pod == nil || !x.Ended.IsZero() || !strings.EqualFold(x.Owner, c.Owner) {
+				continue
+			}
+			if x.Turn != nil {
+				run++
+			} else if x.waits() && x.Since.Before(c.Since) {
+				before++
+			}
+		}
+		if run >= podTurns {
+			return fleetapi.ChatQueued, before, fmt.Sprintf("%d of your chats have a turn in your devpod now: this one is next when one of them ends", run)
+		}
 	}
 	return fleetapi.ChatStarting, 0, cmp.Or(why, c.again())
 }
@@ -127,9 +166,10 @@ func (m *Manager) podHas(c Chat, err error) bool {
 
 // podRules end the brief of a chat in a devpod, in place of rules.
 const podRules = "\n\nYou talk with a person over a chat. Your last message of a turn is what they read first. " +
-	"You are in a temporary container of this chat's own, in /home/dev/work: clone what you need there. " +
-	"It is destroyed when the chat is idle, and made again from a backup of this session and of the git checkouts below /home/dev/work: commits that are not pushed and changes that are not ignored come back, other files do not. " +
-	"If /home/dev/work/RESTORE.md is there, read it: it says what could not be put back. " +
+	"You are in a temporary container of this person's own, as a user of this chat's own, in ~/work: clone what you need there. Up to two other chats of theirs work beside you, and share its memory. " +
+	"It is destroyed when the person's chats are idle, and your part made again from a backup of this session and of the git checkouts below ~/work: commits that are not pushed and changes that are not ignored come back, other files do not. " +
+	"If ~/work/RESTORE.md is there, read it: it says what could not be put back. " +
+	"Before you cite a line, run git rev-parse --short=12 HEAD in that repository and cite as repository@commit/path:line. " +
 	"git, gh and aws have the access of the person you talk with, asked for when a command needs it: just use them, with the profile's name for aws. " +
 	"When a command says that access was refused, or that nobody answered, tell the person and do not look for another way. " +
 	"It is small: a command that ends with \"Killed\" or 137 used more memory than there is; say so, and do less at once. " +
@@ -144,9 +184,10 @@ type askCall struct {
 // podAsk files the question that a turn in a devpod asked. The tool there only
 // checks it and answers: nothing in a devpod can reach fleetd, so it is read
 // from what the turn wrote, and checked here as any other.
-func (m *Manager) podAsk(c Chat, r *reader) {
+// It returns what the person is told when a question cannot be shown.
+func (m *Manager) podAsk(c Chat, r *reader) (not string) {
 	if c.Turn.Agent != PodAgent {
-		return
+		return ""
 	}
 	for _, a := range r.asks {
 		i := slices.IndexFunc(r.calls, func(x fleetapi.ToolCallWhole) bool { return x.ID == a.id })
@@ -155,9 +196,11 @@ func (m *Manager) podAsk(c Chat, r *reader) {
 		}
 		if told := m.ask(c, []string{string(a.in)}); !strings.HasPrefix(told, "Asked.") {
 			m.Log("chat %s: the question of its turn: %s", c.ID, told)
+			return "(A question could not be shown: " + strings.TrimPrefix(told, "Not asked: ") + ")" // the reason, never its text
 		}
-		return // one in a turn
+		return "" // one in a turn
 	}
+	return ""
 }
 
 func (m *Manager) preparePod(ctx context.Context, h Host, t Turn, brief string) error {
