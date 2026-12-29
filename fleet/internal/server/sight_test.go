@@ -591,6 +591,9 @@ var sightRules = map[string]struct{ lead, guest, agent string }{
 	"GET /v1/projects/{id}/conversation":      {no, no, no},
 	"GET /v1/views":                           {no, no, no},
 	"GET /v1/views/{project}/{name}/data":     {no, no, no},
+	"GET /v1/chat/sessions/{id}/access":       {no, no, no}, // devpods_test.go
+	"GET /v1/chat/sessions/{id}/backup":       {no, no, no},
+	"GET /v1/devpods":                         {no, no, no},
 }
 
 // aim is what a request asks for by name.
@@ -1067,6 +1070,11 @@ var actRules = map[string]struct{ lead, guest, agent, ids string }{
 	"POST /v1/agents/{slot}/chat/answer":                 {no, no, no, ""},
 	"DELETE /v1/chat/sessions/{id}":                      {no, no, no, ""},
 	"PATCH /v1/chat/sessions/{id}":                       {no, no, no, ""},
+	"PUT /v1/chat/sessions/{id}/access":                  {no, no, no, ""},
+	"DELETE /v1/chat/sessions/{id}/access":               {no, no, no, ""},
+	"POST /v1/chat/sessions/{id}/access/{ask}":           {no, no, no, ""},
+	"PUT /v1/chat/sessions/{id}/backup":                  {no, no, no, ""},
+	"DELETE /v1/devpods/{owner}":                         {no, no, no, ""},
 	"POST /v1/merges/cancel":                             {no, no, no, ""},
 	"DELETE /v1/chat/sessions/{id}/messages/{message}":   {no, no, no, ""},
 	"POST /v1/chat/sessions/{id}/messages/{message}/out": {no, no, no, ""},

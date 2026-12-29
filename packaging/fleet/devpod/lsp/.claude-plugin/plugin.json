@@ -1,0 +1,5 @@
+{
+  "name": "devpod-lsp",
+  "version": "1.0.0",
+  "description": "Language servers for Go, TypeScript and Python"
+}

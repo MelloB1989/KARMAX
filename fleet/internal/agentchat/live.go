@@ -185,6 +185,7 @@ type reader struct {
 	keep  bool                // calls are kept whole
 	mask  func(string) string // takes secrets out of a call, agentwatch.Blank when nil
 	calls []fleetapi.ToolCallWhole
+	asks  []askCall // to ask the person, for a chat whose model cannot reach fleetd
 }
 
 func (r *reader) Write(p []byte) (int, error) {

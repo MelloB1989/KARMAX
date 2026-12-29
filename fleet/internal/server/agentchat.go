@@ -75,7 +75,8 @@ type profileRight struct {
 }
 
 func (a agentChats) rights(c *Caller, m *agentchat.Manager) (out []profileRight) {
-	names := slices.Sorted(maps.Keys(m.Config().Profiles))
+	conf := m.Config()
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(conf.Profiles)), func(n string) bool { return !conf.Profiles[n].For(c.Login) })
 	if c.Role == string(fleetapi.RoleAdmin) && !c.Own {
 		return []profileRight{{ruled{Rule: allow.Rule{API: allow.AgentsChat, Sessions: "all", Open: fleetapi.ChatMaxOpen, Day: 1000}}, names}}
 	}
@@ -92,9 +93,14 @@ func (a agentChats) rights(c *Caller, m *agentchat.Manager) (out []profileRight)
 }
 
 // may says the caller may use a chat: their own of a profile they still have,
-// or anybody's of a profile an entry gives with sessions: all.
+// or anybody's of a profile an entry gives with sessions: all. A profile's
+// people bound an admin too, and when the file has the profile no more, or cannot
+// be read, nobody knows whom it named: then a chat is its owner's alone.
 func (a agentChats) may(c *Caller, m *agentchat.Manager, x agentchat.Chat) bool {
 	mine := strings.EqualFold(x.Owner, c.Login)
+	if p, there := m.Config().Profiles[x.Profile]; !p.For(c.Login) || !there && !mine {
+		return false
+	}
 	return slices.ContainsFunc(a.rights(c, m), func(r profileRight) bool {
 		return (mine || r.All()) && (slices.Contains(r.names, x.Profile) || c.Role == string(fleetapi.RoleAdmin))
 	})
@@ -103,6 +109,7 @@ func (a agentChats) may(c *Caller, m *agentchat.Manager, x agentchat.Chat) bool 
 func (a agentChats) view(m *agentchat.Manager, x agentchat.Chat) fleetapi.ChatSession {
 	s := fleetapi.ChatSession{ID: x.ID, Title: x.Title, Profile: x.Profile, Subject: x.Subject, Created: x.Created, Owner: x.Owner}
 	s.Status, s.Place, s.Why = m.Status(x.ID)
+	s.Devpod = m.PodState(x.ID)
 	if s.Can = []string{fleetapi.CanSend, fleetapi.CanEnd}; s.Status == fleetapi.ChatEnded {
 		s.Can = []string{fleetapi.CanRemove}
 	}
@@ -227,7 +234,7 @@ func (a agentChats) profiles(c *Caller, m *agentchat.Manager, rights []profileRi
 	}
 	out := fleetapi.ChatProfiles{Profiles: []fleetapi.ChatProfile{}, IDs: true}
 	for _, name := range slices.Sorted(maps.Keys(conf.Profiles)) {
-		p := fleetapi.ChatProfile{Name: name, About: conf.Profiles[name].About}
+		p := fleetapi.ChatProfile{Name: name, About: conf.Profiles[name].About, Devpod: conf.Profiles[name].Devpod}
 		for _, r := range rights { // the best entry's count: entries are not summed
 			if slices.Contains(r.names, name) && r.MaxOpen() > p.Limit {
 				p.Limit, p.Open = r.MaxOpen(), 0
@@ -375,6 +382,9 @@ func agentErr(err error) error {
 }
 
 func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Manager) (any, error) {
+	if v, done, err := a.devpod(w, r, m); done {
+		return v, err
+	}
 	c, x, err := a.find(r, m)
 	if err != nil {
 		return nil, err
@@ -436,6 +446,11 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	}
 	if err := askID(in.ID); err != nil {
 		return nil, err
+	}
+	if in.Fresh {
+		if err := m.PodFresh(x.ID); err != nil {
+			return nil, err
+		}
 	}
 	// The right is asked again as the message is filed.
 	still := func() error {
@@ -582,6 +597,9 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 
 // chatRules are the entries that give a chat's owner its profile, from the device it was started on.
 func (g *Groups) chatRules(x agentchat.Chat) (out []allow.Rule) {
+	if !g.Config().Profiles[x.Profile].For(x.Owner) {
+		return nil
+	}
 	for _, gr := range g.Of(tailnet.Who{Login: x.Owner, StableID: x.Device, Shared: x.Shared}) {
 		for _, r := range gr.Allow {
 			if r.API == allow.AgentsChat && allow.Has(r.Profiles, x.Profile) {
@@ -593,10 +611,10 @@ func (g *Groups) chatRules(x agentchat.Chat) (out []allow.Rule) {
 }
 
 // MayChat says a chat's owner still has the right to it by the groups; an
-// admin's is asked of admin.
+// admin's is asked of admin. Neither is enough when the profile names its people without them.
 func (g *Groups) MayChat(x agentchat.Chat, admin func(stableID string) bool) bool {
 	if x.Admin {
-		return admin(x.Device)
+		return admin(x.Device) && g.Config().Profiles[x.Profile].For(x.Owner)
 	}
 	return len(g.chatRules(x)) > 0
 }

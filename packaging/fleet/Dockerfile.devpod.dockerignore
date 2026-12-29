@@ -1,0 +1,8 @@
+# Only what devpod-link is built from, and the devpod's own files.
+*
+!fleet/go.mod
+!fleet/go.sum
+!fleet/cmd/devpod-link
+!fleet/ext/devpods
+!fleet/internal/devpods/access
+!packaging/fleet/devpod

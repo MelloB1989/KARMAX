@@ -118,6 +118,7 @@ func (m *Manager) stopped(ctx context.Context, c Chat) {
 		return
 	}
 	m.turnNow(c, func(x *Chat) []ledger.ChatMessage { return cut(x, *x.Turn, text, did, use, time.Now()) })
+	m.podBackup(ctx, c)
 }
 
 // saidBy is all that a turn which is over said and did, and whether the chat can go on from its session.
@@ -132,7 +133,7 @@ func (m *Manager) saidBy(ctx context.Context, c Chat) (text string, did []fleeta
 		b, err := p.Session(sctx, c.ID, c.Turn.Session)
 		use = err == nil && bytes.Contains(b, []byte(`"type":"assistant"`))
 	}
-	return r.said(), r.did(true), use
+	return r.said(), r.did(true), use || c.Turn.Agent == PodAgent // whether it has one is seen as the next turn starts
 }
 
 // said is all the words of a turn that is over. The end of the last ones goes

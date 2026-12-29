@@ -47,7 +47,9 @@ func isPattern(agent string) bool { return strings.ContainsAny(agent, `*?[\`) }
 // whichever agent has room, Claude Code's session is kept by fleetd, and after
 // Idle they sleep. It is so for a profile that names its agents by a pattern
 // or says keep; any other is as it was before there was either.
-func (p Profile) Keeps() bool { return p.Keep != "" || slices.ContainsFunc(p.Agents, isPattern) }
+func (p Profile) Keeps() bool {
+	return p.Devpod || p.Keep != "" || slices.ContainsFunc(p.Agents, isPattern)
+}
 
 // KeepOf is how long after its last word a kept chat is ended.
 func (p Profile) KeepOf() time.Duration {

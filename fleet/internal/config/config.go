@@ -121,6 +121,7 @@ type Config struct {
 	// Big projects (projects.go): build hosts and their jobs, plans, merges, snapshots, views.
 	BuildHosts map[string]BuildHost `yaml:"build_hosts"`
 	Compute    Compute              `yaml:"compute"`
+	Devpods    Devpods              `yaml:"devpods"`
 	Cache      Cache                `yaml:"cache"`
 	Projects   Projects             `yaml:"projects"`
 	Tasks      Tasks                `yaml:"tasks"`

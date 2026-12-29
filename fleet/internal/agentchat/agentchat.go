@@ -119,6 +119,8 @@ type Chat struct {
 	Fresh  bool          `json:"fresh,omitempty"` // Session gave no answer: the next try goes on from what was said
 	Asleep time.Time     `json:"asleep,omitzero"` // when it went to sleep
 
+	Pod *PodNote `json:"pod,omitempty"` // of a chat that had a devpod (pods.go)
+
 	Set *Choice `json:"set,omitempty"` // what its owner switched it to (settings.go)
 
 	// Of a chat whose owner may not read every repo, or that opens some (repos.go).
@@ -170,8 +172,10 @@ type Manager struct {
 	// offered to keep something for one person.
 	SharedMemory bool
 	DB           *ledger.DB
-	Dir          string // where the briefs are: customize.yaml's folder
-	Config       func() custom.Config
+	// Pods has the containers of chats whose profile says devpod: true; nil when the fleet has none.
+	Pods   Pods
+	Dir    string // where the briefs are: customize.yaml's folder
+	Config func() custom.Config
 	// May says the chat's owner still has the right to it, asked before every turn.
 	May func(Chat) bool
 	// Turns is how many answers the chat's owner may have in a day: one of the counts must have room; none is no limit.
@@ -640,7 +644,7 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 	if why := m.held(); why != "" {
 		return fleetapi.ChatPaused, 0, why
 	}
-	if held := m.pausedFor(p, chosen, now); held != "" {
+	if held := m.pausedFor(p, chosen, now); held != "" && !p.Devpod {
 		return fleetapi.ChatPaused, 0, held
 	}
 	if err := m.spent(*c, now); err != nil {
@@ -648,6 +652,9 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 	}
 	if c.After.After(now) {
 		return fleetapi.ChatPaused, 0, "Claude's servers are busy: it is tried again in a moment"
+	}
+	if p.Devpod {
+		return m.podStatus(c)
 	}
 	for _, x := range m.queue(now) {
 		if x.Profile == c.Profile {
@@ -686,6 +693,9 @@ func (m *Manager) pausedFor(p custom.Profile, set *Choice, now time.Time) string
 }
 
 func (m *Manager) free(agent string, now time.Time) (string, bool) {
+	if agent == PodAgent {
+		return "", false // which account it has is Pods' to say
+	}
 	if m.limited[agent].After(now) {
 		return "the agent's account is at its limit", true
 	}
@@ -797,7 +807,7 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			continue
 		}
 		p, set := m.chosen(*c, p)
-		agent, last := "", ""
+		agent, last := m.podFor(c, p, now, whose[key(PodAgent, c)]), ""
 		for _, a := range m.agentsWith(p, set, true) { // the one that has the chat, else the one with the fewest turns
 			if why, _ := m.free(a, now); why != "" || runs[a] >= p.SlotsOf() {
 				continue
@@ -946,7 +956,7 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		err = begin()
 	}
 	if errors.Is(err, ErrUnready) { // a new chat, one that moved, or a container made anew
-		if !m.stored(c.ID, t.Prev) {
+		if !m.stored(c.ID, t.Prev) && !m.podHas(c, err) {
 			t.Prev = ""
 		}
 		done := m.anew(c.ID)
@@ -1091,6 +1101,9 @@ func filesSum(brief string, p custom.Profile) string {
 
 // prepare puts the profile's brief and checkouts into the container.
 func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile, brief string) error {
+	if p.Devpod {
+		return m.preparePod(ctx, h, t, brief)
+	}
 	f, err := os.CreateTemp("", "fleet-chat-*.tar")
 	if err != nil {
 		return err
@@ -1227,7 +1240,10 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 		var did []fleetapi.ToolCallWhole
 		if r := m.turnRead(ctx, c, 10*time.Second); r != nil {
 			did = r.did(false)
-			if x.Turn != nil && x.Turn.Ask != nil { // its words stand above the question, wherever it asked
+			if not := m.podAsk(c, r); not != "" {
+				s.Text = strings.TrimSpace(s.Text + "\n\n" + not)
+			}
+			if x, _ := m.Get(c.ID); x.Turn != nil && x.Turn.Ask != nil { // its words stand above the question, wherever it asked
 				s.Text = cmp.Or(clipTo(r.whole(), askWords), s.Text)
 			}
 		}
@@ -1242,9 +1258,10 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 			x.Turn, x.Tries, x.Last, x.Since, x.After = nil, 0, now.UTC(), now.UTC(), time.Time{}
 			return []ledger.ChatMessage{said}
 		})
+		m.podBackup(ctx, c)
 	default: // done without an answer, or died
 		m.Log("chat %s: turn %s on %s: %s %q", c.ID, c.Turn.ID, c.Turn.Agent, s.State, s.Err)
-		if s.Limit {
+		if s.Limit && c.Turn.Agent != PodAgent {
 			m.mu.Lock()
 			m.limited[c.Turn.Agent] = now.Add(limitWait)
 			m.mu.Unlock()
@@ -1303,6 +1320,9 @@ func (m *Manager) clean(ctx context.Context, c Chat) {
 	}
 	if len(left) == len(c.Used) {
 		return
+	}
+	if m.Pods != nil && !c.Ended.IsZero() && slices.Contains(c.Used, PodAgent) && !slices.Contains(left, PodAgent) {
+		m.Pods.Forget(c.ID)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

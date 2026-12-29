@@ -57,6 +57,11 @@ Roster and records (fleetd):
                                       until a hold lifts: on those named, else on every agent held now;
                                       --all: until all of them are free (exit 0; 4 timeout). fleetd also
                                       tells the orchestrator (fleet.agent.quota_held, .quota_reset)
+  devpods open [--repo R] [--resume [ID]] [--profile P] [--aws PROFILE]… [--no-aws] [--no-github]
+                                      a chat in a temporary container of its own, with your own GitHub and AWS
+                                      access handed over when a command there needs it (docs/DEVPODS.md)
+  devpods ls [--json] | end <id>      every devpod: who, state, account, its use, since (admins) | end a chat
+                                      and destroy its devpod
   sessions [--json]                   the operator's own Claude Code sessions on fleetd's machine (the desk):
                                       where each is, what it is working on, what it waits for, and
                                       which project a lead leads (full scope)
@@ -750,6 +755,8 @@ func run(cmd string, args []string) error {
 
 	case "quota":
 		return quotaCmd(args)
+	case "devpods":
+		return devpodsCmd(args)
 	case "sessions":
 		return sessionsCmd(args)
 	case "skills":

@@ -28,6 +28,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -235,6 +236,7 @@ type Fleet struct {
 	refusals refusalState // gitrefusals.go: refused repos not told yet
 
 	chats       *agentchat.Manager // agentchats.go; nil without a tailnet
+	devpods     *devpods.Manager   // nil when the fleet has none
 	chatLines   repoLines          // chatrepos.go
 	chatFetches chatFetches        // chatfetch.go
 
