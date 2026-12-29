@@ -101,6 +101,7 @@ func (h *Chat) connect(all context.Context, beside *sync.WaitGroup) (opened bool
 	}()
 	q := url.Values{"access": {"1"}}
 	h.mu.Lock()
+	h.here = map[string]bool{}
 	if h.cursor != "" {
 		q.Set("after", h.cursor)
 	}
@@ -124,6 +125,9 @@ func (h *Chat) connect(all context.Context, beside *sync.WaitGroup) (opened bool
 		id, e, err := readEvent(r)
 		if err != nil {
 			return true, fmt.Errorf("the connection was lost: %w", err)
+		}
+		if h.stale(e) {
+			continue
 		}
 		over := h.take(all, beside, e)
 		h.pass(e)

@@ -131,6 +131,56 @@ func TestOverWhileOffline(t *testing.T) {
 	}
 }
 
+// The answer to an offer overtakes the stream, and has a request no more whose
+// end the stream still brings: the client is told of one end, and asks nobody twice.
+func TestOfferOvertakesTheStream(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, how string
+		cut       bool
+	}{
+		{"on one stream", Late, false},
+		{"after a cut", Gone, true}, // how it ended is not known yet
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t)
+			begun := make(chan struct{}, 9)
+			p := s.person(Options{Access: github, Kinds: map[string]Kind{GitHub: func(ctx context.Context, _ Offered) (Answer, error) {
+				begun <- struct{}{}
+				<-ctx.Done()
+				return Answer{}, ctx.Err()
+			}}})
+			s.ask("ask-1", GitHub, "", false)
+			<-begun
+			hold := make(chan struct{})
+			s.mu.Lock()
+			s.hold = hold
+			s.atOffer = func() {
+				if !s.ended["ask-1"] {
+					s.close("ask-1", Late)
+				}
+			}
+			s.mu.Unlock()
+			if c.cut {
+				s.cutStreams()
+				s.wait("its end", func() bool { return len(p.got(EventAccessOver)) == 1 })
+			} else if err := p.Offer(t.Context(), github); err != nil {
+				t.Fatal(err)
+			}
+			close(hold)
+			s.say("last", struct{}{}, false)
+			s.wait("the last event", func() bool { return len(p.got("last")) == 1 })
+			if got := p.got(EventAccessOver); len(got) != 1 || got[0] != js(Over{"ask-1", c.how}) {
+				t.Errorf("its end was told as %s", got)
+			}
+			if len(begun) != 0 {
+				t.Error("the command ran again")
+			}
+		})
+	}
+}
+
 func TestTwoClients(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t)

@@ -48,6 +48,7 @@ type Chat struct {
 	offer  []Offered
 	live   bool                          // a stream is open
 	asks   map[string]context.CancelFunc // the requests that are being answered, by id
+	here   map[string]bool               // requests by id: true came on this stream, false was told as over before it came
 	yes    map[thing]time.Time           // until when a person's yes holds
 	fresh  bool                          // a message went out that needs no backup
 	told   func(Event)                   // of the Stream that runs

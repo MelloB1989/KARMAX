@@ -2,6 +2,7 @@ package devpods
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -47,15 +48,17 @@ func (h *Chat) putOffer(ctx context.Context, start bool) error {
 		h.mu.Lock()
 		o := Offer{Access: append([]Offered{}, h.offer...)}
 		var before []string
-		for id := range h.asks {
-			before = append(before, id)
+		for id, cancel := range h.asks {
+			if cancel != nil { // an answered one stays, so that it is not answered again
+				before = append(before, id)
+			}
 		}
 		h.mu.Unlock()
 		var now Access
 		err := h.c.call(ctx, "PUT", h.path(PathAccess), o, &now)
 		if err == nil {
 			for _, id := range before { // those that ended while there was no connection
-				if !slices.ContainsFunc(now.Open, func(a Ask) bool { return a.ID == id }) && h.over(id) {
+				if !slices.ContainsFunc(now.Open, func(a Ask) bool { return a.ID == id }) && h.missed(id) {
 					h.tell(EventAccessOver, Over{ID: id, How: Gone})
 				}
 			}
@@ -73,8 +76,8 @@ func (h *Chat) putOffer(ctx context.Context, start bool) error {
 	}
 }
 
-// over takes a request away, and says whether it was still being answered.
-func (h *Chat) over(id string) bool {
+// over takes a request away.
+func (h *Chat) over(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	cancel := h.asks[id]
@@ -82,7 +85,41 @@ func (h *Chat) over(id string) bool {
 	if cancel != nil {
 		cancel()
 	}
-	return cancel != nil
+}
+
+// missed takes away a request that fleetd has no more, and says whether the
+// client is to be told. One that came on this stream has its end there too,
+// with how it ended; the answer to an offer may only have overtaken it.
+func (h *Chat) missed(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cancel := h.asks[id]
+	if h.here[id] || cancel == nil {
+		return false
+	}
+	delete(h.asks, id)
+	cancel()
+	h.here[id] = false
+	return true
+}
+
+// stale says that an event is about a request that was told as over already,
+// and notes the requests that come on this stream.
+func (h *Chat) stale(e Event) bool {
+	if e.Name != EventAccess && e.Name != EventAccessOver {
+		return false
+	}
+	var o Over // an Ask has its id in the same place
+	if json.Unmarshal(e.Data, &o) != nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	came, known := h.here[o.ID]
+	if !known && e.Name == EventAccess {
+		h.here[o.ID] = true
+	}
+	return known && !came
 }
 
 // asked begins to answer a request, unless it is being answered already: after
