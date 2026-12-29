@@ -42,12 +42,31 @@ type ChatQuestionPart struct {
 type ChatOption struct {
 	Label string `json:"label"`
 	About string `json:"about,omitempty"`
+	// Suggested is the one that who asks would take, at most one, and Why in a
+	// line. Nothing is chosen for it.
+	Suggested bool   `json:"suggested,omitempty"`
+	Why       string `json:"why,omitempty"`
 }
 
 // ChatAnswer is POST …/answer's body: an answer to each question of Question, in their order.
+// For a dialog of one question Choice or Text may stand in place of Answers.
 type ChatAnswer struct {
 	Question string           `json:"question"`
 	Answers  []ChatAnswerPart `json:"answers"`
+	Choice   string           `json:"choice,omitempty"`
+	Text     string           `json:"text,omitempty"`
+}
+
+// Parts are the answers, the short form too.
+func (a ChatAnswer) Parts() []ChatAnswerPart {
+	if len(a.Answers) > 0 || a.Choice == "" && a.Text == "" {
+		return a.Answers
+	}
+	p := ChatAnswerPart{Text: a.Text}
+	if a.Choice != "" {
+		p.Choices = []string{a.Choice}
+	}
+	return []ChatAnswerPart{p}
 }
 
 // ChatAnswerPart is the labels chosen, one's own words, or, of a Multi question, both.
