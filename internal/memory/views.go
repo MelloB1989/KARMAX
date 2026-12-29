@@ -50,6 +50,9 @@ type GraphNode struct {
 	Title    string `json:"title"`
 	Content  string `json:"content"`
 	Category string `json:"category"`
+	// At is when it was last told and Subject what it is about: see Filing.
+	At      string `json:"at,omitempty"`
+	Subject string `json:"subject,omitempty"`
 }
 
 // GraphLink is one relationship.
@@ -89,7 +92,12 @@ func (m *Manager) graph(ctx context.Context, limit int) (*Graph, error) {
 	if remote == nil {
 		return nil, ErrNoRemote
 	}
-	return remote.graph(ctx, limit)
+	g, held, err := remote.graph(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	m.file(ctx, remote, g.Nodes, held)
+	return g, nil
 }
 
 // survey returns what the store holds, cheaply: paths and their summaries, in
@@ -673,15 +681,16 @@ func CountFacts(content string) int {
 	return n
 }
 
-// graph reads GitLoom's relationship graph.
-func (g *gitloomBackend) graph(ctx context.Context, limit int) (*Graph, error) {
+// graph reads GitLoom's relationship graph, and which documents the tree has,
+// without the forgotten ones; nil when the tree could not be read.
+func (g *gitloomBackend) graph(ctx context.Context, limit int) (*Graph, map[string]bool, error) {
 	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
 	defer cancel()
 
 	res, err := g.client.Graph(cctx, &gitloom.RecallOptions{Namespace: g.cfg.Namespace, Limit: limit})
 	if err != nil {
 		g.setHealth(false, err)
-		return nil, err
+		return nil, nil, err
 	}
 	g.setHealth(true, nil)
 
@@ -690,9 +699,13 @@ func (g *gitloomBackend) graph(ctx context.Context, limit int) (*Graph, error) {
 	// hundred unlabelled dots, which is a picture of the memory rather than a
 	// way into it.
 	summaries := map[string]string{}
+	var held map[string]bool
 	if surveyed, err := g.survey(ctx, 0); err == nil {
+		held = map[string]bool{}
 		for _, s := range surveyed {
 			summaries[s.ID] = s.Content
+			doc, _, _ := strings.Cut(s.ID, "#")
+			held[doc] = true
 		}
 	}
 
@@ -725,7 +738,7 @@ func (g *gitloomBackend) graph(ctx context.Context, limit int) (*Graph, error) {
 		})
 	}
 	out.Total = len(out.Nodes)
-	return out, nil
+	return out, held, nil
 }
 
 // survey lists memories: the newest-updated for a limit one call serves, else the whole tree.

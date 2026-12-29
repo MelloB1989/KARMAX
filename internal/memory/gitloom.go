@@ -76,6 +76,8 @@ type gitloomBackend struct {
 	pseq      uint64
 	// logFull is, per loop-log month, the last part known to be full.
 	logFull map[string]int
+	// dates are what listings said of the graph's memories: see graphfields.go.
+	dates graphDates
 	// now is the pending cache's clock; a test moves it.
 	now func() time.Time
 
@@ -759,12 +761,7 @@ func (g *gitloomBackend) list(ctx context.Context, limit int, until time.Time) (
 	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
 	defer cancel()
 
-	// MaxChars is a budget for the whole response; without it each is a whole file.
-	res, err := g.client.Recall(cctx, "", &gitloom.RecallOptions{
-		Namespace: g.cfg.Namespace, Limit: limit, Tiers: allTiers, Until: until,
-		TimeField: gitloom.TimeUpdated, TZ: g.cfg.Timezone, MaxChars: max(limit*300, 6000),
-		NoProvenance: true, NoRelations: true, NoContext: true,
-	})
+	res, err := g.client.Recall(cctx, "", g.listing(limit, until))
 	if err != nil {
 		if isNamespaceMissing(err) {
 			return nil, nil
@@ -790,6 +787,16 @@ func (g *gitloomBackend) list(ctx context.Context, limit int, until time.Time) (
 	}
 	slices.SortStableFunc(out, func(a, b MemoryEntry) int { return newestFirst(a.CreatedAt, b.CreatedAt, a.ID, b.ID) })
 	return out, nil
+}
+
+// listing asks for memories newest-updated first.
+func (g *gitloomBackend) listing(limit int, until time.Time) *gitloom.RecallOptions {
+	// MaxChars is a budget for the whole response; without it each is a whole file.
+	return &gitloom.RecallOptions{
+		Namespace: g.cfg.Namespace, Limit: limit, Tiers: allTiers, Until: until,
+		TimeField: gitloom.TimeUpdated, TZ: g.cfg.Timezone, MaxChars: max(limit*300, 6000),
+		NoProvenance: true, NoRelations: true, NoContext: true,
+	}
 }
 
 // stamp is a time field, or the RFC 3339 string an older server sends instead.
