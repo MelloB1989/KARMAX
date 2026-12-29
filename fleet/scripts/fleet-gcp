@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015 # A && B || die means die when either fails
-# fleet-gcp — GCE VMs for the fleet: a runner (agent containers) or a build host (job
-# containers), provisioned for fleetd to drive over ssh. Run by whoever holds gcloud auth.
+# fleet-gcp — GCE VMs for the fleet: a runner (agent containers), a build host (job
+# containers) or a devpods host (chats in containers of their own), provisioned for fleetd to drive over ssh. Run by whoever holds gcloud auth.
 #
-#   fleet-gcp up runner|build NAME [--type c2d-standard-8] [--zone asia-south1-a] [--disk 200]
+#   fleet-gcp up runner|build|devpods NAME [--type c2d-standard-8] [--zone asia-south1-a] [--disk 200]
 #                              [--types T1,T2,…] [--ondemand-fallback]
 #                              [--spot] [--idle-stop 30m] [--project P] [--network fleet-net]
 #                              [--ssh-from CIDR[,CIDR]] [--ssh-from-add CIDR[,CIDR]] [--ssh-key FILE] [--uid N] [--gid N]
@@ -84,7 +84,7 @@ cmd=${1:-}; [ $# -gt 0 ] && shift || true
 role='' name='' vm_role=''
 case $cmd in
   up) role=${1:-}; [ $# -gt 0 ] && shift || true; name=${1:-}; [ $# -gt 0 ] && shift || true
-      case $role in runner | build) ;; *) use ;; esac ;;
+      case $role in runner | build | devpods) ;; *) use ;; esac ;;
   down | stop | start | ssh-config | hostkey | reconfigure) name=${1:-}; [ $# -gt 0 ] && shift || true ;;
   ls | net-down) ;;
   *) use ;;
@@ -520,7 +520,15 @@ ssh-config)
   [ -n "$r" ] && [ -n "$ip" ] || die "$name has no role label or no external address (is it running?)"
   idf=${identity:-'~/.ssh/fleetd_ed25519'}
   hk=$(hostkey)
-  if [ "$r" = build ]; then
+  if [ "$r" = devpods ]; then
+    cat <<OUT
+# a devpods host takes no jobs and no agents: list it under neither build_hosts nor hosts
+name: $name
+ssh: $user@$ip
+host_key: "$hk"
+wake: [fleet-gcp, start, $name, --zone, $zone, --project, ${project:-<project>}]
+OUT
+  elif [ "$r" = build ]; then
     cat <<OUT
 # ~/.ssh/config of the user fleetd runs as
 Host $name

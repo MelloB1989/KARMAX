@@ -1,7 +1,7 @@
 # fleet-gcp
 
-GCE VMs as fleet hosts: a **runner** (agent containers) or a **build** host (job
-containers). `fleet-gcp --help` lists the commands; every one takes `--dry-run`.
+GCE VMs as fleet hosts: a **runner** (agent containers), a **build** host (job
+containers) or a **devpods** host (chats in containers of their own, see "A devpods host"). `fleet-gcp --help` lists the commands; every one takes `--dry-run`.
 
 ## Bring one up
 
@@ -140,6 +140,26 @@ pass `--ondemand-fallback` for a spot host you need now, or `up` a host in anoth
   `docker build` or `exec` through the ssh context (fleetd's link master alone, or a port forward, is not one).
   It assumes the VM runs fleet work only.
 - `--spot`: SPOT provisioning, termination action STOP. Google can stop it at any time.
+
+## A devpods host
+
+    fleet/scripts/fleet-gcp up devpods devpods-1 --project <project> --ssh-key ~/.ssh/fleetd_ed25519.pub \
+        --types e2-highmem-4,n2d-highmem-4 --disk 100 --idle-stop 30m
+    fleet/scripts/fleet-gcp ssh-config devpods-1    # name, ssh, host_key and wake for fleetd's settings
+
+A VM as above for containers that hold people's own access, with no agents and no jobs: list it under neither `hosts` nor
+`build_hosts`. Give it fleetd's key alone. Not spot: a chat is not taken away in the middle. What is different:
+
+- **Network:** a container reaches the internet and nothing else: not the metadata server, no private address, no other
+  container, nothing on the host. The rules (`fleet-devpod-net.service`) hold for every bridge, and docker does not start
+  without them. A container on the host's own network (`--network host`) is not held by them: never start one. DNS is
+  8.8.8.8 and 1.1.1.1, as a GCE VM's own resolver is the metadata server.
+- **Disk:** docker's data is on an xfs file with project quotas (`/var/lib/docker.xfs`, the disk but 20 GB), and every
+  container is held to 5 GB. A volume, a bind mount and the container's log are not in that limit. The file does not grow
+  with the disk: make the host new for a larger one.
+- **Updates:** Debian's and Docker's containerd and runc by themselves; docker-ce is held; a kernel from the next start.
+- **No swap and no service account.** `up` fails if any of this does not hold, at every start.
+- **`--idle-stop`** counts from the last container's end, so it comes on top of the time after which fleetd ends one.
 
 ## Secrets: what a new runner needs for its agents (no values here)
 

@@ -57,6 +57,19 @@ has build "$out" "--boot-disk-size 500GB"
 has build "$out" "--source-ranges 192.0.2.7/32"
 has build "$out" "--zone asia-south1-b"
 
+out=$(fg up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --idle-stop 30m --types e2-highmem-4,n2d-highmem-4 2>&1)
+has devpods "$out" "--labels fleet-managed=true,fleet-role=devpods,fleet-types=e2-highmem-4_n2d-highmem-4,fleet-preferred=e2-highmem-4"
+has devpods "$out" "--no-service-account --no-scopes"
+has devpods "$out" "--metadata fleet-role=devpods,"
+has devpods "$out" "fleet-idle-stop=1800"
+lacks devpods "$out" "SPOT"
+lacks devpods "$out" "fleet-job-root"
+out=$(fg ssh-config devpods-1 --dry-run --role devpods --project example-proj 2>&1)
+has devpods-config "$out" "wake: [fleet-gcp, start, devpods-1, --zone, asia-south1-a, --project, example-proj]"
+has devpods-config "$out" 'host_key: "ssh-ed25519 AAAA<HOST_KEY>"'
+lacks devpods-config "$out" "build_hosts:"
+lacks devpods-config "$out" "agent-NN:"
+
 out=$(fg down build-1 --dry-run --yes 2>&1)
 has down "$out" "gcloud compute instances describe build-1"
 has down "$out" "gcloud compute instances delete build-1 --zone asia-south1-a --delete-disks all --quiet"
@@ -492,7 +505,7 @@ for pat in "pgrep -x 'buildctl|docker-buildx|buildkitd'" "/run/fleet-build.lock"
 done
 
 fails_with name "NAME is a GCE instance name" up runner Bad_Name --dry-run
-fails_with role "fleet-gcp up runner|build NAME" up gpu x --dry-run
+fails_with role "fleet-gcp up runner|build|devpods NAME" up gpu x --dry-run
 fails_with nokey "--ssh-key is required" up runner runner-1 --dry-run
 fails_with privkey "not an ssh public key" up runner runner-1 --dry-run --ssh-key "$t/key"
 fails_with idle "at least 5m" up runner runner-1 --dry-run --ssh-key "$t/key.pub" --idle-stop 1m
