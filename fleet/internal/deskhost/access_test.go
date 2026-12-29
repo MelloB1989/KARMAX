@@ -365,3 +365,26 @@ func TestTheOwnersNameGrowsOld(t *testing.T) {
 		t.Error("nobody owns a machine by an empty name")
 	}
 }
+
+// A device shared in from another tailnet is refused, and listed as one that
+// asked, though its login is the owner's.
+func TestASharedDeviceIsNotListedAsTheOwners(t *testing.T) {
+	t.Parallel()
+	ts := adasTailnet()
+	w := laptop()
+	w.Shared = true
+	ts.who[laptopIP] = w
+	r := start(t, ts)
+	if code, _ := r.do(laptopIP, "GET", "/v1/desk", ""); code != 403 {
+		t.Fatalf("a shared device: %d", code)
+	}
+	_, b := r.owner("GET", "/v1/access", "")
+	var l fleetapi.AccessList
+	if err := json.Unmarshal([]byte(b), &l); err != nil || len(l.Devices) != 0 || len(l.Knocks) != 1 || l.Knocks[0].Login != ada+" (shared in)" {
+		t.Errorf("%v %s", err, b)
+	}
+	r.change(OpDeny, "laptop") // by its name still, and under its own login
+	if _, b = r.owner("GET", "/v1/access", ""); !strings.Contains(b, `"login":"`+ada+`"`) {
+		t.Errorf("denied as %s", b)
+	}
+}

@@ -142,9 +142,18 @@ func (f *noFleet) note(w tailnet.Who, now time.Time) {
 	}
 }
 
+// sharedIn follows the login of a refused device that is shared in from
+// another tailnet, where it is written down: its login may be the owner's, and
+// it is still not one of theirs.
+const sharedIn = " (shared in)"
+
 // Knocked records a refused device's request.
 func (f *noFleet) Knocked(w tailnet.Who, now time.Time) error {
-	first, err := f.db.Knock(w, now)
+	as := w
+	if w.Shared {
+		as.Login += sharedIn
+	}
+	first, err := f.db.Knock(as, now)
 	if err == nil && first {
 		f.log("access: %s (%s) asked to use this desk: fleetdesk host allow %s", w.Node, w.Login, w.Node)
 	}
@@ -259,7 +268,7 @@ func (f *noFleet) find(ref string) (fleetapi.Device, error) {
 		add(d.StableID, d.Name, d.Login)
 	}
 	for _, k := range knocks {
-		add(k.StableID, k.Name, k.Login)
+		add(k.StableID, k.Name, strings.TrimSuffix(k.Login, sharedIn))
 	}
 	for _, is := range []func(d fleetapi.Device) bool{
 		func(d fleetapi.Device) bool { return d.StableID == ref },
