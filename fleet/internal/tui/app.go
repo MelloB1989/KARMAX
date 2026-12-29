@@ -360,6 +360,19 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	}
+	if a.moving() {
+		switch m := msg.(type) {
+		case tea.KeyPressMsg:
+			if m.String() == "ctrl+c" {
+				return a, tea.Quit
+			}
+			if a.picker == nil {
+				return a, nil
+			}
+		case tea.PasteMsg, tea.MouseClickMsg, tea.MouseWheelMsg, tea.MouseMotionMsg:
+			return a, nil
+		}
+	}
 	switch m := msg.(type) {
 	case FleetChangedMsg:
 		return a, a.fleetChanged()
@@ -369,9 +382,6 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case hostsMsg:
 		return a, a.hostsChanged()
-
-	case hostFollowMsg:
-		return a, a.follow(m.id)
 
 	case goHostMsg:
 		return a, a.goHost(m.id, m.session, false)

@@ -202,6 +202,7 @@ func Run(ctx context.Context, c *hosts.Conn, t Session) (how string, err error) 
 			if json.Unmarshal(m.b, &f) != nil {
 				continue
 			}
+			f.Holder, f.Error = hosts.Plain(f.Holder), hosts.Plain(f.Error) // printed as they are
 			switch f.Type {
 			case fleetapi.FrameHeld:
 				return "", fmt.Errorf("held by %s: %s keeps the keyboard; %s", f.Holder, f.Holder, t.Held)

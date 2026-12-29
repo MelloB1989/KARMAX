@@ -71,13 +71,6 @@ func tuiHosts(ctx context.Context, opts *tui.Options, b *hosts.Book) error {
 			return refreshName(ctx, c)
 		})
 	}
-	opts.HostFollow = func() string {
-		h, err := b.Current()
-		if err != nil {
-			return ""
-		}
-		return h.ID
-	}
 	opts.Clipboard = clipboard.Bridge()
 	hosts.TokenNote = func(string) {} // the screen is the TUI's
 	return nil

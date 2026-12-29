@@ -75,10 +75,6 @@ type Options struct {
 	DeskOnly bool
 	// Program is what the screens call this program; fleetctl when "".
 	Program string
-	// HostFollow is the host that a program without a choice of its own uses
-	// now, for one that goes along when this machine changes its tailnet. It
-	// may wait. nil: the desk stays where it is.
-	HostFollow func() string
 	// Name is the followed fleet's own name, as custom.CleanName leaves it,
 	// asked at the start and at each change of fleet; nil: KARMAX.
 	Name func() string
