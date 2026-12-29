@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const stranger = 54321 // no account that runs a test
@@ -125,6 +127,12 @@ func TestThePortChangesHandsBetweenTheCheckAndTheRequest(t *testing.T) {
 	}
 	var good atomic.Int64
 	own := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { good.Add(1); desk(tokA, "")(w, r) })}
+	var taken sync.Map
+	own.ConnState = func(c net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			taken.Store(c.RemoteAddr().String(), true)
+		}
+	}
 	go func() { _ = own.Serve(ln) }()
 	at := ln.Addr().String()
 	st, err := b.Add(soon(t), Host{URL: "http://" + at})
@@ -133,8 +141,18 @@ func TestThePortChangesHandsBetweenTheCheckAndTheRequest(t *testing.T) {
 	}
 	n := good.Load()
 	var x *box
-	owned(t, func(_, _ netip.AddrPort) (int, error) {
+	owned(t, func(local, _ netip.AddrPort) (int, error) {
 		if x == nil { // the check has its answer, and now another has the port
+			// A listener that closes drops the connections it has not taken yet.
+			for end := time.Now().Add(ownerWait); ; time.Sleep(time.Millisecond) {
+				if _, ok := taken.Load(local.String()); ok {
+					break
+				}
+				if time.Now().After(end) {
+					t.Error("the host did not take the connection")
+					break
+				}
+			}
 			_ = ln.Close()
 			x = boxAt(t, at, desk("", ""))
 			return os.Geteuid(), nil
@@ -153,6 +171,33 @@ func TestThePortChangesHandsBetweenTheCheckAndTheRequest(t *testing.T) {
 	if err := c.Do("GET", "/v1/whoami", nil, nil); err == nil || x.requests() != 0 {
 		t.Fatalf("%v, %d requests", err, x.requests())
 	}
+}
+
+// The host ends before it took the connection, and another takes its port:
+// the call fails, and the other is not asked.
+func TestAConnectionThatNobodyTookIsNotMadeAnewToAnother(t *testing.T) {
+	quiet(t)
+	emptyBook(t)
+	eachCall(t, func(t *testing.T, call func(context.Context, *Conn) error) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		at := ln.Addr().String()
+		var x *box
+		owned(t, func(_, _ netip.AddrPort) (int, error) {
+			if x == nil {
+				_ = ln.Close()
+				x = boxAt(t, at, desk("", ""))
+				return os.Geteuid(), nil
+			}
+			return stranger, nil
+		})
+		if err := call(soon(t), &Conn{Base: "http://" + at, Fleetd: true, Token: tokA}); err == nil || x == nil || x.requests() != 0 {
+			t.Fatalf("%v, another has the port: %v", err, x != nil)
+		}
+	})
 }
 
 func TestAHostWhoseOwnerCannotBeToldGetsNoToken(t *testing.T) {
