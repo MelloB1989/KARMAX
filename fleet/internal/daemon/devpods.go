@@ -43,6 +43,9 @@ func (f *Fleet) SetDevpods(chats *agentchat.Manager, login func(tokenEnv string)
 		Awake:  func(ctx context.Context) bool { return f.EnsureHost(ctx, d.Host) },
 		Rooms:  func() []accounts.Account { return f.devpodRooms(login) },
 		Login: func(account string) string {
+			if who := devpods.OwnerOf(account); who != "" {
+				return f.devpodToken(who)
+			}
 			for _, a := range f.cfg.Agents {
 				if a.Account == account && a.TokenEnv != "" {
 					if l := login(a.TokenEnv); l != "" {
@@ -58,6 +61,7 @@ func (f *Fleet) SetDevpods(chats *agentchat.Manager, login func(tokenEnv string)
 		Broker:  b,
 		Log:     func(format string, args ...any) { f.Log(format, args...) },
 	}
+	m.Own, m.Doubt = f.ownToken, f.doubtClaudeToken // without claude_tokens too: one that ran on a token goes on without it
 	b.Notify = m.Notify
 	b.Owner = func(chat string) string {
 		if c, ok := chats.Get(chat); ok && c.Ended.IsZero() {

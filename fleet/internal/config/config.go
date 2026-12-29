@@ -123,13 +123,15 @@ type Config struct {
 	Compute    Compute              `yaml:"compute"`
 	Devpods    Devpods              `yaml:"devpods"`
 	Cache      Cache                `yaml:"cache"`
-	Projects   Projects             `yaml:"projects"`
-	Tasks      Tasks                `yaml:"tasks"`
-	Merge      Merge                `yaml:"merge"`
-	Leads      Leads                `yaml:"leads"`
-	Snapshots  Snapshots            `yaml:"snapshots"`
-	Views      Views                `yaml:"views"`
-	Sync       Sync                 `yaml:"sync"` // links.go
+	// ClaudeTokens are people's own Claude tokens (claudetokens.go); nil means none.
+	ClaudeTokens *ClaudeTokens `yaml:"claude_tokens"`
+	Projects     Projects      `yaml:"projects"`
+	Tasks        Tasks         `yaml:"tasks"`
+	Merge        Merge         `yaml:"merge"`
+	Leads        Leads         `yaml:"leads"`
+	Snapshots    Snapshots     `yaml:"snapshots"`
+	Views        Views         `yaml:"views"`
+	Sync         Sync          `yaml:"sync"` // links.go
 	// ChatFetch gets the repos that a chat opens and that are not under Code (chatfetch.go).
 	ChatFetch ChatFetch `yaml:"chat_fetch"`
 }

@@ -78,6 +78,7 @@ func (m *Manager) Look(ctx context.Context, chat, turn string) (agentchat.Seen, 
 	if s.Limit {
 		m.Limited(chat, time.Now())
 	}
+	m.looked(chat, err == nil && s.Err != "" && !s.Limit, time.Now())
 	return s, err
 }
 

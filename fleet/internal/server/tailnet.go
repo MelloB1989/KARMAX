@@ -129,6 +129,9 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		}
 		groups := groups
 		own := self.made(r, wh)
+		if notAPerson(w, r, wh, own) {
+			return
+		}
 		if own { // no group's rights on fleetd's own machine
 			groups = nil
 		}
@@ -253,6 +256,9 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			return
 		case err != nil:
 			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot tell who you are: %v", err))
+			return
+		case wh.Login == "" && claudeTokenPath(r) && !crossSite(r):
+			writeCoded(w, errNotYou)
 			return
 		case wh.Login == "":
 			writeErr(w, http.StatusForbidden, fmt.Errorf("%s is a tagged device: the fleet takes requests from people, not machines", wh.Node))

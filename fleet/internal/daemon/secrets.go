@@ -531,11 +531,22 @@ func (f *Fleet) secretRedactor() (*redactor, error) {
 		}
 	}
 	var errs []error
+	// People's Claude tokens are blanked too, under a name that is no secret's (claudeTokenVault).
+	tokens, err := f.db.SealedClaudeTokens()
+	if err != nil {
+		errs = append(errs, fmt.Errorf("list Claude tokens: %w", err))
+	}
+	for login, s := range tokens {
+		sealed[claudeTokenVault(login)] = s
+	}
 	for name, s := range sealed {
 		v, err := f.vault.Open(name, s)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("secret %s: %w", name, err))
 			continue
+		}
+		if strings.HasPrefix(name, claudeTokenPrefix) {
+			name = "claude-token" // whose it is, is nobody's to read
 		}
 		whole := strings.TrimSpace(string(v))
 		var parts []string
