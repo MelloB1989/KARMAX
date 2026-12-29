@@ -42,3 +42,26 @@ func TestAHostThatIsNotThereIsSaidInPlainWords(t *testing.T) {
 		}
 	}
 }
+
+func TestThisMachineIsNotAddedByItsTailnetName(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	ts := newTailscale(t, "a.example", map[string][]device{"a.example": nil})
+	b, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []string{"laptop.a.example", "http://laptop:7878", "100.64.9.9:7878"} {
+		_, err := b.Add(context.Background(), Host{URL: at})
+		if err == nil || !strings.Contains(err.Error(), "is this machine itself") || !strings.HasSuffix(err.Error(), "hosts add 127.0.0.1:7878") {
+			t.Errorf("%s: %v", at, err)
+		}
+	}
+	if l := b.List(); len(l) != 0 {
+		t.Errorf("saved all the same: %v", l)
+	}
+	if ts.asked == 0 {
+		t.Error("Tailscale was not asked")
+	}
+}
