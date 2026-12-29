@@ -348,7 +348,7 @@ func (m *Manager) laying(ctx context.Context, chat string, d time.Duration) (con
 
 // lay lays out one repo in the folder that c's turn was started in. That its owner may read it was just asked.
 // wanted is asked once nothing else can change the chat's folder, for the repo's fetch may have taken a while.
-func (m *Manager) lay(ctx context.Context, h RepoHost, c Chat, p custom.Profile, repo string, wanted func() bool) (at time.Time, err error) {
+func (m *Manager) lay(ctx context.Context, h RepoHost, c Chat, p custom.Profile, repo string, wanted func() bool) (at Commit, err error) {
 	if m.Fetch != nil && slices.Contains(p.Written(), repo) {
 		if err := m.Fetch(ctx, repo); err != nil {
 			return at, err
@@ -409,12 +409,12 @@ func (m *Manager) openRepo(ctx context.Context, ph PoolHost, c Chat, args []stri
 		m.Log("chat %s: open_repo %.120q refused: known to the profile %v, the right was answered %v", c.ID, repo, slices.Contains(r.more, repo), r.known)
 		return noSuchRepo
 	case slices.Contains(p.Repos, repo):
-		return fmt.Sprintf("It is open already: the folder %s has it.", repo)
+		return fmt.Sprintf("It is open already: the folder %s has it, and its file %s says at which commit.", repo, commitFile)
 	}
 	open := slices.Contains(is.Open, repo)
 	if open {
 		if has, err := h.Laid(ctx, c.ID); err == nil && slices.Contains(has, repo) {
-			return fmt.Sprintf("It is open already: the folder %s has it.", repo)
+			return fmt.Sprintf("It is open already: the folder %s has it, and its file %s says at which commit.", repo, commitFile)
 		}
 	}
 	away := ""
@@ -453,7 +453,7 @@ func (m *Manager) openRepo(ctx context.Context, ph PoolHost, c Chat, args []stri
 		m.Log("chat %s: that repo %s is open is not written down: %v", c.ID, repo, err)
 	}
 	m.Log("chat %s: repo %s is open on %s", c.ID, repo, c.Turn.Agent)
-	text := fmt.Sprintf("The folder %s now has the repository %s as it was at its commit of %s. Read, Grep and Glob work on it.", repo, repo, at.UTC().Format("2006-01-02 15:04 UTC"))
+	text := fmt.Sprintf("The folder %s now has the repository %s as it was at %s. Read, Grep and Glob work on it.", repo, repo, at.says())
 	if away != "" {
 		m.unlay(ctx, h, c, away)
 		text += " " + away + " is put away."
