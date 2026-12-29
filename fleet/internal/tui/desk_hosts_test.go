@@ -537,3 +537,51 @@ func TestAHostThatIsGoneIsSaidAndNotLeft(t *testing.T) {
 		}
 	}
 }
+
+// What is typed must not wait in a connection for a host that is gone.
+func TestAHostOnAnotherTailnetHasItsTerminalsCut(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	d := r.desk()
+	d.goTo(d.sessions()[0].Name)
+	tm := d.mgr.get(d.focused(), 80, 24)
+	d.mgr.connect(tm, false)
+	live := func() bool { st, _, _ := tm.status(); return st == termLive }
+	if !waitFor(5*time.Second, live) {
+		t.Fatal("never live")
+	}
+	r.h.set("box-a", func(x *hostbook.HostDesk) { x.State = hostbook.StateNeedsSwitch })
+	r.a.Update(hostsMsg{})
+	if !waitFor(5*time.Second, func() bool { return !live() }) {
+		t.Fatal("still connected")
+	}
+	if r.desk() != d || d.mode != typeMode || r.a.c.Hosts.here != "box-a" {
+		t.Fatal("the desk was left")
+	}
+}
+
+// slowDial is a host that does not answer while a terminal is dialed.
+type slowDial struct {
+	fleetapi.Client
+	dialing chan struct{}
+}
+
+func (s slowDial) DeskTerm(ctx context.Context, _ string, _, _ int, _ bool) (fleetapi.TermConn, error) {
+	s.dialing <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestAConnectionBeingMadeIsCutToo(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cl := slowDial{dialing: make(chan struct{}, 8)}
+	m := newTermMgr(ctx, cl)
+	defer m.close()
+	tm := m.get("api", 80, 24)
+	m.connect(tm, false)
+	<-cl.dialing
+	m.cut()
+	if !waitFor(5*time.Second, func() bool { st, _, _ := tm.status(); return st == termDown }) {
+		t.Fatal("it is still being made")
+	}
+}
