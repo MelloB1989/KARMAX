@@ -8,18 +8,12 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/MelloB1989/karmax/fleet/internal/identity"
 )
 
-// extHTTP carries every screen's requests: one that a screen gives up on ends
+// extTransport carries every screen's requests: one that a screen gives up on ends
 // with its context, and there is no time limit beside it.
-var extHTTP = &http.Client{
-	Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second},
-	// The token is for this fleetd alone.
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
+var extTransport = &http.Transport{Proxy: proxyFor, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+	MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}
 
 // ExtTransport is screen.Transport for one extension.
 type ExtTransport struct {
@@ -49,13 +43,8 @@ func (t ExtTransport) Do(ctx context.Context, method, path string, header http.H
 	if len(body) > 0 && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	if c.Agent != "" {
-		req.Header.Set(identity.Header, c.Agent)
-	}
-	resp, err := extHTTP.Do(req)
+	resp, err := (&http.Client{Transport: c.carry(extTransport),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if a.gone() {
 		if err == nil {
 			_ = resp.Body.Close()

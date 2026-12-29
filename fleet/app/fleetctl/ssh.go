@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -158,11 +157,7 @@ func runTerm(ctx context.Context, c *hosts.Conn, t termRun) (how string, err err
 		q.Set("force", "1")
 	}
 	u := "ws" + strings.TrimPrefix(c.Base, "http") + fleetapi.PathTerm + url.PathEscape(t.worker) + "?" + q.Encode()
-	h := http.Header{}
-	if c.Token != "" {
-		h.Set("Authorization", "Bearer "+c.Token)
-	}
-	ws, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPHeader: h})
+	ws, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: c.HTTP()})
 	if err != nil {
 		return "", hosts.TermDialError(c.Base, resp, err)
 	}

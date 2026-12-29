@@ -14,7 +14,6 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
-	"github.com/MelloB1989/karmax/fleet/internal/identity"
 )
 
 // API is fleetapi.Client over fleetd's routes, the same ones the CLI
@@ -135,14 +134,8 @@ func (a *API) call(ctx context.Context, method, path string, in, out any, timeou
 	if err != nil {
 		return err
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	if c.Agent != "" {
-		req.Header.Set(identity.Header, c.Agent)
-	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := deskHTTP().Do(req)
+	resp, err := c.AgentHTTP().Do(req)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			return err

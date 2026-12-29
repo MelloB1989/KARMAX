@@ -30,13 +30,13 @@ var (
 	deskTransport     *http.Transport
 )
 
-func deskHTTP() *http.Client {
+func deskHTTP() *http.Transport {
 	deskTransportOnce.Do(func() {
-		deskTransport = &http.Transport{Proxy: http.ProxyFromEnvironment,
+		deskTransport = &http.Transport{Proxy: proxyFor,
 			DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 			MaxIdleConnsPerHost: 8, IdleConnTimeout: time.Minute}
 	})
-	return &http.Client{Transport: deskTransport}
+	return deskTransport
 }
 
 func (a *API) DeskWatch(ctx context.Context, since string) (*fleetapi.DeskList, error) {
@@ -105,10 +105,7 @@ func (a *API) paste(ctx context.Context, session, file string, body io.Reader, s
 	}
 	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
-	if a.C.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+a.C.Token)
-	}
-	resp, err := deskHTTP().Do(req)
+	resp, err := a.C.HTTP().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fleetd unreachable at %s: %w", a.C.Base, err)
 	}
@@ -142,13 +139,9 @@ func (a *API) DeskTerm(ctx context.Context, name string, cols, rows int, force b
 		q.Set("force", "1")
 	}
 	u := "ws" + strings.TrimPrefix(a.C.Base, "http") + fleetapi.PathTerm + url.PathEscape(fleetapi.DeskWorker(name)) + "?" + q.Encode()
-	h := http.Header{}
-	if a.C.Token != "" {
-		h.Set("Authorization", "Bearer "+a.C.Token)
-	}
 	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	ws, resp, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: h, HTTPClient: deskHTTP(),
+	ws, resp, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPClient: a.C.HTTP(),
 		CompressionMode: websocket.CompressionContextTakeover})
 	if a.gone() {
 		if err == nil {

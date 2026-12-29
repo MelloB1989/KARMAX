@@ -25,7 +25,6 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/ext/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/hosts"
-	"github.com/MelloB1989/karmax/fleet/internal/identity"
 )
 
 const devpodsUse = `usage: fleetctl devpods open [--repo R] [--resume [ID]] [--profile P] [--aws PROFILE]… [--no-aws] [--no-github]
@@ -111,14 +110,7 @@ func devpodsLs(args []string) error {
 }
 
 func devpodsClient(c *hosts.Conn) *devpods.Client {
-	h := http.Header{}
-	if c.Token != "" {
-		h.Set("Authorization", "Bearer "+c.Token)
-	}
-	if c.Agent != "" {
-		h.Set(identity.Header, c.Agent)
-	}
-	return &devpods.Client{Base: c.Base, Header: h}
+	return &devpods.Client{Base: c.Base, HTTP: c.AgentHTTP()}
 }
 
 // repoName is an owner/name or an address: it goes into a sentence to the model.

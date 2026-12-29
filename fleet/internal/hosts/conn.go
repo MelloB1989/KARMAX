@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
@@ -82,18 +81,12 @@ func (c *Conn) Open(ctx context.Context, method, path string, body io.Reader, hd
 	if err != nil {
 		return nil, err
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	if c.Agent != "" {
-		req.Header.Set(identity.Header, c.Agent)
-	}
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+	tr := &http.Transport{Proxy: proxyFor, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 		ExpectContinueTimeout: 3 * time.Second, DisableKeepAlives: true}
-	resp, err := (&http.Client{Transport: tr}).Do(req)
+	resp, err := (&http.Client{Transport: c.carry(tr)}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fleetd unreachable at %s: %w", c.Base, err)
 	}
@@ -122,6 +115,9 @@ type Conn struct {
 	Tailnet, Host string
 	Reached       time.Time
 	Looked        bool
+	// here, when set, says before each request why this may not be the host
+	// that Base was saved for.
+	here func(ctx context.Context, token bool) error
 }
 
 func (c *Conn) Do(method, path string, in, out any) error {
@@ -145,12 +141,6 @@ func (c *Conn) send(method, path string, in, out any) error {
 	if err != nil {
 		return err
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	if c.Agent != "" {
-		req.Header.Set(identity.Header, c.Agent)
-	}
 	req.Header.Set("Content-Type", "application/json")
 	timeout := c.Timeout
 	if timeout == 0 {
@@ -159,8 +149,8 @@ func (c *Conn) send(method, path string, in, out any) error {
 	// A connect fleetd does not answer (its host is down) fails in seconds,
 	// not the minutes TCP would wait: callers retry, or queue (tell).
 	// One request, one connection: kept, each would stay open for good, for no other call has this transport.
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, DisableKeepAlives: true}
-	resp, err := (&http.Client{Timeout: timeout, Transport: tr}).Do(req)
+	tr := &http.Transport{Proxy: proxyFor, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, DisableKeepAlives: true}
+	resp, err := (&http.Client{Timeout: timeout, Transport: c.carry(tr)}).Do(req)
 	if err != nil {
 		return fmt.Errorf("fleetd unreachable at %s: %w", c.Base, err)
 	}

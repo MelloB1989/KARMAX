@@ -56,8 +56,8 @@ var LANState LANRoute
 // says otherwise, to reach a fleetd on loopback as a remote one).
 var SameMachine = OnFleetdsMachine
 
-// bulkTarget is where a bulk call goes: its base URL, bearer, client and
-// route.
+// bulkTarget is where a bulk call goes: its base URL, client and route, and
+// the LAN's own token (a host's is its client's to attach).
 type bulkTarget struct {
 	Base, Token, route string
 	hc                 *http.Client
@@ -73,7 +73,7 @@ func (l *LANRoute) on(tailnet string) {
 // Bulk is where bytes go now: on fleetd's own machine, its API; else the
 // LAN when it answers, else the tailnet.
 func (a *API) Bulk(ctx context.Context) bulkTarget {
-	api := bulkTarget{Base: a.C.Base, Token: a.C.Token, route: fleetapi.RouteTailnet, hc: deskHTTP()}
+	api := bulkTarget{Base: a.C.Base, route: fleetapi.RouteTailnet, hc: a.C.HTTP()}
 	if SameMachine(a.C.Base) {
 		api.route = fleetapi.RouteLocal
 		return api
@@ -231,11 +231,8 @@ func (a *API) filesCall(ctx context.Context, method, path string, in, out any, t
 	if err != nil {
 		return err
 	}
-	if a.C.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+a.C.Token)
-	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := deskHTTP().Do(req)
+	resp, err := a.C.HTTP().Do(req)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("fleetd at %s did not answer in time", a.C.Base)
@@ -346,7 +343,7 @@ func (a *API) sendBulk(ctx context.Context, method, path string, body io.Reader,
 		if body != nil {
 			return nil, t.route, fmt.Errorf("the local network: %w", err)
 		}
-		t = bulkTarget{Base: a.C.Base, Token: a.C.Token, route: fleetapi.RouteTailnet, hc: deskHTTP()}
+		t = bulkTarget{Base: a.C.Base, route: fleetapi.RouteTailnet, hc: a.C.HTTP()}
 	}
 }
 
