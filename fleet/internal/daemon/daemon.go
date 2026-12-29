@@ -910,14 +910,36 @@ func (f *Fleet) alertHeld(ctx context.Context, now time.Time) {
 		f.Log("ledger: held relays: %v", err)
 		return
 	}
+	orch, asked := f.cfg.Orchestrator.Name, map[int64]bool{} // the questions that escalate gives the orchestrator (ask.go)
+	if !f.AgentQuestionsToPeople() {
+		qs, err := f.db.HeldQuestions(orch)
+		if err != nil {
+			f.Log("ledger: questions held for an agent: %v", err)
+			return
+		}
+		for _, q := range qs {
+			asked[q.ID] = true
+		}
+	}
 	for _, r := range long {
+		_, agent := f.cfg.Worker(r.From)
+		agent = agent && !f.AgentQuestionsToPeople() // no person hears of an agent's message
+		if agent && (asked[r.ID] || r.About != 0 || r.To == orch) {
+			continue // the orchestrator is told, and when it is off the app says so (QuestionsAdrift)
+		}
 		what := "a message from " + r.From
 		if r.Task != "" {
 			what = "the message on task " + r.Task + " from " + r.From
 		}
 		why, waiting := f.heldFor(r.To)
-		f.alert(ctx, r.To, fmt.Sprintf("%s to %s has been held %s: %s. %s for %s and will be delivered, in order, once it can take messages",
-			what, r.To, Dur(now.Sub(r.At)), why, waiting, r.To))
+		text := fmt.Sprintf("%s to %s has been held %s: %s. %s for %s and will be delivered, in order, once it can take messages",
+			what, r.To, Dur(now.Sub(r.At)), why, waiting, r.To)
+		if !agent {
+			f.alert(ctx, r.To, text)
+		} else if e := f.noteOrchestrator(ctx, r.From, text, now); e != nil {
+			f.Log("tell %s of held relay %d: %v; trying again next tick", orch, r.ID, e)
+			continue
+		}
 		if e := f.db.AlertedRelay(r.ID); e != nil {
 			f.Log("ledger: alerted relay %d: %v", r.ID, e)
 		}
@@ -953,18 +975,51 @@ func lost(err error) bool {
 // than its receiver's (agent.ErrWrongSession) and could land there again, or
 // its words are none that a relay's model copies (agent.ErrOtherWords).
 func (f *Fleet) wentAstray(ctx context.Context, from, to string, err error) {
+	text := fmt.Sprintf("a message from %s to %s went to another session and is not sent again: %v", from, to, err)
 	if errors.Is(err, agent.ErrOtherWords) {
-		f.alert(ctx, to, fmt.Sprintf("a message from %s to %s could not be delivered as it was written and is not sent again: %v", from, to, err))
+		text = fmt.Sprintf("a message from %s to %s could not be delivered as it was written and is not sent again: %v", from, to, err)
+	}
+	if _, agent := f.cfg.Worker(from); !agent || f.AgentQuestionsToPeople() {
+		f.alert(ctx, to, text)
 		return
 	}
-	f.alert(ctx, to, fmt.Sprintf("a message from %s to %s went to another session and is not sent again: %v", from, to, err))
+	f.Log("%s", text)
+	f.event(to, "fleet.astray", "", map[string]string{"text": text})
+	if to == f.cfg.Orchestrator.Name {
+		return // a note to it could go the same way: its sender is told (tellLost)
+	}
+	// Kept for the next tick (resend) and not sent here: the caller may hold the lock of the orchestrator's session.
+	if orch := f.cfg.Orchestrator.Name; orch != "" {
+		id, e := f.db.BeginRelay(ledger.Relay{From: from, To: orch, Text: "fleetd: " + f.redactSecrets(text), Kind: ledger.KindProgress, At: time.Now()})
+		if e == nil {
+			e = f.db.HoldRelay(id)
+		}
+		f.logErr("ledger: what went astray, for the orchestrator", e)
+	}
+}
+
+// noteOrchestrator tells the orchestrator what became of an agent's message, in the agent's name: so it rings no phone
+// either while it is held for an orchestrator that is off.
+func (f *Fleet) noteOrchestrator(ctx context.Context, from, text string, now time.Time) error {
+	orch := f.cfg.Orchestrator.Name
+	if orch == "" {
+		f.Log("no orchestrator to tell: %s", text)
+		return nil
+	}
+	err := f.deliverMsg(ctx, from, orch, "fleetd: "+text, noTask, ledger.KindProgress, now, true)
+	var held *Held
+	if errors.As(err, &held) || lost(err) {
+		return nil
+	}
+	return err
 }
 
 // tellLost tells the sender of a message that is lost, when nobody waits for
 // the answer of the send. It only files that: the caller may hold a send lock.
 func (f *Fleet) tellLost(ctx context.Context, from, to, task string, err error, now time.Time) {
-	if from == fleetdAgent || from == ledger.Operator || !errors.Is(err, agent.ErrOtherWords) {
-		return // you were alerted
+	unheard := to == f.cfg.Orchestrator.Name && !f.AgentQuestionsToPeople() // wentAstray tells nobody else of it
+	if from == fleetdAgent || from == ledger.Operator || !errors.Is(err, agent.ErrOtherWords) && !unheard {
+		return // you were alerted, or the orchestrator is told
 	}
 	text := own(fmt.Sprintf("[fleetd] Your message to %s could not be delivered as you wrote it and is not sent again: %v. Write it again in plainer or fewer words, or as a file.", to, err))
 	if f.inbox(from) {
@@ -1805,7 +1860,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 			return 0, fmt.Errorf("%s does not message %s through the fleet: people read the ledger", from, to)
 		}
 		mail := f.leadMail(from, to, task, kind, string(msg), now) // leadwake.go; a lead's is delivered once its session has it
-		if _, err := f.db.AddRelayMail(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, Delivered: mail == nil || !mail.Own, Writer: line}, mail); err != nil {
+		if _, err := f.db.AddRelayMail(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, Delivered: mail == nil || !mail.Own, Writer: line, About: aboutOf(ctx)}, mail); err != nil {
 			return 0, err
 		}
 		f.event(from, "fleet.report", "", map[string]any{"to": to, "task": task, "size": len(msg)})

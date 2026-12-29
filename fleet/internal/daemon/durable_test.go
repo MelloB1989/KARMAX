@@ -106,8 +106,8 @@ func TestAnOutboxItemOlderThanTheOldWindowsIsDeliveredWhenTheReceiverReturns(t *
 	if !slices.Contains(b.snapshotCalls(), "ackoutbox 1-1.json") {
 		t.Fatalf("calls = %q: want the item taken into the ledger", b.snapshotCalls())
 	}
-	if len(out.alerts) != 1 || !strings.Contains(out.alerts[0], "held") {
-		t.Fatalf("alerts = %q: want one for a message held 30h", out.alerts)
+	if l, err := f.QuestionsAdrift(t0); err != nil || len(l) != 1 || len(out.alerts) != 0 {
+		t.Fatalf("adrift %+v %v, alerts %q: want one line in the app for a message held 30h, and no phone", l, err, out.alerts)
 	}
 	boxes["karmax"].relayErr = nil
 	b.obs.Outbox = nil
@@ -173,6 +173,7 @@ func TestTheResumePromptCarriesTheTaskItsMessagesAndItsWorktrees(t *testing.T) {
 func TestAHeldQuestionDoesNotEscalateUntilItIsDelivered(t *testing.T) {
 	t.Parallel()
 	f, boxes, _ := newFleet(t)
+	f.cfg.Notifications.AgentQuestions = "people"
 	ctx := context.Background()
 	window := f.cfg.Thresholds.QuestionEscalate
 	_ = f.db.OpenTask("T1", "agent-03", "review-1", t0)

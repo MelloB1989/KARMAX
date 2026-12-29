@@ -484,15 +484,26 @@ what one may read no more is gone from both.
 |---|---|
 | `message` | whom somebody wrote to. One sent with a token is from "The fleet's assistant", never from a person |
 | `approval` | who may decide on it (admins and `approvals.decide`; the assistant's only by a group that names the kind): a gate at once, an agent's tool call and what the assistant asks for when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, and for the usual tools what the agent wants to do ("agent-02 wants to send an email"); never the tool, a receiver, what is sent or a command, with `content: full` too |
-| `question` | an agent's: who gave the task, admins when that was the operator, and who may write to the agent about that task (`agents.steer` with `agents.watch`). A desk session's: who started it, else admins and who may answer it. A message that stands unsent in a session's input box, and words typed there that were put away for a message and lost when the session's Claude Code ended: admins who may write there |
+| `question` | not an agent's: that goes to sessions ([below](#agent-questions)). Admins, in the app alone and without a push, when such questions wait for an orchestrator that is off. A desk session's: who started it, else admins and who may answer it. A message that stands unsent in a session's input box, and words typed there that were put away for a message and lost when the session's Claude Code ended: admins who may write there |
 | `answer` | whose chat or session has answered, when they have not looked at it for 30 seconds |
 | `change` | whom an extension names ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md)); who wrote a message that waited for a session and did not go in |
+
+<a id="agent-questions"></a>
+**What an agent asks or reports makes no notice for any person.** It goes to the session that gave it the task, then to the orchestrator
+([AGENT-FLEET.md](AGENT-FLEET.md#agent-questions)). Whoever may see the agent or the task sees the question there, and may answer it there
+with `agents.steer`. With `notifications: {agent_questions: people}` in fleet.yaml it is as it was before: who gave the task, admins when that
+was the operator, and who may write to the agent about that task are told at once. When a fleet goes back to `session`, the notices of
+questions that are still open are closed without a push.
 
 <a id="requests"></a>
 **Requests** are items of the same inbox that ask for an answer, or tell something of a project. A project's lead (for its own project), the
 full token, an admin and an extension make them; only a person who was asked answers, from their own device, an admin too, and never with
 a token. The first valid answer is everybody's: the others see who gave it and where. The kinds are `question`, `approval`, `uat`,
 `review` and `blocked`, which wait, and `update`, `deploy` and `live`, which only tell.
+
+What a lead needs of the fleet itself (one more build host, a test sign-in, a broken agent) has the kind `fleet`: `fleetctl request --kind fleet
+"<text>"`. It is no item of anybody's inbox but a message to the orchestrator, which answers with a message and asks a person itself when one
+is needed. It has a title, a body and a link alone, and is not in the list of requests.
 
 | Route | |
 |---|---|
@@ -549,6 +560,7 @@ notifications:
   expo: true                    # through Expo's push service, and from there Apple's
   expo_token_env: EXPO_TOKEN    # the env var with the Expo account's access token; leave out for none
   content: title                # title (default) | full | none
+  agent_questions: session      # session (default) | people: who is told of what agents ask
 ```
 
 - Expo and Apple can read what a push carries. With `title` that is the title and, for a message, who sent it; with `none` only that there is news. The

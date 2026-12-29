@@ -26,6 +26,9 @@ const (
 	RequestUpdate   = "update" // told once a day, all in one
 	RequestDeploy   = "deploy"
 	RequestLive     = "live"
+	// RequestFleet is about the fleet itself (a build host, a sign-in, a broken agent). It goes to the orchestrator as a
+	// message and to no person; the answer is a message too, so it is not in the list of requests.
+	RequestFleet = "fleet"
 )
 
 // Where a request is decided. Anywhere but in the fleet, what people see here follows it and takes no answer.
