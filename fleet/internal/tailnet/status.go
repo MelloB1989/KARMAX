@@ -31,6 +31,7 @@ type Status struct {
 
 // Peer is a device on the tailnet, and how traffic to it flows.
 type Peer struct {
+	StableID  string // as Who's
 	HostName  string
 	DNSName   string // build-1.tail1234.ts.net, no trailing dot
 	OS        string
@@ -162,6 +163,7 @@ func (c CLI) Status(ctx context.Context, peers bool) (*Status, error) {
 
 func parseStatus(r io.Reader) (*Status, error) {
 	type peer struct {
+		ID                        string
 		HostName, DNSName, OS     string
 		TailscaleIPs              []netip.Addr
 		Online                    bool
@@ -180,7 +182,7 @@ func parseStatus(r io.Reader) (*Status, error) {
 		return nil, fmt.Errorf("tailscaled status: %w", err)
 	}
 	conv := func(p *peer) Peer {
-		return Peer{HostName: p.HostName, DNSName: strings.TrimSuffix(p.DNSName, "."), OS: p.OS, IPs: p.TailscaleIPs,
+		return Peer{StableID: p.ID, HostName: p.HostName, DNSName: strings.TrimSuffix(p.DNSName, "."), OS: p.OS, IPs: p.TailscaleIPs,
 			Online: p.Online, CurAddr: p.CurAddr, Relay: p.Relay, PeerRelay: p.PeerRelay, Tags: p.Tags}
 	}
 	login := func(p *peer, q *Peer) {
