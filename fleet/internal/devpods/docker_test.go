@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
   case $1 in --session-id) new=$2; shift ;; --resume) prev=$2; shift ;; esac; shift
 done
 login=$(cat <&3); exec 3<&-
-p=$HOME/.claude/projects/${PWD//[^A-Za-z0-9]/-}
+p=$HOME/.claude/projects/${PWD//[^A-Za-z0-9]/-}; mkdir -p "$p"
 [ -z "$prev" ] || cat "$p/$prev.jsonl" > "$p/$new.jsonl"
 in=$(cat)
 n=$(cat "$p/$new.jsonl" 2>/dev/null | wc -l)
@@ -94,6 +94,13 @@ func newPodRig(t *testing.T, rooms ...accounts.Account) *podRig {
 	r.chats.Pods, r.chats.Host = r.pods, func(string) agentchat.Host { return r.pods }
 	if err := r.chats.Load(); err != nil {
 		t.Fatal(err)
+	}
+	there, err := r.pods.list(ctx) // of a run that was killed: a manager would take them on
+	if err != nil {
+		t.Fatal(err)
+	}
+	for owner := range there {
+		_ = r.pods.remove(ctx, owner)
 	}
 	run, stop := context.WithCancel(ctx)
 	podsDone, chatsDone := make(chan struct{}), make(chan struct{})
@@ -308,6 +315,9 @@ func TestDockerTwelveAtOnceOnSixAccounts(t *testing.T) {
 		}
 		return n == 12 && l.Waiting == 1
 	})
+	if status, place, why := r.chats.Status(ids[12]); status != fleetapi.ChatQueued || place != 1 || !strings.Contains(why, "all 12 devpods are taken") {
+		t.Errorf("the thirteenth: %s %d %q", status, place, why)
+	}
 	on := map[string]int{}
 	for _, p := range r.pods.List().Devpods {
 		on[p.Account]++
@@ -537,13 +547,12 @@ func TestDockerOneDevpodForAllChatsOfAPerson(t *testing.T) {
 	}
 	a, b, c := on[0], on[1], on[2]
 	// One chat can neither read, nor end, nor pass for another.
-	got := r.in(a, "cat /work/"+b+"/work/mine 2>/dev/null; ls /work/"+b+" 2>/dev/null; pkill -KILL sleep; for p in $(pgrep -x claude); do cat /proc/$p/environ 2>/dev/null; done | tr '\\0' '\\n' | grep -c ^HOME=; echo x 2>/dev/null > /run/devpod/chats/10199; ls /run/devpod/chats 2>/dev/null")
-	if got != "1" {
+	got := r.in(a, "cat /work/"+b+"/work/mine 2>/dev/null; ls /work/"+b+" 2>/dev/null; kill -KILL $(pgrep -x sleep) 2>/dev/null; for p in $(pgrep -x claude); do cat /proc/$p/environ 2>/dev/null; done | tr '\\0' '\\n' | grep ^HOME= | sort -u; echo x 2>/dev/null > /run/devpod/chats/10199; ls /run/devpod/chats 2>/dev/null; :")
+	if got != "HOME=/work/"+a {
 		t.Errorf("one chat has of another: %q", got)
 	}
 	// A stop ends that chat's turn alone, and the one that waited is next.
-	turn, _ := r.chats.Get(a)
-	if err := r.pods.Stop(context.Background(), a, turn.Turn.ID); err != nil {
+	if _, err := r.chats.Stop(context.Background(), a, who.Person{Login: "ada"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	r.until("the fourth runs", func() bool { x, _ := r.chats.Get(waits); return x.Turn != nil && x.Turn.Live })
@@ -606,7 +615,7 @@ func TestDockerOneDevpodForAllChatsOfAPerson(t *testing.T) {
 // What could not be put back is in the next backup too, until its files are removed.
 func TestDockerWorkThatIsNotBackGoesAlong(t *testing.T) {
 	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10})
-	id := r.open("ada", "run: git clone -q https://github.com/octocat/Hello-World.git r 2> /dev/null; cd r; git config user.name ada; git config user.email ada@example.com; echo one > one; git add one; git commit -qm one; echo two > two; git remote set-url origin https://192.0.2.1:1/none.git")
+	id := r.open("ada", "run: git clone -q https://github.com/octocat/Hello-World.git r 2> /dev/null; cd r; git config user.name ada; git config user.email ada@example.com; echo one > one; git add one; git commit -qm one; echo two > two; git remote set-url origin https://127.0.0.1:1/none.git")
 	r.answer(id, 1)
 	sum := r.backup(id, "")
 	for n := 2; n < 4; n++ {

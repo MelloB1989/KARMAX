@@ -229,9 +229,22 @@ func (m *Manager) Place(chat string) (place int, why string) {
 	defer m.mu.Unlock()
 	why = m.why[chat]
 	if p, r := m.room(chat); p != nil && !r.over {
-		return slices.Index(m.waiting(), p) + 1, why
+		if place = slices.Index(m.waiting(), p) + 1; place > 0 && p.state == "" && m.made() >= m.Max {
+			why = cmp.Or(why, fmt.Sprintf("all %d devpods are taken: yours starts when one ends, and an admin can end one (fleetctl devpods end)", m.Max))
+		}
+		return place, why
 	}
 	return 0, why
+}
+
+// made is how many devpods there are or are being made. m.mu is held.
+func (m *Manager) made() (n int) {
+	for _, p := range m.pods {
+		if p.account != "" || p.state == devpods.Running {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *Manager) waiting() (out []*pod) {
@@ -288,7 +301,7 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 	for i := range rooms {
 		rooms[i].Limited = rooms[i].Limited || m.limited[rooms[i].Name].After(now)
 	}
-	open, made := map[string]int{}, 0
+	open := map[string]int{}
 	for _, p := range m.pods {
 		over := true
 		for chat, r := range p.chats {
@@ -307,10 +320,8 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 		if p.account != "" {
 			open[p.account]++
 		}
-		if p.account != "" || p.state == devpods.Running {
-			made++
-		}
 	}
+	made := m.made()
 	for _, p := range m.waiting() {
 		if p.busy || p.state == "" && made >= m.Max {
 			continue

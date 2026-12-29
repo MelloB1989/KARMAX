@@ -1,8 +1,8 @@
-# Devpods: a chat in a temporary container of its own
+# Devpods: a person's chats in a temporary container of their own
 
-A chat of a profile with `devpod: true` runs in a temporary container of its own, a *devpod*, on a machine that has no
-agents. The devpod is destroyed when the chat ends or after 30 minutes idle, and nothing of the chat stays there. It has
-its owner's own short-lived access (GitHub, AWS), handed over from the owner's machine when a command in the devpod
+A chat of a profile with `devpod: true` runs in a temporary container, a *devpod*, on a machine that has no agents. A person
+has one devpod, with all their open chats in it. It is destroyed when the last of them ends, or after 30 minutes without a turn
+in any, and nothing stays there. It has its owner's own short-lived access (GitHub, AWS), handed over from the owner's machine when a command in the devpod
 needs it, and a backup of its session goes to that machine after each turn.
 
 **Known and accepted:** Claude's login, one of the fleet's own accounts, is inside the devpod, and who chats there can
@@ -74,7 +74,12 @@ that is shared from another tailnet (403). An error is `{"error": "…"}`.
 | `running` | |
 | `gone` | destroyed, after 30 minutes without a turn (a connected client does not keep it), ended by an admin, or lost: see Resume |
 
-When no devpod or no account is free a message waits: status `queued`, with `place` (1 is next).
+When no devpod or no account is free a message waits: status `queued`, with `place` (1 is next). At most three chats of a
+person have a turn at once; the next one is `queued` too, and says why. A stop ends that chat's turn alone, and a chat that ends
+takes its own files with it and nothing of the others'.
+
+When the devpod's Claude account runs out, the next turns have another account's login in the same devpod. A turn that runs
+at that moment ends on the old one.
 
 ## Access
 
@@ -167,9 +172,9 @@ While the devpod is `running` there is nothing to resume. When it is `gone`:
 
 ## For operators
 
-`GET /v1/devpods` (admins) is `{"devpods":[{"chat","owner","state","account","use","since","last"}],"waiting":0}`.
-`DELETE /v1/devpods/{chat}` (admins) destroys a chat's devpod and nothing else: the chat goes on when its owner gives back
-the backup. It is in the record as `ended`, with the admin's login.
+`GET /v1/devpods` (admins) is `{"devpods":[{"owner","chats","state","account","use","since","last"}],"waiting":0}`.
+`DELETE /v1/devpods/{owner}` (admins), with the person's login, destroys their devpod and nothing else: each chat goes on when its
+owner gives back its backup. It is in the record as `ended`, with the admin's login.
 
 # Set-up
 
@@ -185,7 +190,7 @@ build_hosts:
 devpods:
   host: devpods-1          # without it the fleet has no devpods
   image: fleet-devpod:latest
-  # max: 12                # at once; the next chat waits
+  # max: 12                # at once, one for a person; the next person waits
   # per_account: 2         # on one Claude account at once
   # accounts: []           # the only accounts to use; default all of the agents'
   # cpu: 2                 # at most; cpu_share: 0.5 is what one has while the others are busy
@@ -208,8 +213,10 @@ Such a profile has no `agents`, `repos`, `tools` or `commands`: Claude Code has 
 
 - A devpod has its own PID, network, mount and IPC namespace, no capabilities, no way to gain privileges, no docker socket, no
   volume and no port. fleetd reaches it by `docker exec` alone; it has no address, port or token of fleetd's.
-- In it two users are at work. `devpod-link` holds what was handed over, in memory, wipes it and masks what leaves. Claude Code and
-  all it runs is another user, that can neither stop that program nor read its memory. When `devpod-link` ends the devpod ends.
+- In it `devpod-link` is one user: it holds what was handed over, in memory, wipes it and masks what leaves. Each chat, with
+  Claude Code and all it runs, is another user, that can neither stop that program nor read its memory, and has no access to
+  another chat's files or processes. When `devpod-link` ends the devpod ends.
+- `processes` is for the devpod as a whole. There is none for a chat: the kernel would count a user over all devpods of the machine.
 - Its machine is for operators alone: who may use docker there sees each devpod's owner in its labels, and can enter it.
 - Its network reaches the internet, and no private address, not its machine and no other devpod. The rules are set
   before each start: a devpod whose rules cannot be set is not started.
