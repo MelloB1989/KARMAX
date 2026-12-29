@@ -234,6 +234,12 @@ func (f *Fleet) loginReplaced(t ledger.ClaudeToken, value string, now time.Time)
 	if no == nil {
 		no = f.sameLogin(l.Agent, value)
 	}
+	var why *ClaudeTokenError
+	if errors.As(no, &why) && why.Status == http.StatusServiceUnavailable { // not known to be another's: nothing is taken away on a guess
+		f.tellGranter(l.By, fmt.Sprintf("%s gave a new Claude token, which fleetd could not compare with the other agents' logins, so %s keeps the one before until you run `fleetctl claude-tokens use %s %s` and then %s.",
+			t.Login, l.Agent, t.Login, l.Agent, howToRoll), now)
+		return
+	}
 	if no != nil {
 		value = ""
 		f.logErr("the login of "+l.Agent, f.db.RemoveClaudeLogin(t.Login))
@@ -286,6 +292,9 @@ func (f *Fleet) settleClaudeLogins(now time.Time) {
 		}
 		want[l.Agent] = true
 		v, _, err := f.openClaudeToken(l.Login, l.Agent, viaAgent, now)
+		if err == nil {
+			err = f.sameLogin(l.Agent, v) // loginReplaced may not have been able to compare it
+		}
 		if err == nil {
 			err = hostctl.GiveLogin(f.cfg, l.Agent, v)
 		}

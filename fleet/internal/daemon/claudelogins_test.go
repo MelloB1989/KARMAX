@@ -439,3 +439,57 @@ func TestATokenIsGivenWithoutAnEnvFile(t *testing.T) {
 	}
 	r.refuses(t, "bela@example.com", "agent-05", http.StatusConflict, "agent-03") // the other places are still looked in
 }
+
+// unread puts a folder where a file is or would be, there and not to be read, until back is called.
+func unread(t *testing.T, file string) (back func()) {
+	t.Helper()
+	err := os.Rename(file, file+".away")
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err = errors.Join(err, os.Mkdir(file, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := errors.Join(os.Remove(file), os.Rename(file+".away", file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A new token that cannot be compared now takes nothing away: the agent keeps
+// the login it has, and gets the new one only once it was compared.
+func TestANewTokenThatCannotBeComparedTakesNoLoginAway(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	r.put(t, "asha@example.com", true, now)
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	r.render(t)
+	keeps := func(value, why string) {
+		t.Helper()
+		if v, err := hostctl.GivenLogin(r.cfg, "agent-03"); v != value || err != nil {
+			t.Errorf("%s: agent-03 has another login, or none: %v", why, err)
+		}
+		if ls, err := r.db.ClaudeLogins(); err != nil || len(ls) != 1 || ls[0].Agent != "agent-03" || ls[0].Login != "asha@example.com" {
+			t.Errorf("%s: %+v %v", why, ls, err)
+		}
+	}
+	was, next := madeUpToken("asha"), madeUpToken("next")
+	back := unread(t, r.cfg.EnvFile)
+	if _, err := r.PutClaudeToken(context.Background(), "asha@example.com", next, "", true, now); err != nil {
+		t.Fatal(err)
+	}
+	keeps(was, "replaced")
+	if !r.told(t, "op@example.com", "asha@example.com", "agent-03 keeps", "`fleetctl claude-tokens use asha@example.com agent-03`") {
+		t.Error("the admin is not told what to do")
+	}
+	r.SetClaudeTokens(r.a) // a start compares it too
+	keeps(was, "started, and still not to be read")
+	back()
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	keeps(next, "given again")
+}
