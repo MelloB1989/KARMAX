@@ -296,6 +296,7 @@ func TestTheHeldNoticeSaysWhyAndHowManyWait(t *testing.T) {
 func TestAMessageThatWentToTheWrongSessionIsNotSentAgain(t *testing.T) {
 	t.Parallel()
 	f, boxes, out := newFleet(t)
+	f.cfg.Notifications.AgentQuestions = "people"
 	m := onMachine(f, similar, "karmax")
 	m.stubborn = true
 	ctx := context.Background()

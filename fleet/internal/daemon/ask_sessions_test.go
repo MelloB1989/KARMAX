@@ -418,14 +418,16 @@ func TestAnAgentsMessageThatWentAstrayIsToldToTheOrchestrator(t *testing.T) {
 	if n := toldOf(boxes["karmax"], "went to another session"); n != 1 || len(o.alerts) != 0 {
 		t.Fatalf("the orchestrator has it %d times, and phones %q", n, o.alerts)
 	}
-	// One to the orchestrator itself goes astray, and then its note: that ends.
-	boxes["karmax"].relayErr = agent.ErrWrongSession
+	// One held for the orchestrator itself goes astray: its sender is told, and no note goes the same way.
+	boxes["karmax"].relayErr = errors.New("relay to karmax: not delivered: no session")
 	_ = f.TellKind(t.Context(), "agent-01", "karmax", "it is done", ledger.KindReport, now)
-	if n := waiting(); n != 1 {
-		t.Fatalf("%d notes wait for the orchestrator", n)
-	}
-	f.resend(t.Context(), "karmax", f.box("karmax"), now.Add(2*time.Minute))
+	boxes["karmax"].relayErr = agent.ErrWrongSession
+	f.resend(t.Context(), "karmax", f.box("karmax"), now.Add(24*time.Hour))
 	if n := waiting(); n != 0 || len(o.alerts) != 0 {
 		t.Fatalf("%d wait, phones %q", n, o.alerts)
+	}
+	l, err := f.db.Pending("agent-01", time.Time{})
+	if err != nil || len(l) != 1 || !strings.Contains(l[0].Text, "Your message to karmax could not be delivered") {
+		t.Fatalf("its sender is told %+v %v", l, err)
 	}
 }
