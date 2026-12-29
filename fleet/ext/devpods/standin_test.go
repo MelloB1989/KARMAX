@@ -243,6 +243,8 @@ func (s *standIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.offer = o
 		io.WriteString(w, js(Access{Client: true, Offer: o, Open: s.open}))
+	case "DELETE /access":
+		io.WriteString(w, `{"how":"wiped"}`)
 	case "POST answer":
 		var a Answer
 		if !body(&a) {

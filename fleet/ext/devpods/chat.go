@@ -162,6 +162,7 @@ func (c *Client) Open(ctx context.Context, o Options) (*Chat, error) {
 		return nil, ErrEnded
 	}
 	if o.Dir != "" {
+		renew(o.Dir, h.id, time.Now())
 		sweep(o.Dir, h.id, time.Now())
 	}
 	return h, nil
@@ -274,12 +275,17 @@ func (c *Client) Destroy(ctx context.Context, chat string) error {
 	return c.call(ctx, "DELETE", PathList+"/"+chat, nil, nil)
 }
 
-// Wipe takes everything that was handed over out of the devpod now, and forgets each yes.
-func (h *Chat) Wipe(ctx context.Context) error {
+// Wipe takes everything that was handed over out of the devpod now, and forgets
+// each yes. how is Wiped once the devpod has confirmed it. Anything else is an
+// order that it has not confirmed: it cannot be reached at the moment, and
+// wipes as soon as it can be, or by itself within WipeAfter.
+func (h *Chat) Wipe(ctx context.Context) (how string, err error) {
 	h.mu.Lock()
 	clear(h.yes)
 	h.mu.Unlock()
-	return h.c.call(ctx, "DELETE", h.path(PathAccess), nil, nil)
+	var r struct{ How string }
+	err = h.c.call(ctx, "DELETE", h.path(PathAccess), nil, &r)
+	return r.How, err
 }
 
 // tell gives an event to the caller of Stream, one at a time.

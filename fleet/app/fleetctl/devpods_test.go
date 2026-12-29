@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,12 @@ func (f *podFleet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(session)
 	case "GET /messages":
 		io.WriteString(w, `{"messages":[{"id":"1","role":"user","text":"earlier"},{"id":"2","role":"assistant","text":"it was so"}],"cursor":"2"}`)
+	case "DELETE /access":
+		how := "wiped"
+		if noStop {
+			how = "ordered"
+		}
+		io.WriteString(w, `{"how":"`+how+`"}`)
 	case "POST /stop":
 		if noStop {
 			w.WriteHeader(404)
@@ -174,6 +181,8 @@ func TestDevpodsOpen(t *testing.T) {
 	f.send("access_over", `{"id":"ask-1","how":"answered"}`)
 	waitText(t, out.String, "· aws prod: answered")
 
+	fmt.Fprintln(in, "/wipe")
+	waitText(t, out.String, "Wiped: ")
 	term.sig <- os.Interrupt
 	waitText(t, out.String, "Stopped.")
 	term.sig <- os.Interrupt
@@ -200,6 +209,8 @@ func TestDevpodsResume(t *testing.T) {
 	waitText(t, f.had, `"fresh":true`)
 	term.sig <- os.Interrupt
 	waitText(t, out.String, "cannot stop an answer")
+	fmt.Fprintln(in, "/wipe")
+	waitText(t, out.String, "Ordered, not done yet")
 	fmt.Fprintln(in, "/quit")
 	if err := <-over; err != nil {
 		t.Fatal(err)
@@ -313,6 +324,24 @@ func TestDevpodsWhich(t *testing.T) {
 		}
 		if s := out.String(); !strings.Contains(s, "newer") || strings.Contains(s, "not hers") || strings.Contains(s, "no devpod") || strings.Contains(s, "over") {
 			t.Errorf("shown:\n%s", s)
+		}
+	}
+}
+
+func TestDevpodsWhichSaysWhenABackupGoes(t *testing.T) {
+	f := &podFleet{state: devpods.State{State: devpods.Running}, out: make(chan string, 9)}
+	for days, want := range map[int]bool{-25: true, -20: false} {
+		term, out, _ := podTerminal(t, f, devpods.Options{})
+		term.in = bufio.NewReader(strings.NewReader("2\n"))
+		at, file := time.Now().AddDate(0, 0, days), filepath.Join(term.opt.Dir, "agent-aa", "backup.tar.gz")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, nil, 0o600), os.Chtimes(file, at, at)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := term.which(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if s := out.String(); strings.Count(s, "is removed after") != map[bool]int{true: 1}[want] {
+			t.Errorf("%d days:\n%s", days, s)
 		}
 	}
 }

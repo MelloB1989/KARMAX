@@ -250,7 +250,11 @@ func (t *podTerm) which(ctx context.Context) (string, error) {
 		if c.Last != nil {
 			last, when = c.Last.Text, clock(c.Last.Time)
 		}
-		t.say(clip(strings.Join(strings.Fields(fmt.Sprintf("%2d  %s  %s  %s", i+1, when, cmp.Or(c.Title, c.ID), last)), " "), 150))
+		ends := ""
+		if u := devpods.BackupUntil(t.opt.Dir, c.ID); !u.IsZero() && time.Until(u) < 7*24*time.Hour {
+			ends = "\n    its backup here is removed after " + u.Local().Format("2 Jan") + "; open the chat to keep it"
+		}
+		t.say(clip(strings.Join(strings.Fields(fmt.Sprintf("%2d  %s  %s  %s", i+1, when, cmp.Or(c.Title, c.ID), last)), " "), 150) + ends)
 	}
 	fmt.Fprintf(t.out, "Which one? [1-%d] ", len(chats))
 	s, _ := t.in.ReadString('\n')
@@ -361,7 +365,7 @@ func (t *podTerm) run(repo string) error {
 			}
 		}
 	}
-	t.say("chat " + h.ID() + "; ctrl+c stops an answer, twice leaves")
+	t.say("chat " + h.ID() + "; ctrl+c stops an answer, twice leaves; /wipe takes back what it was given")
 
 	if t.sig == nil {
 		t.sig = make(chan os.Signal, 2)
@@ -412,6 +416,10 @@ func (t *podTerm) run(repo string) error {
 		case s, ok := <-lines:
 			if !ok || s == "/quit" {
 				return leave()
+			}
+			if s == "/wipe" {
+				go t.wipe(ctx)
+				continue
 			}
 			if t.reply(s) {
 				continue
@@ -492,6 +500,21 @@ func (t *podTerm) stop(all context.Context) {
 		t.say("Stopped. ctrl+c again leaves.")
 	default:
 		t.say("ctrl+c again leaves.")
+	}
+}
+
+// wipe takes back what the devpod was given, and says whether that is done.
+func (t *podTerm) wipe(ctx context.Context) {
+	how, err := t.h.Wipe(ctx)
+	switch {
+	case ctx.Err() != nil:
+	case err != nil:
+		t.say("Not wiped: " + err.Error())
+	case how == devpods.Wiped:
+		t.say("Wiped: the devpod has nothing from this machine any more. It may ask again.")
+	default:
+		t.say("Ordered, not done yet: the devpod cannot be reached. It is wiped as soon as it can be, at the latest at " +
+			time.Now().Add(devpods.WipeAfter).Format("15:04") + ".")
 	}
 }
 

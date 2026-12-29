@@ -23,6 +23,26 @@ const (
 	keepBackup = 30 * 24 * time.Hour
 )
 
+// BackupUntil is when the backup of a chat in dir (Options.Dir) will be removed,
+// 30 days after it was saved or the chat was last opened here; zero for none.
+func BackupUntil(dir, chat string) time.Time {
+	if !chatID.MatchString(chat) {
+		return time.Time{}
+	}
+	i, err := os.Lstat(filepath.Join(dir, chat, backupFile))
+	if err != nil || !i.Mode().IsRegular() {
+		return time.Time{}
+	}
+	return i.ModTime().Add(keepBackup)
+}
+
+// renew begins the 30 days of a chat's backup anew.
+func renew(dir, chat string, now time.Time) {
+	if !BackupUntil(dir, chat).IsZero() {
+		_ = os.Chtimes(filepath.Join(dir, chat, backupFile), now, now)
+	}
+}
+
 // sweep removes the backups in dir that are older than 30 days, but the one of
 // the chat that is being opened. It touches nothing but what this package wrote.
 func sweep(dir, but string, now time.Time) {
