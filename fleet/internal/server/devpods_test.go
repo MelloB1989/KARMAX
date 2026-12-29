@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -333,6 +334,28 @@ func TestAProfileIsForItsPeopleAlone(t *testing.T) {
 	}
 	only("somebody@example.com")
 	shut(adaIP, mine)
+	// Without the profile, or without a file that can be read, nobody knows whom it named.
+	for _, what := range []string{"the profile is gone", "the file cannot be read"} {
+		if m.write("groups: {}\n"); what != "the profile is gone" {
+			if err := errors.Join(os.Remove(m.file), os.Mkdir(m.file, 0o700)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := len(man.Config().Profiles); n != 0 {
+			t.Fatalf("%s: %d profiles", what, n)
+		}
+		for _, ask := range []string{"", "/messages", "/stream", "/access", "/backup"} {
+			if rec := m.do(opIP, "GET", chats+"/"+mine+ask, ""); rec.Code != 404 {
+				t.Errorf("%s: an admin has %q of another's chat: %d %s", what, ask, rec.Code, rec.Body)
+			}
+		}
+		if b := m.do(opIP, "GET", chats, "").Body.String(); strings.Contains(b, mine) || !strings.Contains(b, admins) {
+			t.Errorf("%s: an admin's list: %s", what, b)
+		}
+		if rec := m.do(opIP, "GET", chats+"/"+admins, ""); rec.Code != 200 {
+			t.Errorf("%s: an admin's own chat: %d %s", what, rec.Code, rec.Body)
+		}
+	}
 }
 
 func TestADevpodIsGoneAndComesBack(t *testing.T) {

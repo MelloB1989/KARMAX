@@ -175,7 +175,7 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 		if !plainName.MatchString(name) {
 			bad("", "a profile's name is lowercase letters, digits, - and _")
 		}
-		for _, k := range []string{"agents", "repos", "tools", "exclude", "people"} {
+		for _, k := range []string{"agents", "repos", "tools", "exclude"} {
 			if c.written(at+"."+k) && !c.written(at+"."+k+".0") {
 				bad(k, "%s is empty", k)
 			}
@@ -203,6 +203,9 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 			if !slices.Contains(ChatTools, t) {
 				bad("tools", "tool %q: want some of %s", t, strings.Join(ChatTools, ", "))
 			}
+		}
+		if c.written(at+".people") && len(p.People) == 0 { // a null entry is written, and is none
+			bad("people", "people is empty: name a login, or leave people out for everybody who has the right")
 		}
 		for _, l := range p.People {
 			if l == "" || strings.ContainsAny(l, " \t\n*,") {

@@ -21,8 +21,8 @@ func TestADevpodProfile(t *testing.T) {
 	if p := c.Profiles["dev"]; !p.For("Ada@example.com") || p.For("bob@example.org") || p.For("") || !(Profile{}).For("bob@example.org") {
 		t.Errorf("people: %+v", p)
 	}
-	for _, k := range []string{"[]", `[""]`, `["*"]`, `["ada@example.com, bob@example.org"]`} { // never everybody by mistake
-		if _, err := load(t, "profiles:\n  dev: {devpod: true, people: "+k+"}\n"); err == nil || !strings.Contains(err.Error(), "people") {
+	for _, k := range []string{"[]", "[null]", "\n      - # ada@example.com\n     ", `[""]`, `["*"]`, `["ada@example.com, bob@example.org"]`} { // never everybody by mistake
+		if _, err := load(t, "profiles:\n  dev:\n    devpod: true\n    people: "+k+"\n"); err == nil || !strings.Contains(err.Error(), "people") {
 			t.Errorf("people: %s: %v", k, err)
 		}
 	}

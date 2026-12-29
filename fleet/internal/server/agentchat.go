@@ -94,12 +94,13 @@ func (a agentChats) rights(c *Caller, m *agentchat.Manager) (out []profileRight)
 
 // may says the caller may use a chat: their own of a profile they still have,
 // or anybody's of a profile an entry gives with sessions: all. A profile's
-// people bound an admin too.
+// people bound an admin too, and when the file has the profile no more, or cannot
+// be read, nobody knows whom it named: then a chat is its owner's alone.
 func (a agentChats) may(c *Caller, m *agentchat.Manager, x agentchat.Chat) bool {
-	if !m.Config().Profiles[x.Profile].For(c.Login) {
+	mine := strings.EqualFold(x.Owner, c.Login)
+	if p, there := m.Config().Profiles[x.Profile]; !p.For(c.Login) || !there && !mine {
 		return false
 	}
-	mine := strings.EqualFold(x.Owner, c.Login)
 	return slices.ContainsFunc(a.rights(c, m), func(r profileRight) bool {
 		return (mine || r.All()) && (slices.Contains(r.names, x.Profile) || c.Role == string(fleetapi.RoleAdmin))
 	})
