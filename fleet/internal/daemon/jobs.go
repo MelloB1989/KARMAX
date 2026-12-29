@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -84,7 +85,10 @@ type schedState struct {
 	moving  map[string]bool      // live runners told that their build host leaves
 	probing map[string]bool      // build hosts with a probe out
 	failing map[string]time.Time // since when each build host has failed its probes
-	swept   map[string]bool      // build hosts swept of leftovers since fleetd started
+	swept   map[string]time.Time // when each build host is next swept of leftovers
+	clears  map[string]bool      // build hosts with leftovers being removed
+	stuck   map[string]time.Time // host/job: when the sweep last failed to remove its files
+	named   map[string]time.Time // host/job: when the log last said that its files stay
 	prev    sched.Episodes
 	misses  sched.Misses
 	sent    map[string]bool // alert keys already sent
@@ -121,6 +125,14 @@ var (
 	errCacheNotSaved = errors.New("install did not succeed: cache not saved")
 )
 
+// How the leftovers of ended jobs are removed (sweepBuildHosts).
+const (
+	sweepMax   = 3 // jobs of one build host in a round
+	sweepPause = time.Minute
+	sweepEvery = time.Hour
+	stuckAgain = 24 * time.Hour
+)
+
 // openJobStates are jobs not yet ended.
 var openJobStates = []string{ledger.JobQueued, ledger.JobStarting, ledger.JobRunning}
 
@@ -142,8 +154,9 @@ func (f *Fleet) schedInit() *schedState {
 	}
 	if s.seen == nil {
 		s.seen, s.live, s.sent = map[string]time.Time{}, map[string]context.CancelCauseFunc{}, map[string]bool{}
-		s.follow, s.orphan, s.swept = map[string]bool{}, map[string]time.Time{}, map[string]bool{}
-		s.ending = map[string]bool{}
+		s.follow, s.orphan, s.swept = map[string]bool{}, map[string]time.Time{}, map[string]time.Time{}
+		s.ending, s.clears = map[string]bool{}, map[string]bool{}
+		s.stuck, s.named = map[string]time.Time{}, map[string]time.Time{}
 	}
 	if s.down == nil {
 		s.down, s.stopped, s.away = map[string]bool{}, map[string]bool{}, map[string]time.Time{}
@@ -774,15 +787,17 @@ wait:
 	return out
 }
 
-// sweepBuildHosts, once per host after fleetd starts, removes the job dirs
-// and env files of jobs no longer open: what a crash left behind.
+// sweepBuildHosts removes the job dirs and env files of jobs no longer open: what a crash or a failed cleanup left
+// behind. It takes at most sweepMax of a host at a time, beside the tick, and looks again after sweepPause when there
+// are more, else after sweepEvery. One that cannot be removed is tried again a day later.
 func (f *Fleet) sweepBuildHosts(ctx context.Context, observed map[string][]sched.Container) {
 	s := &f.sched
 	for _, name := range f.buildHostNames() {
+		now := s.clock()
 		s.mu.Lock()
-		done := s.swept[name]
+		wait := s.clears[name] || now.Before(s.swept[name])
 		s.mu.Unlock()
-		if _, reached := observed[name]; !reached || done {
+		if _, reached := observed[name]; !reached || wait {
 			continue
 		}
 		h, sc, ok := f.buildHost(name)
@@ -791,8 +806,8 @@ func (f *Fleet) sweepBuildHosts(ctx context.Context, observed map[string][]sched
 		}
 		c, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		ids, err := s.hosts.JobFiles(c, h, sc)
+		cancel()
 		if err != nil {
-			cancel()
 			if ctx.Err() != nil {
 				continue
 			}
@@ -802,19 +817,84 @@ func (f *Fleet) sweepBuildHosts(ctx context.Context, observed map[string][]sched
 			continue
 		}
 		s.noteHost(s.sweep, name, hostNote{})
+		var old []string
 		for _, id := range ids {
 			// Only what this fleetd left here: the machine may be another fleetd's too.
 			if j, err := f.db.GetJob(id); err != nil || !j.Done() || j.Host != name {
 				continue
 			}
-			if err := s.hosts.Cleanup(c, h, sc, id); err != nil {
-				f.Log("build host %s: sweep job %s: %v", name, id, err)
+			s.mu.Lock()
+			_, live := s.live[id] // its runner still cleans up
+			tried, failed := s.stuck[name+"/"+id]
+			s.mu.Unlock()
+			if !live && (!failed || now.Sub(tried) >= stuckAgain) {
+				old = append(old, id)
 			}
 		}
-		cancel()
+		next := sweepEvery
+		if len(old) > sweepMax {
+			old, next = old[:sweepMax], sweepPause
+		}
 		s.mu.Lock()
-		s.swept[name] = true
+		s.swept[name] = now.Add(next)
+		s.clears[name] = len(old) > 0
 		s.mu.Unlock()
+		if len(old) == 0 {
+			continue
+		}
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			f.clearJobs(h, sc, old)
+		}()
+	}
+}
+
+// clearJobs removes what the ended jobs ids left on h, one after another.
+func (f *Fleet) clearJobs(h sched.Host, sc sched.Config, ids []string) {
+	s := &f.sched
+	defer func() {
+		s.mu.Lock()
+		delete(s.clears, h.Name)
+		s.mu.Unlock()
+	}()
+	for _, id := range ids {
+		if s.halted() {
+			return
+		}
+		c, cancel := context.WithTimeout(s.halt, 2*time.Minute)
+		err := s.hosts.Cleanup(c, h, sc, id)
+		cancel()
+		if s.halted() {
+			return // cut short by fleetd's own stop
+		}
+		key := h.Name + "/" + id
+		s.mu.Lock()
+		if err != nil {
+			s.stuck[key] = s.clock()
+		} else {
+			delete(s.stuck, key)
+		}
+		s.mu.Unlock()
+		if err != nil {
+			f.notCleared(h.Name, id, err)
+		}
+	}
+}
+
+// notCleared logs that a job's files are still on a build host, once a day for each job.
+func (f *Fleet) notCleared(host, id string, err error) {
+	s := &f.sched
+	now, key := s.clock(), host+"/"+id
+	s.mu.Lock()
+	maps.DeleteFunc(s.named, func(_ string, at time.Time) bool { return now.Sub(at) >= stuckAgain })
+	_, said := s.named[key]
+	if !said {
+		s.named[key] = now
+	}
+	s.mu.Unlock()
+	if !said {
+		f.Log("job %s: cleanup on %s: %v", id, host, err)
 	}
 }
 
@@ -867,7 +947,7 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 			}
 			if sched.ValidID(a.Job) {
 				if err := s.hosts.Cleanup(ctx, h, sc, a.Job); err != nil {
-					f.Log("job %s: cleanup on %s: %v", a.Job, a.Host, err)
+					f.notCleared(a.Host, a.Job, err)
 				}
 			}
 			f.event("", "fleet.job.reaped", "", map[string]string{"job": a.Job, "host": a.Host, "reason": a.Reason})
@@ -886,7 +966,7 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 				continue // below, with what its host still has of it
 			}
 			if err := s.hosts.Cleanup(ctx, h, sc, a.Job); err != nil {
-				f.Log("job %s: cleanup on %s: %v", a.Job, a.Host, err)
+				f.notCleared(a.Host, a.Job, err)
 			}
 			if f.endJob(a.Job, ledger.JobTimeout, nil, a.Reason, now) == nil {
 				f.event(byID[a.Job].Agent, "fleet.job.timeout", "", map[string]string{"job": a.Job, "error": a.Reason})
@@ -977,7 +1057,7 @@ func (f *Fleet) takeOver(ctx context.Context, j ledger.Job, why string, now time
 	cleanup := func() error {
 		err := s.hosts.Cleanup(ctx, h, sc, j.ID)
 		if err != nil {
-			f.Log("job %s: cleanup on %s: %v", j.ID, j.Host, err)
+			f.notCleared(j.Host, j.ID, err)
 		}
 		return err
 	}
@@ -1370,7 +1450,7 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 	var skipped []string
 	cleanup := func(ctx context.Context) {
 		if err := s.hosts.Cleanup(ctx, h, sc, j.ID); err != nil {
-			f.Log("job %s: cleanup on %s: %v", j.ID, j.Host, err)
+			f.notCleared(j.Host, j.ID, err)
 		}
 	}
 	fail := func(state, msg string) {
