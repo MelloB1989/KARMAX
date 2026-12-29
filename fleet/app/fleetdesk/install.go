@@ -74,19 +74,21 @@ func installHost(ctx context.Context, port int, noRule bool, out io.Writer) erro
 	return nil
 }
 
-// systemdWord is s as one word of a unit's ExecStart or Environment.
+// systemdWord is s as one word of a unit's Environment, or as the program of
+// its ExecStart: neither may hold a variable, so a $ is itself there.
 func systemdWord(s string) string {
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "$", "$$", "\n", `\n`).Replace(s) + `"`
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "\n", `\n`).Replace(s) + `"`
 }
 
 func systemdUnit(argv []string, path, lang string) string {
 	words := make([]string, len(argv))
 	for i, a := range argv {
 		words[i] = systemdWord(a)
+		if i > 0 { // an argument may
+			words[i] = strings.ReplaceAll(words[i], "$", "$$")
+		}
 	}
-	env := func(k, v string) string { // no $ of its own there
-		return "Environment=" + strings.ReplaceAll(systemdWord(k+"="+v), "$$", "$")
-	}
+	env := func(k, v string) string { return "Environment=" + systemdWord(k+"="+v) }
 	return `[Unit]
 Description=fleetdesk: this machine's Claude Code sessions
 After=network-online.target

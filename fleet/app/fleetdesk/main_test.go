@@ -193,9 +193,9 @@ func TestInstallWritesAUserService(t *testing.T) {
 }
 
 func TestServiceFilesQuoteTheirWords(t *testing.T) {
-	argv := []string{`/home/op/my bin/100%/$x"y`, "host"}
+	argv := []string{`/home/op/my bin/100%/$x"y`, "host", "$HOME"}
 	unit := systemdUnit(argv, "/a b:/c%d", "C.UTF-8")
-	for _, w := range []string{`ExecStart="/home/op/my bin/100%%/$$x\"y" "host"` + "\n", `Environment="PATH=/a b:/c%%d"` + "\n"} {
+	for _, w := range []string{`ExecStart="/home/op/my bin/100%%/$x\"y" "host" "$$HOME"` + "\n", `Environment="PATH=/a b:/c%%d"` + "\n"} {
 		if !strings.Contains(unit, w) {
 			t.Errorf("no %s in\n%s", w, unit)
 		}
