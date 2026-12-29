@@ -49,7 +49,7 @@ func toolSays(name string, in json.RawMessage) string {
 
 // withRecall is a profile with the model's tools for memory.
 func (m *Manager) withRecall(p custom.Profile) custom.Profile {
-	if m.Memory == nil {
+	if m.Memory == nil || p.Devpod { // a devpod has no way to ask fleetd: its turns have the notes alone
 		return p
 	}
 	was := p.Commands

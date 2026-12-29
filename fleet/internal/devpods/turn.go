@@ -2,7 +2,6 @@ package devpods
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -50,8 +49,7 @@ func (m *Manager) Prepare(ctx context.Context, chat string, _ int, files io.Read
 }
 
 func (m *Manager) Start(ctx context.Context, t agentchat.Turn) error {
-	tools := cmp.Or(strings.Join(t.Tools, ","), "default")
-	_, err := m.in(ctx, strings.NewReader(t.Prompt), t.Chat, startScript, t.ID, t.Session, t.Prev, t.Model, tools,
+	_, err := m.in(ctx, strings.NewReader(t.Prompt), t.Chat, startScript, t.ID, t.Session, t.Prev, t.Model, "default",
 		turnSeconds, strconv.Itoa(len(t.Prompt)), t.Files, t.Effort)
 	if e := (interface{ ExitCode() int })(nil); errors.As(err, &e) {
 		switch e.ExitCode() {
