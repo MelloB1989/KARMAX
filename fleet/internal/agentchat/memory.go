@@ -6,6 +6,7 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agentwatch"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -40,11 +41,11 @@ type Memory interface {
 }
 
 // toolSays is what people see of a tool's use.
-func toolSays(name string, in json.RawMessage) string {
+func toolSays(name string, in json.RawMessage, mask func(string) string) string {
 	if name == "mcp__fleet__"+RecallTool || name == "mcp__fleet__"+RememberTool {
 		return LookedInto
 	}
-	return ToolText(in)
+	return ToolText(agentwatch.Input(name, string(in), mask))
 }
 
 // withRecall is a profile with the model's tools for memory.

@@ -19,7 +19,7 @@ while IFS= read -r line; do
   tools/list) jq -c --argjson id "$id" '{jsonrpc: "2.0", $id, result: {tools: .}}' "$1" ;;
   tools/call)
     n=$((n + 1)); c="$$-$n"
-    printf %s "$line" | jq -c '{name: .params.name, args: (.params.arguments.args // [])}' > "$c.part" && mv "$c.part" "$c.req"
+    printf %s "$line" | jq -c '{name: .params.name, args: (.params.arguments // {} | if has("question") then [tojson] else .args // [] end)}' > "$c.part" && mv "$c.part" "$c.req"
     i=0
     while [ ! -e "$c.res" ] && [ "$i" -lt 1800 ]; do i=$((i + 1)); sleep 0.1; done
     if [ ! -e "$c.res" ]; then
