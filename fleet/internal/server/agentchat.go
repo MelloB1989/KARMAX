@@ -107,6 +107,9 @@ func (a agentChats) view(m *agentchat.Manager, x agentchat.Chat) fleetapi.ChatSe
 	if s.Can = []string{fleetapi.CanSend, fleetapi.CanEnd}; s.Status == fleetapi.ChatEnded {
 		s.Can = []string{fleetapi.CanRemove}
 	}
+	if x.Ended.IsZero() && x.TurnID() != "" {
+		s.Can = append(s.Can, fleetapi.CanStop)
+	}
 	return s
 }
 
@@ -368,6 +371,8 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	}
 	messages := strings.HasSuffix(r.URL.Path, fleetapi.PathChatMessages)
 	switch {
+	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatStop):
+		return a.stop(r, m)
 	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatAnswer):
 		return nil, conflict{errors.New("an agent asks in its text, and has no question open: answer with a message")}
 	case r.Method == http.MethodDelete && r.URL.Query().Get("remove") == "1":

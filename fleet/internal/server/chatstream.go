@@ -686,6 +686,9 @@ func (c chatRights) can(s fleetapi.DeskSession) []string {
 	out, open := []string{}, s.Running || s.Unseen
 	if open && c.may(custom.ChatSend, s) == nil {
 		out = append(out, fleetapi.CanSend)
+		if chatStatus(s) == fleetapi.ChatWorking {
+			out = append(out, fleetapi.CanStop)
+		}
 	}
 	if open && c.may(chatAnswer, s) == nil {
 		out = append(out, fleetapi.CanAnswer)
@@ -710,5 +713,6 @@ func agentMessage(x agentchat.Chat, y ledger.ChatMessage) fleetapi.ChatMessage {
 	if x.Waiting(y) {
 		msg.State = fleetapi.ChatWaiting
 	}
+	msg.Stopped = stoppedOf(y.More.Stopped)
 	return msg
 }

@@ -176,9 +176,10 @@ type reader struct {
 
 	leak bool
 	now  Live
-	text string // the latest message's, all of it
-	past string // the end of all words, as long as the longest key, over the messages' borders
-	from string // past, as the latest message began
+	text string   // the latest message's, all of it
+	gone []string // the words of those before it
+	past string   // the end of all words, as long as the longest key, over the messages' borders
+	from string   // past, as the latest message began
 	open map[string]fleetapi.ChatTool
 }
 
@@ -242,6 +243,9 @@ func (r *reader) line(b []byte) {
 		switch {
 		case l.Event.Type == "message_start":
 			r.now.Said++
+			if strings.TrimSpace(r.text) != "" {
+				r.gone = append(r.gone, r.text)
+			}
 			r.text, r.now.Text, r.from = "", "", r.past
 		case l.Event.Type == "content_block_start":
 			r.thinks(l.Event.Block.Type == "thinking" || l.Event.Block.Type == "redacted_thinking")

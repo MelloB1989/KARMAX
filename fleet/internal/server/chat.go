@@ -554,6 +554,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	chatAnswerRoute(handle, d, memory, &writes, queue)
 	chatSettingsRoute(handle, d, &writes, ac.last.forget)
 	chatSubjectRoute(handle)
+	chatStopRoute(handle, d, &writes, queue)
 	chatQueueRoute(route, d, queue)
 	watchedRoutes(route, long, ops)
 	handle("DELETE "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
@@ -848,6 +849,7 @@ var (
 	commandIs  = regexp.MustCompile(`<command-name>\s*([^<]*?)\s*</command-name>`)
 	commandHas = regexp.MustCompile(`(?s)<command-args>(.*)</command-args>`)
 	shellInput = regexp.MustCompile(`(?s)^\s*<bash-input>(.*)</bash-input>\s*$`)
+	wasStopped = regexp.MustCompile(`^\s*\[Request interrupted by user(?: for tool use)?\]\s*$`)
 	notTyped   = regexp.MustCompile(`(?s)^\s*(?:<(?:local-command|bash)-(?:stdout|stderr)>.*</(?:local-command|bash)-(?:stdout|stderr)>|\[Request interrupted by user(?: for tool use)?\])\s*$`)
 )
 
@@ -887,10 +889,11 @@ type chatShow func(tool, text string) string
 // chatReader is how a transcript is read: show for who watches an agent, wrote
 // and files for what fleetd itself put into it. Each may be nil.
 type chatReader struct {
-	show  chatShow
-	wrote wroteBy
-	files chatFileOf
-	named func(id, text string, at time.Time) (string, *who.Person) // the id that a message had while it waited, and its writer
+	show    chatShow
+	wrote   wroteBy
+	files   chatFileOf
+	named   func(id, text string, at time.Time) (string, *who.Person) // the id that a message had while it waited, and its writer
+	stopped func(at time.Time) *fleetapi.ChatStopped                  // who stopped an answer over this API, nil for nobody
 	// peer is a message of the fleet's to an agent, as the viewer may see it. cut takes the note of files off its whole text.
 	peer func(from, words string, at time.Time, m *fleetapi.ChatMessage, cut func(string) string) (*fleetapi.ChatBy, string)
 }
@@ -899,6 +902,7 @@ func deskSeen(ctx context.Context, d ChatDesk, s fleetapi.DeskSession) chatReade
 	seen := chatReader{wrote: wroteIn(d), files: filesIn(ctx, s.Name)}
 	if q := queueIn(ctx); q != nil {
 		seen.named = func(id, text string, at time.Time) (string, *who.Person) { return q.named(s.Name, id, text, at) }
+		seen.stopped = func(at time.Time) *fleetapi.ChatStopped { return q.stopper(s, at) }
 	}
 	return seen
 }
@@ -949,6 +953,12 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 				m.Text = pastedTag.ReplaceAllString(m.Text, "")
 			}
 			if show != nil && m.Role == fleetapi.TurnUser && shellTag.MatchString(m.Text) {
+				return
+			}
+			if seen.stopped != nil && l.Type == fleetapi.TurnUser && wasStopped.MatchString(m.Text) {
+				if by := seen.stopped(l.Timestamp); by != nil {
+					out = append(out, fleetapi.ChatMessage{ID: id + "-" + strconv.Itoa(n), Role: fleetapi.TurnAssistant, Text: fleetapi.ChatStoppedText, Time: l.Timestamp, Stopped: by})
+				}
 				return
 			}
 			if l.Type == fleetapi.TurnUser {

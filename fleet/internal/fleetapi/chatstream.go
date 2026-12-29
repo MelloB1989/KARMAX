@@ -86,6 +86,7 @@ const (
 	CanSend   = "send"
 	CanAnswer = "answer"
 	CanEnd    = "end"
+	CanStop   = "stop"   // an answer is being written
 	CanRemove = "remove" // once it has ended: DELETE with ?remove=1
 )
 

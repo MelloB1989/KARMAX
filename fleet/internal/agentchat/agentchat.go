@@ -141,6 +141,8 @@ type running struct {
 	Seen    time.Time `json:"seen"`           // its host last answered
 	Set     *Choice   `json:"set,omitempty"`  // runs with this in place of the profile's model
 	Lent    []string  `json:"lent,omitempty"` // the names of the secrets it was given
+
+	Stop *ledger.ChatStopped `json:"stop,omitempty"` // somebody ends it: what it said until then is its answer
 }
 
 func (c Chat) waits() bool { return c.Ended.IsZero() && c.Turn == nil && c.Said > c.Answered }
@@ -840,6 +842,9 @@ func (m *Manager) turnNow(c Chat, change func(*Chat) []ledger.ChatMessage) {
 	x, t := *is, *is.Turn
 	x.Turn = &t
 	add := change(&x)
+	if is.Turn.Stop != nil && x.Turn == nil && len(add) == 0 { // it would be tried again
+		add = cut(&x, *is.Turn, "", false, time.Now())
+	}
 	m.save(x, add...)
 }
 
@@ -848,7 +853,7 @@ func (m *Manager) at(c Chat) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	is := m.chats[c.ID]
-	return is != nil && is.Turn != nil && is.Turn.ID == c.Turn.ID && is.Turn.Agent == c.Turn.Agent
+	return is != nil && is.Turn != nil && is.Turn.Stop == nil && is.Turn.ID == c.Turn.ID && is.Turn.Agent == c.Turn.Agent
 }
 
 // start gives a turn to its container; it is safe to do again.
@@ -860,6 +865,13 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	if h == nil {
 		return
 	}
+	defer func() {
+		if !m.at(c) { // it was stopped while it was on its way
+			if err := m.halt(run, c); err != nil {
+				m.Log("chat %s: its turn on %s was stopped as it began, and may still run: %v", c.ID, c.Turn.Agent, err)
+			}
+		}
+	}()
 	if m.held() != "" {
 		return // follow asks again
 	}
@@ -995,7 +1007,7 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 	// In front of each message, so that no text of one can begin another: it is new for each turn.
 	mark := "=== " + rand.Text()[:16] + " "
 	var before, news []string
-	size := 0
+	size, last := 0, ledger.ChatMessage{}
 	for after := int64(0); ; {
 		ms, more, err := m.Messages(c.ID, after)
 		if err != nil {
@@ -1007,6 +1019,9 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 			case x.Role == fleetapi.TurnUser && x.ID > c.Answered && x.ID <= c.Turn.Upto:
 				news = append(news, signed(x))
 			case x.ID <= c.Turn.Upto:
+				if x.Role == fleetapi.TurnAssistant {
+					last = x
+				}
 				before = append(before, mark+x.Role+": "+signed(x))
 				size += len(before[len(before)-1])
 			}
@@ -1022,6 +1037,9 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 		}
 		t.Prompt = lettered(t.Prompt)
 	}()
+	if last.More.Stopped != nil { // what it was saying is not in its session
+		t.Prompt = "The person stopped your last answer before it was whole. They saw this of it:\n" + plain(who.Quote(last.Text)) + "\n\nWhat they write now:\n\n" + t.Prompt
+	}
 	if t.Prev != "" || len(before) == 0 {
 		return nil
 	}
@@ -1091,6 +1109,10 @@ func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile,
 const rules = "\n\nYou talk with people over a chat. " + who.Rules + " Your last message of a turn is all they see. The folder you are in has what you may read; you have no other files, accounts, agents or tools. Files that may hold secrets are left out; say so instead of saying they do not exist.\n"
 
 func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
+	if c.Turn.Stop != nil {
+		m.stopped(ctx, c)
+		return
+	}
 	h := m.Host(c.Turn.Agent)
 	m.serveCalls(ctx, c)
 	var s Seen
@@ -1103,7 +1125,7 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 		took := time.Since(at)
 		now = now.Add(took)
 		if x, ok := m.Get(c.ID); err != nil || s.State != "running" || took < time.Second || !ok || x.Turn == nil ||
-			!c.Turn.Live || now.Sub(c.Turn.Seen) > time.Minute || !m.May(c) {
+			x.Turn.Stop != nil || !c.Turn.Live || now.Sub(c.Turn.Seen) > time.Minute || !m.May(c) {
 			break
 		}
 	}
@@ -1131,6 +1153,10 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 	}
 	if err == nil && s.State == "done" && m.keysOf(c.ID).in(s.Text+"\n"+s.Err) {
 		s = Seen{State: "done", Leak: true, Err: "the answer had a lent secret in it: it was kept back"}
+	}
+	if x, ok := m.Get(c.ID); ok && x.Turn != nil && x.Turn.key() == c.Turn.key() && x.Turn.Stop != nil && (err != nil || s.State != "done" || s.Err != "") {
+		m.stopped(ctx, x) // else its answer was whole before the stop
+		return
 	}
 	switch {
 	case err != nil:

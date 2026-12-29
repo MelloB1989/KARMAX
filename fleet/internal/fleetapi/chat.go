@@ -157,8 +157,29 @@ type ChatMessage struct {
 	By *ChatBy `json:"by,omitempty"`
 	// State is ChatWaiting, or "", in a chat with a fleet agent.
 	State string `json:"state,omitempty"`
+	// Stopped, of an answer that a person ended before it was whole: Text is what was said until then, or ChatStoppedText.
+	Stopped *ChatStopped `json:"stopped,omitempty"`
 	// Cursor is where one goes on after it, in a page from the end (last, before).
 	Cursor string `json:"cursor,omitempty"`
+}
+
+// PathChatStop, after PathChat + "/{id}": POST ends the answer that is being
+// written, and nothing else (ChatStop).
+const PathChatStop = "/stop"
+
+// ChatStop answers PathChatStop: Stopped is false when no answer was being written.
+type ChatStop struct {
+	OK      bool `json:"ok"`
+	Stopped bool `json:"stopped"`
+}
+
+// ChatStoppedText is the text of a stopped answer that has no words of its own.
+const ChatStoppedText = "(Stopped.)"
+
+// ChatStopped is who stopped an answer, and when.
+type ChatStopped struct {
+	By *ChatBy   `json:"by,omitempty"`
+	At time.Time `json:"at"`
 }
 
 // ChatBy is a person as a chat names them; Email is absent when fleetd knows none.

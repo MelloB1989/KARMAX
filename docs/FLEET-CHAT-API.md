@@ -76,7 +76,7 @@ For a group:
 |---|---|
 | `chat.view` | list sessions, read one and its messages |
 | `chat.create` | start one in `dirs`, with a first message |
-| `chat.send` | write to one that runs as their group's `user` (any, with `as_operator`) |
+| `chat.send` | write to one, and stop its answer, that runs as their group's `user` (any, with `as_operator`) |
 | `chat.delete` | end one |
 
 Each group's access holds for the sessions that group covers (`own` or `all`). A session it does not cover, the
@@ -137,6 +137,25 @@ somebody at its keyboard), it does not fit its window with these words in it (us
 alike. fleetd then takes back the ticks and words it had put in, and sends nothing. A chat with a fleet agent has no
 such questions: 409. Other dialogs, a permission or a folder's trust, are never answered.
 Sessions started here ask in words and have no such dialog.
+
+**Stop** the answer that is being written, in every kind of chat but an agent's that is only watched:
+
+```sh
+curl -X POST $F/v1/chat/sessions/chat-0123456789abcdef/stop
+# {"ok":true,"stopped":true}
+```
+
+- `"stopped":false`: no answer was being written, and nothing changed. `can` of a session has `stop` while there is one.
+- It takes the right to write there. A 409 is a session here whose screen cannot be stopped now, for a dialog is open:
+  answer that. The session itself is never ended, what waits in the queue stays there and goes on by itself, and the next
+  message goes on in the same chat.
+- What was said until then stays. An assistant's message with `stopped` says who stopped it, in `/messages` and as the
+  stream's event `message`:
+  `{"id":"43","role":"assistant","text":"What was said until th","time":"…","stopped":{"by":{"name":"Ada Example","email":"ada@example.com"},"at":"2026-01-02T03:04:05Z"}}`.
+  In a chat with a fleet agent it has the words so far. In a session here these are the message they were, and one more
+  comes behind it. With no words of its own its text is `(Stopped.)`: show the mark, and not that text.
+- A message that Claude Code itself holds already (typed at its terminal while it worked) is what it does next.
+- A client that does not know `stopped` shows such a message as any other.
 
 **A session of the desk.** It takes `desk.create`. `GET /v1/chat/folders` has the folders you may choose by name (those of
 the entry's `dirs`, and what is right below them), each with the `models` that may be named there (and in `may`, once Claude Code has said them, their labels and efforts;
