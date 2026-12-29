@@ -54,6 +54,10 @@ type Config struct {
 	Listen      string `yaml:"listen"`
 	RelayListen string `yaml:"relay_listen"`
 	OTLPListen  string `yaml:"otlp_listen"`
+	// Names are further names fleetd is called by, no wildcard: one of your
+	// own in DNS or /etc/hosts, or a proxy's. It answers only to its own
+	// names; those in fleet.yaml's addresses and URLs it knows (names.go).
+	Names []string `yaml:"names"`
 	// TokenEnv names the full-scope API token (you, the orchestrator);
 	// RelayTokenEnv the one agents get, good for tell and status only.
 	TokenEnv      string `yaml:"token_env"`
@@ -1102,6 +1106,9 @@ func (c *Config) validate() error {
 		if !strings.HasPrefix(k.FleetdURL, "http://") && !strings.HasPrefix(k.FleetdURL, "https://") {
 			return fmt.Errorf("console: fleetd_url %q is not an http(s) URL", k.FleetdURL)
 		}
+	}
+	if err := c.namesValidate(); err != nil {
+		return err
 	}
 	if t := c.Tailnet; t != nil {
 		if _, port, err := net.SplitHostPort(t.Listen); err != nil || port == "" {

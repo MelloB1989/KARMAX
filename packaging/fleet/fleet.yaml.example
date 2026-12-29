@@ -26,6 +26,7 @@ image: karmax-fleet:2.1.294  # the tag you built (packaging/fleet/Dockerfile)
 listen: 127.0.0.1:7878       # fleetd API on Kali
 relay_listen: 0.0.0.0:7879   # for containers (and PC2): tell + status with the relay token
 otlp_listen: 0.0.0.0:4318    # the agents' OpenTelemetry
+# names: [fleet.example.com] # further names of your own for fleetd: it answers only to its own (fleetd -check lists them)
 
 # People on the Tailscale network, no token: Tailscale says who calls.
 # Install for them: curl -fsSL http://<kali>:7878/install.sh | sh  (builds: fleet/scripts/dist.sh)

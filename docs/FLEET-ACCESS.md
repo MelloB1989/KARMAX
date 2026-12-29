@@ -70,6 +70,29 @@ files:
 `domain` takes a login with exactly that domain, never a subdomain. A tagged device is in no group, a device shared from
 another tailnet is in none by its domain, and domains where anybody can have a login (`gmail.com`) are refused.
 
+## The names fleetd answers to
+
+fleetd answers only to its own names, on every listener and for every caller. A request's `Host` must be one of these:
+
+- any IP address, or `localhost`, with any port;
+- the machine's hostname, its MagicDNS name (`box-a.example.ts.net`) and that name's first label;
+- a name in `fleet.yaml` itself: in a listen address, a host's `fleetd_url` and `otlp_url`, `ssh.bind`, `console.fleetd_url`
+  or `karmax.asks.callback_url`;
+- `host.docker.internal`, the containers' name for fleetd's host;
+- a name under `names:`, for one of your own in DNS or `/etc/hosts`, or that of a proxy in front of fleetd. A proxy that
+  passes the caller's `Host` on needs that name here; `X-Forwarded-Host` is not read. There are no wildcards.
+
+```yaml
+names: [fleet.example.com]
+```
+
+Any other name gets 403 and a sentence with the names that work. fleetd logs it once for each name, and at most 50 names
+for each listener. A token does not change this. Until tailscaled has said the machine's MagicDNS name, an unknown name
+gets 503 instead; addresses and the other names work meanwhile.
+
+`fleetd -check` prints the names of each listener. The chat API and the rights of groups are stricter: they take the tailnet
+address and the MagicDNS name alone.
+
 ## The APIs
 
 With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, `user`): `chat.view`, `chat.create`,

@@ -123,6 +123,9 @@ func Main() {
 			}
 		}
 		fmt.Println(cfg.KarmaxSays(env["KARMAX_API_TOKEN"] != ""))
+		for _, l := range server.NewNames(cfg, tailnetSelf(cfg)).Says(context.Background()) {
+			fmt.Println(l)
+		}
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
 	}
@@ -145,6 +148,29 @@ func namedOperators(cfg *config.Config, devices []fleetapi.Device) (says string,
 		return "", err
 	}
 	return "requests.operators: no admin, and so not asked: " + strings.Join(l, ", "), nil
+}
+
+// localAPI is the tailscaled of t.
+func localAPI(t *config.Tailnet) *tailnet.Local {
+	if t.Socket == config.TailscaleApp {
+		return tailnet.MacApp()
+	}
+	return &tailnet.Local{Socket: t.Socket}
+}
+
+// tailnetSelf asks tailscaled for this machine's own names; nil without a tailnet listener.
+func tailnetSelf(cfg *config.Config) func(context.Context) (tailnet.Peer, error) {
+	if cfg.Tailnet == nil {
+		return nil
+	}
+	lapi := localAPI(cfg.Tailnet)
+	return func(ctx context.Context) (tailnet.Peer, error) {
+		s, err := lapi.Status(ctx, false)
+		if err != nil {
+			return tailnet.Peer{}, err
+		}
+		return s.Self, nil
+	}
 }
 
 // customFile is the operator's customization, beside the config.
@@ -585,15 +611,17 @@ func run(cfgPath string, once bool) error {
 		rights.Started(conf.RepoRights, err == nil)
 	}
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
+	self := tailnetSelf(cfg)
+	names := server.NewNames(cfg, self)
 	var servers []*http.Server
 	serve := func(addr string, h http.Handler, what string, lc net.ListenConfig) {
 		if addr == "" {
 			return
 		}
-		s := newServer(h)
-		s.Addr = addr
 		// Which listener a request came in on: KARMAX's callback is taken on one only.
-		name := map[string]string{"api": "api", "relay api": "relay", "tailnet api": "tailnet"}[what]
+		name := map[string]string{"api": "api", "relay api": "relay", "tailnet api": "tailnet", "otlp": "otlp"}[what]
+		s := newServer(names.Only(name, h))
+		s.Addr = addr
 		s.BaseContext = func(net.Listener) context.Context { return server.OnListener(context.Background(), name) }
 		servers = append(servers, s)
 		go func() {
@@ -619,22 +647,12 @@ func run(cfgPath string, once bool) error {
 	if t := cfg.Tailnet; t != nil {
 		// Who calls is who tailscaled says. The address is tailscale0's,
 		// which a boot may not have given it yet: bound regardless.
-		lapi := &tailnet.Local{Socket: t.Socket}
-		if t.Socket == config.TailscaleApp {
-			lapi = tailnet.MacApp()
-		}
+		lapi := localAPI(t)
 		log.Print(localAPILine(t.Socket, lapi.Where()))
 		// The chat API's groups, read again when their file changes.
 		go groups.Run(ctx)
 		if dk != nil {
 			go groups.EndOrphans(ctx, dk)
-		}
-		self := func(ctx context.Context) (tailnet.Peer, error) {
-			s, err := lapi.Status(ctx, false)
-			if err != nil {
-				return tailnet.Peer{}, err
-			}
-			return s.Self, nil
 		}
 		client := func() (custom.Client, error) {
 			c, err := custom.Load(customFile(cfgPath))
@@ -646,7 +664,7 @@ func run(cfgPath string, once bool) error {
 	}
 
 	if lan != nil {
-		s := newServer(lan.Handler(ops))
+		s := newServer(names.Only("files", lan.Handler(ops)))
 		s.TLSConfig = lan.TLS()
 		servers = append(servers, s)
 		go func() {
