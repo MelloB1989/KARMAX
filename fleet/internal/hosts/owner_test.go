@@ -23,8 +23,8 @@ func owned(t *testing.T, f func(local, remote netip.AddrPort) (int, error)) {
 	t.Helper()
 	old := ownerOf
 	ownerOf = f
-	provenHTTP().CloseIdleConnections()
-	t.Cleanup(func() { ownerOf = old; provenHTTP().CloseIdleConnections() })
+	closeProven()
+	t.Cleanup(func() { ownerOf = old; closeProven() })
 }
 
 // boxAt is newBox at an address that was another's.

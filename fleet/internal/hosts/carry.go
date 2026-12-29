@@ -25,11 +25,19 @@ type carrier struct {
 	// credentials were saved for, or an error when this may not be it. It may
 	// have no address to give only for a request without credentials. nil for
 	// an address that a person or a container gave together with its token.
-	here func(ctx context.Context, token bool) (netip.Addr, error)
+	here func(ctx context.Context, token bool) (place, error)
 	next http.RoundTripper
-	// own: the host is on this machine. proves: next proves each connection
-	// to such a host by itself, see way.
-	own, proves bool
+	// remote: a loopback address is another machine's, at the far end of ssh.
+	// single: next has connections to this host only, see way.
+	remote, single bool
+}
+
+// place is the address of a host, checked for a request.
+type place struct {
+	netip.Addr
+	own  bool   // on this machine: each connection to it is proven, see proveOwner
+	also int    // the account that may hold it, besides one's own and root's; 0 for none
+	fix  string // what to do when it is another's, with accountHere for that account
 }
 
 // maxErrorBody is as much of a refusal as is read.
@@ -44,6 +52,7 @@ func (c *carrier) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	ctx := req.Context()
+	at.own = at.own && !c.remote
 	if at.IsValid() {
 		ctx = context.WithValue(ctx, checkedKey{}, checked{host: req.URL.Host, name: hostPort(req.URL.String()), at: at})
 	}
@@ -55,11 +64,14 @@ func (c *carrier) RoundTrip(req *http.Request) (*http.Response, error) {
 		out.Header.Set(identity.Header, c.agent)
 	}
 	if at.IsValid() && req.URL.Scheme == "http" {
-		sendTo(out, at)
+		sendTo(out, at.Addr)
 	}
 	next := c.next
-	if c.own && !c.proves && at.IsValid() {
-		next = proven(next)
+	if at.own && !c.single {
+		next = proven(next, at.also)
+	}
+	if c.single && !at.IsValid() {
+		out.Close = true // no later request with a token goes over a connection to an address nobody checked
 	}
 	resp, err := next.RoundTrip(out)
 	if err != nil {
@@ -94,12 +106,12 @@ func (c *carrier) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-func (c *carrier) may(req *http.Request) (netip.Addr, error) {
+func (c *carrier) may(req *http.Request) (place, error) {
 	if !sameOrigin(req.URL, c.base) || req.Host != "" && !strings.EqualFold(req.Host, req.URL.Host) {
-		return netip.Addr{}, errors.New("a request to another address than the host's own is not sent")
+		return place{}, errors.New("a request to another address than the host's own is not sent")
 	}
 	if c.here == nil {
-		return netip.Addr{}, nil
+		return place{}, nil
 	}
 	secret := c.token != "" || c.agent != ""
 	at, err := c.here(req.Context(), secret)
@@ -114,7 +126,7 @@ func (c *carrier) may(req *http.Request) (netip.Addr, error) {
 type checked struct {
 	host string // as the URL has it
 	name string // with its port
-	at   netip.Addr
+	at   place
 }
 
 type checkedKey struct{}
@@ -143,13 +155,24 @@ func sendTo(out *http.Request, at netip.Addr) {
 }
 
 // dialTo is d's DialContext, to the checked address when the request has one.
+// A connection to a host on this machine that is not proven is closed before
+// anything is sent over it.
 func dialTo(d *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if c, ok := ctx.Value(checkedKey{}).(checked); ok && strings.EqualFold(addr, c.name) {
+		c, ok := ctx.Value(checkedKey{}).(checked)
+		if ok && strings.EqualFold(addr, c.name) {
 			_, port, _ := net.SplitHostPort(addr)
 			addr = net.JoinHostPort(c.at.String(), port)
 		}
-		return d.DialContext(ctx, network, addr)
+		conn, err := d.DialContext(ctx, network, addr)
+		if err != nil || !c.at.own {
+			return conn, err
+		}
+		if err := proveOwner(ctx, conn, c.at); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, nil
 	}
 }
 
@@ -185,6 +208,9 @@ func sameOrigin(a, b *url.URL) bool {
 func proxyFor(req *http.Request) (*url.URL, error) {
 	asked := req
 	if c, ok := req.Context().Value(checkedKey{}).(checked); ok { // NO_PROXY names hosts as the person does
+		if c.at.own {
+			return nil, nil
+		}
 		u := *req.URL
 		u.Host, u.Opaque = c.host, ""
 		asked = &http.Request{Method: req.Method, URL: &u, Header: req.Header}
@@ -211,17 +237,18 @@ func (c *Conn) carry(next http.RoundTripper) http.RoundTripper {
 	}
 	here := c.here
 	if c.bare {
-		here = func(_ context.Context, token bool) (netip.Addr, error) {
+		here = func(_ context.Context, token bool) (place, error) {
 			if token {
-				return netip.Addr{}, &heldBack{StateDenied, "no token goes to an address that no saved host has"}
+				return place{}, &heldBack{StateDenied, "no token goes to an address that no saved host has"}
 			}
-			return netip.Addr{}, nil
+			return place{}, nil
 		}
 	} else if here == nil && c.Tailnet != "" {
 		here = savedGuard(c)
+	} else if here == nil && c.Fleetd {
+		here = fleetdGuard(c.Base)
 	}
-	_, own := loopback(c.Base)
-	return &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next, own: own && !c.remote, proves: c.way != nil}
+	return &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next, remote: c.remote, single: c.way != nil}
 }
 
 // over is the connections that c's requests use: its own, else t.

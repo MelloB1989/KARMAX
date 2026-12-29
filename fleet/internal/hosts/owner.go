@@ -18,7 +18,8 @@ import (
 
 // A port on loopback is anybody's who has an account on the machine. So a
 // connection to a saved host there is used only when the system says that its
-// other end belongs to this account or to root. That is asked of the very
+// other end belongs to this account, to root, or to the account that the person
+// named for the host. That is asked of the very
 // connection that the request then goes over.
 
 var (
@@ -35,8 +36,9 @@ const ownerWait = 3 * time.Second
 // remote, both on this machine (tests replace it).
 var ownerOf = connOwner
 
-// proveOwner is nil when c's other end is this account's or root's.
-func proveOwner(ctx context.Context, c net.Conn) error {
+// proveOwner is nil when c's other end is this account's, root's, or that of
+// the account which at allows.
+func proveOwner(ctx context.Context, c net.Conn, at place) error {
 	local, ok1 := c.LocalAddr().(*net.TCPAddr)
 	remote, ok2 := c.RemoteAddr().(*net.TCPAddr)
 	if !ok1 || !ok2 {
@@ -48,10 +50,11 @@ func proveOwner(ctx context.Context, c net.Conn) error {
 	for {
 		uid, err := ownerOf(l, r)
 		switch {
-		case err == nil && (uid == 0 || uid == os.Geteuid()):
+		case err == nil && (uid == 0 || uid == os.Geteuid() || uid == at.also):
 			return nil
 		case err == nil:
-			return &heldBack{StateDenied, fmt.Sprintf("another account of this machine (uid %d) holds %s, not yours or root's, so no token is sent there; start your own host again, or end that program", uid, r)}
+			name := accountName(uid)
+			return &heldBack{StateDenied, fmt.Sprintf("another account of this machine, %s (uid %d), holds %s, not yours or root's, so no token is sent there; start your own host again, or end that program%s", name, uid, r, strings.ReplaceAll(at.fix, accountHere, name))}
 		case !errors.Is(err, errNotYet):
 			return &heldBack{StateDenied, fmt.Sprintf("whose program answers at %s cannot be told, so no token is sent there: %v", r, err)}
 		}
@@ -67,35 +70,39 @@ func plainPort(a netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(a.Addr().Unmap().WithZone(""), a.Port())
 }
 
-// dialProven is dialTo for a host on this machine: a connection that is not
-// proven is closed before anything is sent over it.
-func dialProven(ctx context.Context, network, addr string) (net.Conn, error) {
-	c, err := dialTo(&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second})(ctx, network, addr)
-	if err != nil {
-		return nil, err
-	}
-	if err := proveOwner(ctx, c); err != nil {
-		_ = c.Close()
-		return nil, err
-	}
-	return c, nil
+// provenHTTP keeps the connections to hosts on this machine, those that one
+// further account may hold apart from the others. They share no transport with
+// connections that nobody looked at, or a request could go over one of those.
+var provenHTTP struct {
+	sync.Mutex
+	by map[int]*http.Transport
 }
 
-// provenHTTP keeps proven connections only. Others share no transport with
-// it, or a request could go over one that nobody looked at.
-var provenHTTP = sync.OnceValue(func() *http.Transport {
-	return &http.Transport{DialContext: dialProven, MaxIdleConnsPerHost: 8, IdleConnTimeout: 30 * time.Second,
-		TLSHandshakeTimeout: 10 * time.Second, ExpectContinueTimeout: 3 * time.Second, MaxResponseHeaderBytes: 64 << 10}
-})
-
 // proven is what carries a request to a host on this machine instead of next.
-func proven(next http.RoundTripper) http.RoundTripper {
+func proven(next http.RoundTripper, also int) http.RoundTripper {
 	if t, ok := next.(*http.Transport); ok && t.DisableKeepAlives {
-		t = t.Clone()
-		t.Proxy, t.DialContext = nil, dialProven
-		return t
+		return next // each request has a connection of its own, see dialTo
 	}
-	return provenHTTP()
+	provenHTTP.Lock()
+	defer provenHTTP.Unlock()
+	t := provenHTTP.by[also]
+	if t == nil {
+		t = &http.Transport{DialContext: dialTo(&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}), MaxIdleConnsPerHost: 8,
+			IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 10 * time.Second, ExpectContinueTimeout: 3 * time.Second, MaxResponseHeaderBytes: 64 << 10}
+		if provenHTTP.by == nil {
+			provenHTTP.by = map[int]*http.Transport{}
+		}
+		provenHTTP.by[also] = t
+	}
+	return t
+}
+
+func closeProven() {
+	provenHTTP.Lock()
+	defer provenHTTP.Unlock()
+	for _, t := range provenHTTP.by {
+		t.CloseIdleConnections()
+	}
 }
 
 // tcpOwner finds in a table of /proc/net/tcp or tcp6 the account that holds
