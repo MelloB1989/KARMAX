@@ -224,7 +224,7 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 			LastError: fmt.Sprintf("no progress after %d rounds", task.Attempts),
 		}
 		if task.RequestID != "" {
-			rt.completeRequestRound(task, update, store.TaskFailed, text+"\n\n"+firstLines(task.Progress, 6), nil, nil)
+			rt.completeRequestRound(task, update, store.TaskFailed, text+"\n\n"+firstLines(strings.TrimPrefix(task.Progress, handedOver(task.Progress)), 6), nil, nil)
 			return
 		}
 		_ = rt.store.UpdateTask(task.ID, update)
@@ -299,52 +299,76 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 		zap.String("task", task.ID), zap.String("status", status),
 		zap.Int("round", task.Attempts+1), zap.Bool("reporting", report != ""))
 
-	// What was added to the task while the round ran — the rest of the turn
-	// it was taken over from, arriving late — is kept for the next round.
-	told := task.Source
-	if cur, found, _ := rt.store.GetTask(task.ID); found {
-		told = cur.Source
-		if extra, ok := strings.CutPrefix(cur.Progress, task.Progress); ok && strings.TrimSpace(extra) != "" {
-			progress = strings.TrimSpace(progress + "\n\n" + strings.TrimSpace(extra))
-		}
-	}
-
-	// The next round may be in a new session, which has only these words.
-	update := store.TaskUpdate{Status: status, Progress: progress,
-		Source: memory.AddTold(told, memory.WithSource(turnCtx, who.Source()))}
-	if status == store.TaskWorking {
-		// Soon, but not instantly: a task that spins on nothing must not
-		// occupy the runner.
-		at := time.Now().Add(2 * time.Minute)
-		update.NextActionAt = &at
-	}
-	// Blocked, done and failed all stop the clock. Blocked comes back when the
-	// operator answers, which arrives as an ordinary message.
-
-	// Every round offers its outcome; whether the operator hears it is Jev's call.
-	text := report
-	if text == "" {
-		switch status {
-		case store.TaskDone:
-			text = "Done: " + task.Title
-		case store.TaskFailed:
-			text = "I could not finish this: " + task.Title + "\n\n" + firstLines(progress, 6)
-		default:
-			text = clip(strings.TrimSpace(progress), 500)
-		}
-	}
-
+	did := progress
+	var text string
+	var unasked bool
 	// A request's outcome is owed to whoever asked, not offered: it is
-	// recorded with the round and delivered once (completeRequestRound).
-	if task.RequestID != "" && status != store.TaskWorking {
-		rt.completeRequestRound(task, update, status, text, files, turn.ToolCalls)
+	// recorded with the round and delivered once (requestRoundDone).
+	owes := func() bool { return task.RequestID != "" && status != store.TaskWorking }
+	err = rt.store.ReviseTask(task.ID, func(cur store.Task) (store.TaskUpdate, []store.Delivery) {
+		// What was added to the task while the round ran — the rest of the turn
+		// it was taken over from, arriving late — is kept for the next round.
+		resultCame := false
+		if extra, ok := strings.CutPrefix(cur.Progress, task.Progress); ok && strings.TrimSpace(extra) != "" {
+			progress = strings.TrimSpace(did + "\n\n" + strings.TrimSpace(extra))
+			resultCame = strings.Contains(extra, delegationNote)
+		}
+
+		// A delegation's result that came while the round ran may be what it says it
+		// waits for, or could not do without: the next round reads it before anybody
+		// is asked for anything or told that it failed.
+		unasked = resultCame && (status == store.TaskBlocked || status == store.TaskFailed)
+		if unasked {
+			status = store.TaskWorking
+		}
+
+		// The next round may be in a new session, which has only these words. So
+		// what was done before the task began stays in front of them.
+		kept := progress
+		if before := handedOver(task.Progress); before != "" && progress != "" {
+			kept = before + "\n\n" + progress
+		}
+		update := store.TaskUpdate{Status: status, Progress: kept,
+			Source: memory.AddTold(cur.Source, memory.WithSource(turnCtx, who.Source()))}
+		if status == store.TaskWorking {
+			// Soon, but not instantly: a task that spins on nothing must not
+			// occupy the runner.
+			at := time.Now().Add(2 * time.Minute)
+			if resultCame {
+				at = time.Now()
+			}
+			update.NextActionAt = &at
+		}
+		// Blocked, done and failed all stop the clock. Blocked comes back when the
+		// operator answers, which arrives as an ordinary message.
+
+		// Every round offers its outcome; whether the operator hears it is Jev's call.
+		text = report
+		if text == "" {
+			switch status {
+			case store.TaskDone:
+				text = "Done: " + task.Title
+			case store.TaskFailed:
+				text = "I could not finish this: " + task.Title + "\n\n" + firstLines(progress, 6)
+			default:
+				text = clip(strings.TrimSpace(progress), 500)
+			}
+		}
+		if !owes() {
+			return update, nil
+		}
+		return rt.roundOwes(task, cur.Reported, update, status, text, files, turn.ToolCalls)
+	})
+	if owes() {
+		rt.requestRoundDone(task, status, files, err)
 		return
 	}
-
-	if err := rt.store.UpdateTask(task.ID, update); err != nil {
+	if err != nil {
 		rt.log.Warn("could not record a task round", zap.String("task", task.ID), zap.Error(err))
 	}
-	rt.reportTask(task, status, text)
+	if !unasked {
+		rt.reportTask(task, status, text)
+	}
 }
 
 // completeRequestRound records a request task's finished, failed or blocked
@@ -354,6 +378,16 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 // deliverOwedResults on the next start — and the ledger keeps a result that
 // already went out from going out again.
 func (rt *KarmaxRuntime) completeRequestRound(task store.Task, update store.TaskUpdate, status, text string, files []string, calls []harness.ToolCall) {
+	update, owed := rt.roundOwes(task, task.Reported, update, status, text, files, calls)
+	rt.requestRoundDone(task, status, files, rt.store.CompleteTaskRound(task.ID, update, owed))
+}
+
+// answeredMark ends what a task last reported once somebody has answered it.
+const answeredMark = "\n(answered)"
+
+// roundOwes is a request task's round with what it owes the requester; reported
+// is what they were told last. It does not call the store (store.ReviseTask).
+func (rt *KarmaxRuntime) roundOwes(task store.Task, reported string, update store.TaskUpdate, status, text string, files []string, calls []harness.ToolCall) (store.TaskUpdate, []store.Delivery) {
 	round := task.Attempts + 1
 	if status == store.TaskBlocked {
 		text = "I need something from you to carry on with \"" + task.Title + "\":\n\n" + text
@@ -362,12 +396,16 @@ func (rt *KarmaxRuntime) completeRequestRound(task store.Task, update store.Task
 	// it — is not owed again.
 	selfText, selfFiles := sessionDelivered(calls, task.Target, files)
 	var owed []store.Delivery
-	if selfText {
+	text = strings.TrimSpace(text)
+	if status == store.TaskBlocked && text == strings.TrimSpace(reported) {
+		// Something other than an answer woke it, and it still waits for the same.
+		rt.log.Info("a task still waits for what it asked before; not asking again", zap.String("task", task.ID))
+	} else if selfText {
 		rt.log.Info("a task delivered its result to its requester itself; not sending it again",
 			zap.String("task", task.ID))
 	} else {
 		owed = append(owed, store.Delivery{Key: fmt.Sprintf("task:%s:%d:00", task.ID, round),
-			ChannelID: task.ChannelID, Target: task.Target, Content: strings.TrimSpace(text)})
+			ChannelID: task.ChannelID, Target: task.Target, Content: text})
 	}
 	for i, path := range files {
 		if selfFiles[path] {
@@ -376,8 +414,13 @@ func (rt *KarmaxRuntime) completeRequestRound(task store.Task, update store.Task
 		owed = append(owed, store.Delivery{Key: fmt.Sprintf("task:%s:%d:%02d", task.ID, round, i+1),
 			ChannelID: task.ChannelID, Target: task.Target, Content: comms.FileMessage(path), FilePath: path})
 	}
-	update.Reported = strings.TrimSpace(text)
-	if err := rt.store.CompleteTaskRound(task.ID, update, owed); err != nil {
+	update.Reported = text
+	return update, owed
+}
+
+// requestRoundDone delivers what a request task's round owes, once it is recorded.
+func (rt *KarmaxRuntime) requestRoundDone(task store.Task, status string, files []string, err error) {
+	if err != nil {
 		// Not recorded, so not delivered either: the task is still claimed, and
 		// is picked up again when its claim lapses.
 		rt.log.Error("could not record a request task's outcome", zap.String("task", task.ID), zap.Error(err))

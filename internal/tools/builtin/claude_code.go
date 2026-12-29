@@ -70,7 +70,7 @@ type ClaudeCodeTool struct {
 	// Origin names the request the agent is serving when a background
 	// delegation starts, so the delegation's result reaches whoever asked
 	// even after the turn that started it is over. Nil: none is known.
-	Origin func() DelegationOrigin
+	Origin func(context.Context) DelegationOrigin
 }
 
 // browserArgs attaches the operator's browser to one invocation.
@@ -251,7 +251,7 @@ func (t *ClaudeCodeTool) Execute(ctx context.Context, input map[string]any) (too
 		// The run outlives this context, and what it may be told of memory
 		// depends on whose work it is.
 		input = memory.CarrySource(asAsked(ctx), input)
-		return t.startBackground(circle.Carry(ctx, input), prompt), nil
+		return t.startBackground(ctx, circle.Carry(ctx, input), prompt), nil
 	}
 	return t.run(ctx, input, prompt)
 }
@@ -272,10 +272,10 @@ func asAsked(ctx context.Context) context.Context {
 // delegation is journalled first (delegation.go): which session it runs
 // under, its input, and whose request it serves. A restart resumes it from
 // there, and its result still reaches whoever asked.
-func (t *ClaudeCodeTool) startBackground(input map[string]any, prompt string) tools.ToolResult {
+func (t *ClaudeCodeTool) startBackground(ctx context.Context, input map[string]any, prompt string) tools.ToolResult {
 	jobID := uuid.New().String()
 	input = t.pinSession(input, prompt)
-	t.journalDelegation(jobID, input, prompt)
+	t.journalDelegation(ctx, jobID, input, prompt)
 	go t.runDelegation(jobID, input, prompt)
 
 	return tools.SuccessResult(map[string]any{

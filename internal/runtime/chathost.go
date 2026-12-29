@@ -47,6 +47,7 @@ func (rt *KarmaxRuntime) chatTurn(ctx context.Context, id, message string, opts 
 	// can repeat for the same call, and a ticket must not.
 	seenTickets := map[string]bool{}
 	ctx = memory.WithSource(ctx, memory.Internal("app"))
+	ctx = agent.WithRequest(ctx, req) // whose the delegations it starts are (sessionTurn)
 	onLate := rt.requestLateHandler(req)
 	// With lanes, what the session ends the turn with before the call returns
 	// is the call's own result: a task that starts on the request knows of it.
