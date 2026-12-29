@@ -472,6 +472,7 @@ esac
 STUB
 printf '#!/bin/sh\nexit 0\n' >"$t/bin3/dpkg"
 printf '#!/bin/sh\nexit 0\n' >"$t/bin3/docker"
+printf '#!/bin/sh\nexit 0\n' >"$t/bin3/systemctl" # the idle stop comes first: never this machine's own
 printf '#!/bin/sh\nexit 1\n' >"$t/bin3/install"
 chmod +x "$t/bin3"/*
 for kv in fleet-role=runner fleet-uid=1001 fleet-gid=1002 fleet-user=oldlogin fleet-code=/home/op/code fleet-home=/home/op fleet-idle-stop=0; do
