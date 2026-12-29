@@ -42,6 +42,9 @@ func TestConnectSavesTheFleetdEveryCommandThenUses(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("FLEETD_URL", "")
 	t.Setenv("FLEET_TOKEN", "")
+	for _, k := range []string{"FLEET_TOKEN_FILE", "FLEET_AGENT_KEY", "FLEET_SANDBOX_KEY"} { // as on a laptop, not in an agent's container
+		t.Setenv(k, "")
+	}
 	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "none.yaml")) // not a fleet host
 	t.Setenv("FLEETCTL_SERVER_FILE", filepath.Join(dir, "cfg", "server"))
 
