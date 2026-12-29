@@ -22,6 +22,7 @@ report_to boot "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
 report provisioning
 report_to at "$(date -u +%Y-%m-%dT%H:%M:%S)" # after provisioning: who sees it does not see an older ready
 report_to config "$(md fleet-config-id)"
+report_to stopped "" # why the VM stopped itself last time: start has shown it
 notes=''
 note() { log "note: $*"; notes+="$*; "; }
 
@@ -85,15 +86,28 @@ devpod_disk() {
   systemctl start var-lib-docker.mount
 }
 
+# What a restart in the middle of an install left half done is finished first: apt does nothing
+# before that. Updates that run at boot hold dpkg's lock, so it is tried for two minutes.
+dpkg_mend() {
+  local i
+  for ((i = 0; i < 12; i++)); do
+    [ -n "$(dpkg --audit 2>&1 || true)" ] || [ -n "$(ls -A /var/lib/dpkg/updates)" ] || return 0
+    ! dpkg --configure -a </dev/null || return 0
+    sleep "${FLEET_MEND_POLL:-10}"
+  done
+  log "dpkg --configure -a fails: going on, apt says what is wrong"
+}
+
 # Docker Engine from Docker's own apt repo, plus the tools fleetd's ssh side uses.
 install_packages() {
-  local missing=() have
+  local missing=() have part=/var/lib/fleet-docker-install # there while docker's install is not over
   for p in ca-certificates curl gnupg git rsync sudo tmux; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
   if [ ${#missing[@]} -gt 0 ]; then
     apt-get update -qq
     apt-get install -y -qq "${missing[@]}"
   fi
-  if ! command -v docker >/dev/null 2>&1; then
+  if [ -e "$part" ] || ! command -v docker >/dev/null 2>&1; then
+    : >"$part"
     install -m 0755 -d /etc/apt/keyrings
     curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
     chmod a+r /etc/apt/keyrings/docker.asc
@@ -109,6 +123,7 @@ install_packages() {
     [ -n "$ver" ] || die "no docker-ce $docker_major.x in Docker's apt repo"
     apt-get install -y -qq "docker-ce=$ver" "docker-ce-cli=$ver" containerd.io docker-buildx-plugin docker-compose-plugin
     apt-mark hold docker-ce docker-ce-cli >/dev/null
+    rm -f "$part"
   fi
   have=$(dpkg-query -W -f '${Version}' docker-ce 2>/dev/null || true)
   [ -z "$have" ] || [[ $have == 5:$docker_major.* ]] || note "docker-ce is ${have#5:}, not $docker_major.x: it was installed before the pin and is left as it is"
@@ -311,8 +326,9 @@ CONF
 }
 
 # Stops the VM (a guest shutdown leaves it TERMINATED, disks kept) once it has not been busy
-# for fleet-idle-stop seconds. Busy is any of: a running container (a buildx builder is one), or a
-# docker that runs and does not answer;
+# for fleet-idle-stop seconds. Busy is any of: a running container (a buildx builder is one);
+# on a devpods host a docker that runs and does not answer, for 6 hours at most: then fleet/stopped
+# says so, which the next start shows, and the VM stops;
 # a build process (buildctl, docker-buildx, buildkitd); the lock /run/fleet-build.lock held
 # (flock it around a build); a session of the fleet user over ssh (a command, such as docker's
 # dial-stdio for a `docker build` or exec, or a shell; a bare link master or port forward is not
@@ -329,11 +345,25 @@ idle_stop_timer() {
 # installed by fleet-gcp-startup.sh
 stamp=/run/fleet-idle-stop.busy
 now=\$(date +%s)
+failing=/run/fleet-idle-stop.failing # since when docker does not answer
 [ -e "\$stamp" ] || echo "\$now" >"\$stamp"
+stop() {
+  logger -t fleet-idle-stop "\$1; stopping"
+  systemctl poweroff
+  exit 0
+}
 busy() {
-  # A docker that fails is busy, unless it is stopped and no container outlived it.
-  if ids=\$(docker ps -q 2>/dev/null); then [ -z "\$ids" ] || return 0
-  elif systemctl is-active --quiet docker || pgrep -x containerd-shim >/dev/null; then return 0; fi
+  if ids=\$(timeout -k 5 30 docker ps -q 2>/dev/null); then
+    rm -f "\$failing"
+    [ -z "\$ids" ] || return 0
+  # Nobody knows what runs in a devpods host's docker that fails, unless it is stopped and no container outlived it.
+  elif [ $role = devpods ] && { systemctl is-active --quiet docker || pgrep -x containerd-shim >/dev/null; }; then
+    [ -e "\$failing" ] || echo "\$now" >"\$failing"
+    [ \$((now - \$(cat "\$failing"))) -ge 21600 ] || return 0
+    curl -fsS -m 10 -X PUT --data "\$(date -u +%Y-%m-%dT%H:%M:%SZ): docker had not answered for 6 hours" -H 'Metadata-Flavor: Google' \
+      $md_url/instance/guest-attributes/fleet/stopped >/dev/null 2>&1 || true
+    stop "docker has not answered for 6 hours"
+  else rm -f "\$failing"; fi
   ! pgrep -x 'buildctl|docker-buildx|buildkitd' >/dev/null || return 0
   [ ! -e /run/fleet-build.lock ] || flock -n /run/fleet-build.lock true || return 0
   ! pgrep -f '^sshd: $user@' >/dev/null || return 0
@@ -341,8 +371,7 @@ busy() {
 }
 if busy; then echo "\$now" >"\$stamp"; exit 0; fi
 [ \$((now - \$(cat "\$stamp"))) -ge $idle_stop ] || exit 0
-logger -t fleet-idle-stop "not busy for $idle_stop s; stopping"
-systemctl poweroff
+stop "not busy for $idle_stop s"
 SCRIPT
   chmod 0755 "$bin"
   cat >"$unit.service" <<UNIT
@@ -542,6 +571,8 @@ sudo_final_check() {
   [ "$got" = "($git_user) NOPASSWD: ALL" ] || die "$user has sudo beyond ($git_user): ${got//$'\n'/; }"
 }
 
+idle_stop_timer # first: a VM whose setup fails below stops too
+dpkg_mend
 if [ "$role" = devpods ]; then devpod_disk; fi
 install_packages
 docker_daemon
@@ -554,7 +585,6 @@ no_sudo_groups
 sudoers
 mirror_dirs
 sshd_config
-idle_stop_timer
 sudo_final_check
 if [ "$role" = devpods ]; then on_fail=devpod_close; devpod_final_check; on_fail=:; fi
 trap - ERR

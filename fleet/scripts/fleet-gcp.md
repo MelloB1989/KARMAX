@@ -134,7 +134,7 @@ pass `--ondemand-fallback` for a spot host you need now, or `up` a host in anoth
   (the operator is alerted after `compute.alert_after`, and a job fails after `compute.queue_timeout`)
   until someone runs `fleet-gcp start NAME` (or the wake command below does). Coming (`fleet/agent-01/builder-wake`): a
   `build_hosts.<name>.wake` command fleetd runs to start a stopped build host when a job needs it. Busy is
-  any of: a running container (a buildx builder is one), or a docker that runs and does not answer; a `buildctl`, `docker-buildx` or `buildkitd`
+  any of: a running container (a buildx builder is one); a `buildctl`, `docker-buildx` or `buildkitd`
   process; `/run/fleet-build.lock` held (`flock /run/fleet-build.lock <build>` on the VM); a session
   of the fleet user over ssh, i.e. any command or shell, which includes the `docker` client of a
   `docker build` or `exec` through the ssh context (fleetd's link master alone, or a port forward, is not one).
@@ -163,11 +163,14 @@ A VM as above for containers that hold people's own access, with no agents and n
   package lists are renewed at a random time within 12 hours, counted anew at each start, and an idle stop does not wait
   for an update: a host that is up for a few hours at a time can stay behind. Update it by hand now and then.
 - **No swap and no service account.** The startup script checks all of this at every start, the 5 GB with
-  a container it makes and removes. If any of it does not hold, it stops the containers and docker, and `up` and `start`
+  a container it makes and removes. If any of it does not hold, it stops the containers and docker. A step that fails before
+  that check leaves docker as it is, behind the network rules, without which it does not run. In both cases `up` and `start`
   (the wake command) fail with the reason: both wait until the host is ready. The account that wakes it needs
   `compute.instances.getGuestAttributes` for that, besides the permissions in `fleet/docs/build-host-wake.md`. Never give it
   `compute.instances.setMetadata`: who may set the startup script is root on the host.
 - **`--idle-stop`** counts from the last container's end, so it comes on top of the time after which fleetd ends one.
+  A docker that runs and does not answer counts as busy, as nobody sees then what runs in it. After 6 hours of that the
+  host stops all the same, and the next `start` says why.
 
 ## Secrets: what a new runner needs for its agents (no values here)
 

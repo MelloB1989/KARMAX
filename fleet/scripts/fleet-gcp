@@ -522,6 +522,8 @@ start)
   if [ "$vm_role" = devpods ] && [ "$dry" = 0 ]; then
     out=$(gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/at 2>&1 >/dev/null) || true
     ! grep -Eqi 'permission|forbidden|not authorized' <<<"$out" || die "this account may not read $name's guest attributes, so not see whether it is ready (compute.instances.getGuestAttributes); not started"
+    out=$(guest_attr stopped)
+    [ -z "$out" ] || echo "fleet-gcp: $name stopped itself: $out" >&2
   fi
   start_vm "$vm_role"
   if [ "$vm_role" = devpods ] && [ "$dry" = 0 ]; then

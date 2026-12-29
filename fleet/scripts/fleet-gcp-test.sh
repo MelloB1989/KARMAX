@@ -136,6 +136,7 @@ cat >"$t/bin2/gcloud" <<'FAKE'
 #!/bin/sh
 echo "$*" >>"$FAKE_LOG"
 case "$*" in
+  *get-guest-attributes*fleet/stopped*) echo "${FAKE_STOPPED-}" ;;
   *get-guest-attributes*fleet/at*) [ -z "${FAKE_DENIED-}" ] || { echo "ERROR: Required 'compute.instances.getGuestAttributes' permission" >&2; exit 1; }; echo "${FAKE_AT-}" ;;
   *"instances describe"*lastStartTimestamp*) echo "${FAKE_SINCE-2026-01-02T03:04:05}" ;;
   *get-guest-attributes*fleet/config*) echo "${FAKE_CONFIG-cfg-1}" ;;
@@ -506,12 +507,12 @@ has startup-docker-group "$(cat "$here/fleet-gcp-startup.sh")" 'usermod -g "$use
 pod=$t/pod
 mkdir -p "$pod/bin" "$pod/etc" "$pod/lib" "$pod/bridge" "$pod/sbin" "$pod/run"
 # shellcheck disable=SC1090
-source <({ for f in devpod_disk devpod_net devpod_close devpod_quota_check devpod_final_check; do
+source <({ for f in dpkg_mend install_packages devpod_disk devpod_net devpod_close devpod_quota_check devpod_final_check; do
     sed -n "/^$f() {/,/^}/p" "$here/fleet-gcp-startup.sh"
   done
   # the script it writes has a } of its own at the start of a line
   sed -n '/^idle_stop_timer() {/,/^  systemctl enable --now fleet-idle-stop.timer/p' "$here/fleet-gcp-startup.sh"; echo '}'; } | sed "s#/var/lib/docker#$pod/lib/docker#g; s#/etc/fstab#$pod/etc/fstab#g; s#/etc/systemd/system#$pod/etc#g
-  s#/usr/local/sbin#$pod/sbin#g; s#/proc/sys/net/bridge#$pod/bridge#g; s#/run/fleet#$pod/run/fleet#g")
+  s#/usr/local/sbin#$pod/sbin#g; s#/proc/sys/net/bridge#$pod/bridge#g; s#/run/fleet#$pod/run/fleet#g; s#/var/lib/dpkg#$pod/lib/dpkg#g; s#/var/lib/fleet-docker-install#$pod/lib/part#g; s#/etc/apt#$pod/etc/apt#g")
 cat >"$pod/bin/stub" <<'STUB'
 #!/bin/sh
 c=${0##*/}
@@ -525,7 +526,12 @@ case "$c $*" in
   "systemctl show"*) echo "${POD_REQUIRES-fleet-devpod-net.service var-lib-docker.mount}" ;;
   "findmnt "*) echo "xfs rw,relatime,${POD_QUOTA_OPT-prjquota}" ;;
   "swapon "*) printf '%s' "${POD_SWAP-}" ;;
+  "curl "*" -o "*) : >"$POD/etc/apt/keyrings/docker.asc" ;;
   "curl "*) printf '%s' "${POD_SA-}" ;;
+  "dpkg --audit") [ ! -e "$POD/half" ] || echo "docker-ce is half configured" ;;
+  "dpkg --configure"*) [ -z "${POD_LOCKED-}" ] || exit 2; rm -f "$POD/half" ;;
+  "dpkg --print-architecture") echo amd64 ;;
+  "apt-cache madison"*) printf ' docker-ce | 5:29.0.1-1 | repo\n docker-ce | 5:28.5.2-1 | repo\n' ;;
   "apt-mark showhold") printf '%b' "${POD_HELD-docker-ce\ndocker-ce-cli\n}" ;;
   "docker ps"*) printf '%b' "${POD_PS-}" ;;
   "docker import"*) cat >/dev/null ;;
@@ -541,14 +547,16 @@ exit 0
 STUB
 chmod +x "$pod/bin/stub"
 for c in ip iptables ip6tables iptables-restore ip6tables-restore modprobe systemctl findmnt swapon curl apt-mark apt-get \
-  docker df fallocate mkfs.xfs pgrep logger; do ln -s stub "$pod/bin/$c"; done
+  docker df fallocate mkfs.xfs pgrep logger dpkg dpkg-query apt-cache; do ln -s stub "$pod/bin/$c"; done
 # shellcheck disable=SC2329,SC2034 # the functions under test call and read them
 pod_run() ( # pod_run FUNCTION: its output, then "done" if it came to its end; $pod/log has the commands
   set -eEuo pipefail
   export POD=$pod PATH="$pod/bin:$PATH"
   : >"$pod/log"
-  md_url=http://192.0.2.1 user=fleet idle_stop=1800
+  md_url=http://192.0.2.1 user=fleet idle_stop=1800 role=${POD_ROLE:-devpods} docker_major=28
   die() { echo "die: $*"; exit 1; }
+  log() { echo "log: $*"; }
+  note() { log "$@"; }
   install() { # without root's owner and group
     local a=()
     while [ $# -gt 0 ]; do case $1 in -o | -g) shift 2 ;; *) a+=("$1"); shift ;; esac; done
@@ -669,6 +677,32 @@ POD_PS='c1\n' idle_stays "a container"
 POD_FAIL_CMD=docker idle_stays "docker runs and fails"
 POD_FAIL_CMD=docker POD_FAIL="is-active --quiet docker" POD_SHIM=1 idle_stays "docker is down, a container is not"
 POD_FAIL_CMD=docker POD_FAIL="is-active --quiet docker" idle_stops "docker is stopped"
+# docker fails: a devpods host waits 6 hours, then says why and stops; an answer in between starts them anew
+fails_since() { echo $(($(date +%s) - $1)) >"$pod/run/fleet-idle-stop.failing"; }
+fails_since 21000; POD_FAIL_CMD=docker idle_stays "docker fails for under 6 hours"
+fails_since 21700; POD_FAIL_CMD=docker idle_stops "docker fails for 6 hours"
+has pod-idle-says "$(cat "$pod/log")" "docker had not answered for 6 hours"
+fails_since 21700; POD_PS='c1\n' idle_stays "docker answers again"
+if [ -e "$pod/run/fleet-idle-stop.failing" ]; then echo "FAIL pod-idle: the 6 hours go on"; fails=$((fails + 1)); fi
+has pod-idle-limit "$(cat "$pod/sbin/fleet-idle-stop")" "timeout -k 5 30 docker ps -q"
+# any other host stops itself when docker fails, as it always did
+POD_ROLE=build pod_run idle_stop_timer >/dev/null 2>&1
+POD_FAIL_CMD=docker idle_stops "docker fails on a build host"
+POD_PS='c1\n' idle_stays "a container on a build host"
+
+# a restart in the middle of an install: dpkg is mended first, and docker's install done again until it is over
+mkdir -p "$pod/lib/dpkg/updates" "$pod/etc/apt/keyrings" "$pod/etc/apt/sources.list.d"
+out=$(pod_run dpkg_mend 2>&1); has pod-mend-whole "$out" "done"; lacks pod-mend-whole "$(cat "$pod/log")" "dpkg --configure"
+: >"$pod/half"; out=$(pod_run dpkg_mend 2>&1); has pod-mend "$out" "done"; has pod-mend "$(cat "$pod/log")" "dpkg --configure -a"
+: >"$pod/half"; out=$(POD_LOCKED=1 FLEET_MEND_POLL=0 pod_run dpkg_mend 2>&1); rm -f "$pod/half"
+has pod-mend-locked "$out" "going on"; has pod-mend-locked "$out" "done"
+out=$(pod_run install_packages 2>&1); has pod-install-there "$out" "done"; lacks pod-install-there "$(cat "$pod/log")" "apt-get install"
+: >"$pod/lib/part"; out=$(POD_FAIL="apt-get install" pod_run install_packages 2>&1); lacks pod-install-cut "$out" "done"
+[ -e "$pod/lib/part" ] || { echo "FAIL pod-install-cut: the next start would skip docker's install"; fails=$((fails + 1)); }
+out=$(pod_run install_packages 2>&1); has pod-install-again "$out" "done"
+has pod-install-again "$(cat "$pod/log")" "docker-ce=5:28.5.2-1"
+if [ -e "$pod/lib/part" ]; then echo "FAIL pod-install-again: never over"; fails=$((fails + 1)); fi
+has startup-order "$(grep -E '^(idle_stop_timer|dpkg_mend|install_packages|if .*devpod_disk)' "$here/fleet-gcp-startup.sh" | cut -d' ' -f1 | paste -sd' ')" "idle_stop_timer dpkg_mend if install_packages"
 
 # start of a devpods host waits for the ready of this start, and sets no metadata
 mkdir -p "$t/state-pod"
@@ -677,6 +711,8 @@ pod_start() { FAKE_STATE=$t/state-pod FAKE_ROLE=devpods FAKE_TYPE=e2-highmem-4 F
 out=$(FAKE_STATUS=TERMINATED FAKE_AT=2026-01-02T03:04:25 FAKE_READY=ok pod_start && echo came-back)
 has pod-start "$out" "came-back"
 lacks pod-start "$(cat "$t/live.log")" "add-metadata"
+rm -f "$t/state-pod/status"
+has pod-start-stopped "$(FAKE_STATUS=TERMINATED FAKE_STOPPED="docker had not answered" FAKE_AT=2026-01-02T03:04:25 FAKE_READY=ok pod_start)" "devpods-1 stopped itself: docker had not answered"
 has pod-start "$(cat "$t/live.log")" "--query-path fleet/ready"
 rm -f "$t/state-pod/status"
 out=$(FAKE_STATUS=TERMINATED FAKE_AT=2026-01-02T03:04:25 pod_start && echo came-back)
