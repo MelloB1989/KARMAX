@@ -413,3 +413,29 @@ func TestTheSameTokenIsNotTheLoginOfTwoAgents(t *testing.T) {
 		t.Errorf("%+v %v", ls, err)
 	}
 }
+
+// A fleet may have no env file, as fleetd starts without one, and nothing
+// rendered yet: neither holds a token. One that is there and cannot be read may.
+func TestATokenIsGivenWithoutAnEnvFile(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	same := madeUpToken("same")
+	for _, login := range []string{"asha@example.com", "bela@example.com"} {
+		if _, err := r.PutClaudeToken(context.Background(), login, same, login, true, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(os.Remove(r.cfg.EnvFile), os.Mkdir(r.cfg.EnvFile, 0o700)); err != nil { // there, and no file to read
+		t.Fatal(err)
+	}
+	r.refuses(t, "asha@example.com", "agent-03", http.StatusServiceUnavailable, "agents' logins")
+	if v, err := hostctl.GivenLogin(r.cfg, "agent-03"); v != "" || err != nil {
+		t.Errorf("agent-03 has it all the same, or %v", err)
+	}
+	if err := os.Remove(r.cfg.EnvFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatalf("no env file: %v", err)
+	}
+	r.refuses(t, "bela@example.com", "agent-05", http.StatusConflict, "agent-03") // the other places are still looked in
+}

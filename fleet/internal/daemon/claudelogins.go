@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"slices"
 	"strings"
@@ -64,7 +65,7 @@ func (f *Fleet) loginAgent(agent string) error {
 // value: given to it, rendered for it or its own in the env file. Nobody hears the value.
 func (f *Fleet) sameLogin(agent, value string) error {
 	env, err := outbound.ReadEnv(f.cfg.EnvFile)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) { // no file holds no token
 		f.Log("env file: %v", err)
 		return claudeTokenStore("read the agents' logins")
 	}
