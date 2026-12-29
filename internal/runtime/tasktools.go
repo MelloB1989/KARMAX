@@ -307,17 +307,23 @@ func (t *taskUpdateTool) Execute(ctx context.Context, in map[string]any) (tools.
 		return tools.ErrorResult(fmt.Errorf("no task with id %s", id)), nil
 	}
 
-	u := store.TaskUpdate{Status: status}
-	if strings.TrimSpace(note) != "" {
-		u.Progress = strings.TrimSpace(task.Progress + "\n\n[operator] " + note)
-		u.Source = memory.AddTold(task.Source, ctx)
-	}
-	if status == store.TaskWorking {
-		// Due now: the point of unblocking is that it carries on.
-		now := time.Now()
-		u.NextActionAt = &now
-	}
-	if err := rt.store.UpdateTask(task.ID, u); err != nil {
+	if err := rt.store.ReviseTask(task.ID, func(task store.Task) (store.TaskUpdate, []store.Delivery) {
+		u := store.TaskUpdate{Status: status}
+		if strings.TrimSpace(note) != "" {
+			u.Progress = strings.TrimSpace(task.Progress + "\n\n[operator] " + note)
+			u.Source = memory.AddTold(task.Source, ctx)
+		}
+		if status == store.TaskWorking {
+			// Due now: the point of unblocking is that it carries on.
+			now := time.Now()
+			u.NextActionAt = &now
+			// The same question after an answer is a new one (roundOwes).
+			if task.Reported != "" && !strings.HasSuffix(task.Reported, answeredMark) {
+				u.Reported = task.Reported + answeredMark
+			}
+		}
+		return u, nil
+	}); err != nil {
 		return tools.ErrorResult(err), nil
 	}
 	return tools.SuccessResult(map[string]any{

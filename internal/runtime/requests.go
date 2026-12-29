@@ -191,18 +191,18 @@ func (rt *KarmaxRuntime) lateTaskResult(taskID string, t agent.HarnessTurn) {
 // appendTaskProgress adds to what a task's next round reads, leaving its
 // status, error and schedule as they are.
 func (rt *KarmaxRuntime) appendTaskProgress(taskID, note string) error {
-	task, found, err := rt.store.GetTask(taskID)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return fmt.Errorf("no task %s", taskID)
-	}
-	return rt.store.UpdateTask(taskID, store.TaskUpdate{
+	return rt.store.ReviseTask(taskID, func(task store.Task) (store.TaskUpdate, []store.Delivery) {
+		return withNote(task, note), nil
+	})
+}
+
+// withNote is the update that adds note to a task and changes nothing else.
+func withNote(task store.Task, note string) store.TaskUpdate {
+	return store.TaskUpdate{
 		// Neither a late turn nor a delegation says what it read.
 		Source:   memory.AddTold(task.Source, memory.WithSource(context.Background(), memory.Source{Unsure: true})),
 		Progress: strings.TrimSpace(task.Progress + note), KeepLastError: true, KeepNextActionAt: true,
-	})
+	}
 }
 
 // inFlight describes the requests tasks are working on for a chat ("" for
@@ -390,7 +390,9 @@ const delegationNote = "## A delegation started for this request has "
 
 // delegationToTask gives a finished delegation's result to the task that
 // owns the request it was started for, instead of a turn that no longer
-// knows who asked — and wakes that task. False when no live task owns it.
+// knows who asked — and wakes that task. One that is over keeps the result, and
+// the operator is told: its requester was answered, or the work was called off,
+// so nobody waits for it. False when no task owns the request.
 func (rt *KarmaxRuntime) delegationToTask(evt bus.Event) bool {
 	if evt.Kind != bus.EventDelegationDone || rt.store == nil {
 		return false
@@ -398,11 +400,6 @@ func (rt *KarmaxRuntime) delegationToTask(evt bus.Event) bool {
 	reqID, _ := evt.Payload["origin_request"].(string)
 	task, found, err := rt.store.GetTaskForRequest(reqID)
 	if err != nil || !found {
-		return false
-	}
-	switch task.Status {
-	case store.TaskOpen, store.TaskWorking, store.TaskBlocked:
-	default:
 		return false
 	}
 	status, _ := evt.Payload["status"].(string)
@@ -413,26 +410,40 @@ func (rt *KarmaxRuntime) delegationToTask(evt bus.Event) bool {
 	job, _ := evt.Payload["job_id"].(string)
 	note := fmt.Sprintf("\n\n"+delegationNote+"%s (job %s)\n\n%s\n\n"+
 		"Use what it produced rather than redoing it.", orDefault(status, "finished"), job, clip(strings.TrimSpace(out), 4000))
-	if err := rt.appendTaskProgress(task.ID, note); err != nil {
+	over := !taskLives(task.Status)
+	if err := rt.store.ReviseTask(task.ID, func(cur store.Task) (store.TaskUpdate, []store.Delivery) {
+		u := withNote(cur, note)
+		if over = !taskLives(cur.Status); !over {
+			now := time.Now()
+			u.NextActionAt, u.KeepNextActionAt = &now, false
+			if cur.Status == store.TaskBlocked { // perhaps it waited for just this
+				u.Status = store.TaskWorking
+			}
+		}
+		return u, nil
+	}); err != nil {
 		rt.log.Warn("could not give a task its delegation's result", zap.String("task", task.ID), zap.Error(err))
-		return false
+		if !over {
+			return false
+		}
 	}
-	// A blocked task may have been waiting for just this. Read again: its round
-	// may have ended since.
-	if cur, found, _ := rt.store.GetTask(task.ID); found {
-		now := time.Now()
-		wake := store.TaskUpdate{NextActionAt: &now, KeepLastError: true}
-		if cur.Status == store.TaskBlocked {
-			wake.Status = store.TaskWorking
-		}
-		if err := rt.store.UpdateTask(task.ID, wake); err != nil {
-			rt.log.Warn("could not wake a task for its delegation's result", zap.String("task", task.ID), zap.Error(err))
-		}
+	if over {
+		rt.notifyOnce("after-task:"+evt.ID, task.AgentID, "info", "A background job ended after its task: "+clip(task.Title, 120),
+			fmt.Sprintf("The task was over by then, so nobody else was told. The job has %s:\n\n%s",
+				orDefault(status, "finished"), clip(strings.TrimSpace(out), 1000)))
+		rt.log.Info("a delegation's result came after its task was over",
+			zap.String("task", task.ID), zap.String("job", job), zap.String("status", status))
+		return true
 	}
 	rt.log.Info("a delegation's result went to the task that owns its request",
 		zap.String("task", task.ID), zap.String("job", job), zap.String("status", status))
 	rt.kickTasks()
 	return true
+}
+
+// taskLives reports a status in which a task still has rounds to come.
+func taskLives(status string) bool {
+	return status == store.TaskOpen || status == store.TaskWorking || status == store.TaskBlocked
 }
 
 // delegationsFor describes the delegations still running for a request, so
