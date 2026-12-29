@@ -13,6 +13,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"go.uber.org/zap"
 )
@@ -164,6 +165,9 @@ type laneTurnKey struct{}
 func FromSession(ctx, turn context.Context) context.Context {
 	if req, ok := turn.Value(callersRequestKey{}).(*Request); ok {
 		ctx = withCallersRequest(ctx, req)
+	}
+	if origin, ok := turn.Value(taskOriginKey{}).(builtin.DelegationOrigin); ok {
+		ctx = WithTaskOrigin(ctx, origin)
 	}
 	if id := comms.TurnOf(turn); strings.HasPrefix(id, WorkflowTurn) {
 		ctx = comms.WithTurn(ctx, id)

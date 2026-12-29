@@ -272,12 +272,27 @@ func CallersRequest(ctx context.Context) *Request {
 	return RequestFrom(ctx)
 }
 
+// taskOriginKey carries the request that a task's round goes on with.
+type taskOriginKey struct{}
+
+// WithTaskOrigin marks ctx as the round of the task that owns origin's request.
+// Only the delegations the round starts are that request's: a task it creates
+// is one of its own, so CallersRequest does not know of it.
+func WithTaskOrigin(ctx context.Context, origin builtin.DelegationOrigin) context.Context {
+	return context.WithValue(ctx, taskOriginKey{}, origin)
+}
+
 // delegationOrigin is the request a delegation started with ctx serves: that of
-// the turn that starts it, or none (a task's round, a job). Its result goes to
-// whoever made that request, so it is never guessed.
+// the turn that starts it, that of the task whose round starts it, or none (a
+// job). Its result goes to whoever made that request, so it is never guessed.
 func (a *Agent) delegationOrigin(ctx context.Context) builtin.DelegationOrigin {
 	req := CallersRequest(ctx)
 	if req == nil {
+		// A turn that the round's call started says for itself whose it is.
+		if _, turns := ctx.Value(callersRequestKey{}).(*Request); !turns {
+			origin, _ := ctx.Value(taskOriginKey{}).(builtin.DelegationOrigin)
+			return origin
+		}
 		return builtin.DelegationOrigin{}
 	}
 	return builtin.DelegationOrigin{RequestID: req.ID, ChannelID: req.ChannelID, Target: req.Target, Where: req.Where}

@@ -368,6 +368,26 @@ func (rt *KarmaxRuntime) resumeDelegationsBut(hold func(store.Task) bool) {
 	}
 }
 
+// taskOrigin is a context that says whose request a task goes on with, for the
+// delegations its round starts; nil for a task that no request made.
+func (rt *KarmaxRuntime) taskOrigin(taskID string) context.Context {
+	if rt.store == nil {
+		return nil
+	}
+	task, found, err := rt.store.GetTask(taskID)
+	if err != nil || !found || task.RequestID == "" {
+		return nil
+	}
+	origin := builtin.DelegationOrigin{RequestID: task.RequestID, ChannelID: task.ChannelID, Target: task.Target}
+	if req := rt.requestNamed(task.AgentID, task.RequestID); req != nil {
+		origin.Where = req.Where
+	}
+	return agent.WithTaskOrigin(context.Background(), origin)
+}
+
+// delegationNote starts what a task is told of a delegation that ended.
+const delegationNote = "## A delegation started for this request has "
+
 // delegationToTask gives a finished delegation's result to the task that
 // owns the request it was started for, instead of a turn that no longer
 // knows who asked — and wakes that task. False when no live task owns it.
@@ -391,15 +411,23 @@ func (rt *KarmaxRuntime) delegationToTask(evt bus.Event) bool {
 		out, _ = evt.Payload["error"].(string)
 	}
 	job, _ := evt.Payload["job_id"].(string)
-	note := fmt.Sprintf("\n\n## A delegation started for this request has %s (job %s)\n\n%s\n\n"+
+	note := fmt.Sprintf("\n\n"+delegationNote+"%s (job %s)\n\n%s\n\n"+
 		"Use what it produced rather than redoing it.", orDefault(status, "finished"), job, clip(strings.TrimSpace(out), 4000))
 	if err := rt.appendTaskProgress(task.ID, note); err != nil {
 		rt.log.Warn("could not give a task its delegation's result", zap.String("task", task.ID), zap.Error(err))
 		return false
 	}
-	if task.Status != store.TaskBlocked {
+	// A blocked task may have been waiting for just this. Read again: its round
+	// may have ended since.
+	if cur, found, _ := rt.store.GetTask(task.ID); found {
 		now := time.Now()
-		_ = rt.store.UpdateTask(task.ID, store.TaskUpdate{NextActionAt: &now, KeepLastError: true})
+		wake := store.TaskUpdate{NextActionAt: &now, KeepLastError: true}
+		if cur.Status == store.TaskBlocked {
+			wake.Status = store.TaskWorking
+		}
+		if err := rt.store.UpdateTask(task.ID, wake); err != nil {
+			rt.log.Warn("could not wake a task for its delegation's result", zap.String("task", task.ID), zap.Error(err))
+		}
 	}
 	rt.log.Info("a delegation's result went to the task that owns its request",
 		zap.String("task", task.ID), zap.String("job", job), zap.String("status", status))

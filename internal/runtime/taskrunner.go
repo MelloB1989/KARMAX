@@ -302,11 +302,20 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 	// What was added to the task while the round ran — the rest of the turn
 	// it was taken over from, arriving late — is kept for the next round.
 	told := task.Source
+	resultCame := false
 	if cur, found, _ := rt.store.GetTask(task.ID); found {
 		told = cur.Source
 		if extra, ok := strings.CutPrefix(cur.Progress, task.Progress); ok && strings.TrimSpace(extra) != "" {
 			progress = strings.TrimSpace(progress + "\n\n" + strings.TrimSpace(extra))
+			resultCame = strings.Contains(extra, delegationNote)
 		}
+	}
+
+	// A delegation's result that came while the round ran may be what it says it
+	// waits for: the next round reads it before anybody is asked for anything.
+	unasked := resultCame && status == store.TaskBlocked
+	if unasked {
+		status = store.TaskWorking
 	}
 
 	// The next round may be in a new session, which has only these words. So
@@ -321,6 +330,9 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 		// Soon, but not instantly: a task that spins on nothing must not
 		// occupy the runner.
 		at := time.Now().Add(2 * time.Minute)
+		if resultCame {
+			at = time.Now()
+		}
 		update.NextActionAt = &at
 	}
 	// Blocked, done and failed all stop the clock. Blocked comes back when the
@@ -349,7 +361,9 @@ func (rt *KarmaxRuntime) runTaskRound(ctx context.Context, task store.Task) {
 	if err := rt.store.UpdateTask(task.ID, update); err != nil {
 		rt.log.Warn("could not record a task round", zap.String("task", task.ID), zap.Error(err))
 	}
-	rt.reportTask(task, status, text)
+	if !unasked {
+		rt.reportTask(task, status, text)
+	}
 }
 
 // completeRequestRound records a request task's finished, failed or blocked

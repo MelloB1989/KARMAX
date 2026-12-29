@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 )
 
@@ -121,5 +122,26 @@ func TestTheCallAfterToolsWereLoadedStillServesItsRequest(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the loaded tool was never called")
+	}
+}
+
+// A task's round delegates for the request the task goes on with. A task it
+// creates is its own, and a turn its call starts is nobody's but that turn's.
+func TestATasksRoundDelegatesForItsRequest(t *testing.T) {
+	a := replyTestAgent(t)
+	round := WithTaskOrigin(t.Context(), builtin.DelegationOrigin{RequestID: "req-a", Target: "asha"})
+	call := FromSession(t.Context(), round)
+	if o := a.delegationOrigin(call); o.RequestID != "req-a" || o.Target != "asha" {
+		t.Errorf("the round's delegation serves %+v, want req-a", o)
+	}
+	if req := CallersRequest(call); req != nil {
+		t.Errorf("the round's own calls are for %q", req.ID)
+	}
+	for want, ctx := range map[string]context.Context{
+		"": WithRequest(call, nil), "ask-b": WithRequest(call, NewRequest("ask-b", RequestAsk)),
+	} {
+		if o := a.delegationOrigin(ctx); o.RequestID != want {
+			t.Errorf("a turn that the round's call started delegates for %q, want %q", o.RequestID, want)
+		}
 	}
 }
