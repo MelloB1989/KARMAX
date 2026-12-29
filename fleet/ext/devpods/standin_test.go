@@ -39,6 +39,8 @@ type standIn struct {
 	did      []string // METHOD path, in order
 	put      []string // backups that were put
 	cuts     map[string]int
+	hold     chan struct{} // the streams write nothing until it is closed
+	atOffer  func()        // done before an offer is answered, with mu held
 }
 
 type sent struct{ name, data string }
@@ -242,6 +244,9 @@ func (s *standIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.offer = o
+		if s.atOffer != nil {
+			s.atOffer()
+		}
 		io.WriteString(w, js(Access{Client: true, Offer: o, Open: s.open}))
 	case "DELETE /access":
 		io.WriteString(w, `{"how":"wiped"}`)
@@ -386,6 +391,16 @@ func (s *standIn) stream(w http.ResponseWriter, r *http.Request) {
 		case e := <-l.out:
 			if e == "" {
 				panic(http.ErrAbortHandler)
+			}
+			s.mu.Lock()
+			hold := s.hold
+			s.mu.Unlock()
+			if hold != nil {
+				select {
+				case <-hold:
+				case <-r.Context().Done():
+					return
+				}
 			}
 			io.WriteString(w, e)
 			w.(http.Flusher).Flush()
