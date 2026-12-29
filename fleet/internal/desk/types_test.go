@@ -37,6 +37,19 @@ func TestADeskThatTypesTellsAsItsPerson(t *testing.T) {
 	}
 }
 
+// A new shell is refused at once: no Claude Code is starting in it.
+func TestADeskThatTypesDoesNotWaitForAShell(t *testing.T) {
+	t.Parallel()
+	d := newTestDesk(t)
+	d.Types = true
+	s := d.create(fleetapi.DeskCreate{Name: "sh", Dir: "~/code", Command: "shell"})
+	ctx, cancel := context.WithTimeout(context.Background(), SayWait/4)
+	defer cancel()
+	if err := d.Tell(ctx, s.Name, "operator", "hello"); !errors.Is(err, ErrNotTaking) {
+		t.Errorf("told to a new shell: %v", err)
+	}
+}
+
 // Say's rule holds: where a shell has the terminal, nothing is typed.
 func TestADeskThatTypesNeverTypesIntoAShell(t *testing.T) {
 	t.Parallel()

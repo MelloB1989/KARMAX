@@ -766,6 +766,8 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 	switch {
 	case !up:
 		return invalidf("%s is not running", r.Name)
+	case m.Types && r.Command == runShell && !p.claude: // Say would wait for a Claude Code that is not coming
+		return fmt.Errorf("%w: %s is a shell", ErrNotTaking, r.Name)
 	case m.Types:
 		return m.Say(ctx, r.Name, text, nil)
 	case p.peer == "":
