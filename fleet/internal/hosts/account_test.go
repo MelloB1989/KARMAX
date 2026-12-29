@@ -200,6 +200,14 @@ func TestAFleetHostsOwnFleetdIsProven(t *testing.T) {
 			t.Fatal(err)
 		}
 		refused(c.p + " " + c.mode.String())
+		_, why := yamlOwner(yaml)
+		who := "g-w"
+		if c.mode&0o002 != 0 {
+			who = "go-w"
+		}
+		if !strings.Contains(why, "others can write "+c.p) || !strings.Contains(why, "chmod "+who+" '"+c.p+"'") {
+			t.Fatalf("%s: %q", c.p, why)
+		}
 		if err := os.Chmod(c.p, old.Mode()); err != nil {
 			t.Fatal(err)
 		}
@@ -211,9 +219,70 @@ func TestAFleetHostsOwnFleetdIsProven(t *testing.T) {
 	refused("a third account's file")
 }
 
-func TestAListenAddressElsewhereIsUsedAsItIs(t *testing.T) {
-	at, err := fleetdGuard("http://192.0.2.20:7878")(context.Background(), true)
-	if err != nil || at.own || at.String() != "192.0.2.20" {
-		t.Fatalf("%+v, %v", at, err)
+// A listen address that this machine does not have now may be anybody's.
+func TestAListenAddressThatNoInterfaceHasGetsNoToken(t *testing.T) {
+	quiet(t)
+	emptyBook(t)
+	yaml := filepath.Join(t.TempDir(), "fleet.yaml")
+	put(t, yaml, "")
+	t.Setenv("FLEET_CONFIG", yaml)
+	put(t, OperatorTokenFile(), tokA)
+	x := newBox(t, nil)
+	onTailnetAs(t, map[string]*box{"100.64.9.9:7878": x})
+	was := LocalIP
+	LocalIP = func(ip netip.Addr) bool { return ip.IsLoopback() }
+	t.Cleanup(func() { LocalIP = was })
+	const base = "http://100.64.9.9:7878"
+	told := func(err error) {
+		t.Helper()
+		if err == nil || x.requests() != 0 {
+			t.Fatalf("%v, %d requests", err, x.requests())
+		}
+		for _, want := range []string{yaml, "no interface of this machine has 100.64.9.9", "no token is sent", "FLEETD_URL=" + base} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%q does not say %q", err, want)
+			}
+		}
+	}
+	for _, c := range []*Conn{{Base: base, Fleetd: true, Token: tokA}, {Base: base, Fleetd: true, Agent: "agent-01:made-up-key"}} {
+		told(c.Do("GET", "/v1/x", nil, nil))
+		_, err := (&API{C: c}).DeskWatch(soon(t), "")
+		told(err)
+	}
+	op, err := (&Conn{Base: base, Fleetd: true}).AsOperator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	told(op.Do("GET", "/v1/x", nil, nil))
+	at, err := fleetdGuard(base)(soon(t), false)
+	if err != nil || at.own || at.String() != "100.64.9.9" {
+		t.Fatalf("without a token: %+v, %v", at, err)
+	}
+}
+
+func TestOnlyIn(t *testing.T) {
+	const passwd = "root:x:0:0::/root:/bin/sh\nop:x:1000:1000::/home/op:/bin/sh\nada:x:1001:1001::/home/ada:/bin/sh\n"
+	for _, c := range []struct {
+		what, passwd, group string
+		want                bool
+	}{
+		{"nobody named", passwd, "op:x:1000:\n", true},
+		{"the owner named", passwd, "op:x:1000:op\n", true},
+		{"another named", passwd, "op:x:1000:op,ada\n", false},
+		{"another in a second line", passwd, "op:x:1000:\nteam:x:1000:ada\n", false},
+		{"another's first group", passwd + "ben:x:1002:1000::/home/ben:/bin/sh\n", "op:x:1000:\n", false},
+		{"not the owner's first group", passwd, "op:x:1000:\n", false},
+		{"a group that is not listed", passwd, "ada:x:1001:\n", false},
+		{"an owner who is not listed", "root:x:0:0::/root:/bin/sh\n", "op:x:1000:\n", false},
+		{"accounts of a directory service", passwd + "+::::::\n", "op:x:1000:\n", false},
+		{"groups of a directory service", passwd, "op:x:1000:\n+:::\n", false},
+	} {
+		uid := 1000
+		if strings.HasPrefix(c.what, "not the owner's") {
+			uid = 1001
+		}
+		if got := onlyIn(c.passwd, c.group, uid, 1000); got != c.want {
+			t.Errorf("%s: %v", c.what, got)
+		}
 	}
 }
