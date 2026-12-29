@@ -28,7 +28,7 @@ func result(args []string) error {
 		return err
 	}
 	var r daemon.TaskResult
-	if err := c.do("GET", "/v1/tasks/"+url.PathEscape(pos[0]), nil, &r); err != nil {
+	if err := c.Do("GET", "/v1/tasks/"+url.PathEscape(pos[0]), nil, &r); err != nil {
 		return err
 	}
 	if asJSON {

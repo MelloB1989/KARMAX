@@ -107,7 +107,7 @@ func TestAMachineRunningASavedFleetIsAFleetHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := (tuiFleets{newFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")}).List(); got != nil || len(calls()) != 0 {
+	if got := (tuiFleets{hosts.NewFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")}).List(); got != nil || len(calls()) != 0 {
 		t.Fatalf("offered %+v, ran %q", got, calls())
 	}
 }
@@ -123,7 +123,7 @@ func TestAnIgnoredTokenIsSaidOnce(t *testing.T) {
 	var said []string
 	hosts.TokenNote = func(s string) { said = append(said, s) }
 	for range 2 {
-		if err := decideOn(&client{base: a.srv.URL, tailnet: netA}); err != nil {
+		if err := decideOn(&hosts.Conn{Base: a.srv.URL, Tailnet: netA}); err != nil {
 			t.Fatal(err)
 		}
 	}

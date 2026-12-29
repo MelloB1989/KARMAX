@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
 )
@@ -76,7 +77,7 @@ func TestWaitRetriesAcrossARealFleetdRestartAndReturnsTheMessageOnce(t *testing.
 	var errOut bytes.Buffer
 	sleep := func(ctx context.Context, d time.Duration) error { time.Sleep(50 * time.Millisecond); return ctx.Err() }
 	go func() {
-		r, err := waitFor(context.Background(), &client{base: "http://" + addr, token: "tok"}, "", "T1", 0, time.Minute, &errOut, sleep)
+		r, err := waitFor(context.Background(), &hosts.Conn{Base: "http://" + addr, Token: "tok"}, "", "T1", 0, time.Minute, &errOut, sleep)
 		done <- result{r, err}
 	}()
 	<-ops.started // the wait is in flight

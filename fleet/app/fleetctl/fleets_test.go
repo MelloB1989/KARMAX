@@ -231,11 +231,11 @@ func TestNoTailscaleUsesTheLastFleet(t *testing.T) {
 	dir := twoFleets(t, a.srv.URL, b.srv.URL)
 	writeServer(t, dir, a.srv.URL)
 	hosts.SaveLast(netB)
-	if c, err := newClient(); err != nil || c.base != b.srv.URL || c.tailnet != netB {
+	if c, err := newClient(); err != nil || c.Base != b.srv.URL || c.Tailnet != netB {
 		t.Fatalf("the last fleet: %+v %v", c, err)
 	}
 	hosts.SaveLast("")
-	if c, err := newClient(); err != nil || c.base != a.srv.URL || c.tailnet != netA {
+	if c, err := newClient(); err != nil || c.Base != a.srv.URL || c.Tailnet != netA {
 		t.Fatalf("the server's fleet: %+v %v", c, err)
 	}
 }

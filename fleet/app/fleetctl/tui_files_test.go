@@ -16,6 +16,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/filexfer"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostfiles"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
 )
 
@@ -24,7 +25,7 @@ type opsOnlyFiles struct{ server.Ops }
 
 // filesRig is fleetd's API and its LAN listener, both on loopback, its
 // files a test's home; counts is the requests each one took.
-func filesRig(t *testing.T) (a *apiClient, home string, apiHits, lanHits *atomic.Int64, lanSrv *httptest.Server) {
+func filesRig(t *testing.T) (a *hosts.API, home string, apiHits, lanHits *atomic.Int64, lanSrv *httptest.Server) {
 	t.Helper()
 	root := t.TempDir()
 	home = filepath.Join(root, "home")
@@ -48,11 +49,11 @@ func filesRig(t *testing.T) (a *apiClient, home string, apiHits, lanHits *atomic
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(lanSrv.URL, "https://"))
 	lan.Port = port
 	lan.Addrs = func() []string { return []string{"192.0.2.1", "127.0.0.1"} } // one that never answers, one that does
-	old := sameMachine
-	sameMachine = func(string) bool { return false }
-	t.Cleanup(func() { sameMachine = old; lanState = lanRoute{} })
-	lanState = lanRoute{}
-	return &apiClient{c: &client{base: api.URL, token: "tok"}}, home, apiHits, lanHits, lanSrv
+	old := hosts.SameMachine
+	hosts.SameMachine = func(string) bool { return false }
+	t.Cleanup(func() { hosts.SameMachine = old; hosts.LANState = hosts.LANRoute{} })
+	hosts.LANState = hosts.LANRoute{}
+	return &hosts.API{C: &hosts.Conn{Base: api.URL, Token: "tok"}}, home, apiHits, lanHits, lanSrv
 }
 
 // A client on fleetd's local network moves files there, not on the
@@ -107,7 +108,7 @@ func TestATarComesUngzippedWhateverTheRoute(t *testing.T) {
 	os.MkdirAll(filepath.Join(home, "dir"), 0o755)
 	os.WriteFile(filepath.Join(home, "dir", "a.txt"), []byte("aaa"), 0o644)
 	lanSrv.Close() // the tailnet: gzipped on the way
-	lanState = lanRoute{looked: time.Now()}
+	hosts.LANState = hosts.LANRoute{Looked: time.Now()}
 	r, err := a.FilesTar(context.Background(), "~/dir")
 	if err != nil {
 		t.Fatal(err)

@@ -81,13 +81,13 @@ func TestNothingIsSentWhileTailscaleSwitches(t *testing.T) {
 	writeToken(t, netA, "op-token-a\n", 0o600)
 	ts := newSwitchingTailscaled(t, map[string][]fakePeer{netA: nil, netB: nil}, netA)
 	watch(ts)
-	ac.f.ts = &tailnet.Local{Socket: ts.sock}
+	ac.F.TS = &tailnet.Local{Socket: ts.sock}
 	fakeTailscale(t, ts, abTable, "", map[string]string{"b2b2": netB}, 0)
 	setSwitchWait(t, 1500*time.Millisecond, 10*time.Millisecond)
 	bound := ac.OnFleet()
-	before := tuiFleets{ac.f}.Changed()
+	before := tuiFleets{ac.F}.Changed()
 	done := make(chan error, 1)
-	go func() { done <- tuiFleets{ac.f}.Switch(context.Background(), netB) }()
+	go func() { done <- tuiFleets{ac.F}.Switch(context.Background(), netB) }()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		ts.mu.Lock()
 		on := ts.on
@@ -129,9 +129,9 @@ func TestAFailedSwitchComesBackToItsFleet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")
+	f := hosts.NewFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")
 	wantErr(t, tuiFleets{f}.Switch(context.Background(), netB), "tailscale switch failed")
-	if got := f.client(); got.base != a.srv.URL || got.tailnet != netA {
+	if got := f.Client(); got.Base != a.srv.URL || got.Tailnet != netA {
 		t.Fatalf("on %+v", got)
 	}
 }
@@ -161,7 +161,7 @@ func TestADecisionNeedsTailscaleOnItsFleet(t *testing.T) {
 	noEnvToken(t)
 	writeToken(t, netA, "op-token-a\n", 0o600)
 	newSwitchingTailscaled(t, map[string][]fakePeer{netA: nil, netB: nil}, netB)
-	if err := decideOn(&client{base: a.srv.URL, tailnet: netA}); err == nil || a.requests() != 0 {
+	if err := decideOn(&hosts.Conn{Base: a.srv.URL, Tailnet: netA}); err == nil || a.requests() != 0 {
 		t.Fatalf("err %v, sent %q", err, a.auth)
 	}
 }
@@ -236,7 +236,7 @@ func TestAStaleTUIDoesNotSaveAnotherTailnetsAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")
+	f := hosts.NewFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")
 	ts.switchTo(netC) // the follower has not seen it
 	setSwitchWait(t, 200*time.Millisecond, 10*time.Millisecond)
 	fakeTailscale(t, ts, profilesTable([3]string{"a1a1", netA, "alice@example.com"}, [3]string{"b2b2", netB, "alice@example.org"},

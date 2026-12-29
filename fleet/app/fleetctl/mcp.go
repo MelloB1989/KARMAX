@@ -170,9 +170,9 @@ func whoScope() (scope string, noKarmax bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
-	c.timeout = 20 * time.Second
+	c.Timeout = 20 * time.Second
 	var who struct{ Scope, Karmax, Memory string }
-	if err := c.do("GET", "/v1/whoami", nil, &who); err != nil {
+	if err := c.Do("GET", "/v1/whoami", nil, &who); err != nil {
 		return "", false, err
 	}
 	if who.Scope == "" {
@@ -355,7 +355,7 @@ func mcpHandle(who *mcpWho, m rpcMsg) (any, *rpcErr) {
 				return toolResult("", err), nil
 			}
 			var tools []daemon.GatewayTool
-			if err := c.do("GET", "/v1/karmax/tools", nil, &tools); err != nil {
+			if err := c.Do("GET", "/v1/karmax/tools", nil, &tools); err != nil {
 				return toolResult("", err), nil
 			}
 			b, _ := json.MarshalIndent(tools, "", "  ")
@@ -376,7 +376,7 @@ func mcpHandle(who *mcpWho, m rpcMsg) (any, *rpcErr) {
 			if err != nil {
 				return toolResult("", err), nil
 			}
-			c.timeout = 20 * time.Minute // an approved write runs inside the wait's answer
+			c.Timeout = 20 * time.Minute // an approved write runs inside the wait's answer
 			// stdout is the protocol: the wait's progress goes to stderr.
 			rep, err := karmaxCall(context.Background(), c, myName(), a.Tool, a.Args, a.Reason, timeout, os.Stderr, sleepCtx)
 			if err != nil {

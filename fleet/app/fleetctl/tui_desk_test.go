@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // A long paste is one message under fleetd's read limit, and Sync answers once fleetd has read it.
@@ -37,7 +39,7 @@ func TestADeskTermSendsALongPasteAsOneMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.CloseNow()
-	term := &wsTerm{ws: ws}
+	term := &hosts.WSTerm{WS: ws}
 	go func() { // as the TUI reads, which takes the pongs
 		for {
 			if _, _, err := term.Recv(ctx); err != nil {

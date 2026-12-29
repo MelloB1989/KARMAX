@@ -123,16 +123,16 @@ func nameOr(c custom.Client) string {
 }
 
 // ownFleetd: c talks to this machine's own fleetd, by the local config.
-func ownFleetd(c *client) bool {
+func ownFleetd(c *hosts.Conn) bool {
 	host, err := hosts.HasFleetYAML()
-	return err == nil && host && c.tailnet == "" && onFleetdsMachine(c.base)
+	return err == nil && host && c.Tailnet == "" && hosts.OnFleetdsMachine(c.Base)
 }
 
 // shownName is the name of the fleet c talks to, from this machine's files
 // alone: on fleetd's own host customize.yaml, elsewhere what was kept.
-func shownName(c *client) string {
+func shownName(c *hosts.Conn) string {
 	if !ownFleetd(c) {
-		return fleetName(c.tailnet)
+		return fleetName(c.Tailnet)
 	}
 	// Its client part alone: the rest is fleetd's to judge, which may have
 	// extensions that this fleetctl does not know.
@@ -150,10 +150,10 @@ func shownName(c *client) string {
 // refreshName fetches the install.yaml of the fleet c talks to, keeps it, and
 // is the name then. An empty answer removes the kept one; a failure keeps it.
 // A fleetd that connect did not save (FLEETD_URL) has no file to keep.
-func refreshName(ctx context.Context, c *client) string {
-	if !ownFleetd(c) && (c.tailnet != "" || c.base == hosts.SavedServer()) {
-		if b, err := fetchInstall(ctx, c.base); err == nil {
-			keepInstall(c.tailnet, b)
+func refreshName(ctx context.Context, c *hosts.Conn) string {
+	if !ownFleetd(c) && (c.Tailnet != "" || c.Base == hosts.SavedServer()) {
+		if b, err := fetchInstall(ctx, c.Base); err == nil {
+			keepInstall(c.Tailnet, b)
 		}
 	}
 	return shownName(c)

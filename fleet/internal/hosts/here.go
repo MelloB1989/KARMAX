@@ -121,3 +121,20 @@ func URLIsHere(base string, self tailnet.Peer, lookup bool) bool {
 	ips, _ := net.DefaultResolver.LookupNetIP(ctx, "ip", h)
 	return slices.ContainsFunc(ips, LocalIP)
 }
+
+// OnFleetdsMachine: fleetd runs where fleetctl does (its address is this
+// machine's, or this is a fleet host reaching its own fleetd), so a file
+// here is a file there.
+func OnFleetdsMachine(base string) bool {
+	if u, err := url.Parse(base); err == nil {
+		h := u.Hostname()
+		if h == "localhost" {
+			return true
+		}
+		if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+			return true
+		}
+	}
+	_, err := os.Stat(ConfigPath())
+	return err == nil && os.Getenv("FLEETD_URL") == ""
+}

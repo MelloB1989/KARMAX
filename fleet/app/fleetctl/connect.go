@@ -24,9 +24,9 @@ func connectCmd(args []string) error {
 	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
 		u = "http://" + u
 	}
-	c := &client{base: u, timeout: 20 * time.Second}
+	c := &hosts.Conn{Base: u, Timeout: 20 * time.Second}
 	var who struct{ Scope, Name, Lent string }
-	if err := c.do("GET", "/v1/whoami", nil, &who); err != nil {
+	if err := c.Do("GET", "/v1/whoami", nil, &who); err != nil {
 		if refused(err) { // not tagged yet: the install that knocks still gets the name
 			keepFirstInstall(u)
 		}

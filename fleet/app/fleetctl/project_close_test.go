@@ -70,7 +70,7 @@ func TestTheTUIClientReadsTheArchive(t *testing.T) {
 	}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
-	a := &apiClient{c: &client{base: srv.URL, token: "tok"}}
+	a := &hosts.API{C: &hosts.Conn{Base: srv.URL, Token: "tok"}}
 	var _ fleetapi.LeadArchiveClient = a
 	c, err := a.LeadConversation(context.Background(), "shop")
 	if err != nil || c.Lead != "lead-shop" || len(c.Turns) != 1 || c.Turns[0].Text != "Done here." {

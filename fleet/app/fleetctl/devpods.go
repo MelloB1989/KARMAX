@@ -110,15 +110,15 @@ func devpodsLs(args []string) error {
 	})
 }
 
-func devpodsClient(c *client) *devpods.Client {
+func devpodsClient(c *hosts.Conn) *devpods.Client {
 	h := http.Header{}
-	if c.token != "" {
-		h.Set("Authorization", "Bearer "+c.token)
+	if c.Token != "" {
+		h.Set("Authorization", "Bearer "+c.Token)
 	}
-	if c.agent != "" {
-		h.Set(identity.Header, c.agent)
+	if c.Agent != "" {
+		h.Set(identity.Header, c.Agent)
 	}
-	return &devpods.Client{Base: c.base, Header: h}
+	return &devpods.Client{Base: c.Base, Header: h}
 }
 
 // repoName is an owner/name or an address: it goes into a sentence to the model.
@@ -161,7 +161,7 @@ func devpodsOpen(args []string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := hosts.FleetDir(cmp.Or(c.tailnet, c.base))
+	dir, err := hosts.FleetDir(cmp.Or(c.Tailnet, c.Base))
 	if err != nil {
 		return err
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/desk"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
 )
 
@@ -83,26 +84,26 @@ func memoryCmd(args []string) error {
 	return errors.New("usage: fleetctl " + memoryUse)
 }
 
-func recall(c *client, q string, limit int) (*memory.Result, error) {
+func recall(c *hosts.Conn, q string, limit int) (*memory.Result, error) {
 	v := url.Values{"q": {q}}
 	if limit > 0 {
 		v.Set("limit", strconv.Itoa(limit))
 	}
 	var res memory.Result
-	if err := c.do("GET", "/v1/memory/recall?"+v.Encode(), nil, &res); err != nil {
+	if err := c.Do("GET", "/v1/memory/recall?"+v.Encode(), nil, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
 }
 
 // suggest returns what to tell the caller: who has the fact now.
-func suggest(c *client, text, why string) (string, error) {
+func suggest(c *hosts.Conn, text, why string) (string, error) {
 	var out struct {
 		To     string `json:"to"`
 		Queued bool   `json:"queued"`
 		Why    string `json:"why"`
 	}
-	if err := c.do("POST", "/v1/memory/suggest", map[string]string{"text": text, "why": why}, &out); err != nil {
+	if err := c.Do("POST", "/v1/memory/suggest", map[string]string{"text": text, "why": why}, &out); err != nil {
 		return "", err
 	}
 	if out.Queued {

@@ -10,14 +10,12 @@
 package fleetctl
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -331,33 +329,18 @@ func warnConfig(w io.Writer, c *config.Config) {
 	}
 }
 
-// client finds fleetd: FLEETD_URL and FLEET_TOKEN (or FLEET_TOKEN_FILE) from the environment, else
-// fleet.yaml's listen address and the env file's token, else (no fleet.yaml:
-// not a fleet host) the fleetd saved for the current tailnet, with no token.
-type client struct {
-	base, token string
-	timeout     time.Duration // 0: six minutes
-	// agent, in an agent's container, proves which agent calls (identity).
-	agent string
-	// tailnet is the one base was saved for; reached when it last answered,
-	// and looked once discovery ran again because it did not.
-	tailnet, host string
-	reached       time.Time
-	looked        bool
-}
-
-func newClient() (*client, error) {
-	c := &client{base: os.Getenv("FLEETD_URL"), token: os.Getenv("FLEET_TOKEN")}
+func newClient() (*hosts.Conn, error) {
+	c := &hosts.Conn{Base: os.Getenv("FLEETD_URL"), Token: os.Getenv("FLEET_TOKEN")}
 	// A token given in the environment is the only one: never the config's, even when it is empty (a lead's is scoped).
 	_, given := os.LookupEnv("FLEET_TOKEN")
 	if file, ok := os.LookupEnv("FLEET_TOKEN_FILE"); ok {
 		given = true
-		if c.token == "" && file != "" {
+		if c.Token == "" && file != "" {
 			b, err := os.ReadFile(file)
 			if err != nil {
 				return nil, fmt.Errorf("FLEET_TOKEN_FILE: %w", err)
 			}
-			c.token = strings.TrimSpace(string(b))
+			c.Token = strings.TrimSpace(string(b))
 		}
 	}
 	if key := os.Getenv("FLEET_AGENT_KEY"); key != "" {
@@ -365,118 +348,50 @@ func newClient() (*client, error) {
 		if name == "" {
 			name = os.Getenv("FLEET_AGENT")
 		}
-		c.agent = identity.Value(name, key)
+		c.Agent = identity.Value(name, key)
 	}
 	// A sandbox's one credential is its sandbox key: its token, and with its
 	// worker's name the proof of which slot calls.
-	if key := os.Getenv("FLEET_SANDBOX_KEY"); key != "" && c.token == "" {
+	if key := os.Getenv("FLEET_SANDBOX_KEY"); key != "" && c.Token == "" {
 		name := os.Getenv("FLEET_NAME")
 		if name == "" {
 			name = os.Getenv("FLEET_AGENT")
 		}
-		c.token = key
+		c.Token = key
 		if name != "" {
-			c.agent = identity.Value(name, key)
+			c.Agent = identity.Value(name, key)
 		}
 	}
-	if _, err := os.Stat(hosts.ConfigPath()); errors.Is(err, os.ErrNotExist) && c.token == "" {
+	if _, err := os.Stat(hosts.ConfigPath()); errors.Is(err, os.ErrNotExist) && c.Token == "" {
 		// Not a fleet host: the tailnet says who this is.
-		if c.base == "" {
-			if err := c.tailnetFleet(); err != nil {
+		if c.Base == "" {
+			if err := c.TailnetFleet(); err != nil {
 				return nil, err
 			}
 		}
-		c.base = strings.TrimRight(c.base, "/")
+		c.Base = strings.TrimRight(c.Base, "/")
 		return c, nil
 	}
-	if c.base == "" || (c.token == "" && !given) {
+	if c.Base == "" || (c.Token == "" && !given) {
 		cfg, err := loadConfig()
 		if err != nil {
 			return nil, fmt.Errorf("set FLEETD_URL and FLEET_TOKEN, or %w", err)
 		}
-		if c.base == "" {
-			c.base = "http://" + cfg.Listen
+		if c.Base == "" {
+			c.Base = "http://" + cfg.Listen
 		}
-		if c.token == "" && !given {
+		if c.Token == "" && !given {
 			env, _ := outbound.ReadEnv(cfg.EnvFile)
-			c.token = env[cfg.TokenEnv]
+			c.Token = env[cfg.TokenEnv]
 		}
 	}
-	c.base = strings.TrimRight(c.base, "/")
+	c.Base = strings.TrimRight(c.Base, "/")
 	return c, nil
 }
 
-func (c *client) do(method, path string, in, out any) error {
-	err := c.send(method, path, in, out)
-	if c.moved(err) {
-		err = c.send(method, path, in, out)
-	}
-	if err == nil {
-		c.reachedNow()
-	}
-	return err
-}
-
-func (c *client) send(method, path string, in, out any) error {
-	var body io.Reader
-	if in != nil {
-		b, _ := json.Marshal(in)
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequest(method, c.base+path, body)
-	if err != nil {
-		return err
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	if c.agent != "" {
-		req.Header.Set(identity.Header, c.agent)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	timeout := c.timeout
-	if timeout == 0 {
-		timeout = 6 * time.Minute
-	}
-	// A connect fleetd does not answer (its host is down) fails in seconds,
-	// not the minutes TCP would wait: callers retry, or queue (tell).
-	// One request, one connection: kept, each would stay open for good, for no other call has this transport.
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, DisableKeepAlives: true}
-	resp, err := (&http.Client{Timeout: timeout, Transport: tr}).Do(req)
-	if err != nil {
-		return fmt.Errorf("fleetd unreachable at %s: %w", c.base, err)
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 {
-		var e struct{ Error string }
-		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return &statusError{Code: resp.StatusCode, msg: e.Error, Body: b}
-		}
-		return &statusError{Code: resp.StatusCode, msg: "fleetd: " + resp.Status, Body: b}
-	}
-	if out != nil {
-		return json.Unmarshal(b, out)
-	}
-	return nil
-}
-
-// statusError is fleetd answering with an error status.
-type statusError struct {
-	Code int
-	msg  string
-	Body []byte // the response, for callers that read more than the message
-}
-
-func (e *statusError) Error() string { return e.msg }
-
-// Status is the HTTP status fleetd answered (the TUI's Files tab tells a
-// refusal from a link that broke by it).
-func (e *statusError) Status() int { return e.Code }
-
 // refused is an answer that retrying cannot change: the token is wrong.
 func refused(err error) bool {
-	var se *statusError
+	var se *hosts.StatusError
 	return errors.As(err, &se) && (se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden)
 }
 
@@ -495,14 +410,14 @@ func inboxNames(as string) []string {
 }
 
 // fetchInboxes is the messages after an id in each inbox, oldest first.
-func fetchInboxes(c *client, names []string, after int64) ([]ledger.Relay, error) {
+func fetchInboxes(c *hosts.Conn, names []string, after int64) ([]ledger.Relay, error) {
 	if len(names) == 0 {
 		names = []string{"operator"}
 	}
 	var all []ledger.Relay
 	for _, n := range names {
 		var msgs []ledger.Relay
-		if err := c.do("GET", inboxPath(n, after), nil, &msgs); err != nil {
+		if err := c.Do("GET", inboxPath(n, after), nil, &msgs); err != nil {
 			return nil, err
 		}
 		all = append(all, msgs...)
@@ -545,7 +460,7 @@ func (n *restartNotice) say(errOut io.Writer) {
 // printing as it grows. A failed poll (fleetd restarting) is one line on
 // errOut (once) and a retry, 1 s doubling to 15 s, from the last id; only an
 // answer fleetd means (a refused token) or ctx ends it.
-func followInbox(ctx context.Context, c *client, names []string, after int64, asJSON bool, errOut io.Writer, sleep func(context.Context, time.Duration) error) error {
+func followInbox(ctx context.Context, c *hosts.Conn, names []string, after int64, asJSON bool, errOut io.Writer, sleep func(context.Context, time.Duration) error) error {
 	const poll, minBack, maxBack = 2 * time.Second, time.Second, 15 * time.Second
 	back := minBack
 	var notice restartNotice
@@ -577,7 +492,7 @@ func followInbox(ctx context.Context, c *client, names []string, after int64, as
 // restarting) or a proxy's 502/503/504. Anything fleetd answered — a refused
 // token, "no task T1" — stands.
 func retryable(err error) bool {
-	var se *statusError
+	var se *hosts.StatusError
 	if !errors.As(err, &se) {
 		return true
 	}
@@ -588,13 +503,13 @@ func retryable(err error) bool {
 // until the agent reports, its task closes or it stops. fleetd restarting
 // mid-wait is a line on errOut and a retry, 1 s doubling to 15 s, within the
 // one timeout; only an answer (refused token, no such task) ends it early.
-func waitFor(ctx context.Context, c *client, agent, task string, after int64, timeout time.Duration, errOut io.Writer, sleep func(context.Context, time.Duration) error) (daemon.WaitResult, error) {
+func waitFor(ctx context.Context, c *hosts.Conn, agent, task string, after int64, timeout time.Duration, errOut io.Writer, sleep func(context.Context, time.Duration) error) (daemon.WaitResult, error) {
 	return waitAs(ctx, c, "", agent, task, after, timeout, errOut, sleep)
 }
 
 // waitAs is waitFor that, with a reader (a session's name), returns only the
 // messages that reader has not been handed: fleetd keeps their cursor.
-func waitAs(ctx context.Context, c *client, reader, agent, task string, after int64, timeout time.Duration, errOut io.Writer, sleep func(context.Context, time.Duration) error) (daemon.WaitResult, error) {
+func waitAs(ctx context.Context, c *hosts.Conn, reader, agent, task string, after int64, timeout time.Duration, errOut io.Writer, sleep func(context.Context, time.Duration) error) (daemon.WaitResult, error) {
 	const minBack, maxBack = time.Second, 15 * time.Second
 	deadline := time.Now().Add(timeout)
 	back := minBack
@@ -616,7 +531,7 @@ func waitAs(ctx context.Context, c *client, reader, agent, task string, after in
 	if after < 0 { // only what arrives from now on
 		for {
 			var msgs []ledger.Relay
-			err := c.do("GET", "/v1/inbox", nil, &msgs)
+			err := c.Do("GET", "/v1/inbox", nil, &msgs)
 			if err == nil {
 				after = 0
 				if len(msgs) > 0 {
@@ -639,7 +554,7 @@ func waitAs(ctx context.Context, c *client, reader, agent, task string, after in
 				return daemon.WaitResult{Reason: "timeout"}, nil
 			}
 		}
-		c.timeout = left + 30*time.Second
+		c.Timeout = left + 30*time.Second
 		q := url.Values{"task": {task}, "after": {fmt.Sprint(after)}, "timeout": {left.Round(time.Millisecond).String()}}
 		if agent != "" {
 			q.Set("agent", agent)
@@ -648,7 +563,7 @@ func waitAs(ctx context.Context, c *client, reader, agent, task string, after in
 			q.Set("new", reader)
 		}
 		var r daemon.WaitResult
-		err := c.do("GET", "/v1/wait?"+q.Encode(), nil, &r)
+		err := c.Do("GET", "/v1/wait?"+q.Encode(), nil, &r)
 		if err == nil {
 			return r, nil
 		}
@@ -735,7 +650,7 @@ func run(cmd string, args []string) error {
 			Orchestrator *outbound.Quota `json:"orchestrator"`
 			Warnings     []string        `json:"warnings,omitempty"`
 		}
-		if err := c.do("GET", "/v1/status", nil, &out); err != nil {
+		if err := c.Do("GET", "/v1/status", nil, &out); err != nil {
 			return err
 		}
 		if asJSON || cmd == "status" && !isTerminal() {
@@ -776,7 +691,7 @@ func run(cmd string, args []string) error {
 			return err
 		}
 		var evs []ledger.Event
-		if err := c.do("GET", "/v1/events?agent="+url.QueryEscape(agentName)+"&since="+url.QueryEscape(since), nil, &evs); err != nil {
+		if err := c.Do("GET", "/v1/events?agent="+url.QueryEscape(agentName)+"&since="+url.QueryEscape(since), nil, &evs); err != nil {
 			return err
 		}
 		if asJSON {
@@ -802,7 +717,7 @@ func run(cmd string, args []string) error {
 			return err
 		}
 		var rows []ledger.UsageRow
-		if err := c.do("GET", "/v1/usage?by="+url.QueryEscape(by)+"&since="+url.QueryEscape(since), nil, &rows); err != nil {
+		if err := c.Do("GET", "/v1/usage?by="+url.QueryEscape(by)+"&since="+url.QueryEscape(since), nil, &rows); err != nil {
 			return err
 		}
 		if asJSON {
@@ -834,7 +749,7 @@ func run(cmd string, args []string) error {
 			return err
 		}
 		var rows []ledger.Session
-		if err := c.do("GET", fmt.Sprintf("/v1/history?agent=%s&n=%d", url.QueryEscape(pos[0]), n), nil, &rows); err != nil {
+		if err := c.Do("GET", fmt.Sprintf("/v1/history?agent=%s&n=%d", url.QueryEscape(pos[0]), n), nil, &rows); err != nil {
 			return err
 		}
 		if asJSON {
@@ -1155,7 +1070,7 @@ func run(cmd string, args []string) error {
 			Closes string `json:"closes"`
 			When   string `json:"when"`
 		}
-		if err := c.do("POST", "/v1/rotate", map[string]any{"agent": pos[0], "dry_run": dry}, &out); err != nil {
+		if err := c.Do("POST", "/v1/rotate", map[string]any{"agent": pos[0], "dry_run": dry}, &out); err != nil {
 			return err
 		}
 		verb := "rotating"
@@ -1283,7 +1198,7 @@ func run(cmd string, args []string) error {
 			return err
 		}
 		var out struct{ Text string }
-		if err := c.do("GET", fmt.Sprintf("/v1/peek?agent=%s&n=%d", url.QueryEscape(pos[0]), n), nil, &out); err != nil {
+		if err := c.Do("GET", fmt.Sprintf("/v1/peek?agent=%s&n=%d", url.QueryEscape(pos[0]), n), nil, &out); err != nil {
 			return err
 		}
 		fmt.Print(out.Text)
@@ -1359,10 +1274,10 @@ func post(path string, body any) error {
 		return err
 	}
 	if strings.HasSuffix(path, "/followup") {
-		c.timeout = daemon.FreshHold + 6*time.Minute // it may open a task again, which waits for the repo's source
+		c.Timeout = daemon.FreshHold + 6*time.Minute // it may open a task again, which waits for the repo's source
 	}
 	var raw json.RawMessage
-	if err := c.do("POST", path, body, &raw); err != nil {
+	if err := c.Do("POST", path, body, &raw); err != nil {
 		return err
 	}
 	// A message fleetd holds for a receiver it cannot reach is taken: say so.
@@ -1388,7 +1303,7 @@ func getAndPrint(args []string, path string, human func(json.RawMessage) error) 
 		return err
 	}
 	var raw json.RawMessage
-	if err := c.do("GET", path, nil, &raw); err != nil {
+	if err := c.Do("GET", path, nil, &raw); err != nil {
 		return err
 	}
 	if asJSON {
@@ -1437,7 +1352,7 @@ func archiveCmd(args []string) error {
 			return err
 		}
 		var raw json.RawMessage
-		if err := c.do("GET", "/v1/archives/"+url.PathEscape(pos[0]), nil, &raw); err != nil {
+		if err := c.Do("GET", "/v1/archives/"+url.PathEscape(pos[0]), nil, &raw); err != nil {
 			return err
 		}
 		_, err = os.Stdout.Write(append(raw, '\n'))
@@ -1455,7 +1370,7 @@ func archiveCmd(args []string) error {
 			return err
 		}
 		var out struct{ Removed int }
-		if err := c.do("DELETE", "/v1/archives?older="+url.QueryEscape(older), nil, &out); err != nil {
+		if err := c.Do("DELETE", "/v1/archives?older="+url.QueryEscape(older), nil, &out); err != nil {
 			return err
 		}
 		fmt.Printf("pruned %d archives older than %s\n", out.Removed, older)
@@ -1581,7 +1496,7 @@ func askFleetd(route string, hosts []string) error {
 		return err
 	}
 	var reply struct{ Output string }
-	if err := c.do("POST", "/v1/"+route, map[string]any{"hosts": hosts}, &reply); err != nil {
+	if err := c.Do("POST", "/v1/"+route, map[string]any{"hosts": hosts}, &reply); err != nil {
 		return err
 	}
 	fmt.Print(reply.Output)
@@ -1741,7 +1656,7 @@ func fleetdStates(ctx context.Context) (map[string]string, error) {
 	var out struct {
 		Agents []daemon.Row `json:"agents"`
 	}
-	if err := c.do("GET", "/v1/status", nil, &out); err != nil {
+	if err := c.Do("GET", "/v1/status", nil, &out); err != nil {
 		return nil, err
 	}
 	return agentStates(out.Agents), nil

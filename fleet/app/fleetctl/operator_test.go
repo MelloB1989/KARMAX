@@ -111,7 +111,7 @@ func TestDecisionsSendTheOperatorToken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			a := &apiClient{c: cl}
+			a := &hosts.API{C: cl}
 			if err := a.Decide(context.Background(), 9, true, ""); err != nil {
 				t.Fatal(err)
 			}
