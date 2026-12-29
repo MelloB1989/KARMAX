@@ -73,6 +73,12 @@ type Options struct {
 	// DeskOnly shows the desk and nothing else, on hosts that have no fleet:
 	// no snapshot is waited for, and there are no tabs.
 	DeskOnly bool
+	// Program is what the screens call this program; fleetctl when "".
+	Program string
+	// HostFollow is the host that a program without a choice of its own uses
+	// now, for one that goes along when this machine changes its tailnet. It
+	// may wait. nil: the desk stays where it is.
+	HostFollow func() string
 	// Name is the followed fleet's own name, as custom.CleanName leaves it,
 	// asked at the start and at each change of fleet; nil: KARMAX.
 	Name func() string
@@ -144,16 +150,15 @@ type Ctx struct {
 	Name     string // the followed fleet's own name; "" is KARMAX
 	// Hosts is the saved hosts; nil without them.
 	Hosts *deskHosts
-	// DeskOnly is the Options'.
+	// DeskOnly: there is the desk and nothing else, for the Options say so or
+	// the live host has no fleet.
 	DeskOnly bool
+	Program  string // the Options'
 }
 
 // program is the program's own name.
 func (c *Ctx) program() string {
-	if c.DeskOnly {
-		return "fleetdesk"
-	}
-	return "fleetctl"
+	return cmpStr(c.Program, "fleetctl")
 }
 
 // name is what the TUI calls the fleet.

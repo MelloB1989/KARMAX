@@ -121,12 +121,13 @@ func newApp(ctx context.Context, opts Options) *App {
 	a := &App{opts: opts, ctx: ctx, proj: newProjState(), booting: !opts.NoAnim && !opts.NoSplash}
 	a.c = Ctx{Client: opts.Client, Theme: NewTheme(true), Now: opts.Now(), NoAnim: opts.NoAnim, Motion: motion.New(!opts.NoAnim), Working: &Samples{},
 		Clipboard: opts.Clipboard, Local: opts.Local, DeskState: opts.DeskState, FilesState: opts.FilesState,
-		Hosts: newDeskHosts(opts.Hosts), DeskOnly: opts.DeskOnly}
+		Hosts: newDeskHosts(opts.Hosts), DeskOnly: opts.DeskOnly, Program: opts.Program}
 	if opts.Name != nil {
 		a.c.Name = opts.Name()
 	}
 	a.logo = a.c.name()
 	a.tabs = a.fleetTabs()
+	a.c.DeskOnly = a.alone()
 	a.c.FleetCtx, a.fleetStop = context.WithCancel(ctx)
 	a.proj.now = opts.Now
 	if a.booting {
@@ -169,7 +170,7 @@ func (a *App) Init() tea.Cmd {
 
 // watch is one long poll for a snapshot newer than since.
 func (a *App) watch(since uint64) tea.Cmd {
-	if a.opts.DeskOnly {
+	if a.c.DeskOnly {
 		return nil // the desk asks for itself
 	}
 	cl, ctx, gen := a.opts.Client, a.c.onFleet(), a.c.FleetGen
@@ -206,7 +207,7 @@ func (a *App) openProject(id string) {
 
 // toggleProject switches between the fleet view and the project view.
 func (a *App) toggleProject() tea.Cmd {
-	if a.extOnly() || a.opts.DeskOnly {
+	if a.extOnly() || a.c.DeskOnly {
 		return nil // no project of the fleet is theirs to see
 	}
 	a.inProj = !a.inProj
@@ -222,10 +223,15 @@ func (a *App) toggleProject() tea.Cmd {
 
 // me is the caller as the last snapshot says; zero before the first.
 func (a *App) me() fleetapi.Me {
-	if a.opts.DeskOnly {
+	if a.c.DeskOnly {
 		return fleetapi.Me{Role: fleetapi.RoleAdmin} // a host lets nobody else at its desk, and says so itself
 	}
 	if a.c.Snap == nil {
+		if h := a.c.Hosts; h.several() {
+			if x, _ := h.find(h.here); x.Scope == "full" {
+				return fleetapi.Me{Role: fleetapi.RoleAdmin} // the host said so, before its first snapshot
+			}
+		}
 		return fleetapi.Me{}
 	}
 	return a.c.Snap.Me
@@ -289,7 +295,7 @@ func (a *App) shownIndex() int {
 // animating: sprites move while there is a fleet to draw and animation is on;
 // the project view has none.
 func (a *App) animating() bool {
-	if a.opts.DeskOnly && !a.opts.NoAnim && !a.booting {
+	if a.c.DeskOnly && !a.opts.NoAnim && !a.booting {
 		d, _ := a.desk()
 		return d.working()
 	}
@@ -363,6 +369,9 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case hostsMsg:
 		return a, a.hostsChanged()
+
+	case hostFollowMsg:
+		return a, a.follow(m.id)
 
 	case goHostMsg:
 		return a, a.goHost(m.id, m.session, false)
@@ -699,6 +708,9 @@ func (a *App) top(w int) string {
 			fleet = lipgloss.NewStyle().Foreground(t.Cyan).Render(f)
 		}
 	}
+	if h := a.c.Hosts; h.several() {
+		fleet = lipgloss.NewStyle().Foreground(t.Cyan).Render(h.nameOf(h.here))
+	}
 	if a.switching != "" {
 		fleet = paint(t.Amber, "switching to "+oneLine(a.switching)+"…")
 	}
@@ -893,7 +905,7 @@ func (a *App) helpView(w, h int) string {
 	}
 	lines := []string{t.Gradient(a.c.name(), true) + t.Muted.Render(" ▸ ") + t.Strong.Render(a.c.program()) + t.Muted.Render("  made by MelloB · "+a.opts.Version), "",
 		t.Title.Render("Everywhere")}
-	if !a.opts.DeskOnly {
+	if !a.c.DeskOnly {
 		lines = append(lines, row(fmt.Sprintf("1–%s, tab", tabNum(min(len(a.visible())-1, 9))), "switch tabs (shift+tab goes back)"),
 			row("P", "the project view (on a lead's session, its project); P again comes back"),
 			row("p", "in the project view, back to the project list"),

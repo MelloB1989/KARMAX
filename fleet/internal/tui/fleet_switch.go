@@ -43,6 +43,9 @@ func (a *App) onFleet() {
 			p = a.opts.HostPlace(h.here)
 		}
 		a.c.DeskState, a.c.FilesState, a.c.Local = p.DeskState, p.FilesState, p.Local
+		if a.opts.Name != nil {
+			a.c.Name = a.opts.Name()
+		}
 		return
 	}
 	if a.opts.Fleets == nil {
@@ -90,6 +93,7 @@ func (a *App) startOver(arrive func(d *deskTab) tea.Cmd) tea.Cmd {
 		d.mgr.close()
 	}
 	a.onFleet()
+	a.c.DeskOnly = a.alone()
 
 	a.tabs = a.fleetTabs()
 	old := a.proj

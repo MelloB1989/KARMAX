@@ -111,7 +111,7 @@ func newHostsRig(t *testing.T, w, h int) *hostsRig {
 	r.h.list[2].State, r.h.list[2].At = hostbook.StateOff, clock().Add(-2*time.Hour)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	r.a = newApp(ctx, Options{Client: r.h.cl["box-a"], Version: "v0.3.0", NoAnim: true, Now: clock, DeskOnly: true, Hosts: r.h})
+	r.a = newApp(ctx, Options{Client: r.h.cl["box-a"], Version: "v0.3.0", NoAnim: true, Now: clock, DeskOnly: true, Program: "fleetdesk", Hosts: r.h})
 	r.a.Init()
 	r.send(tea.WindowSizeMsg{Width: w, Height: h})
 	if r.desk().list == nil {
@@ -470,5 +470,149 @@ func TestANewSessionOnAnotherHost(t *testing.T) {
 	}
 	if r.a.c.Hosts.here != "box-b" || r.desk().focused() == "" || r.desk().mode != typeMode {
 		t.Fatalf("here %s, in %q, awaits %q, box-b %v\n%s", r.a.c.Hosts.here, r.desk().focused(), r.desk().awaits, r.calls("box-b", 0), r.view())
+	}
+}
+
+// ---- in fleetctl's frame ----
+
+// watched is a fleetd that tells which snapshots were asked of it.
+type watched struct {
+	*fleetapi.Fake
+	mu sync.Mutex
+	n  int
+}
+
+func (w *watched) Watch(ctx context.Context, since uint64) (*fleetapi.Snapshot, error) {
+	w.mu.Lock()
+	w.n++
+	w.mu.Unlock()
+	if since > 0 {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return w.Fake.Watch(ctx, since)
+}
+
+func (w *watched) asked() int { w.mu.Lock(); defer w.mu.Unlock(); return w.n }
+
+// newFrameRig is fleetctl's TUI on box-a, a fleetd, with box-b another one
+// and box-c a host with a desk alone; all are up.
+func newFrameRig(t *testing.T) (*hostsRig, map[string]*watched) {
+	t.Helper()
+	r, on := newHostsRig(t, 120, 40), map[string]*watched{}
+	for i := range r.h.list {
+		x := &r.h.list[i]
+		w := &watched{Fake: r.on[x.ID]}
+		on[x.ID], r.h.cl[x.ID] = w, w
+		x.State, x.Has = hostbook.StateUp, map[string]bool{"GET /v1/desk": true, "GET /v1/watch": x.ID != "box-c"}
+		x.Desk, _ = w.DeskWatch(context.Background(), "")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	r.a = newApp(ctx, Options{Client: r.h.cl["box-a"], Version: "v0.3.0", NoAnim: true, Now: clock, Hosts: r.h})
+	r.send(tea.WindowSizeMsg{Width: 120, Height: 40})
+	for _, m := range runCmdFor(r.a.Init(), 60*time.Millisecond) {
+		r.send(m)
+	}
+	if r.a.c.Snap == nil {
+		t.Fatal("no snapshot came")
+	}
+	return r, on
+}
+
+func (r *hostsRig) shown() string { return r.a.current().Title() }
+
+func TestAHostWithoutAFleetShowsTheDeskAlone(t *testing.T) {
+	r, on := newFrameRig(t)
+	if all := len(r.a.visible()); all < 5 {
+		t.Fatalf("a fleetd shows %d tabs", all)
+	}
+	r.press("F", "down", "down", "enter")
+	if r.a.c.Hosts.here != "box-c" || len(r.a.visible()) != 1 || r.shown() != "Sessions" {
+		t.Fatalf("on %s, %d tabs, %s", r.a.c.Hosts.here, len(r.a.visible()), r.shown())
+	}
+	if n := on["box-c"].asked(); n != 0 {
+		t.Errorf("box-c was asked %d times for the snapshots it does not have", n)
+	}
+	if v := r.view(); !strings.Contains(v, "● here") || strings.Contains(v, "connecting to") {
+		t.Fatalf("\n%s", v)
+	}
+	r.to("box-b", "notes")
+	r.press("enter")
+	if r.a.c.Hosts.here != "box-b" || r.shown() != "Sessions" || r.desk().focused() != "notes" || len(r.a.visible()) < 5 {
+		t.Fatalf("on %s, tab %s, in %q, %d tabs", r.a.c.Hosts.here, r.shown(), r.desk().focused(), len(r.a.visible()))
+	}
+}
+
+// A session of another fleetd is shown at once, before that one's first snapshot.
+func TestAnotherFleetdsSessionIsShownBeforeItsSnapshot(t *testing.T) {
+	r, _ := newFrameRig(t)
+	r.send(goHostMsg{id: "box-c"}) // from the first tab: it stays a desk alone
+	r.a.Update(hostUsedMsg{id: "box-b", session: "notes", cl: r.h.cl["box-b"]})
+	if r.a.c.Snap != nil || r.shown() != "Sessions" || r.desk().focused() != "notes" {
+		t.Fatalf("snapshot %v, tab %s, in %q", r.a.c.Snap != nil, r.shown(), r.desk().focused())
+	}
+}
+
+func TestTheTabStaysWithAChangeOfHost(t *testing.T) {
+	r, _ := newFrameRig(t)
+	was := r.shown()
+	r.press("F", "down", "enter")
+	if r.a.c.Hosts.here != "box-b" || r.shown() != was || was == "Sessions" {
+		t.Fatalf("on %s, %s was shown and now %s", r.a.c.Hosts.here, was, r.shown())
+	}
+	if top := strings.SplitN(r.view(), "\n", 2)[0]; !strings.Contains(top, "box-b") {
+		t.Fatalf("the top line does not name box-b: %s", top)
+	}
+}
+
+func TestTheDeskGoesAlongWithTheTailnet(t *testing.T) {
+	r, _ := newFrameRig(t)
+	r.a.opts.HostFollow = func() string { return "box-b" }
+	r.send(hostsMsg{})
+	if r.a.c.Hosts.here != "box-a" {
+		t.Fatal("left a host that is up")
+	}
+	r.h.set("box-a", func(x *hostbook.HostDesk) { x.State = hostbook.StateNeedsSwitch })
+	r.send(hostsMsg{})
+	if r.a.c.Hosts.here != "box-b" {
+		t.Fatalf("stayed on %s", r.a.c.Hosts.here)
+	}
+}
+
+// Every key does with one saved host what it does with none: the same
+// screen, and the same asked of fleetd.
+func TestEveryKeyIsTheSameWithOneHost(t *testing.T) {
+	keys := []string{"up", "down", "left", "right", "enter", "esc", "tab", "/", "F", "?", "!", "[", "]", "{", "}"}
+	for c := 'a'; c <= 'z'; c++ {
+		keys = append(keys, string(c), strings.ToUpper(string(c)))
+	}
+	keys = slices.DeleteFunc(keys, func(k string) bool { return k == "q" })
+	run := func(h Hosts) (views []string, calls []string) {
+		f := fleetapi.NewFake(fleetapi.RoleAdmin, clock)
+		a := newApp(context.Background(), Options{Client: f, Version: "v0.3.0", NoAnim: true, Now: clock, Hosts: h})
+		a.Init()
+		a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+		snap(t, a, f)
+		goTab(t, a, "Sessions")
+		l, _ := f.DeskWatch(context.Background(), "")
+		a.Update(deskListMsg{list: l, gen: a.c.FleetGen})
+		for _, k := range keys {
+			a.Update(deskKey("esc"))
+			a.Update(tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl})
+			a.Update(deskKey(k))
+			views = append(views, view(a))
+		}
+		return views, slices.DeleteFunc(slices.Clone(f.Calls), func(c string) bool { return strings.HasPrefix(c, "desk term ") })
+	}
+	v0, c0 := run(nil)
+	v1, c1 := run(&fakeHosts{ch: make(chan struct{}), cur: "box-a", list: []hostbook.HostDesk{hostDesk("box-a", deskList("docs"))}})
+	for i := range v0 {
+		if v0[i] != v1[i] {
+			t.Errorf("after %s the screens differ:\n%s", keys[i], ansi.Strip(v1[i]))
+		}
+	}
+	if !slices.Equal(c0, c1) {
+		t.Errorf("asked %v, and with one host %v", c0, c1)
 	}
 }

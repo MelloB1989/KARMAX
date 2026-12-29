@@ -53,7 +53,7 @@ func deskOptions(ctx context.Context, b *hosts.Book) (tui.Options, error) {
 	place := tui.PlaceOf(b)
 	at := place(cur.ID)
 	return tui.Options{
-		Client: cl, Version: server.Version, DeskOnly: true, NoSplash: true, NoAnim: os.Getenv("NO_COLOR") != "",
+		Client: cl, Version: server.Version, DeskOnly: true, Program: "fleetdesk", NoSplash: true, NoAnim: os.Getenv("NO_COLOR") != "",
 		Clipboard: clipboard.Bridge(), DeskState: at.DeskState, FilesState: at.FilesState, Local: at.Local,
 		Hosts: tui.BookHosts(b, b.Watch(ctx), cur.ID), HostPlace: place,
 	}, nil

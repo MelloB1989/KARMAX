@@ -173,7 +173,7 @@ func needs(s fleetapi.DeskSession) string {
 }
 
 func (d *deskTab) View(c *Ctx, w, h int) string {
-	d.w, d.h, d.viewedAt, d.leads, d.hosts, d.alone = w, h, c.Now, c.Leads, c.Hosts, c.DeskOnly
+	d.w, d.h, d.viewedAt, d.leads, d.hosts, d.alone, d.prog = w, h, c.Now, c.Leads, c.Hosts, c.DeskOnly, c.program()
 	if w <= 0 || h <= 0 {
 		return ""
 	}
@@ -872,7 +872,7 @@ func (d *deskTab) Cursor() *tea.Cursor {
 // WindowTitle says who needs the operator.
 func (d *deskTab) WindowTitle() string {
 	if n := d.waitingCount(); n > 0 {
-		return fmt.Sprintf("◆ %d need you · %s", n, map[bool]string{true: "fleetdesk", false: "fleetctl"}[d.alone])
+		return fmt.Sprintf("◆ %d need you · %s", n, cmpStr(d.prog, "fleetctl"))
 	}
 	return ""
 }

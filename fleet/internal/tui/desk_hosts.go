@@ -40,6 +40,8 @@ type HostPlace struct {
 type (
 	// hostsMsg: what the hosts say has changed.
 	hostsMsg struct{}
+	// hostFollowMsg is Options.HostFollow's answer.
+	hostFollowMsg struct{ id string }
 	// goHostMsg asks to go to a host, and to a session of it ("" for none).
 	goHostMsg struct{ id, session string }
 	// hostUsedMsg is the end of that: the host's client, or why not.
@@ -219,10 +221,74 @@ func (a *App) hostsChanged() tea.Cmd {
 		a.picker.setHosts(h)
 	}
 	cmds := []tea.Cmd{wait}
+	if a.alone() != a.c.DeskOnly { // the live host has just said what it is
+		cmds = append(cmds, a.reopen())
+	}
+	if x, _ := h.find(h.here); x.State == hostbook.StateNeedsSwitch && a.opts.HostFollow != nil && a.switching == "" {
+		f := a.opts.HostFollow
+		cmds = append(cmds, func() tea.Msg { return hostFollowMsg{f()} })
+	}
 	if d, _ := a.desk(); d != nil {
 		cmds = append(cmds, d.tell(fresh, &a.c), d.Update(hostsMsg{}, &a.c))
 	}
 	return tea.Batch(cmds...)
+}
+
+// alone: there is the desk and nothing else. A host that has no snapshots to
+// watch has no fleet, so nothing else of it is asked for.
+func (a *App) alone() bool {
+	if a.opts.DeskOnly {
+		return true
+	}
+	if !a.c.Hosts.several() {
+		return false
+	}
+	x, _ := a.c.Hosts.find(a.c.Hosts.here)
+	return x.Has != nil && !x.Has["GET "+fleetapi.PathWatch]
+}
+
+// reopen starts over on the same host.
+func (a *App) reopen() tea.Cmd {
+	old, _ := a.desk()
+	session := ""
+	if old != nil {
+		a.c.Hosts.unread[a.c.Hosts.here] = old.unread
+		if old.mode == typeMode {
+			session = old.focused()
+		}
+	}
+	return a.moveTo(old, session)
+}
+
+// follow goes along with this machine to another tailnet: the live host is
+// not on it any more, and id is the one used there.
+func (a *App) follow(id string) tea.Cmd {
+	h := a.c.Hosts
+	was, _ := h.find(h.here)
+	to, ok := h.find(id)
+	if !ok || id == h.here || was.State != hostbook.StateNeedsSwitch || to.State != hostbook.StateUp || a.switching != "" {
+		return nil
+	}
+	return a.goHost(id, "", false)
+}
+
+// moveTo starts every tab over on the live host. The tab shown stays, where
+// that host has it; the desk is shown when a session is gone to.
+func (a *App) moveTo(old *deskTab, session string) tea.Cmd {
+	if a.inProj { // a project is the other host's
+		a.inProj, a.active, a.otherActive = false, a.otherActive, 0
+	}
+	onDesk := session != ""
+	if a.active < len(a.tabs) {
+		_, is := a.tabs[a.active].(*deskTab)
+		onDesk = onDesk || is
+	}
+	return a.startOver(func(d *deskTab) tea.Cmd {
+		if _, i := a.desk(); onDesk || a.active >= len(a.tabs) {
+			a.active = i
+		}
+		return d.arrive(old, session, &a.c)
+	})
 }
 
 // goHost goes to a host, and to a session of it. sw: a change of tailnet is
@@ -293,7 +359,7 @@ func (a *App) hostUsed(m hostUsedMsg) tea.Cmd {
 	}
 	h.here, h.moved = m.id, true
 	a.opts.Client = m.cl
-	return a.startOver(func(d *deskTab) tea.Cmd { return d.arrive(old, m.session, &a.c) })
+	return a.moveTo(old, m.session)
 }
 
 // arrive makes a new desk the one of the host gone to: what was known of

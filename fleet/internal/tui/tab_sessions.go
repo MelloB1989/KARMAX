@@ -124,6 +124,7 @@ type deskTab struct {
 	leads  map[string]string // the Ctx's: each lead's session → its project
 	hosts  *deskHosts        // the Ctx's
 	alone  bool              // the Ctx's DeskOnly
+	prog   string            // the Ctx's program
 }
 
 func newSessions() Tab {
@@ -412,7 +413,7 @@ func (d *deskTab) saveUI() {
 
 func (d *deskTab) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 	d.loadUI(c)
-	d.leads, d.hosts, d.alone = c.Leads, c.Hosts, c.DeskOnly
+	d.leads, d.hosts, d.alone, d.prog = c.Leads, c.Hosts, c.DeskOnly, c.program()
 	d.reseat()
 	if d.mgr == nil && c.Client != nil {
 		d.mgr = newTermMgr(c.onFleet(), c.Client)
