@@ -29,7 +29,7 @@ func skillsTask(t *testing.T) (*Fleet, *box) {
 	f, boxes, _ := newFleet(t)
 	withSkills(t, f)
 	f.Tick(t.Context(), t0)
-	_, err := f.Run(t.Context(), RunRequest{Brief: "cut the video", Task: "T1", Agent: "agent-03", Skills: []string{"edit-video"}}, t0)
+	_, err := f.Run(t.Context(), RunRequest{Brief: "cut the video", Task: "T1", Agent: "agent-03", Skills: []string{"edit-video"}, AdminWork: true}, t0)
 	ok(t, err)
 	return f, boxes["agent-03"]
 }
