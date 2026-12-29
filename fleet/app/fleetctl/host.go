@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 const (
@@ -72,7 +73,7 @@ func hostAdd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.do("POST", fleetapi.PathHosts, r, nil); err != nil {
+	if err := c.Do("POST", fleetapi.PathHosts, r, nil); err != nil {
 		return err
 	}
 	fmt.Printf("%s added until %s\n", r.Name, until)
@@ -98,8 +99,8 @@ func hostRm(args []string) error {
 		if drain > 0 { // 0 would stop the jobs
 			wait = max(min(wait, time.Until(end)), time.Millisecond)
 		}
-		err := c.do("DELETE", fleetapi.PathHosts+"/"+url.PathEscape(pos[0])+"?drain="+wait.String(), nil, nil)
-		var se *statusError
+		err := c.Do("DELETE", fleetapi.PathHosts+"/"+url.PathEscape(pos[0])+"?drain="+wait.String(), nil, nil)
+		var se *hosts.StatusError
 		if !errors.As(err, &se) || se.Code != http.StatusConflict {
 			return err
 		}
@@ -120,7 +121,7 @@ func hostLs(args []string) error {
 		return err
 	}
 	hosts := []fleetapi.BuildHost{}
-	if err := c.do("GET", fleetapi.PathHosts, nil, &hosts); err != nil {
+	if err := c.Do("GET", fleetapi.PathHosts, nil, &hosts); err != nil {
 		return err
 	}
 	if asJSON {

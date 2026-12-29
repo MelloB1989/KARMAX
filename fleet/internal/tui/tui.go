@@ -18,7 +18,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -101,7 +100,7 @@ type Fleets interface {
 type FleetBinder interface{ OnFleet() fleetapi.Client }
 
 // ErrFleetChanged is a call cut off by a change of fleet.
-var ErrFleetChanged = errors.New("the fleet changed: this answer was for the one before")
+var ErrFleetChanged = fleetapi.ErrFleetChanged
 
 // FleetChangedMsg: the followed fleet is another one now.
 type FleetChangedMsg struct{}

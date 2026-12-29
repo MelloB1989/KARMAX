@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"slices"
 	"strings"
@@ -64,7 +65,7 @@ func (f *Fleet) loginAgent(agent string) error {
 // value: given to it, rendered for it or its own in the env file. Nobody hears the value.
 func (f *Fleet) sameLogin(agent, value string) error {
 	env, err := outbound.ReadEnv(f.cfg.EnvFile)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) { // no file holds no token
 		f.Log("env file: %v", err)
 		return claudeTokenStore("read the agents' logins")
 	}
@@ -83,11 +84,22 @@ func (f *Fleet) sameLogin(agent, value string) error {
 			f.Log("the login given to %s: %v", n, err)
 			return claudeTokenStore("read the agents' logins")
 		}
-		if is(given) || is(hostctl.RenderedLogin(f.cfg, n)) || is(env[f.cfg.Agents[n].TokenEnv]) {
+		rendered, err := hostctl.RenderedLogin(f.cfg, n)
+		if err != nil {
+			f.Log("the login rendered for %s: %v", n, err)
+			return claudeTokenStore("read the agents' logins")
+		}
+		if is(given) || is(rendered) || is(env[f.cfg.Agents[n].TokenEnv]) {
 			return no(n)
 		}
 	}
-	if o := f.cfg.Orchestrator; is(hostctl.RenderedLogin(f.cfg, o.Container)) || is(env[o.TokenEnv]) {
+	o := f.cfg.Orchestrator
+	rendered, err := hostctl.RenderedLogin(f.cfg, o.Container)
+	if err != nil {
+		f.Log("the login rendered for %s: %v", o.Name, err)
+		return claudeTokenStore("read the agents' logins")
+	}
+	if is(rendered) || is(env[o.TokenEnv]) {
 		return no(o.Name)
 	}
 	return nil
@@ -233,6 +245,12 @@ func (f *Fleet) loginReplaced(t ledger.ClaudeToken, value string, now time.Time)
 	if no == nil {
 		no = f.sameLogin(l.Agent, value)
 	}
+	var why *ClaudeTokenError
+	if errors.As(no, &why) && why.Status == http.StatusServiceUnavailable { // not known to be another's: nothing is taken away on a guess
+		f.tellGranter(l.By, fmt.Sprintf("%s gave a new Claude token, which fleetd could not compare with the other agents' logins, so %s keeps the one before until you run `fleetctl claude-tokens use %s %s` and then %s.",
+			t.Login, l.Agent, t.Login, l.Agent, howToRoll), now)
+		return
+	}
 	if no != nil {
 		value = ""
 		f.logErr("the login of "+l.Agent, f.db.RemoveClaudeLogin(t.Login))
@@ -286,6 +304,9 @@ func (f *Fleet) settleClaudeLogins(now time.Time) {
 		want[l.Agent] = true
 		v, _, err := f.openClaudeToken(l.Login, l.Agent, viaAgent, now)
 		if err == nil {
+			err = f.sameLogin(l.Agent, v) // loginReplaced may not have been able to compare it
+		}
+		if err == nil {
 			err = hostctl.GiveLogin(f.cfg, l.Agent, v)
 		}
 		if err != nil {
@@ -333,7 +354,8 @@ func (f *Fleet) checkLeftOut(now time.Time) {
 			if login == "" {
 				login = strings.TrimSpace(env[f.cfg.Agents[n].TokenEnv])
 			}
-			if err == nil && login != "" && login == hostctl.RenderedLogin(f.cfg, n) {
+			rendered, unread := hostctl.RenderedLogin(f.cfg, n)
+			if err == nil && unread == nil && login != "" && login == rendered {
 				f.loginBack(f.bgCtx(), account, func(d *reconcile.DeadLogin) { d.Gone = time.Time{} }, now)
 			}
 		}
@@ -360,7 +382,7 @@ func (f *Fleet) AgentLogin(agent, own string) string {
 	if v, err := hostctl.GivenLogin(f.cfg, agent); err == nil && v == "" {
 		return own
 	}
-	if v := hostctl.RenderedLogin(f.cfg, agent); v != "" {
+	if v, err := hostctl.RenderedLogin(f.cfg, agent); err == nil && v != "" {
 		return v
 	}
 	return own

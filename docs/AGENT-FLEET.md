@@ -1165,7 +1165,15 @@ whom the operator gave `approvals.decide` for them (FLEET-ACCESS.md, Approvals):
   fleet only, while Tailscale is on its tailnet; there
   `FLEET_OPERATOR_TOKEN` is sent only to the tailnet
   `FLEET_OPERATOR_TOKEN_TAILNET` names, and the single file is read on a
-  fleet host alone). fleetd compares the hash in
+  fleet host alone). The token goes only to the device that was saved: its
+  address comes from Tailscale, and another device under the same name gets
+  no token until you run `fleetctl hosts add <address>` for it. A short name
+  means the device that Tailscale itself calls so on this tailnet, never one
+  that only calls itself so. A token given in the environment together with
+  `FLEETD_URL` goes to that address as it is, and to no other: not to a saved
+  host's, a link's or a redirect's. A host over
+  ssh, or on this machine, is whatever listens on its loopback port there:
+  save one only on a machine whose users you trust. fleetd compares the hash in
   constant time, and refuses one that is another fleet token's. A plain
   `FLEET_OPERATOR_TOKEN` left in fleetd's env file is no longer read (fleetd
   warns at start): replace it with its hash.

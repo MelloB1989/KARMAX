@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // runCmd is `run <brief…>`: POST /v1/run, print where it went, and with
@@ -101,13 +102,13 @@ func runCmd(args []string) error {
 	if model != "" {
 		req["model"] = model
 	}
-	c.timeout = queue + daemon.FreshHold + 6*time.Minute // fleetd waits for the repo's source too
+	c.Timeout = queue + daemon.FreshHold + 6*time.Minute // fleetd waits for the repo's source too
 	if queue > 0 {
 		req["queue"] = queue.String()
 	}
 	var rep daemon.RunReply
 	if err := doAgain(c, "POST", "/v1/run", req, &rep); err != nil {
-		var se *statusError
+		var se *hosts.StatusError
 		if errors.As(err, &se) && se.Code == http.StatusConflict {
 			var body struct {
 				Candidates []daemon.Candidate `json:"candidates"`
@@ -165,11 +166,11 @@ func runCmd(args []string) error {
 // attachAndBrief copies the files into the task's inbox, then has fleetd
 // deliver the brief. When the files fail to arrive the task is closed as
 // undelivered: the agent was never told of it.
-func attachAndBrief(c *client, rep *daemon.RunReply, paths []string, brief, repo, from string) error {
+func attachAndBrief(c *hosts.Conn, rep *daemon.RunReply, paths []string, brief, repo, from string) error {
 	var got daemon.RunReply
 	_, err := upload(context.Background(), c, rep.Agent, strings.TrimSuffix(daemon.Inbox(rep.Task), "/"), paths)
 	if err == nil {
-		err = c.do("POST", "/v1/tasks/"+url.PathEscape(rep.Task)+"/brief", map[string]string{"brief": brief, "repo": repo, "from": from}, &got)
+		err = c.Do("POST", "/v1/tasks/"+url.PathEscape(rep.Task)+"/brief", map[string]string{"brief": brief, "repo": repo, "from": from}, &got)
 		if err == nil {
 			if got.Agent != "" { // where the brief is, and why there
 				rep.Agent, rep.Why = got.Agent, cmp.Or(got.Why, rep.Why)
@@ -177,7 +178,7 @@ func attachAndBrief(c *client, rep *daemon.RunReply, paths []string, brief, repo
 			return nil
 		}
 	}
-	if cerr := c.do("POST", "/v1/done", map[string]any{"task": rep.Task, "outcome": "undelivered", "keep_session": true}, nil); cerr != nil {
+	if cerr := c.Do("POST", "/v1/done", map[string]any{"task": rep.Task, "outcome": "undelivered", "keep_session": true}, nil); cerr != nil {
 		err = fmt.Errorf("%w (and the task could not be closed: %v)", err, cerr)
 	}
 	return fmt.Errorf("task %s: attaching files: %w", rep.Task, err)
@@ -193,12 +194,12 @@ var runRetrySleep = time.Sleep
 // doAgain is c.do for a request that is the same however often it is sent (a
 // run with its task id, done): while fleetd does not answer — restarting, its
 // host rebooting — it is sent again, for up to runRetryFor.
-func doAgain(c *client, method, path string, in, out any) error {
-	err := c.do(method, path, in, out)
+func doAgain(c *hosts.Conn, method, path string, in, out any) error {
+	err := c.Do(method, path, in, out)
 	for back, start := 2*time.Second, time.Now(); err != nil && retryable(err) && time.Since(start) < runRetryFor; back = min(back*2, 15*time.Second) {
 		fmt.Fprintf(os.Stderr, "fleetd unreachable, sending %s again: %v\n", path, err)
 		runRetrySleep(back)
-		err = c.do(method, path, in, out)
+		err = c.Do(method, path, in, out)
 	}
 	return err
 }
@@ -218,7 +219,7 @@ func pickCmd(args []string) error {
 		return err
 	}
 	var rep daemon.PickReply
-	if err := c.do("GET", "/v1/pick?"+url.Values{"repo": {repo}}.Encode(), nil, &rep); err != nil {
+	if err := c.Do("GET", "/v1/pick?"+url.Values{"repo": {repo}}.Encode(), nil, &rep); err != nil {
 		return err
 	}
 	if asJSON {
@@ -271,12 +272,12 @@ func modelCmd(args []string) error {
 		if len(pos) == 2 {
 			req["model"] = pos[1]
 		}
-		if err := c.do("POST", path, req, nil); err != nil {
+		if err := c.Do("POST", path, req, nil); err != nil {
 			return err
 		}
 	}
 	var rep daemon.ModelReply
-	if err := c.do("GET", path, nil, &rep); err != nil {
+	if err := c.Do("GET", path, nil, &rep); err != nil {
 		return err
 	}
 	if asJSON {

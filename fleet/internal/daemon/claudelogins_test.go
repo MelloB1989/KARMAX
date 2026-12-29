@@ -32,6 +32,15 @@ func (r *tokenFleet) render(t *testing.T) {
 	}
 }
 
+func (r *tokenFleet) rendered(t *testing.T, agent string) string {
+	t.Helper()
+	v, err := hostctl.RenderedLogin(r.cfg, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 func (r *tokenFleet) refuses(t *testing.T, login, agent string, status int, why string) {
 	t.Helper()
 	err := r.GiveClaudeToken(login, agent, "op@example.com", time.Now())
@@ -99,7 +108,7 @@ func TestATokenIsTheLoginOfOneAgent(t *testing.T) {
 	if got := row(); got.Agent != "agent-03" || got.AgentWaits {
 		t.Errorf("after the render: %+v", got)
 	}
-	if hostctl.RenderedLogin(r.cfg, "agent-03") != madeUpToken("asha") || hostctl.RenderedLogin(r.cfg, "agent-05") != "own-5" {
+	if r.rendered(t, "agent-03") != madeUpToken("asha") || r.rendered(t, "agent-05") != "own-5" {
 		t.Error("the render has other logins")
 	}
 	if r.AgentLogin("agent-03", "own-3") != madeUpToken("asha") || r.AgentLogin("agent-05", "own-5") != "own-5" {
@@ -119,7 +128,7 @@ func TestATokenIsTheLoginOfOneAgent(t *testing.T) {
 		t.Errorf("%s %v", agent, err)
 	}
 	r.render(t)
-	if hostctl.RenderedLogin(r.cfg, "agent-03") != "own-3" {
+	if r.rendered(t, "agent-03") != "own-3" {
 		t.Error("taken back, and still rendered")
 	}
 }
@@ -138,7 +147,7 @@ func TestANewAgentStartsOnAPersonsToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.render(t)
-	if hostctl.RenderedLogin(r.cfg, "agent-05") != madeUpToken("asha") {
+	if r.rendered(t, "agent-05") != madeUpToken("asha") {
 		t.Error("it does not have the token")
 	}
 }
@@ -265,7 +274,7 @@ func TestAnAgentWhoseTokenIsTakenAwayIsLeftOut(t *testing.T) {
 	if err != nil || strings.Contains(out, madeUpMark) || !strings.Contains(out, "agent-05: LEFT OUT") || strings.Contains(out, "agent-03: LEFT OUT") {
 		t.Fatalf("%s %v", out, err)
 	}
-	if hostctl.RenderedLogin(r.cfg, "agent-03") != "own-3" || hostctl.RenderedLogin(r.cfg, "agent-05") != "" {
+	if r.rendered(t, "agent-03") != "own-3" || r.rendered(t, "agent-05") != "" {
 		t.Error("the others are not rendered, or it is")
 	}
 
@@ -289,7 +298,7 @@ func TestAnAgentWhoseTokenIsTakenAwayIsLeftOut(t *testing.T) {
 	}
 	r.render(t)
 	r.checkLeftOut(t0.Add(2 * time.Minute))
-	if !signedRow(t, r.Fleet, "agent-05").SignedOut.IsZero() || hostctl.RenderedLogin(r.cfg, "agent-05") != "own-5" {
+	if !signedRow(t, r.Fleet, "agent-05").SignedOut.IsZero() || r.rendered(t, "agent-05") != "own-5" {
 		t.Error("it has a login, and is still held")
 	}
 	if err := r.Assign(t.Context(), "agent-05", "T1", "ram@example.com", "", t0.Add(3*time.Minute)); err != nil {
@@ -309,7 +318,7 @@ func TestALeftOutAgentGetsAnothersToken(t *testing.T) {
 	}
 	r.render(t)
 	r.checkLeftOut(t0)
-	if !r.deadLogin("agent-05").Since().IsZero() || hostctl.RenderedLogin(r.cfg, "agent-05") != madeUpToken("bela") {
+	if !r.deadLogin("agent-05").Since().IsZero() || r.rendered(t, "agent-05") != madeUpToken("bela") {
 		t.Error("still left out")
 	}
 }
@@ -411,5 +420,103 @@ func TestTheSameTokenIsNotTheLoginOfTwoAgents(t *testing.T) {
 	}
 	if ls, err := r.db.ClaudeLogins(); err != nil || len(ls) != 1 || ls[0].Agent != "agent-03" {
 		t.Errorf("%+v %v", ls, err)
+	}
+}
+
+// A fleet may have no env file, as fleetd starts without one, and nothing
+// rendered yet: neither holds a token. One that is there and cannot be read may.
+func TestATokenIsGivenWithoutAnEnvFile(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	same := madeUpToken("same")
+	for _, login := range []string{"asha@example.com", "bela@example.com"} {
+		if _, err := r.PutClaudeToken(context.Background(), login, same, login, true, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(os.Remove(r.cfg.EnvFile), os.Mkdir(r.cfg.EnvFile, 0o700)); err != nil { // there, and no file to read
+		t.Fatal(err)
+	}
+	r.refuses(t, "asha@example.com", "agent-03", http.StatusServiceUnavailable, "agents' logins")
+	if v, err := hostctl.GivenLogin(r.cfg, "agent-03"); v != "" || err != nil {
+		t.Errorf("agent-03 has it all the same, or %v", err)
+	}
+	if err := os.Remove(r.cfg.EnvFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatalf("no env file: %v", err)
+	}
+	r.refuses(t, "bela@example.com", "agent-05", http.StatusConflict, "agent-03") // the other places are still looked in
+}
+
+// unread puts a folder where a file is or would be, there and not to be read, until back is called.
+func unread(t *testing.T, file string) (back func()) {
+	t.Helper()
+	err := os.Rename(file, file+".away")
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err = errors.Join(err, os.Mkdir(file, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := errors.Join(os.Remove(file), os.Rename(file+".away", file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A new token that cannot be compared now takes nothing away: the agent keeps
+// the login it has, and gets the new one only once it was compared.
+func TestANewTokenThatCannotBeComparedTakesNoLoginAway(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	r.put(t, "asha@example.com", true, now)
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	r.render(t)
+	keeps := func(value, why string) {
+		t.Helper()
+		if v, err := hostctl.GivenLogin(r.cfg, "agent-03"); v != value || err != nil {
+			t.Errorf("%s: agent-03 has another login, or none: %v", why, err)
+		}
+		if ls, err := r.db.ClaudeLogins(); err != nil || len(ls) != 1 || ls[0].Agent != "agent-03" || ls[0].Login != "asha@example.com" {
+			t.Errorf("%s: %+v %v", why, ls, err)
+		}
+	}
+	was, next := madeUpToken("asha"), madeUpToken("next")
+	back := unread(t, r.cfg.EnvFile)
+	if _, err := r.PutClaudeToken(context.Background(), "asha@example.com", next, "", true, now); err != nil {
+		t.Fatal(err)
+	}
+	keeps(was, "replaced")
+	if !r.told(t, "op@example.com", "asha@example.com", "agent-03 keeps", "`fleetctl claude-tokens use asha@example.com agent-03`") {
+		t.Error("the admin is not told what to do")
+	}
+	r.SetClaudeTokens(r.a) // a start compares it too
+	keeps(was, "started, and still not to be read")
+	back()
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	keeps(next, "given again")
+}
+
+// What an agent or the orchestrator was rendered with may be the same token: it is not passed over when it cannot be read.
+func TestARenderedLoginThatCannotBeReadIsNoOtherLogin(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	r.put(t, "asha@example.com", true, now)
+	r.render(t)
+	for _, n := range []string{"agent-03", r.cfg.Orchestrator.Container} {
+		back := unread(t, filepath.Join(hostctl.RenderDir(r.cfg), "agents", n+".env"))
+		r.refuses(t, "asha@example.com", "agent-05", http.StatusServiceUnavailable, "agents' logins")
+		back()
+	}
+	if err := os.RemoveAll(hostctl.RenderDir(r.cfg)); err != nil { // nothing rendered yet
+		t.Fatal(err)
+	}
+	if err := r.GiveClaudeToken("asha@example.com", "agent-05", "op@example.com", now); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 func noSleep(time.Duration) {}
@@ -23,7 +25,7 @@ func TestTellSendsWhenFleetdAnswers(t *testing.T) {
 	}))
 	defer srv.Close()
 	box := t.TempDir()
-	said, err := tell(&client{base: srv.URL, token: "t"}, "agent-03", "operator", "DONE", box, noSleep)
+	said, err := tell(&hosts.Conn{Base: srv.URL, Token: "t"}, "agent-03", "operator", "DONE", box, noSleep)
 	if err != nil || said != "ok" || got.Load() != 1 {
 		t.Fatalf("said %q err %v calls %d", said, err, got.Load())
 	}
@@ -40,7 +42,7 @@ func TestTellQueuesInTheOutboxWhenFleetdIsAway(t *testing.T) {
 	srv.Close() // nobody listening
 	box := filepath.Join(t.TempDir(), "outbox")
 	before := time.Now()
-	said, err := tell(&client{base: url, token: "t"}, "agent-03", "karmax", "DONE T1: branch x", box, noSleep)
+	said, err := tell(&hosts.Conn{Base: url, Token: "t"}, "agent-03", "karmax", "DONE T1: branch x", box, noSleep)
 	if err != nil || said != queuedLocally {
 		t.Fatalf("said %q err %v", said, err)
 	}
@@ -70,7 +72,7 @@ func TestTellDoesNotQueueWhatFleetdRefused(t *testing.T) {
 	}))
 	defer srv.Close()
 	box := t.TempDir()
-	said, err := tell(&client{base: srv.URL, token: "t"}, "agent-03", "agent-99", "hi", box, noSleep)
+	said, err := tell(&hosts.Conn{Base: srv.URL, Token: "t"}, "agent-03", "agent-99", "hi", box, noSleep)
 	if err == nil || said != "" {
 		t.Fatalf("said %q err %v", said, err)
 	}
@@ -85,7 +87,7 @@ func TestTellWithoutAnOutboxFails(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	url := srv.URL
 	srv.Close()
-	if said, err := tell(&client{base: url, token: "t"}, "operator", "agent-03", "hi", "", noSleep); err == nil || said != "" {
+	if said, err := tell(&hosts.Conn{Base: url, Token: "t"}, "operator", "agent-03", "hi", "", noSleep); err == nil || said != "" {
 		t.Fatalf("said %q err %v", said, err)
 	}
 }
@@ -101,7 +103,7 @@ func TestTellSaysWhenFleetdHoldsTheMessage(t *testing.T) {
 	}))
 	defer srv.Close()
 	box := t.TempDir()
-	said, err := tell(&client{base: srv.URL, token: "t"}, "agent-03", "agent-05", "hi", box, noSleep)
+	said, err := tell(&hosts.Conn{Base: srv.URL, Token: "t"}, "agent-03", "agent-05", "hi", box, noSleep)
 	if err != nil || said != "queued: agent-05 cannot take it now" || got.Load() != 1 {
 		t.Fatalf("said %q err %v calls %d", said, err, got.Load())
 	}

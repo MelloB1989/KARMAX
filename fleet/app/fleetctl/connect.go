@@ -8,33 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
-
-// serverFile is where connect keeps the fleetd it reached: for a machine
-// that is not a fleet host, the one every command talks to.
-func serverFile() (string, error) {
-	if p := os.Getenv("FLEETCTL_SERVER_FILE"); p != "" {
-		return p, nil
-	}
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "fleetctl", "server"), nil
-}
-
-// savedServer is the fleetd connect saved, "" when none.
-func savedServer() string {
-	p, err := serverFile()
-	if err != nil {
-		return ""
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
-}
 
 // connectCmd: connect <url>. Asks that fleetd who you are — on its tailnet
 // listener, Tailscale says, no token — and saves it as the fleetd of the
@@ -48,34 +24,42 @@ func connectCmd(args []string) error {
 	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
 		u = "http://" + u
 	}
-	c := &client{base: u, timeout: 20 * time.Second}
+	c := &hosts.Conn{Base: u, Timeout: 20 * time.Second}
 	var who struct{ Scope, Name, Lent string }
-	if err := c.do("GET", "/v1/whoami", nil, &who); err != nil {
+	if err := c.Do("GET", "/v1/whoami", nil, &who); err != nil {
 		if refused(err) { // not tagged yet: the install that knocks still gets the name
 			keepFirstInstall(u)
 		}
 		return err
 	}
-	p, err := serverFile()
+	st, terr := hosts.CurrentTailnet(true)
+	if terr == nil {
+		if err := hosts.Several(st, u); err != nil {
+			return err
+		}
+	}
+	p, err := hosts.ServerFile()
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	_ = migrateSingleFiles() // before the server they belong to is replaced
+	_ = hosts.MigrateSingleFiles() // before the server they belong to is replaced
 	if err := os.WriteFile(p, []byte(u+"\n"), 0o644); err != nil {
 		return err
 	}
 	on := ""
-	if st, err := currentTailnet(true); err == nil {
+	if terr == nil {
 		on = st.Tailnet
-		if err := saveFleet(savedFleet{Tailnet: st.Tailnet, URL: u, Host: hostOf(st, u), Reached: time.Now()}); err != nil {
+		f := hosts.FleetAt(st, u)
+		f.Named = true
+		if err := hosts.SaveFleet(f); err != nil {
 			return err
 		}
-		saveLast(st.Tailnet)
+		hosts.SaveLast(st.Tailnet)
 	} else {
-		saveLast("")
+		hosts.SaveLast("")
 	}
 	b, _ := fetchInstall(context.Background(), u) // none: the name of a fleet connected before must not stay
 	keepInstall(on, b)

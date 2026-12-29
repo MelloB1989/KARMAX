@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,7 +32,7 @@ type Status struct {
 
 // Peer is a device on the tailnet, and how traffic to it flows.
 type Peer struct {
-	ID        string // its StableID (Who)
+	ID        string // Tailscale's own name for the device; a new sign-in gives a new one
 	HostName  string
 	DNSName   string // build-1.tail1234.ts.net, no trailing dot
 	OS        string
@@ -71,19 +72,10 @@ func (p Peer) IPv4() (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
-// Has: host (an address or a name) is this peer.
-func (p Peer) Has(host string) bool {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	if ip, err := netip.ParseAddr(host); err == nil {
-		for _, a := range p.IPs {
-			if a == ip.Unmap() {
-				return true
-			}
-		}
-		return false
-	}
-	dns := strings.ToLower(p.DNSName)
-	return host != "" && (host == dns || host == strings.ToLower(p.Name()) || host == strings.ToLower(p.HostName))
+// Has: ip, as text, is one of the peer's addresses.
+func (p Peer) Has(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	return err == nil && slices.Contains(p.IPs, a.Unmap())
 }
 
 // Path is how traffic to the peer flows: "direct, LAN" (its address in use
@@ -109,26 +101,84 @@ func (p Peer) Path() string {
 	return ""
 }
 
-// People are the owners of the devices, one for each device; a tagged one has none.
+// suffix is this tailnet's, from this machine's own name when Tailscale gives none.
+func (s *Status) suffix() string {
+	suffix := plainHost(s.Suffix)
+	if suffix == "" { // this machine is on this tailnet
+		_, suffix, _ = strings.Cut(strings.ToLower(s.Self.DNSName), ".")
+	}
+	return suffix
+}
+
+// People are the owners of the devices, one for each device; a tagged one has
+// none. A device whose DNSName is not of this tailnet is shared from another.
 func (s *Status) People() (out []Who) {
-	for _, p := range append([]Peer{s.Self}, s.Peers...) {
+	suffix := s.suffix()
+	for _, p := range s.all() {
 		if p.Login != "" {
 			out = append(out, Who{Login: p.Login, Node: p.DNSName, StableID: p.ID,
-				Shared: s.Suffix != "" && !strings.HasSuffix(strings.ToLower(p.DNSName), "."+strings.ToLower(s.Suffix))})
+				Shared: suffix != "" && !strings.HasSuffix(strings.ToLower(p.DNSName), "."+suffix)})
 		}
 	}
 	return out
 }
 
-// Find returns the peer that is host, if any.
-func (s *Status) Find(host string) (Peer, bool) {
-	for _, p := range s.Peers {
-		if p.Has(host) {
-			return p, true
+// Named is every device, this one too, that host means: by its address, its
+// DNSName, or that name without this tailnet's suffix. HostName never counts:
+// a machine gives it to itself, and several can have the same one.
+func (s *Status) Named(host string) (l []Peer) {
+	host = plainHost(host)
+	ip := net.ParseIP(host) != nil
+	suffix := s.suffix()
+	for _, p := range s.all() {
+		dns := strings.ToLower(p.DNSName)
+		short := suffix != "" && dns == host+"."+suffix
+		if ip && p.Has(host) || !ip && host != "" && (dns == host || short) {
+			l = append(l, p)
 		}
+	}
+	return l
+}
+
+// Device is the one device that host means, see Named; none when several do.
+func (s *Status) Device(host string) (Peer, bool) {
+	if l := s.Named(host); len(l) == 1 {
+		return l[0], true
 	}
 	return Peer{}, false
 }
+
+// Alike is every device whose DNSName begins as host does, up to the first
+// dot; one shared in from another tailnet too. It is for asking a person which
+// one they mean, not for choosing.
+func (s *Status) Alike(host string) (l []Peer) {
+	host = plainHost(host)
+	if net.ParseIP(host) != nil {
+		return nil
+	}
+	first, _, _ := strings.Cut(host, ".")
+	for _, p := range s.all() {
+		if n, _, _ := strings.Cut(strings.ToLower(p.DNSName), "."); n != "" && n == first {
+			l = append(l, p)
+		}
+	}
+	return l
+}
+
+// Claims is every device that calls itself host. It is for asking a person, too.
+func (s *Status) Claims(host string) (l []Peer) {
+	host = plainHost(host)
+	for _, p := range s.all() {
+		if host != "" && strings.EqualFold(p.HostName, host) {
+			l = append(l, p)
+		}
+	}
+	return l
+}
+
+func (s *Status) all() []Peer { return append([]Peer{s.Self}, s.Peers...) }
+
+func plainHost(host string) string { return strings.TrimSuffix(strings.ToLower(host), ".") }
 
 // Statuser reads this device's tailnet status.
 type Statuser interface {
@@ -174,7 +224,8 @@ func (c CLI) Status(ctx context.Context, peers bool) (*Status, error) {
 
 func parseStatus(r io.Reader) (*Status, error) {
 	type peer struct {
-		ID, HostName, DNSName, OS string
+		ID                        string
+		HostName, DNSName, OS     string
 		TailscaleIPs              []netip.Addr
 		Online                    bool
 		CurAddr, Relay, PeerRelay string

@@ -57,9 +57,9 @@ func cleanupCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	c.timeout = 75 * time.Minute // a pass walks every agent's work and caches; fleetd bounds it at an hour
+	c.Timeout = 75 * time.Minute // a pass walks every agent's work and caches; fleetd bounds it at an hour
 	var rep fleetapi.CleanupReport
-	if err := c.do("POST", fleetapi.PathCleanup, fleetapi.CleanupRequest{DryRun: dry}, &rep); err != nil {
+	if err := c.Do("POST", fleetapi.PathCleanup, fleetapi.CleanupRequest{DryRun: dry}, &rep); err != nil {
 		return err
 	}
 	if asJSON {
@@ -88,9 +88,9 @@ func cleanupReleaseCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	c.timeout = 25 * time.Minute // fleetd bounds a release at 20m
+	c.Timeout = 25 * time.Minute // fleetd bounds a release at 20m
 	var out []fleetapi.WorktreeRelease
-	if err := c.do("POST", fleetapi.PathCleanupRelease, fleetapi.CleanupRelease{Target: pos[0], Drop: drop}, &out); err != nil {
+	if err := c.Do("POST", fleetapi.PathCleanupRelease, fleetapi.CleanupRelease{Target: pos[0], Drop: drop}, &out); err != nil {
 		return err
 	}
 	if asJSON {

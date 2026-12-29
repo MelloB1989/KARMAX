@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 const accessUse = `access [--json] | access admin <device> | access lend <device> <agent>… | access unlend <device> <agent>… | access revoke <device> | access explain <login> [api] | access log [--login L] [-n N] | access check [customize.yaml]`
@@ -54,7 +55,7 @@ func accessCmd(args []string) error {
 	}
 	var l fleetapi.AccessList
 	if len(pos) == 0 {
-		if err := c.do("GET", fleetapi.PathAccess, nil, &l); err != nil {
+		if err := c.Do("GET", fleetapi.PathAccess, nil, &l); err != nil {
 			return err
 		}
 	} else {
@@ -62,7 +63,7 @@ func accessCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := c.do("POST", fleetapi.PathAccess, ch, &l); err != nil {
+		if err := c.Do("POST", fleetapi.PathAccess, ch, &l); err != nil {
 			return err
 		}
 	}
@@ -148,7 +149,7 @@ func seenAgo(t, now time.Time) string {
 }
 
 // accessExplain says what somebody may do, and by which line of customize.yaml.
-func accessExplain(c *client, pos []string, asJSON bool) error {
+func accessExplain(c *hosts.Conn, pos []string, asJSON bool) error {
 	if len(pos) < 1 || len(pos) > 2 {
 		return errors.New("usage: fleetctl access explain <login> [api]")
 	}
@@ -157,7 +158,7 @@ func accessExplain(c *client, pos []string, asJSON bool) error {
 		q.Set("api", pos[1])
 	}
 	var x fleetapi.AccessExplained
-	if err := c.do("GET", fleetapi.PathAccessExplain+"?"+q.Encode(), nil, &x); err != nil {
+	if err := c.Do("GET", fleetapi.PathAccessExplain+"?"+q.Encode(), nil, &x); err != nil {
 		return err
 	}
 	if asJSON {
@@ -184,7 +185,7 @@ func accessExplain(c *client, pos []string, asJSON bool) error {
 }
 
 // accessLog is who used what with a group's rights.
-func accessLog(c *client, login string, n int, asJSON bool) error {
+func accessLog(c *hosts.Conn, login string, n int, asJSON bool) error {
 	q := url.Values{}
 	if login != "" {
 		q.Set("login", login)
@@ -193,7 +194,7 @@ func accessLog(c *client, login string, n int, asJSON bool) error {
 		q.Set("n", strconv.Itoa(n))
 	}
 	var l []fleetapi.AccessUse
-	if err := c.do("GET", fleetapi.PathAccessLog+"?"+q.Encode(), nil, &l); err != nil {
+	if err := c.Do("GET", fleetapi.PathAccessLog+"?"+q.Encode(), nil, &l); err != nil {
 		return err
 	}
 	if asJSON {
@@ -212,7 +213,7 @@ func accessLog(c *client, login string, n int, asJSON bool) error {
 
 // accessCheck asks fleetd what is wrong with a customize.yaml: the one it
 // reads, or a file here that is not in place yet.
-func accessCheck(c *client, pos []string) error {
+func accessCheck(c *hosts.Conn, pos []string) error {
 	if len(pos) > 1 {
 		return errors.New("usage: fleetctl access check [customize.yaml]")
 	}
@@ -223,9 +224,9 @@ func accessCheck(c *client, pos []string) error {
 		if rerr != nil {
 			return rerr
 		}
-		err = c.do("POST", fleetapi.PathAccessCheck, fleetapi.AccessCheck{Text: string(b)}, &x)
+		err = c.Do("POST", fleetapi.PathAccessCheck, fleetapi.AccessCheck{Text: string(b)}, &x)
 	} else {
-		err = c.do("GET", fleetapi.PathAccessCheck, nil, &x)
+		err = c.Do("GET", fleetapi.PathAccessCheck, nil, &x)
 	}
 	switch {
 	case err != nil:
