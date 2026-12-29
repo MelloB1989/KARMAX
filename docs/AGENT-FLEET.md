@@ -342,6 +342,8 @@ A task that a person gave by hand has no session behind it: its questions go to 
 task. The same holds for a question held for an agent that is away: after `question_escalate` the orchestrator has it. A sandbox agent's
 question on a guest's task stays with the guest.
 
+An agent's message held for a receiver longer than `thresholds.held_alert_after` is told to the orchestrator, not to your phone.
+
 Nothing is lost while the orchestrator is off: its messages are held, over a restart of fleetd too, and the operators see one line in the app,
 without a push, until it is back. `notifications.agent_questions: people` in fleet.yaml brings back the notices to people and the alert to
 your phone ([FLEET-ACCESS.md](FLEET-ACCESS.md#agent-questions)).
