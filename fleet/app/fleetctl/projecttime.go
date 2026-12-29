@@ -45,6 +45,14 @@ func shortTime(secs int64) string {
 	}
 }
 
+func openedNames(us []fleetapi.SkillUse) string {
+	var out []string
+	for _, u := range us {
+		out = append(out, u.Skill)
+	}
+	return strings.Join(out, ", ")
+}
+
 // printProjectTime writes a project's time in at most 80 columns, its times in zone.
 func printProjectTime(w io.Writer, t fleetapi.ProjectTime, zone *time.Location) {
 	const day = "2 Jan 15:04"
@@ -78,10 +86,24 @@ func printProjectTime(w io.Writer, t fleetapi.ProjectTime, zone *time.Location) 
 		fmt.Fprintf(w, "  No times came from: %s\n", cut(strings.Join(t.Missing, ", "), 57))
 	}
 	if len(t.Tasks) > 0 {
-		fmt.Fprintf(w, "\n%-40s %8s %8s %8s %8s\n", "TASK", "QUEUED", "WORKED", "WAITED", "REWORKS")
+		fmt.Fprintf(w, "\n%-27s %7s %7s %7s %7s  %s\n", "TASK", "QUEUED", "WORKED", "WAITED", "REWORKS", "SKILLS OPENED")
+		var not []string
 		for _, k := range t.Tasks {
-			fmt.Fprintf(w, "%-40s %8s %8s %8s %8d\n", cut(cmp.Or(k.Item, k.Task, "(outside the plan)"), 40), shortTime(k.Queued), shortTime(k.Worked), shortTime(k.Waited), k.Reworks)
+			name, opened := cmp.Or(k.Item, k.Task, "(outside the plan)"), "not known"
+			if k.Skills != nil && k.Skills.ReadAt != nil {
+				opened = cmp.Or(openedNames(k.Skills.Opened), "none")
+				if len(k.Skills.NotOpened) > 0 {
+					not = append(not, cut(fmt.Sprintf("  %s: %s", cut(name, 27), strings.Join(k.Skills.NotOpened, ", ")), 80))
+				}
+			}
+			fmt.Fprintf(w, "%-27s %7s %7s %7s %7d  %s\n", cut(name, 27), shortTime(k.Queued), shortTime(k.Worked), shortTime(k.Waited), k.Reworks, cut(opened, 19))
 		}
+		if len(not) > 0 {
+			fmt.Fprintf(w, "\nSkills given but not opened\n%s\n", strings.Join(not, "\n"))
+		}
+	}
+	if len(t.LeadSkills) > 0 {
+		fmt.Fprintf(w, "\n%s\n", cut("Skills the lead opened: "+openedNames(t.LeadSkills), 80))
 	}
 	if len(t.Waits) > 0 {
 		fmt.Fprint(w, "\nThe longest waits\n")

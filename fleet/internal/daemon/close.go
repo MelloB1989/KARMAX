@@ -244,6 +244,7 @@ func (f *Fleet) keepLead(ctx context.Context, p ledger.Project, a *ledger.LeadAr
 	if lost != nil {
 		errs = append(errs, "the transcript: "+lost.Error())
 	}
+	f.keepLeadSkillsOf(p, file) // skillsused.go
 	screen, _ := os.ReadFile(filepath.Join(k.Kept, "screen.txt"))
 	turns, _ := keptTurns(file)
 	k.LastLine, k.Error = lastLine(turns, string(screen)), strings.Join(errs, "; ")

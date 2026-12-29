@@ -21,13 +21,14 @@ func TestProjectTimeFitsATerminalOf80Columns(t *testing.T) {
 		Parts: []fleetapi.TimePart{{Kind: "agents", Seconds: 12000}, {Kind: "ready", Seconds: 45}, {Kind: "not_given", Seconds: 7200}, {Kind: "jobs_queued", Seconds: 600}, {Kind: "jobs_running", Seconds: 5400},
 			{Kind: "lead_answer", Seconds: 10380}, {Kind: "person", Seconds: 3600}, {Kind: "lead", Unknown: true}, {Kind: "pipelines.ci", Seconds: 1500},
 			{Kind: "not_recorded", Seconds: 1200}, {Kind: "closed", Seconds: 900}, {Kind: "nobody", Unknown: true}},
-		Tasks: []fleetapi.TimeTask{{Item: "count", Task: "T1", Queued: 45, Worked: 7200, Waited: 6780, Reworks: 1},
+		Tasks: []fleetapi.TimeTask{{Item: "count", Task: "T1", Queued: 45, Worked: 7200, Waited: 6780, Reworks: 1, Skills: &fleetapi.TaskSkills{ReadAt: &rec, Given: []string{"go-test", "postgres"},
+			Opened: []fleetapi.SkillUse{{Skill: "go-test", First: rec, Times: 2}, {Skill: "worktrunk", First: rec, Times: 1}}, NotOpened: []string{"postgres"}}},
 			{Task: "20260302-a-task-outside-of-the-plan-with-a-very-long-name-1a2b", Worked: 4800, Waited: 3600}},
 		Waits: []fleetapi.TimeWait{
 			{Kind: "lead_answer", Item: "count", Task: "T1", What: "question", From: at(9, 24), To: at(11, 17), Seconds: 6780},
 			{Kind: "person", What: "approval 7 (merge)", From: at(12, 0), To: at(13, 0), Seconds: 3600},
 			{Kind: "pipelines.ci", What: "a run whose name is much longer than the line has room for, so it is cut there", From: at(17, 0), To: at(18, 5), Seconds: 3900, Open: true}},
-		Missing: []string{"reviews"}}, time.FixedZone("IST", 330*60))
+		Missing: []string{"reviews"}, LeadSkills: []fleetapi.SkillUse{{Skill: "grilling", First: rec, Times: 1}}}, time.FixedZone("IST", 330*60))
 	const file = "testdata/project_time.golden"
 	if *updateTime {
 		if err := os.WriteFile(file, b.Bytes(), 0o644); err != nil {

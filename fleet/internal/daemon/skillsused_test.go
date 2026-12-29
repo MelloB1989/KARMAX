@@ -1,0 +1,229 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/agent"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+)
+
+func opens(id, skill string, at time.Time) string {
+	return fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"role":"assistant","content":[{"type":"tool_use","id":%q,"name":"Skill","input":{"skill":%q}}]}}`+"\n",
+		at.UTC().Format(time.RFC3339Nano), id, skill)
+}
+
+func fails(id string) string {
+	return fmt.Sprintf(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":%q,"is_error":true}]}}`+"\n", id)
+}
+
+// skillsTask is T1 on agent-03 of the operator's, given edit-video.
+func skillsTask(t *testing.T) (*Fleet, *box) {
+	t.Helper()
+	f, boxes, _ := newFleet(t)
+	withSkills(t, f)
+	f.Tick(t.Context(), t0)
+	_, err := f.Run(t.Context(), RunRequest{Brief: "cut the video", Task: "T1", Agent: "agent-03", Skills: []string{"edit-video"}}, t0)
+	ok(t, err)
+	return f, boxes["agent-03"]
+}
+
+func skillsNow(t *testing.T, f *Fleet, task string) *fleetapi.TaskSkills {
+	t.Helper()
+	r, err := f.Result(task)
+	ok(t, err)
+	return r.Skills
+}
+
+func lastReport(t *testing.T, f *Fleet, task string) string {
+	t.Helper()
+	r, err := f.Result(task)
+	ok(t, err)
+	if len(r.Reports) == 0 {
+		t.Fatal("no reports")
+	}
+	return r.Reports[len(r.Reports)-1].Text
+}
+
+func opened(s *fleetapi.TaskSkills) string {
+	var out []string
+	for _, u := range s.Opened {
+		out = append(out, fmt.Sprintf("%s %d", u.Skill, u.Times))
+	}
+	return strings.Join(out, ", ")
+}
+
+func TestAReportSaysWhichGivenSkillWasNotOpened(t *testing.T) {
+	t.Parallel()
+	f, b := skillsTask(t)
+	if s := skillsNow(t, f, "T1"); s == nil || s.ReadAt != nil || !slices.Equal(s.Given, []string{"edit-video"}) || len(s.NotOpened) != 0 {
+		t.Fatalf("before its session was read: %+v", s)
+	}
+	const note = "[fleetd] given but not opened: edit-video"
+	tell := func(text, kind string, at time.Time) string {
+		t.Helper()
+		ok(t, f.TellKind(t.Context(), "agent-03", "operator", text, kind, at))
+		return lastReport(t, f, "T1")
+	}
+	// It opened another, and tried this one in vain.
+	b.transcript["s-agent-03"] = opens("c1", "worktrunk", minute(1)) + opens("c2", "edit-video", minute(2)) + fails("c2")
+	if got := tell("halfway", "progress", minute(3)); strings.Contains(got, "not opened") {
+		t.Errorf("a progress note got the line: %q", got)
+	}
+	if got := tell("cut it. done", "", minute(4)); !strings.Contains(got, note) {
+		t.Errorf("the report says %q", got)
+	}
+	if s := skillsNow(t, f, "T1"); opened(s) != "worktrunk 1" || !slices.Equal(s.NotOpened, []string{"edit-video"}) || s.ReadAt == nil {
+		t.Errorf("after the report: %+v", s)
+	}
+	// Then it did open it, twice; what was read before does not count again.
+	b.transcript["s-agent-03"] += opens("c3", "edit-video", minute(5)) + opens("c4", "edit-video", minute(6))
+	if got := tell("cut it again. done", "", minute(7)); strings.Contains(got, "not opened") {
+		t.Errorf("the second report says %q", got)
+	}
+	s := skillsNow(t, f, "T1")
+	if opened(s) != "worktrunk 1, edit-video 2" || len(s.NotOpened) != 0 || !s.Opened[1].First.Equal(minute(5)) {
+		t.Errorf("after the second report: %+v", s)
+	}
+}
+
+func TestATranscriptThatCannotBeReadSaysNothing(t *testing.T) {
+	t.Parallel()
+	f, b := skillsTask(t)
+	b.transcript["s-agent-03"] = opens("c1", "worktrunk", minute(1))
+	inner := f.box
+	f.box = func(name string) Box { return noPull{inner(name)} }
+	ok(t, f.Tell(t.Context(), "agent-03", "operator", "all is done", minute(2)))
+	if got, s := lastReport(t, f, "T1"), skillsNow(t, f, "T1"); strings.Contains(got, "not opened") || s.ReadAt != nil || len(s.NotOpened) != 0 {
+		t.Errorf("report %q, skills %+v", got, s)
+	}
+}
+
+type noPull struct{ Box }
+
+func (noPull) PullTranscript(context.Context, string) (*agent.Transcript, error) {
+	return nil, errors.New("the container is away")
+}
+
+func TestSkillsStayWhenTheSessionIsGone(t *testing.T) {
+	t.Parallel()
+	f, b := skillsTask(t)
+	b.transcript["s-agent-03"] = opens("c0", "edit-video", minute(-5)) + opens("c1", "worktrunk", minute(1)) + opens("c2", "worktrunk", minute(9))
+	ok(t, f.Done("agent-03", "T1", "done", "", "", minute(5)))
+	f.Tick(t.Context(), minute(10))
+	f.Settle()
+	if !slices.Contains(b.snapshotCalls(), "delete s-agent-03") {
+		t.Fatalf("the session was not archived: %q", b.snapshotCalls())
+	}
+	delete(b.transcript, "s-agent-03")
+	// edit-video was open already when the task began; what came after its close is not its.
+	s := skillsNow(t, f, "T1")
+	if opened(s) != "edit-video 0, worktrunk 1" || !s.Opened[0].Early || s.Opened[1].Early || len(s.NotOpened) != 0 {
+		t.Errorf("%+v", s)
+	}
+}
+
+func TestSubagentsSkillsCount(t *testing.T) {
+	t.Parallel()
+	f, _ := skillsTask(t)
+	ok(t, f.keepSkills(&agent.Transcript{Main: []byte(opens("c1", "worktrunk", minute(1))), Sub: map[string][]byte{
+		"subagents/agent-1.jsonl":     []byte(opens("c2", "edit-video", minute(2))),
+		"subagents/agent-1.meta.json": []byte("{}"),
+	}}, []string{"T1"}, minute(3)))
+	if s := skillsNow(t, f, "T1"); opened(s) != "worktrunk 1, edit-video 1" {
+		t.Errorf("%+v", s)
+	}
+}
+
+// readingDesk is a lead's desk with transcripts to read a part of.
+type readingDesk struct {
+	*closeDesk
+	from []int64
+}
+
+func (d *readingDesk) TranscriptFrom(_ context.Context, _, id string, from int64, limit int) ([]byte, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	b, ok := d.transcripts[id]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	d.from = append(d.from, from)
+	rest := b[min(int(from), len(b)):]
+	return []byte(rest[:min(limit, len(rest))]), nil
+}
+
+func TestProjectTimeShowsTheSkillsOfTasksAndLead(t *testing.T) {
+	t.Parallel()
+	f, boxes, fd, _ := projectFleet(t, shopPlan)
+	withSkills(t, f)
+	first := opens("l1", "grilling", minute(1))
+	d := &readingDesk{closeDesk: &closeDesk{fakeDesk: fd, f: f, session: "lead-1", transcripts: map[string]string{"lead-1": first + `{"type":"assis`}}}
+	f.SetLeadDesk(d)
+	_, err := f.AddProject(t.Context(), fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0)
+	ok(t, err)
+	f.Settle()
+	_, err = f.db.SetLeadSession("shop", "lead-1")
+	ok(t, err)
+	cart := planTask(t, f, "cart")
+	ft, err := f.db.Task(cart.Task)
+	ok(t, err)
+	boxes[ft.Agent].transcript["s-"+ft.Agent] = opens("c1", "worktrunk", minute(1))
+	report := func(at time.Time) {
+		t.Helper()
+		var held *Held
+		if err := f.Tell(t.Context(), ft.Agent, "lead-shop", "the cart is built. done", at); err != nil && !errors.As(err, &held) {
+			t.Fatal(err)
+		}
+		f.Settle()
+	}
+	report(minute(2))
+	if got := lastReport(t, f, cart.Task); !strings.Contains(got, "[fleetd] given but not opened: postgres") {
+		t.Errorf("the lead is told %q", got)
+	}
+	at := func() (*fleetapi.TaskSkills, []fleetapi.SkillUse) {
+		t.Helper()
+		pt, err := f.ProjectTime(t.Context(), "shop", minute(30))
+		ok(t, err)
+		for _, k := range pt.Tasks {
+			if k.Item == "cart" {
+				return k.Skills, pt.LeadSkills
+			}
+		}
+		t.Fatalf("no cart in %+v", pt.Tasks)
+		return nil, nil
+	}
+	s, lead := at()
+	if s == nil || opened(s) != "worktrunk 1" || !slices.Equal(s.NotOpened, []string{"postgres"}) || len(lead) != 1 || lead[0].Skill != "grilling" {
+		t.Errorf("task %+v, lead %+v", s, lead)
+	}
+	// The lead's transcript is read on from where the last look ended, its half line whole by now.
+	d.mu.Lock()
+	d.transcripts["lead-1"] = first + opens("l2", "grilling", minute(3))
+	d.from = nil
+	d.mu.Unlock()
+	report(minute(4))
+	if _, lead = at(); len(lead) != 1 || lead[0].Times != 2 || !slices.Equal(d.from, []int64{int64(len(first))}) {
+		t.Errorf("lead %+v, read from %v, want %d", lead, d.from, len(first))
+	}
+}
+
+func TestAClosedProjectKeepsItsLeadsSkills(t *testing.T) {
+	t.Parallel()
+	f, d, _ := doneShop(t)
+	d.session, d.transcript = "lead-1", opens("l1", "grilling", minute(1))
+	p, err := f.db.Project("shop")
+	ok(t, err)
+	ok(t, f.closeNow(t.Context(), *p, minute(5)))
+	pt, err := f.ProjectTime(t.Context(), "shop", minute(6))
+	ok(t, err)
+	if len(pt.LeadSkills) != 1 || pt.LeadSkills[0].Skill != "grilling" {
+		t.Errorf("%+v", pt.LeadSkills)
+	}
+}

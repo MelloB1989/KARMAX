@@ -18,6 +18,8 @@ type ProjectTime struct {
 	Tasks       []TimeTask `json:"tasks"`
 	Waits       []TimeWait `json:"waits"`             // the longest, longest first
 	Missing     []string   `json:"missing,omitempty"` // extensions that did not give their times
+	// LeadSkills are the skills the lead opened, as of the last task that reported to it or the project's close.
+	LeadSkills []SkillUse `json:"lead_skills,omitempty"`
 }
 
 // Parts of a project's time. An extension's are "<extension>.<kind>".
@@ -52,6 +54,8 @@ type TimeTask struct {
 	Worked   int64 `json:"worked"`
 	Waited   int64 `json:"waited"`
 	Reworks  int   `json:"reworks"` // how often it was worked on again after it was reported done or closed
+	// Skills is what its agents opened; given and not opened is of its latest fleet task. Nil when nothing is known.
+	Skills *TaskSkills `json:"skills,omitempty"`
 }
 
 // TimeWait is one wait.
