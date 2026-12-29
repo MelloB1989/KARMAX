@@ -1057,7 +1057,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		res, err := ops.Result(r.PathValue("id"))
 		if p, ok := leadOf(r); ok && err == nil {
-			if l, ok := ops.(leadReader); ok {
+			if l, err := opsAs[leadReader](ops); err == nil {
 				l.LeadRead(p, res.Task.ID, res.Reports)
 			}
 		}

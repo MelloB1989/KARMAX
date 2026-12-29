@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/exthost"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 )
@@ -69,3 +70,39 @@ func TestOnlyLayerEmbedsOps(t *testing.T) {
 		})
 	}
 }
+
+// What fleetd can do beyond Ops is asked for through opsAs, innerOps or layerOf: in the real fleetd ops is a layer, which
+// has none of it, and asking ops itself is never answered.
+func TestNothingAsksALayerForMoreThanOps(t *testing.T) {
+	t.Parallel()
+	ps, err := parser.ParseDir(token.NewFileSet(), ".", func(f fs.FileInfo) bool {
+		return !strings.HasSuffix(f.Name(), "_test.go") && f.Name() != "layer.go"
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ps {
+		for file, f := range p.Files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				a, ok := n.(*ast.TypeAssertExpr)
+				if !ok {
+					return true
+				}
+				name := ""
+				switch x := a.X.(type) {
+				case *ast.Ident:
+					name = x.Name
+				case *ast.SelectorExpr:
+					name = x.Sel.Name
+				}
+				if to, _ := a.Type.(*ast.Ident); strings.EqualFold(name, "ops") && (to == nil || to.Name != "layered") {
+					t.Errorf("%s asks a layer itself: use opsAs", file)
+				}
+				return true
+			})
+		}
+	}
+}
+
+// And the daemon has it.
+var _ leadReader = (*daemon.Fleet)(nil)

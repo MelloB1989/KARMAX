@@ -119,7 +119,7 @@ func TestALeadsResultIsNotedAsRead(t *testing.T) {
 	t.Parallel()
 	f, tok := leadHandler()
 	var read []string
-	h := Handler(readFake{leadFake{f}, &read}, tok, nil)
+	h := Handler(WithKarmaxNotes(WithSkills(readFake{leadFake{f}, &read}, nil), ""), tok, nil) // as fleetd wraps it
 	for _, c := range [][2]string{{"full", "T-own"}, {"lead-token", "T-web"}, {"lead-token", "T-own"}} {
 		do(t, h, "GET", "/v1/tasks/"+c[1], c[0], "")
 	}

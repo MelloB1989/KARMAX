@@ -25,6 +25,8 @@ const (
 	shellsNudge = "shells:"
 	// leadIdleMost is how many things one message names.
 	leadIdleMost = 20
+	// leadUpAgain is how long after a notice to the operator that did not go out the next try is.
+	leadUpAgain = 5 * time.Minute
 )
 
 // leadIdlePauses is how long after the last word of a thing the next one comes while nothing is done with it: the lead
@@ -100,8 +102,9 @@ func (f *Fleet) nudgeLead(ctx context.Context, p ledger.Project, now time.Time) 
 		is[i.key] = ledger.LeadNudge{Told: n.Told + 1, At: now}
 		if n.Told < len(leadIdlePauses)-1 {
 			lead, was[i.key] = append(lead, i), n
-		} else if !i.up {
+		} else if !i.up { // until the notice is out it is due again
 			up = append(up, i)
+			is[i.key] = ledger.LeadNudge{Told: n.Told, At: now.Add(leadUpAgain - leadIdlePauses[n.Told])}
 		}
 	}
 	running := ""
@@ -118,9 +121,13 @@ func (f *Fleet) nudgeLead(ctx context.Context, p ledger.Project, now time.Time) 
 		f.Log("ledger: what the idle lead of %s is told: %v", p.ID, err)
 		return
 	}
-	if len(up) > 0 {
-		f.alert(ctx, p.Lead, fmt.Sprintf("project %s: its lead was told %d times of these, and nothing was done with them:%s\nWrite to it, or bring it back with: fleetctl project lead %s --restart",
-			p.ID, len(leadIdlePauses)-1, itemLines(up, false, now), p.ID))
+	if len(up) > 0 && f.alertOut(ctx, p.Lead, fmt.Sprintf("project %s: its lead was told %d times of these, and nothing was done with them:%s\nWrite to it, or bring it back with: fleetctl project lead %s --restart",
+		p.ID, len(leadIdlePauses)-1, itemLines(up, false, now), p.ID)) {
+		out := map[string]ledger.LeadNudge{}
+		for _, i := range up {
+			out[i.key] = ledger.LeadNudge{Told: len(leadIdlePauses), At: now}
+		}
+		f.logErr("what the operator was told of the lead of "+p.ID, f.db.SetLeadNudges(p.ID, out))
 	}
 	if len(lead) == 0 {
 		return

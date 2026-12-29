@@ -501,3 +501,32 @@ func TestTheReminderHasItsOwnSwitch(t *testing.T) {
 		t.Errorf("told at %v though switched off", at)
 	}
 }
+
+// The one notice to the operator is kept until it is out, and the lead is not told again meanwhile.
+func TestTheNoticeOfAnIdleLeadIsKeptUntilItIsOut(t *testing.T) {
+	t.Parallel()
+	f, d, _, p := idleFleet(t)
+	writes(t, f, p.Lead, "", "finished", after(1))
+	wakes(f, after(2))
+	tries := 0
+	out := &deafNotify{outbox: &outbox{}, down: true, during: func() { tries++ }}
+	f.notify = out
+	if at, _ := nudges(t, f, d, p, 2, 211); len(at) != 3 { // the operator is due at 192
+		t.Fatalf("the lead was told at %v", at)
+	}
+	if tries != 4 || len(out.alerts) != 0 {
+		t.Fatalf("%d tries by 211, want one in 5 minutes; told %q", tries, out.alerts)
+	}
+	g, err := New(f.cfg, f.db, f.box, f.push, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.SetLeadDesk(d)
+	out.down = false
+	if at, _ := nudges(t, g, d, p, 212, 400); len(at) != 0 {
+		t.Errorf("the lead was told again at %v", at)
+	}
+	if len(out.alerts) != 1 || !strings.Contains(out.alerts[0], "task T1") {
+		t.Errorf("told %q", out.alerts)
+	}
+}

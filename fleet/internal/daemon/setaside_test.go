@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -277,6 +278,96 @@ func TestASetAsideAtNightIsToldInTheMorning(t *testing.T) {
 				if !strings.Contains(l[i], w) {
 					t.Errorf("told %q, want %q", l[i], w)
 				}
+			}
+		})
+	}
+}
+
+// deafNotify is a way to the operator that fails while it is down; during runs while a notice is on its way.
+type deafNotify struct {
+	*outbox
+	down   bool
+	during func()
+}
+
+func (d *deafNotify) Notify(ctx context.Context, text string) error {
+	if d.during != nil {
+		d.during()
+	}
+	if d.down {
+		return errors.New("no way out")
+	}
+	return d.outbox.Notify(ctx, text)
+}
+
+// A notice that does not go out is kept until it does, over a restart too, and goes out once.
+func TestTheNoticesOfASetAsideAgentAreKeptUntilTheyAreOut(t *testing.T) {
+	t.Parallel()
+	f, boxes := newPool(t)
+	a := asking(f, boxes, sayRefused)
+	out := &deafNotify{outbox: &outbox{}, down: true}
+	f.notify = out
+	told := func(want ...string) {
+		t.Helper()
+		if len(out.alerts) != len(want) {
+			t.Fatalf("told %q, want %q", out.alerts, want)
+		}
+		for i, w := range want {
+			if !strings.Contains(out.alerts[i], w) {
+				t.Fatalf("told %q, want %q", out.alerts, want)
+			}
+		}
+	}
+	f.setAside(t.Context(), "agent-01", t0)
+	f.checkLogins(after(1))
+	f.loginWG.Wait()
+	told()
+	g, err := New(f.cfg, f.db, f.box, f.push, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.down = false
+	for m := 2; m < 4; m++ {
+		g.checkLogins(after(m).Add(-30 * time.Second))
+		g.loginWG.Wait()
+	}
+	told("is set aside")
+	out.down = true
+	a.answer(sayGood)
+	g.loginWorked(t.Context(), "agent-01", after(5))
+	told("is set aside")
+	out.down = false
+	for m := 6; m < 9; m++ {
+		g.checkLogins(after(m))
+		g.loginWG.Wait()
+	}
+	told("is set aside", "works again")
+}
+
+func TestAnAgentBackWhileItsNoticeIsOnItsWay(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		down bool
+		want int
+	}{"it goes out, and the word that it is back": {false, 2}, "it does not, and there is nothing to say": {true, 0}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, boxes := newPool(t)
+			asking(f, boxes, sayGood)
+			out := &deafNotify{outbox: &outbox{}, down: c.down}
+			out.during = func() {
+				out.during = nil
+				f.loginWorked(t.Context(), "agent-01", t0)
+			}
+			f.notify = out
+			f.setAside(t.Context(), "agent-01", t0)
+			out.down = false
+			for m := 1; m < 4; m++ {
+				f.checkLogins(after(m))
+				f.loginWG.Wait()
+			}
+			if len(out.alerts) != c.want {
+				t.Errorf("told %q", out.alerts)
 			}
 		})
 	}

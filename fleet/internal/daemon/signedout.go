@@ -57,6 +57,7 @@ type loginWatch struct {
 	unsure           time.Time // since when the tries of an account set aside get no answer
 	tried            time.Time
 	trying           bool
+	saying           bool // sayAside has a notice on its way
 }
 
 // began is when the account's refusals began, or zero.
@@ -477,28 +478,44 @@ func (f *Fleet) setAside(ctx context.Context, name string, now time.Time) {
 	f.sayAside(context.WithoutCancel(ctx), account, now)
 }
 
-// sayAside tells you once that an account is set aside, or that one you were told of is back. In the quiet hours it says
-// nothing: checkLogins comes again, and what is over by the morning needs no word.
+// sayAside tells you once that an account is set aside, or that one you were told of is back. What does not go out is kept,
+// and checkLogins comes again; so it does after the quiet hours, in which nothing is said: what is over by the morning
+// needs no word.
 func (f *Fleet) sayAside(ctx context.Context, account string, now time.Time) {
 	if !f.cfg.Requests.Awake(now) {
 		return
 	}
+	f.mu.Lock()
+	w := f.login(account)
+	busy := w.saying
+	w.saying = true
+	f.mu.Unlock()
+	if busy {
+		return
+	}
+	defer func() { f.mu.Lock(); f.login(account).saying = false; f.mu.Unlock() }()
 	var aside, back bool
 	f.editLogin(account, func(d *reconcile.DeadLogin) {
-		if d.AsideBack { // you still take it for set aside
-			back = !d.Told() && d.Aside.IsZero()
+		if d.AsideBack && (d.Told() || !d.Aside.IsZero()) { // you still take it for set aside, and it is
 			d.AsideTold, d.AsideBack = d.AsideTold || !d.Aside.IsZero(), false
 		}
-		if !d.Aside.IsZero() && !d.Told() {
-			aside, d.AsideTold = true, true
-		}
+		aside, back = !d.Aside.IsZero() && !d.Told(), d.AsideBack
 	})
 	first, who := f.accountAgents(account)
-	if back {
-		f.alert(ctx, first, who+"'s Claude login works again: it takes tasks")
-	}
-	if aside {
-		f.alert(ctx, first, who+" is set aside: a task could not start there because its Claude login was refused. fleetd tries the login again and again, and new tasks go to other agents until it works. If it does not come back: log its account in again")
+	switch {
+	case back:
+		if f.alertOut(ctx, first, who+"'s Claude login works again: it takes tasks") {
+			f.editLogin(account, func(d *reconcile.DeadLogin) { d.AsideBack = false })
+		}
+	case aside:
+		out := f.alertOut(ctx, first, who+" is set aside: a task could not start there because its Claude login was refused. fleetd tries the login again and again, and new tasks go to other agents until it works. If it does not come back: log its account in again")
+		f.editLogin(account, func(d *reconcile.DeadLogin) {
+			if !out {
+				d.AsideBack = false // back meanwhile, and you never heard of it
+			} else if !d.AsideBack {
+				d.AsideTold = true
+			}
+		})
 	}
 }
 
@@ -563,6 +580,9 @@ func (f *Fleet) loginWorked(ctx context.Context, name string, now time.Time) {
 // loginBack ends a hold by proof, and tells you when nothing of what you were
 // told is left. The workers it disabled go on with their next tick (tickLogin).
 func (f *Fleet) loginBack(ctx context.Context, account string, edit func(*reconcile.DeadLogin), now time.Time) {
+	f.mu.Lock()
+	saying := f.login(account).saying
+	f.mu.Unlock()
 	was, is := f.editLogin(account, edit)
 	if is == was {
 		return
@@ -572,8 +592,9 @@ func (f *Fleet) loginBack(ctx context.Context, account string, edit func(*reconc
 	if !was.Since().IsZero() && is.Since().IsZero() {
 		f.event(name, "fleet.signed_in", "", map[string]string{"account": account})
 	}
-	if was.AsideTold && !was.ProbeTold && !was.SessionTold && !is.Told() && !f.cfg.Requests.Awake(now) {
-		f.editLogin(account, func(d *reconcile.DeadLogin) { d.AsideBack = true })
+	if (was.AsideTold || saying && !was.Aside.IsZero() && is.Aside.IsZero()) && !was.ProbeTold && !was.SessionTold && !is.Told() {
+		f.editLogin(account, func(d *reconcile.DeadLogin) { d.AsideTold, d.AsideBack = false, true })
+		f.sayAside(ctx, account, now)
 	} else if was.Told() && !is.Told() {
 		f.alert(ctx, name, who+"'s Claude login works again: it takes tasks")
 	}
