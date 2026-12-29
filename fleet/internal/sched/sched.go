@@ -18,6 +18,7 @@ type Host struct {
 	CPU      float64  // 0 is untracked, as are MemMB and DiskMB
 	MemMB    int64
 	DiskMB   int64
+	MaxJobs  int // jobs at once; 0 is unlimited
 	Labels   map[string]string
 	Disabled bool
 	Until    time.Time // when the host goes away: a job that may run past it is not placed there; zero is never
@@ -36,13 +37,15 @@ type Ask struct {
 type Job struct {
 	ID       string
 	Task     string
+	Project  string // empty for a task without one: tools, upkeep
 	Agent    string
 	Kind     string // build|test|lint|ci|custom
 	Ask      Ask
 	Cmd      []string
-	Env      []string // names only, passed through from fleetd's environment; each must be in Config.EnvAllow
-	Secrets  []string // secret names, written to the env file by the caller
-	Priority int      // higher runs first
+	Env      []string      // names only, passed through from fleetd's environment; each must be in Config.EnvAllow
+	Secrets  []string      // secret names, written to the env file by the caller
+	Priority int           // higher runs first
+	Usual    time.Duration // how long this job usually takes; 0 is unknown
 	Queued   time.Time
 	Started  time.Time
 	Finished time.Time
@@ -87,7 +90,7 @@ type Config struct {
 	MaxPerTask  int           // concurrent jobs per task; 0 is unlimited
 	MaxPerAgent int           // concurrent jobs per agent; 0 is unlimited
 	AgingStep   time.Duration // a queued job gains one priority per step; 0 means 5m
-	StarveAfter time.Duration // a job waiting this long holds back the jobs behind it; 0 means 30m
+	StarveAfter time.Duration // a job waiting this long gets a host kept for it; 0 means 30m
 	StuckAfter  time.Duration // queue wait that raises a capacity alert; 0 means 10m
 	PlaceGrace  time.Duration // a placing job with no container after this is lost; 0 means 10m
 	OrphanAfter int           // consecutive reconcile ticks without a live container before a job is orphaned; 0 means 2
