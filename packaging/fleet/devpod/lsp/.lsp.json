@@ -8,6 +8,9 @@
       ".go": "go",
       ".mod": "go.mod",
       ".sum": "go.sum"
+    },
+    "env": {
+      "GOMEMLIMIT": "600MiB"
     }
   },
   "typescript": {
@@ -24,6 +27,10 @@
       ".jsx": "javascriptreact",
       ".mjs": "javascript",
       ".cjs": "javascript"
+    },
+    "initializationOptions": {
+      "maxTsServerMemory": 768,
+      "disableAutomaticTypingAcquisition": true
     }
   },
   "python": {
@@ -34,6 +41,9 @@
     "extensionToLanguage": {
       ".py": "python",
       ".pyi": "python"
+    },
+    "env": {
+      "NODE_OPTIONS": "--max-old-space-size=768"
     }
   }
 }

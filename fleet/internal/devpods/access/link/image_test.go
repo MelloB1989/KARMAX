@@ -1,6 +1,7 @@
 package link
 
 import (
+	"cmp"
 	"bufio"
 	"bytes"
 	"context"
@@ -58,11 +59,15 @@ func must(t *testing.T, args ...string) string {
 }
 
 // chat runs a script as what runs in the chat does.
-func (p *pod) chat(script string) (int, string) { return p.as("10002:10002", "", script) }
+func (p *pod) chat(script string) (int, string) { return p.as(first, "", script) }
+
+// The users of the chats "a" and "a2", both of one person.
+const first, second = "10101:10101", "10102:10102"
 
 func (p *pod) as(user, in, script string) (int, string) {
 	p.t.Helper()
-	args := []string{"exec", "-i", "-u", user, "-w", "/home/dev/work"}
+	home := map[string]string{first: "/work/a", second: "/work/a2"}[user]
+	args := []string{"exec", "-i", "-u", user, "-e", "HOME=" + home, "-w", cmp.Or(home, "/")}
 	for _, e := range p.env {
 		args = append(args, "-e", e)
 	}
@@ -82,7 +87,7 @@ func newPod(t *testing.T, more ...string) *pod {
 	t.Cleanup(func() { docker(t, "", "network", "rm", name) })
 
 	cert, both := certificate(t)
-	servers := exec.Command("docker", "run", "-i", "--rm", "--init", "--name", name+"-servers", "--network", name, "--user", "10002:10002", "--memory", "512m",
+	servers := exec.Command("docker", "run", "-i", "--rm", "--init", "--name", name+"-servers", "--network", name, "--user", first, "--memory", "512m",
 		"--network-alias", "github.com", "--network-alias", "api.github.com", "--network-alias", "aws.test", "--network-alias", "model.test",
 		"--entrypoint", "python3", image, "-")
 	quoted, _ := json.Marshal(both)
@@ -111,14 +116,18 @@ func newPod(t *testing.T, more ...string) *pod {
 
 	w := &world{Broker: access.New(time.Now, nil), t: t, asked: make(chan asked, 20)}
 	w.Owner = func(string) string { return "ann" }
-	w.Notify = func(_, _ string, data any) {
+	w.Notify = func(chat, _ string, data any) {
 		if a, ok := data.(devpods.Ask); ok {
-			w.asked <- asked{"a", a}
+			w.asked <- asked{chat, a}
 		}
 	}
 	p := &pod{world: w, name: name, env: []string{"GIT_SSL_CAINFO=/tmp/ca.pem", "SSL_CERT_FILE=/tmp/ca.pem", "AWS_CA_BUNDLE=/tmp/ca.pem", "NODE_EXTRA_CA_CERTS=/tmp/ca.pem", "AWS_ENDPOINT_URL=https://aws.test"}}
-	if code, out := p.as("10002:10002", cert, "cat > /tmp/ca.pem; until [ -S /run/devpod/control.sock ]; do sleep 0.02; done"); code != 0 {
+	setup := "cat > /tmp/ca.pem; chmod 644 /tmp/ca.pem; until [ -S /run/devpod/control.sock ]; do sleep 0.02; done; printf a > /run/devpod/chats/10101; printf a2 > /run/devpod/chats/10102"
+	if code, out := p.as("10001:10001", cert, setup); code != 0 {
 		t.Fatal(code, out)
+	}
+	for user, home := range map[string]string{first: "/work/a", second: "/work/a2"} {
+		must(t, "exec", "-u", user, name, "install", "-d", "-m", "700", home)
 	}
 	t.Logf("from docker run until it answers: %v", time.Since(start).Round(time.Millisecond))
 
@@ -136,7 +145,7 @@ func newPod(t *testing.T, more ...string) *pod {
 		t.Fatal(err)
 	}
 	over := make(chan struct{})
-	go func() { defer close(over); _ = w.Link(ctx, "a", in, out) }()
+	go func() { defer close(over); _ = w.Link(ctx, "ann", in, out) }()
 	t.Cleanup(func() { cancel(); <-over; _ = attach.Wait() })
 
 	t.Cleanup(w.Connect("a", "ann", "pc1"))
@@ -217,7 +226,7 @@ func TestImageGitGhAws(t *testing.T) {
 		t.Fatal(code, out)
 	}
 	// Nothing that was handed over is in a file.
-	p.says(1, "grep -rlE 'madeUpForTests|madeUpSession' /home/dev /tmp /run/devpod/aws-config")
+	p.says(1, "grep -rlE 'madeUpForTests|madeUpSession' /work /tmp /run/devpod/aws-config")
 }
 
 func TestImageExpiredRefusedWiped(t *testing.T) {
@@ -251,7 +260,7 @@ func TestImageExpiredRefusedWiped(t *testing.T) {
 // call gave.
 func (p *pod) turn(call string) string {
 	p.t.Helper()
-	_, out := p.as("10002:10002", "CALL "+call, `ANTHROPIC_BASE_URL=https://model.test CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 timeout 60 \
+	_, out := p.as(first, "CALL "+call, `ANTHROPIC_BASE_URL=https://model.test CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 timeout 60 \
 	claude -p --output-format stream-json --verbose --include-partial-messages --tools Bash,LSP --permission-mode bypassPermissions --setting-sources project \
 	--strict-mcp-config --mcp-config /opt/devpod/mcp.json --plugin-dir /opt/devpod/lsp 3< <(devpod-link login get) 2>&1 | devpod-link mask --stream-json`)
 	return out
@@ -281,7 +290,7 @@ func TestImageTheModelReadsTheReason(t *testing.T) {
 }
 
 func TestImageClaudeWithAReadOnlyRoot(t *testing.T) {
-	p := newPod(t, "--read-only", "--tmpfs", "/tmp:mode=1777", "--tmpfs", "/home/dev:mode=0700,uid=10002,gid=10002", "--tmpfs", "/home/dev/work:mode=0700,uid=10002,gid=10002")
+	p := newPod(t, "--read-only", "--tmpfs", "/tmp:mode=1777", "--tmpfs", "/work:mode=1777")
 	p.login()
 	p.reply(answer(madeUp("first1")))
 	if out := p.turn(whoAmI); !strings.Contains(out, "I was told: ") || !strings.Contains(out, "first1") {
@@ -297,7 +306,7 @@ func TestImageAsksAndHasLanguageServers(t *testing.T) {
 	}
 	p.says(0, `echo '{"compilerOptions":{"strict":true}}' > tsconfig.json; echo 'export const blue: number = 1' > a.ts; echo 'package a; const Blue = 1' > a.go; echo 'module a' > go.mod; echo 'blue: int = 1' > a.py`)
 	for file, name := range map[string]string{"a.ts": "blue", "a.go": "Blue", "a.py": "blue"} {
-		out := p.turn(`LSP {"operation":"documentSymbol","filePath":"/home/dev/work/` + file + `","line":1,"character":1}`)
+		out := p.turn(`LSP {"operation":"documentSymbol","filePath":"/work/a/` + file + `","line":1,"character":1}`)
 		if _, told, _ := strings.Cut(out, "I was told: "); !strings.Contains(told, name) {
 			t.Errorf("%s: %.3000s", file, out)
 		}
@@ -312,7 +321,7 @@ func TestImageIsClosed(t *testing.T) {
 	p.says(0, "ulimit -c; ulimit -Hc; cat /sys/fs/cgroup/memory.swap.max", "0\n0\n0\n")
 	p.says(0, `for c in sudo docker fleetctl karmax kbuild fleet-gh-token git-credential-fleet; do ! command -v $c || exit 1; done; test ! -e /opt/fleet && test ! -e /var/run/docker.sock`)
 	p.says(0, `test -z "$(find / -xdev -perm /6000 -type f 2>/dev/null)"`)
-	p.says(0, `test -z "$(find / -xdev -writable -not -type l -not -path '/home/dev*' -not -path '/proc*' -not -path '/dev/*' -not -path '/sys/*' -not -path /tmp -not -path '/tmp/*' -not -path /var/tmp -not -path /run/lock 2>/dev/null | tee /dev/stderr)"`)
+	p.says(0, `test -z "$(find / -xdev -writable -not -type l -not -path /work -not -path '/work/a' -not -path '/work/a/*' -not -path '/proc*' -not -path '/dev/*' -not -path '/sys/*' -not -path /tmp -not -path '/tmp/*' -not -path /var/tmp -not -path /run/lock 2>/dev/null | tee /dev/stderr)"`)
 	p.says(0, `grep -q '^CapEff:.0000000000000000$' /proc/self/status && grep -q '^NoNewPrivs:.1$' /proc/self/status`)
 	serve := `s=$(pgrep -u 10001 -x devpod-link | head -n 1); [ -n "$s" ] || exit 99; `
 	for _, try := range []string{"kill -9 $s", "head -c 1 /proc/$s/mem", "cat /proc/$s/environ", "ls /proc/$s/fd", "gdb -p $s", "echo made-up-login-0123456789-other | devpod-link login set", "devpod-link attach < /dev/null", "rm -f /run/devpod/ask.sock", "echo > /run/devpod/aws-config"} {
@@ -324,6 +333,48 @@ func TestImageIsClosed(t *testing.T) {
 	if code, out := p.as("10001:10001", "", serve+"head -c 1 /proc/$s/mem"); code == 0 || code == 99 {
 		t.Error("serve can be dumped", code, out)
 	}
+}
+
+// Two chats of one person: they share what may be shared, and nothing else.
+func TestImageChatsAreApart(t *testing.T) {
+	p := newPod(t)
+	p.t.Cleanup(p.Connect("a2", "ann", "pc1"))
+	if err := p.Offer("a2", "ann", []devpods.Offered{{Kind: "github"}, {Kind: "aws", Name: "prod", Ask: true}}); err != nil {
+		t.Fatal(err)
+	}
+	p.reply(answer(madeUp("first1")))
+	p.says(0, "gh api user", `"with": "first1"`)
+	if code, out := p.as(second, "", "gh api user"); code != 0 || !strings.Contains(out, "first1") {
+		t.Fatal("what is there is not used", code, out)
+	}
+	p.notAsked()
+	until := time.Now().Add(time.Hour)
+	go func() {
+		a := <-p.asked
+		if a.chat != "a2" {
+			t.Error("asked for", a.chat)
+		}
+		if err := p.Answer("a2", "ann", a.ID, devpods.Answer{Expires: &until, Values: map[string]string{"access_key_id": "ASIAMADEUPFORTESTS00", "secret_access_key": secret, "session_token": token}}); err != nil {
+			t.Error(err)
+		}
+	}()
+	if code, out := p.as(second, "echo kept > $HOME/mine; sleep 300", "aws --profile prod sts get-caller-identity --region eu-west-1 && (bash -s & sleep 1)"); code != 0 || !strings.Contains(out, "assumed-role") {
+		t.Fatal(code, out)
+	}
+	if code, out := p.chat("aws --profile prod sts get-caller-identity --region eu-west-1"); code == 0 || !strings.Contains(out, "does not offer aws prod") {
+		t.Fatal("the first chat has the second one's production", code, out)
+	}
+	theirs := `s=$(pgrep -u 10102 | head -n 1); [ -n "$s" ] || exit 99; `
+	for _, try := range []string{"cat /work/a2/mine", "ls /work/a2", "rm -rf /work/a2", "mv /work/a2 /work/a3", "kill -9 $s", "cat /proc/$s/environ", "echo a2 > /run/devpod/chats/10101", "ls /run/devpod/chats"} {
+		if code, out := p.chat(theirs + try); code == 0 || code == 99 {
+			t.Errorf("a chat may: %s: %d %s", try, code, out)
+		}
+	}
+	// The first chat has ended: its user gets nothing any more.
+	if code, out := p.as("10001:10001", "", ": > /run/devpod/chats/10101"); code != 0 {
+		t.Fatal(out)
+	}
+	p.says(1, "gh api user", "no chat")
 }
 
 func TestImageEndsWithServe(t *testing.T) {
