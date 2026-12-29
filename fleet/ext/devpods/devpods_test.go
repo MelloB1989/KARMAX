@@ -461,3 +461,53 @@ func TestOneLine(t *testing.T) {
 		t.Errorf("%d bytes", len(got))
 	}
 }
+
+func TestSweep(t *testing.T) {
+	t.Parallel()
+	dir, now := t.TempDir(), time.Now()
+	old := now.Add(-31 * 24 * time.Hour)
+	put := func(at time.Time, name string) {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := []string{"agent-old/backup.tar.gz", "agent-old/backup.json", "agent-old/.new-1", "agent-mixed/backup.tar.gz", "agent-new/.new-2"}
+	stay := []string{"agent-mixed/notes.txt", "agent-open/backup.tar.gz", "agent-open/backup.json", "Other Folder/backup.tar.gz", "backup.tar.gz"}
+	for _, f := range append(gone, stay...) {
+		put(old, f)
+	}
+	put(old, "agent-new/backup.json")
+	put(now.Add(-29*24*time.Hour), "agent-new/backup.tar.gz")
+	stay = append(stay, "agent-new/backup.json", "agent-new/backup.tar.gz")
+	if runtime.GOOS != "windows" {
+		out := t.TempDir()
+		if err := os.WriteFile(filepath.Join(out, backupFile), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(os.Chtimes(filepath.Join(out, backupFile), old, old), os.Symlink(out, filepath.Join(dir, "agent-link"))); err != nil {
+			t.Fatal(err)
+		}
+		stay = append(stay, "agent-link/backup.tar.gz")
+	}
+	sweep(dir, "agent-open", now)
+	for _, f := range gone {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			t.Errorf("%s is still there", f)
+		}
+	}
+	for _, f := range stay {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "agent-old")); err == nil {
+		t.Error("an empty folder stays")
+	}
+}

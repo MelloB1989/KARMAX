@@ -43,6 +43,18 @@ func (f *podFleet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch what {
 	case "GET /v1/chat/profiles":
 		io.WriteString(w, `{"profiles":[{"name":"help"},{"name":"dev","devpod":true}],"ids":true}`)
+	case "GET /v1/whoami":
+		io.WriteString(w, `{"name":"ada@example.com"}`)
+	case "GET /v1/chat/sessions":
+		io.WriteString(w, `{"sessions":[
+			{"id":"agent-aa","title":"older","owner":"ada@example.com","status":"asleep","devpod":{"state":"gone"},"last":{"text":"x","time":"2026-01-02T03:04:05Z"}},
+			{"id":"agent-bb","title":"not hers","owner":"bob@example.com","status":"idle","devpod":{"state":"running"}},
+			{"id":"agent-cc","title":"no devpod","owner":"ada@example.com","status":"idle"},
+			{"id":"agent-dd","title":"over","owner":"ada@example.com","status":"ended","devpod":{"state":"gone"}},
+			{"id":"`+podChat+`","title":"newer","owner":"Ada@example.com","status":"idle","devpod":{"state":"running"},"last":{"text":"y","time":"2026-02-02T03:04:05Z"}}]}`)
+	case "DELETE /v1/chat/sessions/agent-bb", "DELETE /v1/chat/sessions/agent-none", "DELETE /v1/devpods/agent-none":
+		w.WriteHeader(404)
+		io.WriteString(w, `{"error":"no such session"}`)
 	case "POST /v1/chat/sessions", "GET ":
 		w.Write(session)
 	case "GET /messages":
@@ -274,7 +286,93 @@ func TestDevpodsCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Close()
+	r2, w2, err := os.Pipe() // the first chat still reads the other one
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	os.Stdin = r2
+	fmt.Fprint(w2, "9\n") // --resume alone asks which
+	w2.Close()
+	if err := run("devpods", []string{"open", "--resume", "--no-github", "--no-aws"}); err == nil || !strings.Contains(err.Error(), "no chat was chosen") {
+		t.Errorf("--resume alone: %v", err)
+	}
 	if had := f.had(); !strings.Contains(had, `example/shop`) || !strings.Contains(had, "hello") {
 		t.Errorf("requests: %s", had)
+	}
+}
+
+func TestDevpodsWhich(t *testing.T) {
+	f := &podFleet{state: devpods.State{State: devpods.Running}, out: make(chan string, 9)}
+	for line, want := range map[string]string{"1\n": podChat, "2\n": "agent-aa", "3\n": "", "": "", "x\n": ""} {
+		term, out, _ := podTerminal(t, f, devpods.Options{})
+		term.in = bufio.NewReader(strings.NewReader(line))
+		got, err := term.which(t.Context())
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("%q: %q, %v", line, got, err)
+		}
+		if s := out.String(); !strings.Contains(s, "newer") || strings.Contains(s, "not hers") || strings.Contains(s, "no devpod") || strings.Contains(s, "over") {
+			t.Errorf("shown:\n%s", s)
+		}
+	}
+}
+
+func TestDevpodsQuestion(t *testing.T) {
+	f := &podFleet{state: devpods.State{State: devpods.Running}, out: make(chan string, 99)}
+	term, out, in := podTerminal(t, f, devpods.Options{Chat: podChat})
+	over := make(chan error, 1)
+	go func() { over <- term.run("") }()
+	two := `{"id":"q-1","questions":[{"text":"Which one?","options":[{"label":"Blue","about":"as the logo"},{"label":"Red"}]},{"text":"With what?","multi":true,"options":[{"label":"Cheese"},{"label":"Basil"},{"label":"Nuts"}]}]}`
+	f.send("message", `{"id":"3","role":"assistant","text":"Well. IN PLAIN WORDS","said":"Well.","question":`+two+`}`)
+	f.send("question", two)
+	waitText(t, out.String, "or your own words.\n")
+	if s := out.String(); !strings.Contains(s, "Well.\n? Which one?\n  1  Blue: as the logo\n  2  Red\n") || strings.Contains(s, "PLAIN") || strings.Contains(s, "With what") {
+		t.Errorf("shown:\n%s", s)
+	}
+	fmt.Fprintln(in, "7")
+	waitText(t, out.String, "no such choice")
+	fmt.Fprintln(in, "2")
+	waitText(t, out.String, "With what?")
+	f.send("question", two) // as after a reconnect: what was chosen stays
+	fmt.Fprintln(in, "1, 3")
+	waitText(t, f.had, `POST /answer {"answers":[{"choices":["Red"]},{"choices":["Cheese","Nuts"]}],"question":"q-1"}`)
+	f.send("question", `{"id":"q-1","answered":true,"by":{"name":"Ada Example"},"answer":"Red; Cheese, Nuts"}`)
+	f.send("message", `{"id":"4","role":"user","text":"Red","answers":"q-1"}`)
+	waitText(t, out.String, "· answered: Red; Cheese, Nuts (Ada Example)")
+
+	one := func(id string) string {
+		return `{"id":"` + id + `","questions":[{"text":"Now ` + id + `?","options":[{"label":"Yes"}]}]}`
+	}
+	f.send("question", one("q-2"))
+	waitText(t, out.String, "Now q-2?")
+	fmt.Fprintln(in, "take 2 of them")
+	waitText(t, f.had, `{"answers":[{"text":"take 2 of them"}],"question":"q-2"}`)
+	f.send("question", one("q-3")) // answered by somebody else: the next line is a message again
+	f.send("question", `{"id":"q-3","closed":true}`)
+	waitText(t, out.String, "the question is over")
+	fmt.Fprintln(in, "1")
+	waitText(t, f.had, `POST /messages {"id":`)
+	fmt.Fprintln(in, "/quit")
+	if err := <-over; err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "> Red") {
+		t.Errorf("shown twice:\n%s", out.String())
+	}
+}
+
+func TestDevpodsEndOfAnother(t *testing.T) {
+	f := &podFleet{}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	c := &devpods.Client{Base: srv.URL}
+	if err := devpodsEnd(t.Context(), c, "agent-bb"); err != nil || !strings.Contains(f.had(), "DELETE /v1/devpods/agent-bb") {
+		t.Errorf("%v: %s", err, f.had())
+	}
+	if err := devpodsEnd(t.Context(), c, "agent-none"); err == nil {
+		t.Error("nothing was ended, and it says so")
+	}
+	if err := devpodsEnd(t.Context(), c, podChat); err != nil || strings.Contains(f.had(), "/v1/devpods/"+podChat) {
+		t.Errorf("%v: %s", err, f.had())
 	}
 }
