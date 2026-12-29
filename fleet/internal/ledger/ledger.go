@@ -213,6 +213,9 @@ func migrate(db *sql.DB) error {
 			}
 		}
 	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS relays_task ON relays(task, id)`); err != nil { // of a column added above
+		return err
+	}
 	return moveShippedCommit(db)
 }
 

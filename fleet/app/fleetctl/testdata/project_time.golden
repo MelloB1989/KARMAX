@@ -10,8 +10,11 @@ Where the time went. These overlap: they do not add up to the whole.
   lead at work                           not recorded
   pipelines.ci                                    25m
   not recorded                                    20m
-  nobody was working                            2h00m
+  project closed                                  15m
+  nobody was working                          unknown
   Times before 2 Mar 08:30 are partial: fleetd did not keep them yet.
+  Waits for an answer before 2 Mar 08:30 are partial, and count as
+  work: the messages from before it are deleted.
   No times came from: reviews
 
 TASK                                       QUEUED   WORKED   WAITED  REWORKS

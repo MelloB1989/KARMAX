@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// work_spans is when tasks were open, plan tasks ready to start and jobs queued and running: the rows of those keep only
+// work_spans is when tasks were open, plan tasks ready to start, jobs queued and running and projects closed: the rows of those keep only
 // their latest times. Triggers write it, so that no writer is forgotten and an older fleetd on this ledger keeps it too.
 const workTimeSchema = `
 CREATE TABLE IF NOT EXISTS work_spans (kind TEXT NOT NULL, ref TEXT NOT NULL, began INTEGER NOT NULL, ended INTEGER);
@@ -46,6 +46,13 @@ CREATE TRIGGER IF NOT EXISTS span_job_state AFTER UPDATE OF state ON jobs WHEN N
   INSERT INTO work_spans(kind, ref, began) SELECT 'running', NEW.id, COALESCE(NEW.started, CAST(strftime('%s','now') AS INTEGER))
     WHERE NEW.state IN ('starting','running') AND OLD.state NOT IN ('starting','running');
 END;
+
+CREATE TRIGGER IF NOT EXISTS span_project_closed AFTER UPDATE OF state ON projects WHEN NEW.state='closed' AND OLD.state IS NOT 'closed' BEGIN
+  INSERT INTO work_spans(kind, ref, began) VALUES('closed', NEW.id, COALESCE(NEW.closed_at, NEW.updated));
+END;
+CREATE TRIGGER IF NOT EXISTS span_project_again AFTER UPDATE OF state ON projects WHEN NEW.state<>'closed' AND OLD.state='closed' BEGIN
+  UPDATE work_spans SET ended=max(began, NEW.updated) WHERE ref=NEW.id AND kind='closed' AND ended IS NULL;
+END;
 `
 
 // Kinds of a Span.
@@ -54,6 +61,7 @@ const (
 	SpanReady   = "ready"   // a plan task waited for an agent
 	SpanQueued  = "queued"  // a job waited for a build host
 	SpanRunning = "running" // a job ran
+	SpanClosed  = "closed"  // a project was closed
 )
 
 // Span is one stretch of time; Ended is zero while it goes on. Ref is the task's, plan task's or job's id.
@@ -82,6 +90,7 @@ func startRecording(db *sql.DB, now time.Time) error {
 		`INSERT INTO work_spans SELECT 'ready', project||'/'||id, updated, NULL FROM plan_tasks WHERE state='ready'`,
 		`INSERT INTO work_spans SELECT 'queued', id, queued, max(queued, COALESCE(started, ended)) FROM jobs`,
 		`INSERT INTO work_spans SELECT 'running', id, started, max(started, ended) FROM jobs WHERE started IS NOT NULL`,
+		`INSERT INTO work_spans SELECT 'closed', id, closed_at, NULL FROM projects WHERE state='closed' AND closed_at IS NOT NULL`,
 	} {
 		if _, err := tx.Exec(q); err != nil {
 			return err
@@ -103,6 +112,7 @@ func (db *DB) ProjectSpans(project string) ([]Span, error) {
 		kind='task' AND ref IN (SELECT id FROM tasks WHERE project=?1)
 		OR kind='ready' AND ref IN (SELECT project||'/'||id FROM plan_tasks WHERE project=?1)
 		OR kind IN ('queued','running') AND ref IN (SELECT id FROM jobs WHERE project=?1 OR task IN (SELECT id FROM tasks WHERE project=?1))
+		OR kind='closed' AND ref=?1
 		ORDER BY began, rowid`, project)
 	if err != nil {
 		return nil, err

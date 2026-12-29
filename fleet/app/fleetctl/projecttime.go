@@ -19,6 +19,7 @@ var timeParts = map[string]string{
 	fleetapi.TimeLeadAnswer:  "agents waiting for the lead's answer",
 	fleetapi.TimePerson:      "waiting for a person",
 	fleetapi.TimeLead:        "lead at work",
+	fleetapi.TimeClosed:      "project closed",
 	fleetapi.TimeNobody:      "nobody was working",
 	fleetapi.TimeNotRecorded: "not recorded",
 }
@@ -56,11 +57,17 @@ func printProjectTime(w io.Writer, t fleetapi.ProjectTime) {
 		secs := shortTime(p.Seconds)
 		if p.Unknown {
 			secs = "not recorded"
+			if p.Kind == fleetapi.TimeNobody {
+				secs = "unknown"
+			}
 		}
 		fmt.Fprintf(w, "  %-38s %12s\n", cut(cmp.Or(timeParts[p.Kind], p.Kind), 38), secs)
 	}
 	if t.RecordedFrom != nil {
 		fmt.Fprintf(w, "  Times before %s are partial: fleetd did not keep them yet.\n", t.RecordedFrom.UTC().Format(day))
+	}
+	if t.AnswersFrom != nil {
+		fmt.Fprintf(w, "  Waits for an answer before %s are partial, and count as\n  work: the messages from before it are deleted.\n", t.AnswersFrom.UTC().Format(day))
 	}
 	if len(t.Missing) > 0 {
 		fmt.Fprintf(w, "  No times came from: %s\n", cut(strings.Join(t.Missing, ", "), 57))

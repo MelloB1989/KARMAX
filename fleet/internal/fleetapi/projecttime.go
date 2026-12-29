@@ -11,10 +11,13 @@ type ProjectTime struct {
 	Seconds int64     `json:"seconds"`
 	// RecordedFrom is set when fleetd began to keep these times after the project did: before it they are partial.
 	RecordedFrom *time.Time `json:"recorded_from,omitempty"`
-	Parts        []TimePart `json:"parts"`
-	Tasks        []TimeTask `json:"tasks"`
-	Waits        []TimeWait `json:"waits"`             // the longest, longest first
-	Missing      []string   `json:"missing,omitempty"` // extensions that did not give their times
+	// AnswersFrom is set when messages from before it are deleted (thresholds.relay_text): what agents waited then for an
+	// answer is not known, and counts as their work.
+	AnswersFrom *time.Time `json:"answers_from,omitempty"`
+	Parts       []TimePart `json:"parts"`
+	Tasks       []TimeTask `json:"tasks"`
+	Waits       []TimeWait `json:"waits"`             // the longest, longest first
+	Missing     []string   `json:"missing,omitempty"` // extensions that did not give their times
 }
 
 // Parts of a project's time. An extension's are "<extension>.<kind>".
@@ -26,6 +29,7 @@ const (
 	TimeLeadAnswer  = "lead_answer"  // agents waiting for the lead's answer
 	TimePerson      = "person"       // waiting for a person
 	TimeLead        = "lead"         // the lead at work
+	TimeClosed      = "closed"       // the project was closed, and opened again later
 	TimeNobody      = "nobody"       // nothing of all that
 	TimeNotRecorded = "not_recorded" // nothing known, from before fleetd kept these times
 )
@@ -34,7 +38,7 @@ const (
 type TimePart struct {
 	Kind    string `json:"kind"`
 	Seconds int64  `json:"seconds"`
-	Unknown bool   `json:"unknown,omitempty"` // it was not recorded
+	Unknown bool   `json:"unknown,omitempty"` // it was not recorded, or rests on what was not
 }
 
 // TimeTask is one plan task, or a task outside the plan.
