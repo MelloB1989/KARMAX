@@ -281,6 +281,11 @@ func answer(w http.ResponseWriter, v any, err error) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "queued": true, "why": held.Error()})
 		return
 	}
+	var token *daemon.ClaudeTokenError
+	if errors.As(err, &token) {
+		writeCoded(w, token)
+		return
+	}
 	if err != nil {
 		code := http.StatusInternalServerError
 		if be, ok := err.(badRequest); ok {
@@ -507,7 +512,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if _, ok := leadOf(r); ok {
 			s, name = lead, leadName(r)
 		}
-		out := map[string]string{"scope": string(s), "name": name}
+		out := map[string]any{"scope": string(s), "name": name}
 		if (s == full || s == relay || s == operator) && karmaxOff(ops) != nil {
 			out["karmax"] = "off" // fleetctl mcp offers no karmax tool then
 		}
@@ -525,6 +530,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			if g := groupsOf(ops); s == full && g.Warning() != "" {
 				out["warning"] = g.Warning()
 			}
+			claudeTokenAsks(out, r, ops)
 			if r.URL.Query().Get("detail") == "1" && c.Named { // a key of its own type, for whoever asks for it
 				more := map[string]any{"allow": c.detail()}
 				for k, v := range out {
@@ -1137,6 +1143,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		}
 		return l, nil
 	}, full)
+	claudeTokenRoutes(route, ops)
 	route("DELETE "+api.PathList+"/{owner}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		o, err := opsAs[interface {
 			EndDevpod(ctx context.Context, owner, by string) error

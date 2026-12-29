@@ -197,12 +197,13 @@ const (
 // Always says a route's pattern is one of those.
 func Always(pattern string) bool { return pattern == Whoami || pattern == Extensions }
 
-// Own says a route's pattern is about the caller's own notifications: everybody in a group may ask it, within the
+// Own says a route's pattern is about the caller's own notifications or their own Claude token: everybody in a group may ask it, within the
 // limits of a member's requests.
 func Own(pattern string) bool { return slices.Contains(own, pattern) }
 
 var own = []string{"GET /v1/devices", "POST /v1/devices", "DELETE /v1/devices", "DELETE /v1/devices/{id}", "GET /v1/notifications", "POST /v1/notifications/read",
-	"GET /v1/notifications/settings", "PUT /v1/notifications/settings", "GET /v1/requests", "GET /v1/requests/{id}", "POST /v1/requests/{id}/answer"}
+	"GET /v1/notifications/settings", "PUT /v1/notifications/settings", "GET /v1/requests", "GET /v1/requests/{id}", "POST /v1/requests/{id}/answer",
+	"GET /v1/claude-tokens/me", "PUT /v1/claude-tokens/me"}
 
 // Add puts an extension's APIs into the table. It is for a program's start
 // alone, before anything reads the table.

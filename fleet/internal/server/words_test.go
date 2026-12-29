@@ -78,6 +78,8 @@ var noWords = map[string]string{
 	"/v1/chat/sessions/{id}/access/{ask}":           "a value or a refusal, for the devpod of who sends it",
 	"/v1/chat/sessions/{id}/backup":                 "file",
 	"/v1/devpods/{owner}":                           "nothing",
+	"/v1/claude-tokens/me":                          "a token's owner alone, and an admin a reported address: the daemon's TestAClaudeTokenIsKeptAndNeverSaid",
+	"/v1/claude-tokens/{login}":                     "nothing",
 	"/v1/chat/sessions/{id}/stop":                   "takes no body",
 	"/v1/chat/sessions/{id}/read":                   "a message's id",
 	"/v1/files":                                     "file",

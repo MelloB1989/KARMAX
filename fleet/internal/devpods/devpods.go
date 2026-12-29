@@ -77,6 +77,10 @@ type Manager struct {
 	// Rooms are the fleet's accounts as they are now, and Login one's Claude login.
 	Rooms func() []accounts.Account
 	Login func(account string) string
+	// Own is a person's own token, which their devpod gets before any account of the fleet; nil when people have none.
+	Own func(login string) Own
+	// Doubt is told of a turn that failed on a person's own token, for another reason than its limit.
+	Doubt func(login string)
 	// Use is how much of each account's nearest limit is used, in percent; nil when nobody knows.
 	Use func() map[string]*float64
 	// Live says a chat may be in a devpod: one with none that may is destroyed.
@@ -111,6 +115,10 @@ type pod struct {
 	stop        context.CancelFunc
 	chats       map[string]*room
 	user        int // the last number given to a chat
+
+	hasOwn bool // its person's own token was put into it
+	renew  bool // that token is another one now
+	noOwn  bool // that token could not be opened: one of the fleet's until it is replaced
 }
 
 // key is the one spelling of a login.
@@ -279,6 +287,7 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 	if waits {
 		rooms = accounts.Only(m.Rooms(), m.Accounts)
 	}
+	own := m.owns()
 	if sync {
 		m.wg.Add(1)
 		go func() {
@@ -317,6 +326,7 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 			continue // what is on its way out keeps nobody waiting
 		}
 		m.rooms(ctx, p, dead, now)
+		m.mind(ctx, p, own, now)
 		if p.account != "" {
 			open[p.account]++
 		}
@@ -326,9 +336,12 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 		if p.busy || p.state == "" && made >= m.Max {
 			continue
 		}
-		account, _ := accounts.Pick(rooms, open, m.PerAccount)
+		account := m.ownFor(p, own, now)
 		if account == "" {
-			break
+			account, _ = accounts.Pick(rooms, open, m.PerAccount)
+		}
+		if account == "" {
+			continue // one behind it may have a token of its own
 		}
 		open[account]++ // a start counts at once
 		if p.account = account; p.state == "" {
@@ -413,6 +426,10 @@ func (m *Manager) start(ctx context.Context, p *pod) {
 		return
 	}
 	m.Log("devpod of %s on %s: it did not start: %v", p.owner, p.account, err)
+	if errors.Is(err, errOwn) { // at once with another account
+		p.noOwn, p.account, p.state = true, "", ""
+		return
+	}
 	p.tries++
 	p.next = time.Now().Add(time.Duration(p.tries) * 10 * time.Second)
 	if p.tries >= makeTries {
@@ -480,6 +497,11 @@ func (m *Manager) make(ctx context.Context, p *pod) (err error) {
 // one: adopt takes on none without it, for it may lack its login.
 // Only linkUser can write there.
 func (m *Manager) mark(ctx context.Context, owner, account string) error {
+	m.mu.Lock()
+	if p := m.pods[owner]; p != nil && p.hasOwn && OwnerOf(account) == "" {
+		account += ownMark
+	}
+	m.mu.Unlock()
 	_, err := m.docker(ctx, nil, "exec", "-u", linkUser, name(owner), "sh", "-c",
 		`printf %s "$1" > /run/devpod/account.part && mv /run/devpod/account.part /run/devpod/account`, "devpod", account)
 	return err
@@ -536,6 +558,16 @@ func (m *Manager) guard(ctx context.Context) error {
 // login puts an account's Claude login into a devpod.
 func (m *Manager) login(ctx context.Context, owner, account string) error {
 	l := m.Login(account)
+	if l == "" && OwnerOf(account) != "" {
+		return errOwn
+	}
+	if OwnerOf(account) != "" { // before it is there: what may have it counts
+		m.mu.Lock()
+		if p := m.pods[owner]; p != nil {
+			p.hasOwn = true
+		}
+		m.mu.Unlock()
+	}
 	if l == "" {
 		return fmt.Errorf("%s has no login of its own to give", account)
 	}
@@ -558,6 +590,7 @@ func (m *Manager) relogin(ctx context.Context, p *pod, account string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p.account = ""
+	p.noOwn = p.noOwn || errors.Is(err, errOwn)
 	if noPod(err) && p.rest() {
 		m.forget(p, true)
 	}
@@ -653,6 +686,7 @@ func (m *Manager) adopt(ctx context.Context) error {
 	}
 	type found struct {
 		account string
+		own     bool // it had its person's own token before
 		chats   []*room
 	}
 	on := map[string]found{}
@@ -662,6 +696,7 @@ func (m *Manager) adopt(ctx context.Context) error {
 		}
 		var is found
 		is.account, err = m.marked(ctx, owner)
+		is.account, is.own = strings.CutSuffix(is.account, ownMark)
 		if err == nil && is.account != "" {
 			is.chats, err = m.inside(ctx, owner)
 		}
@@ -689,6 +724,7 @@ func (m *Manager) adopt(ctx context.Context) error {
 			m.pods[owner] = p
 		}
 		p.account, p.state = is.account, devpods.Running
+		p.hasOwn = is.own || OwnerOf(is.account) != ""
 		p.since, p.last = time.Now(), time.Now()
 		for _, r := range is.chats {
 			p.user = max(p.user, r.user)
@@ -817,7 +853,11 @@ func (m *Manager) Limited(chat string, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if p, _ := m.room(chat); p != nil && p.account != "" {
-		m.limited[p.account] = now.Add(limitWait)
+		wait := limitWait
+		if OwnerOf(p.account) != "" {
+			wait = ownWait
+		}
+		m.limited[p.account] = now.Add(wait)
 	}
 }
 

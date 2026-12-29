@@ -89,6 +89,9 @@ takes its own files with it and nothing of the others'.
 When the devpod's Claude account runs out, the next turns have another account's login in the same devpod. A turn that runs
 at that moment ends on the old one.
 
+A person who gave fleetd a Claude token of their own has their devpod on it, before any account of the fleet: `account` is then
+`person:<login>` ([CLAUDE-TOKENS.md](CLAUDE-TOKENS.md)).
+
 ## Access
 
 **1. Connect.** Open the stream with `access=1`. That connection is what "the client is connected" means: only while it

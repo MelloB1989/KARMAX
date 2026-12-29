@@ -237,6 +237,7 @@ type Fleet struct {
 
 	chats       *agentchat.Manager // agentchats.go; nil without a tailnet
 	devpods     *devpods.Manager   // nil when the fleet has none
+	ctokens     claudeTokens       // claudetokens.go
 	chatLines   repoLines          // chatrepos.go
 	chatFetches chatFetches        // chatfetch.go
 
@@ -420,7 +421,8 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	}
 	defer func() { f.tickEnded(now, max(time.Since(began)-last, 0)) }() // the waiting is no work
 	f.probeDue(now)
-	f.checkLogins(now) // signedout.go
+	f.checkLogins(now)       // signedout.go
+	f.checkClaudeTokens(now) // claudetokens.go
 	var wg sync.WaitGroup
 	for i, name := range names {
 		wg.Add(1)

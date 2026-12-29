@@ -296,6 +296,7 @@ func run(cfgPath string, once bool) error {
 			CostEvery: a.CostEvery, CLI: awsdash.FindCLI(a.CLI, cfg.Home),
 			CacheFile: filepath.Join(cfg.StateDir, "aws-cache.json")})
 	}
+	f.SetClaudeTokens(quotaprobe.Prober{})
 	if cfg.QuotaProbe > 0 {
 		tokens := map[string]func() string{}
 		for _, n := range cfg.AgentNames() {
