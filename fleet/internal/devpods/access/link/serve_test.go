@@ -73,6 +73,7 @@ func (w *world) end() {
 		if s.absent != nil {
 			s.absent.Stop()
 		}
+		s.alone.Stop()
 		s.mu.Unlock()
 	}
 }
@@ -153,6 +154,7 @@ func TestTheProgramItselfKeepsNothingLonger(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newServer(t.TempDir(), "x")
 		defer s.absent.Stop()
+		defer s.alone.Stop()
 		s.mu.Lock()
 		s.client = true
 		f := &flight{done: make(chan struct{})}
@@ -362,6 +364,38 @@ func TestTheTimeCountsFromWhenTheClientLeft(t *testing.T) {
 			t.Fatal(s.gone)
 		}
 		s.absent.Stop()
+		s.alone.Stop()
+	})
+}
+
+func TestADesertedDevpodEnds(t *testing.T) {
+	ann(t, func(w *world, _ func()) {
+		s := w.pods["a"]
+		over := func() bool {
+			synctest.Wait()
+			select {
+			case <-s.deserted:
+				return true
+			default:
+				return false
+			}
+		}
+		time.Sleep(10 * time.Hour)
+		if over() {
+			w.t.Fatal("it ended although fleetd is there")
+		}
+		w.unlink["a"]()
+		time.Sleep(mostAlone - time.Second)
+		w.link("a") // a restart of fleetd
+		time.Sleep(time.Hour)
+		if over() {
+			w.t.Fatal("it ended although fleetd came back")
+		}
+		w.unlink["a"]()
+		time.Sleep(mostAlone + time.Second)
+		if !over() {
+			w.t.Fatal("it lives on")
+		}
 	})
 }
 
