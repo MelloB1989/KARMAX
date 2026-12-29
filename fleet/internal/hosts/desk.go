@@ -48,6 +48,7 @@ func (a *API) DeskWatch(ctx context.Context, since string) (*fleetapi.DeskList, 
 	if err := a.Do(ctx, "GET", fleetapi.PathDesk+"?"+q.Encode(), nil, &l, (deskWait+20)*time.Second); err != nil {
 		return nil, err
 	}
+	cleanList(&l)
 	return &l, nil
 }
 
@@ -60,6 +61,7 @@ func (a *API) DeskWorkspaceCreate(ctx context.Context, c fleetapi.DeskWorkspaceC
 	if err := a.Do(ctx, "POST", fleetapi.PathDeskWorkspaces, c, &w, CallTimeout); err != nil {
 		return nil, err
 	}
+	cleanWorkspace(&w)
 	return &w, nil
 }
 

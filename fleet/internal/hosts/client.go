@@ -283,6 +283,7 @@ func (a *API) Desk(ctx context.Context, lines int) (*fleetapi.DeskList, error) {
 	if err := a.Do(ctx, "GET", fleetapi.PathDesk+"?lines="+fmt.Sprint(lines), nil, &l, CallTimeout); err != nil {
 		return nil, err
 	}
+	cleanList(&l)
 	return &l, nil
 }
 
@@ -295,6 +296,7 @@ func (a *API) DeskCreate(ctx context.Context, c fleetapi.DeskCreate) (*fleetapi.
 	if err := a.Do(ctx, "POST", fleetapi.PathDesk, c, &s, wait); err != nil {
 		return nil, err
 	}
+	cleanSession(&s)
 	return &s, nil
 }
 
@@ -308,6 +310,9 @@ func (a *API) DeskDirs(ctx context.Context, prefix string) ([]string, error) {
 	}
 	if err := a.Do(ctx, "GET", fleetapi.PathDeskDirs+"?prefix="+url.QueryEscape(prefix), nil, &d, CallTimeout); err != nil {
 		return nil, err
+	}
+	for i := range d.Dirs {
+		d.Dirs[i] = plain(d.Dirs[i])
 	}
 	return d.Dirs, nil
 }
