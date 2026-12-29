@@ -219,8 +219,8 @@ func TestASecretInATextKeepsTheFileOut(t *testing.T) {
 	} {
 		var logged string
 		r.Log = func(f string, a ...any) { logged += fmt.Sprintf(f, a...) }
-		r.Archive = func(_ context.Context, _ string, w io.Writer) (time.Time, error) {
-			return time.Time{}, oneFile(w, x.file, x.text)
+		r.Archive = func(_ context.Context, _ string, w io.Writer) (Commit, error) {
+			return Commit{}, oneFile(w, x.file, x.text)
 		}
 		var b bytes.Buffer
 		if _, err := r.checkout(t.Context(), "web", nil, &b); err != nil {

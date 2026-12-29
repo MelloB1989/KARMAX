@@ -191,8 +191,8 @@ type Manager struct {
 	Sessions string
 	// Lend opens a secret for a command of a chat's turn, and writes down that it did.
 	Lend func(c Chat, secret string) ([]byte, error)
-	// Archive writes the files of a repo's default branch, as last fetched, as a tar, and says of when its commit is.
-	Archive func(ctx context.Context, repo string, w io.Writer) (time.Time, error)
+	// Archive writes the files of a repo's default branch, as last fetched, as a tar, and says which commit they are of.
+	Archive func(ctx context.Context, repo string, w io.Writer) (Commit, error)
 	// Here are the repos in the code folder that a "*" of more_repos takes.
 	Here func() []string
 	// Reads says which of repos a chat's owner may read. A nil map is all of
@@ -1081,6 +1081,9 @@ func filesSum(brief string, p custom.Profile) string {
 	if p.HasMore() {
 		all = append(all, openAbout, moreBrief, mcp)
 	}
+	if len(p.Repos) > 0 || p.HasMore() {
+		all = append(all, commitRule)
+	}
 	b, _ := json.Marshal(all)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -1099,7 +1102,10 @@ func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile,
 		if err != nil {
 			return fmt.Errorf("repo %s: %w", r, err)
 		}
-		brief += fmt.Sprintf("\n\nThe folder %s has the repository %s as it was at its commit of %s.", r, r, at.UTC().Format("2006-01-02 15:04 UTC"))
+		brief += fmt.Sprintf("\n\nThe folder %s has the repository %s as it was at %s.", r, r, at.says())
+	}
+	if len(p.Repos) > 0 || p.HasMore() {
+		brief += commitRule
 	}
 	brief += rules
 	if len(p.Commands) > 0 || p.HasMore() {

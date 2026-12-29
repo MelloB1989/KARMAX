@@ -183,7 +183,9 @@ func (f *Fleet) KarmaxCall(ctx context.Context, who Requester, tool string, args
 	}
 	reply.Approval = &a
 	audit("requested", map[string]any{"approval": a.ID})
-	if err := f.askOrchestrator(ctx, a, now); err != nil {
+	if f.cfg.Orchestrator.None {
+		reply.Notice = "this fleet has no orchestrator: an admin decides on it"
+	} else if err := f.askOrchestrator(ctx, a, now); err != nil {
 		var held *Held
 		if !errors.As(err, &held) {
 			f.Log("gateway: approval %d: the orchestrator was not told: %v", a.ID, err)
@@ -378,7 +380,7 @@ func (f *Fleet) Decide(id int64, by string, operator, approve bool, reason strin
 		return a, err
 	}
 	if by == "" && !operator {
-		by = f.cfg.Orchestrator.Name // the full token: the orchestrator
+		by = f.fullTokenName()
 	}
 	if by == "" {
 		return a, fmt.Errorf("%w: a decision needs who made it", ErrBadInput)
@@ -460,7 +462,7 @@ func (f *Fleet) operatorAsks() Asks {
 var askKinds = map[string]string{ledger.ApprovalMerge: "merge", ledger.ApprovalSpec: "spec", ledger.ApprovalMilestone: "milestone"}
 
 // fileProjectApproval files a project approval (merge, plan, spec) and puts it to the operator: as a KARMAX ask with a
-// callback when asks are configured, else through notify. Nobody may decide on it as a.Agent.
+// callback when asks are configured, at once or later (askDue), else through notify. Nobody may decide on it as a.Agent.
 func (f *Fleet) fileProjectApproval(ctx context.Context, a ledger.Approval, title, body string, now time.Time) (ledger.Approval, error) {
 	a.State, a.At, a.Expires = ledger.Pending, now, now.Add(f.cfg.Merge.ApprovalTTL)
 	if len(a.Args) == 0 {
@@ -471,21 +473,22 @@ func (f *Fleet) fileProjectApproval(ctx context.Context, a ledger.Approval, titl
 		return a, err
 	}
 	f.event(a.Agent, "fleet.approval", "", map[string]any{"approval": a.ID, "kind": a.Kind, "project": a.Project, "ref": a.Ref})
-	how := fmt.Sprintf("Decide in the KARMAX chat: approve or deny approval %d there. "+
-		"Or, on the fleet host with the operator's token: fleetctl approve %d (while leads run as fleetd's user, it then sends a code here "+
-		"for echo <code> | fleetctl approve %d --code -) — or fleetctl deny %d --reason \"<why>\".", a.ID, a.ID, a.ID, a.ID)
-	if asks := f.operatorAsks(); asks != nil {
-		err := f.putAsk(ctx, asks, &a, title, body)
-		if err == nil {
+	asks := f.chatAsks()
+	if asks != nil {
+		due, ever := f.askDue(now, a.Expires)
+		if !ever {
 			return a, nil
 		}
-		f.Log("approval %d: karmax ask: %v", a.ID, err)
-	}
-	if f.notify != nil {
-		text := fmt.Sprintf("Approval %d (%s): %s\n%s\n%s", a.ID, a.Kind, title, body, how)
-		if err := f.notify.Notify(ctx, text); err != nil {
-			f.Log("notify: %v", err)
+		if due.After(now) {
+			if err := f.db.HoldAsk(ledger.HeldAsk{Approval: a.ID, Title: title, Body: body, Due: due}); err == nil {
+				return a, nil // sendHeldAsks
+			} else {
+				f.Log("approval %d: not held, so it goes out now: %v", a.ID, err)
+			}
 		}
+	}
+	if err := f.putOrNotify(ctx, asks, &a, title, body); err != nil {
+		f.Log("notify: %v", err)
 	}
 	return a, nil
 }
@@ -520,22 +523,31 @@ func (f *Fleet) putAsk(ctx context.Context, asks Asks, a *ledger.Approval, title
 // projectDecided acts on a decided project approval: closes its KARMAX ask when the answer came from here, and sets its gate.
 func (f *Fleet) projectDecided(a ledger.Approval, closeAsk bool, now time.Time) {
 	f.event(a.Agent, "fleet.approval", "", map[string]any{"approval": a.ID, "kind": a.Kind, "decision": a.State, "by": a.DecidedBy})
-	if asks := f.operatorAsks(); closeAsk && asks != nil && a.AskID != "" {
-		decision := "deny"
-		if a.State == ledger.Approved {
-			decision = "approve"
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		if err := asks.Decide(ctx, a.AskID, decision, a.Note); err != nil && !errors.Is(err, outbound.ErrAskDecided) {
-			f.Log("approval %d: close karmax ask %s: %v", a.ID, a.AskID, err)
-		}
-		cancel()
+	if closeAsk && a.AskID != "" {
+		f.closeAsk(a)
 	}
 	f.noteDecision(a, now) // projectnotes.go
 	if a.Kind == ledger.ApprovalMemory && a.State == ledger.Approved {
 		f.shareApproved(f.bgCtx(), now) // projectnotes.go
 	}
 	f.approvalGate(a, now) // merges.go
+}
+
+// closeAsk has the chats say how an approval that was not decided there was decided.
+func (f *Fleet) closeAsk(a ledger.Approval) {
+	asks := f.operatorAsks()
+	if asks == nil {
+		return
+	}
+	decision := "deny"
+	if a.State == ledger.Approved {
+		decision = "approve"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := asks.Decide(ctx, a.AskID, decision, a.Note); err != nil && !errors.Is(err, outbound.ErrAskDecided) {
+		f.Log("approval %d: close karmax ask %s: %v", a.ID, a.AskID, err)
+	}
 }
 
 // ApprovalCallback takes KARMAX's answer to an approval's ask. The bearer must be the approval's own token; only a

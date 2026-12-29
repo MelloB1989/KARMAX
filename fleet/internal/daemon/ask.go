@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -182,19 +183,43 @@ func (f *Fleet) Answer(ctx context.Context, task, from, text string, now time.Ti
 	return false, f.Followup(ctx, task, from, text, now)
 }
 
-// escalate looks at the questions nobody has answered. One asked of the
-// operator or a session that is not answering goes, after
-// thresholds.question_escalate, to the orchestrator as a peer message, which
-// may answer it with fleetctl answer; one still unanswered a further window
-// later is one phone alert. Both happen once per question.
+// escalate looks at the questions nobody has answered, and tells sessions of
+// them (passOn). With notifications.agent_questions: people it is as it was
+// before: one asked of the operator or a session that is not answering goes,
+// after thresholds.question_escalate, to the orchestrator as a peer message,
+// which may answer it with fleetctl answer; one still unanswered a further
+// window later is one phone alert. Both happen once per question.
 func (f *Fleet) escalate(ctx context.Context, now time.Time) {
-	qs, err := f.db.Unanswered()
+	if f.alone() {
+		f.askGivers(ctx, now) // noorch.go
+		return
+	}
+	questions := f.db.ToPassOn
+	if f.cfg.Notifications.QuestionsToPeople() {
+		questions = f.db.Unanswered
+	}
+	qs, err := questions()
 	if err != nil {
 		f.Log("ledger: unanswered questions: %v", err)
 		return
 	}
 	window := f.cfg.Thresholds.QuestionEscalate
 	orch := f.cfg.Orchestrator.Name
+	if !f.cfg.Notifications.QuestionsToPeople() {
+		held, err := f.db.HeldQuestions(orch)
+		if err != nil {
+			f.Log("ledger: questions held for an agent: %v", err)
+		}
+		for _, q := range qs {
+			f.passOn(ctx, q, window, now)
+		}
+		for _, q := range held { // whoever was asked is away: nobody has it
+			if q.Escalated.IsZero() && now.Sub(q.At) >= window && !f.lent(q) {
+				f.toOrchestrator(ctx, q, now)
+			}
+		}
+		return
+	}
 	for _, q := range qs {
 		if f.guest(q.Assigner) {
 			if f.cfg.Tasks.CloseAfter() > 0 && !ledger.OwnedBy(q.To, ledger.OwnerOf(q.Assigner)) {
@@ -237,6 +262,124 @@ func (f *Fleet) escalate(ctx context.Context, now time.Time) {
 	}
 }
 
+// passOn tells sessions of a question nobody has answered, and never a person: whoever gave the task is told once more
+// at half the window, and at its end the orchestrator, which decides what is to be done. A person's own task has no
+// session behind it, so its questions go to the orchestrator at once. Each happens once per question.
+func (f *Fleet) passOn(ctx context.Context, q ledger.Question, window time.Duration, now time.Time) {
+	by, age := firstNonEmpty(q.Assigner, ledger.Operator), now.Sub(q.At)
+	switch {
+	case !q.Escalated.IsZero():
+	case f.lent(q):
+		if f.cfg.Tasks.CloseAfter() <= 0 || ledger.OwnedBy(q.To, ledger.OwnerOf(q.Assigner)) { // else who was asked is reminded (standing.go)
+			f.retell(ctx, q, window, now)
+		}
+	case by == f.cfg.Orchestrator.Name:
+		if age >= window {
+			f.toOrchestrator(ctx, q, now)
+		}
+	case age >= window || ledger.IsPerson(by) && !strings.Contains(by, "/"):
+		f.toOrchestrator(ctx, q, now)
+	case q.Retold.IsZero() && (age >= window/2 || ledger.IsPerson(q.To) && !strings.EqualFold(q.To, by)):
+		f.tellAgain(ctx, q, by, now) // at once when the agent asked a person past its session
+	}
+}
+
+// lent says a question is of a sandbox agent on a guest's task: the guest is an outsider, so it is theirs alone and
+// never reaches the orchestrator.
+func (f *Fleet) lent(q ledger.Question) bool { return f.Sandbox(q.Agent) && f.guest(q.Assigner) }
+
+// toOrchestrator gives the orchestrator a question that nobody answered. Where it cannot, the operators see one line
+// in the app (QuestionsAdrift).
+func (f *Fleet) toOrchestrator(ctx context.Context, q ledger.Question, now time.Time) {
+	orch := f.cfg.Orchestrator.Name
+	if orch != "" {
+		if err := f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, orch, f.escalation(q, now), noTask, "", now, true); err != nil {
+			var held *Held
+			if !errors.As(err, &held) && !lost(err) {
+				f.Log("escalate question %d of %s: %v; trying again next tick", q.ID, q.Task, err)
+				return
+			}
+		}
+	}
+	f.logErr("ledger: mark escalated", f.db.MarkEscalated(q.ID, now))
+	f.event(q.Agent, "fleet.escalate", "", map[string]string{"task": q.Task, "to": orch})
+}
+
+// tellAgain tells the session that gave a task once more of a question it has not answered. A lead's session is woken
+// as for a report; an agent gets a message; any other session finds it in its inbox and in its wait on the task.
+func (f *Fleet) tellAgain(ctx context.Context, q ledger.Question, by string, now time.Time) {
+	if !f.tellOf(ctx, q, by, stillWaits(q, now), "still waits for your answer: ", now) {
+		return
+	}
+	f.logErr("ledger: mark retold", f.db.MarkRetold(q.ID, now))
+	f.event(q.Agent, "fleet.retell", "", map[string]string{"task": q.Task, "to": by})
+}
+
+// tellOf tells a session text of a question, a lead that was asked it itself only its first words after line; false when
+// it is to be tried again.
+func (f *Fleet) tellOf(ctx context.Context, q ledger.Question, by, text, line string, now time.Time) bool {
+	project, err := f.leadProject(by)
+	if err != nil {
+		f.Log("retell question %d of %s: %v; trying again next tick", q.ID, q.Task, err)
+		return false
+	}
+	_, worker := f.cfg.Worker(by)
+	from := q.Agent
+	if _, ok := f.cfg.Worker(from); !ok && f.alone() {
+		from = fleetdAgent // the agent was taken out of the config: it can say nothing itself
+	}
+	switch p := f.ledProject(project); {
+	case project != "" && p != nil:
+		if q.To != by { // it asked somebody else: the lead has not read a word of it
+			if f.alone() { // what it was not told yet of this question is one word, the latest
+				ctx = aboutQuestion(ctx, q.ID)
+				f.logErr("ledger: older words of a question", f.db.DropQuestionMail(q.ID, now))
+			}
+			err = f.deliverMsg(ctx, from, by, text, noTask, ledger.KindQuestion, now, true)
+		} else if untold, e := f.db.LeadToldLately(p.ID, q.ID, now); e != nil {
+			err = e
+		} else if !untold { // else its session is still to be told the first time
+			err = f.db.AddLeadMail(ledger.LeadMail{Project: p.ID, Relay: q.ID, Own: true, Task: q.Task, Agent: q.Agent, Kind: ledger.KindQuestion,
+				Line: oneLine(firstLine(line+f.redactSecrets(q.Text), leadLineMost)), At: now})
+		}
+	case worker:
+		err = f.deliverMsg(aboutQuestion(ctx, q.ID), from, by, text, noTask, "", now, true)
+	default:
+		if err = f.deliverMsg(aboutQuestion(ctx, q.ID), from, by, text, q.Task, ledger.KindQuestion, now, true); err == nil {
+			f.logErr("ledger: a question told again", f.db.ToldAgain(q, now))
+		}
+	}
+	var held *Held
+	if err != nil && !errors.As(err, &held) && !lost(err) {
+		f.Log("retell question %d of %s: %v; trying again next tick", q.ID, q.Task, err)
+		return false
+	}
+	return true
+}
+
+// AgentQuestionsToPeople is notifications.agent_questions: people.
+func (f *Fleet) AgentQuestionsToPeople() bool { return f.cfg.Notifications.QuestionsToPeople() }
+
+// QuestionsAdrift are the questions that wait for an orchestrator that is off: none is named, or it has not taken them
+// for thresholds.question_escalate. The oldest comes first.
+func (f *Fleet) QuestionsAdrift(now time.Time) ([]ledger.Question, error) {
+	if f.alone() {
+		return nil, nil // nothing waits for one
+	}
+	orch, before := f.cfg.Orchestrator.Name, now
+	if orch != "" {
+		before = now.Add(-f.cfg.Thresholds.QuestionEscalate)
+	}
+	l, err := f.db.QuestionsAdrift(orch, before)
+	return slices.DeleteFunc(l, f.lent), err
+}
+
+// stillWaits is a question told again.
+func stillWaits(q ledger.Question, now time.Time) string {
+	return fmt.Sprintf("Task %s: %s still waits for your answer (asked %s ago): %s\n\nAnswer with: fleetctl answer %s \"<text>\"",
+		q.Task, q.Agent, Dur(now.Sub(q.At)), q.Text, q.Task)
+}
+
 // escalates reports whether a question asked of this assigner goes up when
 // it is not answered: the operator and a session may be gone; an agent or the
 // orchestrator is a peer that answers, and a person on the tailnet is not the
@@ -266,26 +409,15 @@ func (f *Fleet) retell(ctx context.Context, q ledger.Question, window time.Durat
 	if !q.Escalated.IsZero() || now.Sub(q.At) < window {
 		return
 	}
-	text := fmt.Sprintf("Task %s: %s still waits for your answer (asked %s ago): %s\n\nAnswer with: fleetctl answer %s \"<text>\"",
-		q.Task, q.Agent, Dur(now.Sub(q.At)), q.Text, q.Task)
-	if err := f.deliverMsg(ctx, q.Agent, q.Assigner, text, q.Task, ledger.KindQuestion, now, true); err != nil {
+	text := stillWaits(q, now)
+	if err := f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, q.Assigner, text, q.Task, ledger.KindQuestion, now, true); err != nil {
 		var held *Held
 		if !errors.As(err, &held) {
 			f.Log("retell question %d of %s: %v; trying again next tick", q.ID, q.Task, err)
 			return
 		}
 	}
-	// Both the question and its re-telling: the re-telling is now the task's
-	// latest question, the one escalate looks at next.
-	if th, err := f.db.TaskThread(q.Task); err == nil {
-		for _, m := range th {
-			if m.ID >= q.ID && m.Kind == ledger.KindQuestion {
-				if err := f.db.MarkEscalated(m.ID, now); err != nil {
-					f.Log("ledger: mark escalated: %v", err)
-				}
-			}
-		}
-	}
+	f.logErr("ledger: mark escalated", f.db.MarkEscalated(q.ID, now)) // and with it the re-telling, the task's latest question now
 	f.event(q.Agent, "fleet.retell", "", map[string]string{"task": q.Task, "to": q.Assigner})
 }
 
@@ -301,10 +433,14 @@ func (f *Fleet) escalation(q ledger.Question, now time.Time) string {
 			}
 		}
 	}
+	last := "If you cannot, leave it: you are told nothing further, and the operator gets one alert if it stays unanswered."
+	if !f.cfg.Notifications.QuestionsToPeople() {
+		last = "If you cannot, you decide what is done: no person is told of it. If one is really needed, ask them yourself, in your own words: " +
+			"fleetctl request <role|person> --kind question \"<text>\"."
+	}
 	return fmt.Sprintf("Task %s: %s asked %s a question %s ago and nobody has answered.\n\nQuestion: %s\n\nThe brief begins:\n%s\n\n"+
-		"If you can answer it, run: fleetctl answer %s \"<text>\" — %s is blocked on it and goes on with your answer. "+
-		"If you cannot, leave it: you are told nothing further, and the operator gets one alert if it stays unanswered.",
-		q.Task, q.Agent, q.Assigner, Dur(now.Sub(q.At)), q.Text, brief, q.Task, q.Agent)
+		"If you can answer it, run: fleetctl answer %s \"<text>\" — %s is blocked on it and goes on with your answer. "+last,
+		q.Task, q.Agent, firstNonEmpty(q.Assigner, ledger.Operator), Dur(now.Sub(q.At)), q.Text, brief, q.Task, q.Agent)
 }
 
 // firstLines is the first n lines of s, at most max bytes.

@@ -338,6 +338,17 @@ question, and a choice with an id like approve, reject, merge or deploy too.
     fleetctl request owner --kind update "m1 is merged"      # told once a day
     fleetctl request withdraw <id>                           # no answer is needed any more
 
+What you need of the fleet itself is not for the people of your project, nor for
+the operator: one more build host, a test sign-in, an agent that is broken or
+signed out. It goes to the orchestrator, which answers you with a message and
+asks a person itself if one is needed:
+
+    fleetctl request --kind fleet "Two builds wait an hour: one more build host?"
+
+What your agents ask comes to you alone, and no person is told. You are told
+once more of a question you leave open; then the orchestrator gets it. If only a
+person can answer it, ask them with `fleetctl request`, in your own words.
+
 A project without contacts has the operator:
 
     fleetctl tell operator "m1 merged; m2 waits on your approval of specs/top-words.md (#57)."

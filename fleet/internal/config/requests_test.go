@@ -48,13 +48,13 @@ func TestTheClockOfRequestsStandsStillAtNight(t *testing.T) {
 }
 
 func TestRequestsConfigIsChecked(t *testing.T) {
-	for _, bad := range []string{"{quiet_from: 9pm}", "{zone: Nowhere/Land}", "{next_after: 5h}", "{expire: 900h}", "{chat: true}"} {
+	for _, bad := range []string{"{quiet_from: 9pm}", "{zone: Nowhere/Land}", "{next_after: 5h}", "{expire: 900h}", "{chat: true}", "{chat_group: soon}", "{chat_to: ['']}"} {
 		if _, err := Parse([]byte(awsBase + "requests: " + bad + "\n")); err == nil || !strings.Contains(err.Error(), "requests") {
 			t.Errorf("%s: %v", bad, err)
 		}
 	}
-	c, err := Parse([]byte(awsBase + "requests: {next_after: 30m}\nprojects: {require_contacts: true}\n"))
-	if err != nil || c.Requests.NextAfter != 30*time.Minute || !c.Projects.RequireContacts {
+	c, err := Parse([]byte(awsBase + "requests: {next_after: 30m, chat_to: [ada@example.com], chat_group: never}\nprojects: {require_contacts: true}\n"))
+	if err != nil || c.Requests.NextAfter != 30*time.Minute || c.Requests.ChatGroup != ChatGroupNever || !c.Requests.InChat("Ada@example.com", "") || c.Requests.InChat("bob", "bob@example.org") || !c.Projects.RequireContacts {
 		t.Errorf("%+v %v", c, err)
 	}
 }

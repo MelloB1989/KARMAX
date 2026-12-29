@@ -176,12 +176,12 @@ func (f *Fleet) chatAbout(ctx context.Context, repos []string) map[string]string
 }
 
 func (f *Fleet) readmeLine(ctx context.Context, repo string) (string, error) {
-	dir, sha, _, still, done, err := f.chatSource(ctx, repo)
+	dir, at, still, done, err := f.chatSource(ctx, repo)
 	defer done()
 	if err != nil {
 		return "", err
 	}
-	text, err := runGit(ctx, dir, "cat-file", "blob", sha+":README.md")
+	text, err := runGit(ctx, dir, "cat-file", "blob", at.SHA+":README.md")
 	if err != nil {
 		return "", err
 	}

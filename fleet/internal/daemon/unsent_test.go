@@ -25,7 +25,7 @@ func unsending(f *Fleet, odd, out string, err error) *unsent {
 }
 
 // With no file to fall back on, a message that is always cut short ends after unsentTries, a count that a new fleetd
-// goes on with; you and its sender are told, and the one behind it arrives.
+// goes on with; its sender is told and no phone, and the one behind it arrives.
 func TestAMessageAlwaysCutShortEndsAfterItsTries(t *testing.T) {
 	t.Parallel()
 	f, boxes, out := newFleet(t)
@@ -64,11 +64,12 @@ func TestAMessageAlwaysCutShortEndsAfterItsTries(t *testing.T) {
 	if got := u.landed("behind it"); len(got) != 1 {
 		t.Errorf("the one behind it arrived %d times", len(got))
 	}
-	ends := slices.DeleteFunc(slices.Clone(out.alerts), func(a string) bool { return !strings.Contains(a, "is not sent again") })
-	if len(ends) != 1 || !strings.Contains(ends[0], "in 24 tries") {
-		t.Errorf("alerts %q", out.alerts)
+	if slices.ContainsFunc(out.alerts, func(a string) bool { return strings.Contains(a, "is not sent again") }) {
+		t.Errorf("a phone was told: %q", out.alerts)
 	}
-	if !slices.ContainsFunc(relaysTo(boxes["agent-03"]), func(s string) bool { return strings.Contains(s, "Your message to karmax could not be delivered") }) {
+	if !slices.ContainsFunc(relaysTo(boxes["agent-03"]), func(s string) bool {
+		return strings.Contains(s, "Your message to karmax could not be delivered") && strings.Contains(s, "in 24 tries")
+	}) {
 		t.Error("its sender was not told")
 	}
 }

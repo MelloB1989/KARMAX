@@ -56,7 +56,7 @@ profiles:
     agents: [agent-07]                 # sandboxes (fleet.yaml sandbox: true), unless trusted: true is written here
     brief: helpdesk.md                 # beside customize.yaml: the agent's instruction
     model: sonnet
-    repos: [web, api]                  # their default branch as last fetched, in folders of these names
+    repos: [web, api]                  # their default branch as last fetched, in folders of these names; each has .fleet-commit, which says the commit
     more_repos: {names: ["*"], except: [infra]}   # those a chat may open while it runs (below)
     exclude: ["payroll*", hr/private]  # files that stay out, beside those that always do (below)
     tools: [Read, Grep, Glob]          # the default
@@ -484,15 +484,29 @@ what one may read no more is gone from both.
 |---|---|
 | `message` | whom somebody wrote to. One sent with a token is from "The fleet's assistant", never from a person |
 | `approval` | who may decide on it (admins and `approvals.decide`; the assistant's only by a group that names the kind): a gate at once, an agent's tool call and what the assistant asks for when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, and for the usual tools what the agent wants to do ("agent-02 wants to send an email"); never the tool, a receiver, what is sent or a command, with `content: full` too |
-| `question` | an agent's: who gave the task, admins when that was the operator, and who may write to the agent about that task (`agents.steer` with `agents.watch`). A desk session's: who started it, else admins and who may answer it. A message that stands unsent in a session's input box, and words typed there that were put away for a message and lost when the session's Claude Code ended: admins who may write there |
+| `question` | not an agent's: that goes to sessions ([below](#agent-questions)). Admins, in the app alone and without a push, when such questions wait for an orchestrator that is off. A desk session's: who started it, else admins and who may answer it. A message that stands unsent in a session's input box, and words typed there that were put away for a message and lost when the session's Claude Code ended: admins who may write there |
 | `answer` | whose chat or session has answered, when they have not looked at it for 30 seconds |
 | `change` | whom an extension names ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md)); who wrote a message that waited for a session and did not go in |
+
+<a id="agent-questions"></a>
+**What an agent asks or reports makes no notice for any person.** It goes to the session that gave it the task, then to the orchestrator
+([AGENT-FLEET.md](AGENT-FLEET.md#agent-questions)). Whoever may see the agent or the task sees the question there, and may answer it there
+with `agents.steer`. With `notifications: {agent_questions: people}` in fleet.yaml it is as it was before: who gave the task, admins when that
+was the operator, and who may write to the agent about that task are told at once. When a fleet goes back to `session`, the notices of
+questions that are still open are closed without a push. A fleet that has no orchestrator says so with
+`orchestrator: {none: true}` ([AGENT-FLEET.md](AGENT-FLEET.md#no-orchestrator)): only a question that no session is left for is then a
+request to the admins, without a push.
 
 <a id="requests"></a>
 **Requests** are items of the same inbox that ask for an answer, or tell something of a project. A project's lead (for its own project), the
 full token, an admin and an extension make them; only a person who was asked answers, from their own device, an admin too, and never with
 a token. The first valid answer is everybody's: the others see who gave it and where. The kinds are `question`, `approval`, `uat`,
 `review` and `blocked`, which wait, and `update`, `deploy` and `live`, which only tell.
+
+What a lead needs of the fleet itself (one more build host, a test sign-in, a broken agent) has the kind `fleet`: `fleetctl request --kind fleet
+"<text>"`. It is no item of anybody's inbox but a message to the orchestrator, which answers with a message and asks a person itself when one
+is needed. It has a title, a body and a link alone, and is not in the list of requests. In a fleet without an orchestrator it is a
+request of the kind `blocked` to the admins, and the answer to `fleetctl request` says so.
 
 | Route | |
 |---|---|
@@ -527,9 +541,20 @@ requests:                   # all optional
   digest_at: "09:00"
   expire: 336h              # of a request that names no deadline; at most 696h
   chat: true                # to people's own chats too, through KARMAX (needs karmax.asks); off unless set
+  chat_to: [ada@example.com]  # logins of the only people whose chats get requests; everybody unless set
+  chat_group: later         # what is asked of all operators, in their chats: later (default) | never | now
 projects:
   require_contacts: true    # no project without a contact with the role owner; off unless set
 ```
+
+To a chat comes only what waits for that very person: a question, a blocker, an approval, a test or a review asked of them. What is asked of all
+operators is in their inboxes at once, but in a chat, with `chat_group: later`, only when nobody answered for `next_after`, or at once when it is
+`urgent`; then one operator gets it after the other, each after another `next_after` (15 minutes when urgent), until somebody answers. With one
+operator only, it is asked of them. `update`, `deploy` and `live` stay in the inbox, unless they are urgent or the person has no way into the fleet: their
+updates come once a day. What is decided elsewhere (`authority: github`) comes as its title and link, and is marked done in the chat when it is
+settled. A question for one's own words is answered by its code, by quoting it or in its thread; any other message in that chat goes to the
+assistant as always. fleetd reads `fleet.yaml` when it starts: a longer `chat_to` needs a restart. `chat_to` and `chat_group`
+hold for project approvals too (AGENT-FLEET.md, Project approvals).
 
 Phones are reached only when `fleet.yaml` says so:
 
@@ -538,6 +563,7 @@ notifications:
   expo: true                    # through Expo's push service, and from there Apple's
   expo_token_env: EXPO_TOKEN    # the env var with the Expo account's access token; leave out for none
   content: title                # title (default) | full | none
+  agent_questions: session      # session (default) | people: who is told of what agents ask
 ```
 
 - Expo and Apple can read what a push carries. With `title` that is the title and, for a message, who sent it; with `none` only that there is news. The

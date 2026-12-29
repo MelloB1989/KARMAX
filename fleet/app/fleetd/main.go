@@ -239,6 +239,9 @@ func run(cfgPath string, once bool) error {
 		} else {
 			log.Printf("karmax.asks: %s is not set in %s; approvals go out through notify", a.TokenEnv, cfg.EnvFile)
 		}
+		if !cfg.Requests.InChat(a.Login, "") {
+			log.Printf("karmax.asks: requests.chat_to does not name karmax.asks.login (%q); project approvals go out through notify", a.Login)
+		}
 	}
 	if m := cfg.Memory; m.Reads() {
 		if key := env[m.KeyEnv]; key != "" {
@@ -502,7 +505,7 @@ func run(cfgPath string, once bool) error {
 		if dk != nil {
 			notices.Desk, notices.Queue = dk, f.DB()
 		}
-		requests := &server.Requests{N: notifier, Clock: cfg.Requests, Tell: f, Log: log.Printf}
+		requests := &server.Requests{N: notifier, Clock: cfg.Requests, Tell: f, Questions: f, Log: log.Printf}
 		if a := cfg.Karmax.Asks; a != nil && cfg.Requests.Chat {
 			if tok := env[a.TokenEnv]; tok != "" {
 				requests.Chat, requests.Callback = outbound.KarmaxPeople{URL: a.URL, Token: tok}, a.CallbackURL

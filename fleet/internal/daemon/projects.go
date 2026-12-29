@@ -781,7 +781,7 @@ func (f *Fleet) tellLeadWith(ctx context.Context, p ledger.Project, key string, 
 
 // fleetSays tells an agent something on fleetd's behalf, as the orchestrator.
 func (f *Fleet) fleetSays(ctx context.Context, agent, text string, now time.Time) {
-	if err := f.send(ctx, f.cfg.Orchestrator.Name, agent, text, noTask, now); err != nil {
+	if err := f.send(ctx, firstNonEmpty(f.cfg.Orchestrator.Name, fleetdAgent), agent, text, noTask, now); err != nil {
 		var held *Held
 		if !errors.As(err, &held) {
 			f.Log("tell %s: %v", agent, err)

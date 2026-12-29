@@ -28,6 +28,45 @@ type OrchestratorAnswer struct {
 	Note     string    `json:"note,omitempty"`
 }
 
+// AskOfFleet brings the orchestrator what somebody, mostly a project's lead, needs of the fleet itself, and says its
+// name. The answer comes as a message (fleetctl tell). While the orchestrator is away fleetd keeps it.
+func (f *Fleet) AskOfFleet(ctx context.Context, from, project, text string, now time.Time) (string, error) {
+	if f.cfg.Orchestrator.None {
+		return "", errNoOrchestrator
+	}
+	o := f.cfg.Orchestrator.Name
+	if o == "" {
+		return "", fmt.Errorf("%w: this fleet has no orchestrator: ask with fleetctl request operator --kind blocked", ErrBadInput)
+	}
+	if from == o {
+		return "", fmt.Errorf("%w: %s does not ask itself", ErrBadInput, o)
+	}
+	if err := asks(from); err != nil {
+		return "", err
+	}
+	if project != "" {
+		if _, err := f.db.Project(project); err != nil {
+			return "", notFoundProject(err)
+		}
+	}
+	if _, worker := f.cfg.Worker(from); !worker && !ledger.IsPerson(from) {
+		if err := f.db.AddAsker(from, now); err != nil { // the answer needs an inbox
+			return "", err
+		}
+	}
+	of := ""
+	if project != "" {
+		of = " of project " + project
+	}
+	var held *Held
+	err := f.TellKind(ctx, from, o, fmt.Sprintf("%s%s needs something of the fleet itself:\n\n%s\n\n"+
+		"Answer with: fleetctl tell %s \"<text>\". No person was told: if one is really needed, ask them yourself with fleetctl request.", from, of, text, from), ledger.KindQuestion, now)
+	if errors.As(err, &held) {
+		err = nil
+	}
+	return o, err
+}
+
 // AskOrchestrator puts a question from one of the operator's own sessions (or
 // from the operator) to the orchestrator and waits for its answer.
 //
@@ -38,6 +77,9 @@ type OrchestratorAnswer struct {
 // never run a task has no inbox, so asking gives it one. An answer that comes
 // after the wait ended is still in that inbox (`fleetctl inbox --as <from>`).
 func (f *Fleet) AskOrchestrator(ctx context.Context, from, text string, timeout time.Duration, now time.Time) (OrchestratorAnswer, error) {
+	if f.cfg.Orchestrator.None {
+		return OrchestratorAnswer{}, errNoOrchestrator
+	}
 	o := f.cfg.Orchestrator.Name
 	from, text = strings.TrimSpace(from), strings.TrimSpace(text)
 	switch {

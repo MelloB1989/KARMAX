@@ -108,7 +108,8 @@ type Request struct {
 	Step                               int       // how often more people were asked
 	State                              string
 	Answer                             RequestAnswer
-	Tell                               int // what its asker is still to be told: TellEnd, TellUnheard or nothing
+	Tell                               int  // what its asker is still to be told: TellEnd, TellUnheard or nothing
+	Quiet                              bool // the inbox alone has it: no push. AddRequest reads it, and nothing keeps it
 	People                             []RequestPerson
 	Except                             []string // logins or emails, in lower case, of those who are never asked
 }
@@ -237,6 +238,10 @@ func (db *DB) AddRequest(r Request, replaces int64, class string, push time.Time
 
 // ask files people of a request and their notifications.
 func ask(tx *sql.Tx, r Request, people []RequestPerson, class string, push time.Time) error {
+	state := PushWaits
+	if r.Quiet {
+		state = PushNone
+	}
 	for _, p := range people {
 		login := strings.ToLower(p.Login)
 		res, err := tx.Exec(`INSERT INTO request_people(request, login, email, name, role, at, chat, chat_key, token, due, error) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
@@ -251,7 +256,7 @@ func ask(tx *sql.Tx, r Request, people []RequestPerson, class string, push time.
 			continue
 		}
 		if _, err := tx.Exec(`INSERT INTO notifications(login, kind, key, title, body, link, sender, at, push, due) VALUES(?,?,?,?,?,?,'',?,?,?)
-			ON CONFLICT(login, key) WHERE key <> '' DO NOTHING`, login, class, RequestKey(r.ID), r.Title, r.Body, r.Link, p.At.Unix(), PushWaits, push.Unix()); err != nil {
+			ON CONFLICT(login, key) WHERE key <> '' DO NOTHING`, login, class, RequestKey(r.ID), r.Title, r.Body, r.Link, p.At.Unix(), state, push.Unix()); err != nil {
 			return err
 		}
 	}
@@ -458,6 +463,11 @@ func (db *DB) RequestItem(id int64, login string) (item int64, at, read time.Tim
 // DueRequests are the open ones whose next people are to be asked by now, or whose deadline is past.
 func (db *DB) DueRequests(now time.Time) ([]Request, error) {
 	return db.requests(`state='open' AND (next>0 AND next<=? OR deadline>0 AND deadline<=?)`, now.Unix(), now.Unix())
+}
+
+// OpenRequestsKeyed are the open requests whose key begins with prefix, which has no wildcard of LIKE.
+func (db *DB) OpenRequestsKeyed(prefix string) ([]Request, error) {
+	return db.requests(`state=? AND key LIKE ?||'%'`, RequestOpen, prefix)
 }
 
 // UntoldRequests are those whose asker is still to be told something.

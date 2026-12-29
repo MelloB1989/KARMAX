@@ -433,9 +433,18 @@ func TestAnAgentsQuestionGoesToWhoGaveTheTask(t *testing.T) {
 		}
 	}
 	x := &Notices{N: m.notes, Of: m.fleet, Log: t.Logf}
-	if err := x.Look(context.Background(), time.Now()); err != nil {
-		t.Fatal(err)
+	look := func() {
+		t.Helper()
+		if err := x.Look(context.Background(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
+	look()
+	if a, o := m.inbox(adaIP).Items, m.inbox(opIP).Items; len(a)+len(o) != 0 {
+		t.Fatalf("without the setting: Ada %+v, the operator %+v", a, o)
+	}
+	m.cfg.Notifications.AgentQuestions = "people"
+	look()
 	a, o := m.inbox(adaIP).Items, m.inbox(opIP).Items
 	if len(a) != 1 || a[0].Body != "Which till of T-ada?" || len(o) != 1 || o[0].Body != "Which till of T-op?" || len(m.inbox(bobIP).Items) != 0 {
 		t.Fatalf("Ada %+v, the operator %+v", a, o)
