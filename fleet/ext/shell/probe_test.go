@@ -13,7 +13,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/ext/screen"
 )
 
-func two(t *testing.T) (*linked, *linked, *stage) {
+func probeTwo(t *testing.T) (*linked, *linked, *stage) {
 	a, b := &linked{page: page{title: "Chat"}}, &linked{page: page{title: "Mail"}}
 	m := linkedTab(b)
 	m.Needs = "mail"
@@ -21,7 +21,7 @@ func two(t *testing.T) (*linked, *linked, *stage) {
 }
 
 func TestProbeOtherScreensOKDoesNotClear(t *testing.T) {
-	a, b, s := two(t)
+	a, b, s := probeTwo(t)
 	b.l.Failed = s.at
 	s.pass(time.Second)
 	a.l.OK = s.at
@@ -30,7 +30,7 @@ func TestProbeOtherScreensOKDoesNotClear(t *testing.T) {
 }
 
 func TestProbeShellsOKDoesNotClear(t *testing.T) {
-	_, b, s := two(t)
+	_, b, s := probeTwo(t)
 	b.l.Failed = s.at
 	s.pass(2 * time.Second)
 	s.run(s.ask())
@@ -39,7 +39,7 @@ func TestProbeShellsOKDoesNotClear(t *testing.T) {
 }
 
 func TestProbeOutstandingWhileOlderFails(t *testing.T) {
-	a, _, s := two(t)
+	a, _, s := probeTwo(t)
 	a.l.Sent = s.at.Add(time.Second)
 	s.pass(2 * time.Second)
 	a.l.Failed = s.at
@@ -52,7 +52,7 @@ func TestProbeOutstandingWhileOlderFails(t *testing.T) {
 
 // The failed screen's older answer is noted after the failure, with its own time.
 func TestProbeOldOKAfterFailure(t *testing.T) {
-	a, _, s := two(t)
+	a, _, s := probeTwo(t)
 	old := s.at
 	s.pass(5 * time.Second)
 	a.l.Failed = s.at
@@ -63,7 +63,7 @@ func TestProbeOldOKAfterFailure(t *testing.T) {
 }
 
 func TestProbeFutureOKHidesFailure(t *testing.T) {
-	a, _, s := two(t)
+	a, _, s := probeTwo(t)
 	a.l.OK = s.at.Add(time.Hour)
 	s.pass(time.Second)
 	a.l.Failed = s.at
@@ -72,7 +72,7 @@ func TestProbeFutureOKHidesFailure(t *testing.T) {
 }
 
 func TestProbeFutureOKOfOneHidesOther(t *testing.T) {
-	a, b, s := two(t)
+	a, b, s := probeTwo(t)
 	a.l.OK = s.at.Add(time.Hour)
 	b.l.Failed = s.at
 	s.pass(time.Second)
@@ -80,7 +80,7 @@ func TestProbeFutureOKOfOneHidesOther(t *testing.T) {
 }
 
 func TestProbeFutureFailureIsClearedByOK(t *testing.T) {
-	a, _, s := two(t)
+	a, _, s := probeTwo(t)
 	a.l.Failed = s.at.Add(time.Hour)
 	s.pass(2 * time.Second)
 	if strings.Contains(s.bars(), "16:0") {
@@ -92,7 +92,7 @@ func TestProbeFutureFailureIsClearedByOK(t *testing.T) {
 }
 
 func TestProbeFutureSentIsNeverSlow(t *testing.T) {
-	a, _, s := two(t)
+	a, _, s := probeTwo(t)
 	a.l.Sent = s.at.Add(time.Hour)
 	s.pass(time.Minute)
 	if strings.Contains(s.bars(), "live") {
@@ -101,7 +101,7 @@ func TestProbeFutureSentIsNeverSlow(t *testing.T) {
 }
 
 func TestProbeClockSetBackScreen(t *testing.T) {
-	a, _, s := two(t)
+	a, _, s := probeTwo(t)
 	a.l.OK = s.at
 	s.pass(time.Second)
 	s.at = s.at.Add(-time.Hour)
@@ -113,7 +113,7 @@ func TestProbeClockSetBackScreen(t *testing.T) {
 }
 
 func TestProbeClockSetBackOwn(t *testing.T) {
-	a, _, s := two(t)
+	a, _, s := probeTwo(t)
 	a.l.OK = s.at
 	s.pass(time.Second)
 	s.run(s.ask())
@@ -128,7 +128,7 @@ func TestProbeClockSetBackOwn(t *testing.T) {
 }
 
 func TestProbeSinceAfterTheOlderFailureCloses(t *testing.T) {
-	a, b, s := two(t)
+	a, b, s := probeTwo(t)
 	b.l.Failed = s.at
 	s.pass(10 * time.Minute)
 	a.l.Failed = s.at
@@ -140,9 +140,9 @@ func TestProbeSinceAfterTheOlderFailureCloses(t *testing.T) {
 	s.says("offline since 15:14")
 }
 
-type panics struct{ linked }
+type probePanics struct{ linked }
 
-func (p *panics) Link() Link { panic("boom") }
+func (p *probePanics) Link() Link { panic("boom") }
 
 func TestProbePanicInLink(t *testing.T) {
 	defer func() {
@@ -150,13 +150,13 @@ func TestProbePanicInLink(t *testing.T) {
 			t.Errorf("a panic in Link ends the program: %v", r)
 		}
 	}()
-	s := newStage(t, as("ram", false), nil, Tab{New: func() screen.Screen { return &panics{} }})
+	s := newStage(t, as("ram", false), nil, Tab{New: func() screen.Screen { return &probePanics{} }})
 	_ = s
 }
 
 func TestProbeNoFlicker(t *testing.T) {
 	for _, took := range []time.Duration{2900 * time.Millisecond, 3100 * time.Millisecond} {
-		a, _, s := two(t)
+		a, _, s := probeTwo(t)
 		var seen []string
 		const step = 100 * time.Millisecond
 		a.l.Sent = s.at
@@ -206,7 +206,7 @@ func TestProbeWidths(t *testing.T) {
 }
 
 func TestProbeForgottenSlownessIsKept(t *testing.T) {
-	a, _, s := two(t)
+	a, _, s := probeTwo(t)
 	a.l = Link{OK: s.at, Took: 5 * time.Second}
 	s.pass(time.Second)
 	s.says("● slow")
@@ -216,7 +216,7 @@ func TestProbeForgottenSlownessIsKept(t *testing.T) {
 }
 
 func TestProbeAlternating(t *testing.T) {
-	a, _, s := two(t)
+	a, _, s := probeTwo(t)
 	flips, last := 0, ""
 	for i := 0; i < 20; i++ {
 		took := 2900 * time.Millisecond
