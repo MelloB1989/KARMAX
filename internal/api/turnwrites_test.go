@@ -178,3 +178,65 @@ func TestAChatsTurnForgetsOnlyWhatThatChatSaid(t *testing.T) {
 		})
 	}
 }
+
+// A new fact takes the place of an older one only where the turn could have
+// had that one forgotten: any other stays beside it, and the turn is told.
+func TestAChatsTurnReplacesOnlyWhatThatChatSaid(t *testing.T) {
+	for _, scopes := range []memory.Scoping{memory.ScopesOn, memory.ScopesCount} {
+		t.Run(fmt.Sprint(scopes), func(t *testing.T) {
+			srv := newWorkerServer(t)
+			srv.mem.UseScopes(scopes)
+			mgr := srv.mem.For("a", "a")
+			orig := executeAgentTool
+			t.Cleanup(func() { executeAgentTool = orig; srv.mem.StopAll() })
+			executeAgentTool = func(ctx context.Context, _ *agent.Agent, _ string, input map[string]any) (tools.ToolResult, error) {
+				return (&builtin.MemoryIngestTool{Store: srv.store, MemoryMgr: mgr, AgentID: "a"}).Execute(ctx, input)
+			}
+			at := func(chat, who string) memory.Source {
+				s := memory.ChatSource("slack", "", chat, who, "m1", time.Now())
+				s.Boundary = "acme"
+				return s
+			}
+			dm := at("D1", "op")
+			dm.Operator, dm.Direct, dm.Audience = true, true, memory.AudienceOperator
+			everyone := at("C2", "cy")
+			everyone.Audience = memory.AudienceBoundary
+			turns := map[string]memory.Source{"operator": dm, "loop": memory.Internal("loop:digest"), "member": at("C1", "ana")}
+			srv.SetSessionSource(func(run string) memory.Source { return turns[run] }, false)
+			notes := new(memory.Turn)
+			srv.SetSessionNotes(func(string) *memory.Turn { return notes })
+			facts := map[string]memory.Source{"its own chat's": at("C1", "bo"), "another chat's": at("C2", "cy"), "the company's": everyone, "the operator's": dm}
+
+			n := 0
+			replace := func(run, token, whose string, from memory.Source, want bool) {
+				t.Helper()
+				n++
+				id, word := fmt.Sprintf("fact-%d", n), func(c rune, k int) string { return strings.Repeat(string(c+rune(n%20)), k+n) }
+				if _, err := mgr.Save(context.Background(), memory.MemoryEntry{ID: id, Role: "fact", Content: word('a', 5) + " " + word('b', 7), Source: from}); err != nil {
+					t.Fatal(err)
+				}
+				now := word('c', 6) + " " + word('d', 8)
+				w, _ := do(t, srv, http.MethodPost, "/api/tools/memory.ingest", token, map[string]any{"content": now, "category": "context", "replaces": id})
+				there, err := mgr.As(dm.Asker()).Sees(context.Background(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if there == want {
+					t.Errorf("%s replaces %s: %v, want %v (%s)", run, whose, !there, want, w.Body)
+				}
+				if stays := strings.Contains(w.Body.String(), id+" stays"); stays == want {
+					t.Errorf("%s is told that %s stays: %v, want %v (%s)", run, whose, stays, !want, w.Body)
+				}
+				if found, err := mgr.Recall(context.Background(), memory.Query{Text: now, TopK: 5}, dm.Asker()); err != nil || !strings.Contains(fmt.Sprint(found.Results), now) {
+					t.Errorf("%s: the new fact beside %s was not saved (%v)", run, whose, err)
+				}
+			}
+			for whose, from := range facts {
+				for run, src := range turns {
+					replace(run, sessiontoken.ForSession(workerTok, run), whose, from, src.Operator || whose == "its own chat's" && run == "member")
+				}
+				replace("the operator's own token", fullTok, whose, from, true)
+			}
+		})
+	}
+}

@@ -2099,7 +2099,8 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 			ctx = memory.WithOperatorsEdit(ctx)
 		}
 	}
-	if scopeFromContext(r.Context()) != scopeFull && tools.CanonicalName(name) == tools.CanonicalName("memory.forget") {
+	// memory.ingest forgets too, what its new fact replaces.
+	if scopeFromContext(r.Context()) != scopeFull && (tools.CanonicalName(name) == tools.CanonicalName("memory.forget") || tools.CanonicalName(name) == tools.CanonicalName("memory.ingest")) {
 		ctx = writingFor(ctx)
 		if !sessionOf(ctx).from.Operator {
 			ctx = memory.WithOwnChatOnly(ctx)
