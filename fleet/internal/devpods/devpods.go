@@ -158,7 +158,7 @@ func (m *Manager) Need(chat, owner string, now time.Time) (ready bool) {
 		m.pods[chat] = &pod{chat: chat, owner: owner, asked: now}
 		return false
 	}
-	if p.state != devpods.Running || p.busy {
+	if p.state != devpods.Running || p.busy || p.account == "" { // without an account it waits for another's login
 		return false
 	}
 	if m.limited[p.account].After(now) { // another account's login for this turn
@@ -425,12 +425,17 @@ func (m *Manager) make(ctx context.Context, p *pod) (err error) {
 		if _, err := m.in(ctx, f, p.chat, importScript); err != nil {
 			return fmt.Errorf("its backup: %w", err)
 		}
+	}
+	if err := m.mark(ctx, p.chat, p.account); err != nil {
+		return err
+	}
+	if backup != "" { // only now: another try needs it
 		os.Remove(backup)
 		m.mu.Lock()
 		p.backup = ""
 		m.mu.Unlock()
 	}
-	return m.mark(ctx, p.chat, p.account)
+	return nil
 }
 
 // mark says in a devpod which account it is on. It is the last step of making
