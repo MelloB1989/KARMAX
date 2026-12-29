@@ -318,6 +318,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/chat/sessions/{id}/messages/{message}/out` | tailscale | your own client | take a message that stands unsent in the input box out of it: its writer, or an admin |
 | `POST /v1/chat/sessions/{id}/answer` | tailscale | your own client | answer the question it asks |
 | `POST /v1/chat/sessions/{id}/settings` | tailscale | your own client | switch its model or effort, from its next turn on |
+| `GET` and `PUT /v1/claude-tokens/me` | tailscale | your own client | your own Claude token's state, never its value; giving one ([CLAUDE-TOKENS.md](CLAUDE-TOKENS.md)) |
 | `GET /v1/chat/sessions/{id}/access` | tailscale | your own client | what its devpod may ask for and was given: names, never a value ([DEVPODS.md](DEVPODS.md)) |
 | `PUT /v1/chat/sessions/{id}/access` | tailscale | your own client | say what its devpod may ask for |
 | `DELETE /v1/chat/sessions/{id}/access` | tailscale | your own client | wipe what its devpod was given |

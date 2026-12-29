@@ -33,7 +33,7 @@ func TestClaudeTokens(t *testing.T) {
 		t.Errorf("required without orgs: %v %v", c.Warnings, err)
 	}
 	c, err = read("claude_tokens: {required: true, orgs: [0a1b2c3d-made-up], pool: true, pool_min_left_5h: 0, pool_min_left_week: 10, owner_quiet: 0s}")
-	if k := c.ClaudeTokens; err != nil || !k.Required || !k.Pool || *k.PoolMinLeft5h != 0 || *k.PoolMinLeftWeek != 10 || *k.OwnerQuiet != 0 || len(c.Warnings) != 0 {
+	if k := c.ClaudeTokens; err != nil || !k.Required || !k.Pool || *k.PoolMinLeft5h != 0 || *k.PoolMinLeftWeek != 10 || *k.OwnerQuiet != 0 || len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "pool") {
 		t.Errorf("as written: %+v, %v", k, err)
 	}
 	for in, want := range map[string]string{

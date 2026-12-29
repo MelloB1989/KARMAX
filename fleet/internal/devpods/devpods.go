@@ -116,10 +116,9 @@ type pod struct {
 	chats       map[string]*room
 	user        int // the last number given to a chat
 
-	hasOwn bool      // its person's own token was put into it
-	renew  bool      // that token is another one now
-	seen   time.Time // when a turn was last looked after
-	noOwn  bool      // that token could not be opened: one of the fleet's until it is replaced
+	hasOwn bool // its person's own token was put into it
+	renew  bool // that token is another one now
+	noOwn  bool // that token could not be opened: one of the fleet's until it is replaced
 }
 
 // key is the one spelling of a login.

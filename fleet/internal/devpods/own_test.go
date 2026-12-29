@@ -229,8 +229,8 @@ func TestATokenThatIsRefusedOrCannotBeOpened(t *testing.T) {
 	r.on("asha", OwnAccount("asha"))
 	r.on("bela", "a1")
 
-	r.looked("c-asha", true, r.now)
-	r.looked("c-bela", true, r.now)
+	r.failed("c-asha")
+	r.failed("c-bela")
 	if !slices.Equal(doubted, []string{"asha"}) {
 		t.Errorf("doubted %v", doubted)
 	}

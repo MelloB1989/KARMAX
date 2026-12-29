@@ -12,7 +12,8 @@ type ClaudeTokens struct {
 	Required bool `yaml:"required"`
 	// Orgs are the only organization ids whose tokens are taken; none is no check.
 	Orgs []string `yaml:"orgs"`
-	// Pool lets the fleet work on the tokens of the people who were told so.
+	// Pool has clients tell people that the fleet works on their tokens too, and takes only what those gave who were told.
+	// The lending itself is not built; the limits below are read and checked for it.
 	Pool bool `yaml:"pool"`
 	// PoolMinLeft5h and PoolMinLeftWeek are the percent of a window that must be left for the fleet to use a token; default 50 and 40.
 	PoolMinLeft5h   *float64 `yaml:"pool_min_left_5h"`
@@ -47,6 +48,9 @@ func (c *Config) claudeTokensValidate() error {
 	}
 	if t.Required && len(t.Orgs) == 0 {
 		c.Warnings = append(c.Warnings, "claude_tokens: required is true and orgs is empty: a token of any Claude account is taken, a private one too. Name the company's organization id in orgs")
+	}
+	if t.Pool {
+		c.Warnings = append(c.Warnings, "claude_tokens: pool is true: clients tell people of it, but this fleetd does not work on their tokens yet")
 	}
 	if t.OwnerQuiet == nil {
 		d := 30 * time.Minute

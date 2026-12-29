@@ -3,7 +3,6 @@ package devpods
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -110,29 +109,15 @@ func (m *Manager) EndOwn(ctx context.Context, login string) (chats []string, err
 // errOwn is a token of a person's own that could not be given.
 var errOwn = errors.New("the person's own token could not be opened")
 
-// Owners are the people with a turn in a devpod since a moment, or with one that is being made.
-func (m *Manager) Owners(since time.Time) (out []string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for owner, p := range m.pods {
-		if p.state != devpods.Running || !p.still() || p.last.After(since) || p.seen.After(since) {
-			out = append(out, owner)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-// looked notes that a chat has a turn now, and doubts a person's own token when that turn failed.
-func (m *Manager) looked(chat string, failed bool, now time.Time) {
+// failed doubts a person's own token when a turn of theirs failed on it.
+func (m *Manager) failed(chat string) {
 	m.mu.Lock()
 	login := ""
 	if p, _ := m.room(chat); p != nil {
-		p.seen = now
 		login = OwnerOf(p.account)
 	}
 	m.mu.Unlock()
-	if failed && login != "" && m.Doubt != nil {
+	if login != "" && m.Doubt != nil {
 		m.Doubt(login)
 	}
 }

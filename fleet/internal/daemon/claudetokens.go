@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	api "github.com/MelloB1989/karmax/fleet/ext/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -294,8 +295,12 @@ func (f *Fleet) RemoveClaudeToken(ctx context.Context, login, by string) error {
 	}
 	f.Log("claude token of %s: removed by %s", login, by)
 	if f.devpods != nil {
-		if _, err := f.devpods.EndOwn(context.WithoutCancel(ctx), login); err != nil { // the manager goes on trying (mind)
+		chats, err := f.devpods.EndOwn(context.WithoutCancel(ctx), login)
+		if err != nil { // the manager goes on trying (mind)
 			f.Log("devpod of %s: it has a token that was removed, and is ended as soon as it can be: %v", login, err)
+		}
+		for _, chat := range chats {
+			f.logErr("the record of chat "+chat, f.db.AddDevpodAccess(chat, api.Record{Time: time.Now(), Login: by, How: api.Ended}))
 		}
 	}
 	return nil
