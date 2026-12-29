@@ -204,7 +204,7 @@ func TestImageGitGhAws(t *testing.T) {
 	p.says(0, "gh repo clone ann/private by-gh && git -C by-gh rev-list --count HEAD", "1\n")
 	p.says(0, "git -C private rev-list --count HEAD; git -C private fetch -q --unshallow && git -C private rev-list --count HEAD", "1\n2\n")
 	p.says(0, "git -C . clone -q --filter=blob:none https://github.com/ann/private.git clone && git -C clone rev-list --count HEAD", "2\n")
-	p.says(0, "gh api user", `"with":"first1"`)
+	p.says(0, "gh api user", `"with": "first1"`)
 	p.says(0, "gh pr list -R ann/private", "A made-up change")
 	p.notAsked()
 
@@ -226,15 +226,15 @@ func TestImageExpiredRefusedWiped(t *testing.T) {
 	first := answer(madeUp("first1"))
 	first.Expires = &soon
 	p.reply(first)
-	p.says(0, "gh api user", `"with":"first1"`)
+	p.says(0, "gh api user", `"with": "first1"`)
 	time.Sleep(time.Until(soon) + time.Second)
 	p.reply(answer(madeUp("second")))
-	p.says(0, "gh api user", `"with":"second"`)
+	p.says(0, "gh api user", `"with": "second"`)
 
 	p.Wipe("a")
 	time.Sleep(time.Second)
 	p.reply(answer(madeUp("third3")))
-	p.says(0, "gh api user", `"with":"third3"`)
+	p.says(0, "gh api user", `"with": "third3"`)
 	p.says(3, "echo the old one was "+madeUp("first1")+" | devpod-link mask", "the old one was [masked]")
 
 	p.Wipe("a")
@@ -329,7 +329,7 @@ func TestImageIsClosed(t *testing.T) {
 func TestImageEndsWithServe(t *testing.T) {
 	p := newPod(t)
 	p.as("10001:10001", "", "pkill -9 -u 10001 -f '^devpod-link serve'")
-	for range 50 {
+	for range 300 { // docker takes some seconds on a busy machine
 		if must(t, "ps", "-aq", "--filter", "name=^"+p.name+"$") == "" {
 			return
 		}

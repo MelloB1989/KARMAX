@@ -64,7 +64,10 @@ type server struct {
 	wiped    uint64        // the last wipe that this pipe ordered
 	alone    *time.Timer   // runs while there is no pipe
 	deserted chan struct{} // closed when it is over
-	config   string
+	// How far this clock is ahead of fleetd's: the least that a line of this pipe
+	// showed, as one that waited in the pipe shows more. nil before the first.
+	ahead  *time.Duration
+	config string
 }
 
 type held struct {
@@ -316,7 +319,7 @@ func (s *server) attach(conn net.Conn, r io.Reader) {
 		_ = s.pipe.Close()
 		s.refuseAll(noFleet)
 	}
-	s.pipe, s.wiped = conn, 0
+	s.pipe, s.wiped, s.ahead = conn, 0, nil
 	s.alone.Stop()
 	s.mu.Unlock()
 
@@ -354,6 +357,9 @@ func (s *server) attach(conn net.Conn, r io.Reader) {
 // take does what a line of fleetd says. s.mu is held.
 func (s *server) take(d access.Down) {
 	if d.State != nil {
+		if by := time.Since(d.State.Now); s.ahead == nil || by < *s.ahead {
+			s.ahead = &by
+		}
 		if n := d.State.Wipe; n != 0 && n != s.wiped {
 			s.wipe()
 			s.wiped = n
@@ -366,7 +372,7 @@ func (s *server) take(d access.Down) {
 				s.absent = nil
 			}
 		} else {
-			s.left(d.State.Away)
+			s.left(s.here(d.State.Away))
 		}
 		if err := s.writeConfig(d.State.Offer); err != nil {
 			fmt.Fprintln(os.Stderr, "devpod-link:", err)
@@ -384,9 +390,18 @@ func (s *server) take(d access.Down) {
 	d.Values.Wipe() // nobody waits for it any more
 }
 
+// here is a time of fleetd's by this machine's clock. s.mu is held.
+func (s *server) here(t time.Time) time.Time {
+	if t.IsZero() || s.ahead == nil {
+		return t
+	}
+	return t.Add(*s.ahead)
+}
+
 // keep makes a value known to the masks before anybody gets it.
 func (s *server) keep(k key, f *flight, reply access.Reply) {
 	now := time.Now()
+	reply.Until = s.here(reply.Until)
 	if most := now.Add(devpods.MostHeld); reply.Until.After(most) {
 		reply.Until = most
 	}
@@ -438,8 +453,7 @@ func (s *server) wipe() {
 }
 
 // left says that no client is connected since then. The line that says so may
-// have waited in the pipe. A clock that differs from fleetd's never makes the
-// time longer. s.mu is held.
+// have waited in the pipe. A time that has not come yet counts as now. s.mu is held.
 func (s *server) left(since time.Time) {
 	if now := time.Now(); since.IsZero() || since.After(now) {
 		since = now
