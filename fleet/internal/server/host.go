@@ -21,9 +21,11 @@ type host struct {
 	ask    func(context.Context) (tailnet.Peer, error) // nil: known by its addresses alone
 	addrs  func() ([]net.Addr, error)
 
-	mu   sync.Mutex
-	self tailnet.Peer // as tailscaled last said
-	next time.Time    // when it is asked again
+	mu     sync.Mutex
+	self   tailnet.Peer  // as tailscaled last said
+	learnt time.Time     // when it last said the machine's name
+	asked  time.Time     // when the last question began that is over
+	under  chan struct{} // the question under way, closed when it is over
 }
 
 // WithHost gives the machine's own tailnet names and addresses, as tailscaled says them.
@@ -39,22 +41,81 @@ func newHost(listen string, ask func(context.Context) (tailnet.Peer, error)) *ho
 	return h
 }
 
-// peer is the machine on the tailnet, asked once a minute; while tailscaled does not answer, what it last said.
-func (h *host) peer(ctx context.Context) tailnet.Peer {
+// askGap is the least time between two questions to tailscaled, however many
+// requests want one; askFor is how long one may take.
+const askGap, askFor = time.Second, 2 * time.Second
+
+// last is the machine as tailscaled last said it, and whether it has said its
+// name yet. Once a minute it is asked again, without a wait.
+func (h *host) last() (self tailnet.Peer, known bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.ask == nil || time.Now().Before(h.next) {
-		return h.self
+	known = !h.learnt.IsZero()
+	if h.ask != nil && known && time.Since(h.learnt) > time.Minute && time.Since(h.asked) > 5*time.Second {
+		h.question()
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	p, err := h.ask(ctx)
-	if err != nil {
-		h.next = time.Now().Add(5 * time.Second)
-		return h.self
+	return h.self, known
+}
+
+// peer is the machine on the tailnet. Until its name is known, one request in five seconds waits for it.
+func (h *host) peer(ctx context.Context) tailnet.Peer {
+	self, known := h.last()
+	h.mu.Lock()
+	lately := time.Since(h.asked) < 5*time.Second
+	h.mu.Unlock()
+	if h.ask == nil || known || lately {
+		return self
 	}
-	h.self, h.next = p, time.Now().Add(time.Minute)
-	return p
+	return h.fresh(ctx)
+}
+
+// fresh is the machine as tailscaled says it to a question put after this
+// call. Many at once share one. While tailscaled does not answer, what it last said.
+func (h *host) fresh(ctx context.Context) tailnet.Peer {
+	from := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for h.ask != nil && !h.asked.After(from) {
+		done := h.question()
+		h.mu.Unlock()
+		select {
+		case <-done:
+			h.mu.Lock()
+		case <-ctx.Done():
+			h.mu.Lock()
+			return h.self
+		}
+	}
+	return h.self
+}
+
+// question is the question under way, or a new one, askGap after the last. h.mu is held.
+func (h *host) question() <-chan struct{} {
+	if h.under != nil {
+		return h.under
+	}
+	done, wait := make(chan struct{}), askGap-time.Since(h.asked)
+	h.under = done
+	go func() {
+		time.Sleep(wait)
+		at := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), askFor)
+		defer cancel()
+		p, err := h.ask(ctx)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if err == nil {
+			if p.DNSName != "" {
+				h.learnt = at
+			} else { // tailscaled is still starting: the name it last said stands
+				p.DNSName = h.self.DNSName
+			}
+			h.self = p
+		}
+		h.asked, h.under = at, nil
+		close(done)
+	}()
+	return done
 }
 
 // made says a request came from this machine itself. Whatever runs on it,
@@ -82,23 +143,47 @@ func (h *host) made(r *http.Request, wh tailnet.Who) bool {
 	return false
 }
 
-// named says a request's Host is this machine: an address of the listener's,
-// its MagicDNS name or that name's first label. A web page can have its own
-// name lead to fleetd's address, and is then no other site to its browser; it
-// cannot have fleetd's.
-func (h *host) named(r *http.Request) bool {
+// hostName is the name or address in a request's Host: lower case, without port, brackets and the last dot.
+func hostName(r *http.Request) string {
 	name := r.Host
 	if n, _, err := net.SplitHostPort(name); err == nil {
 		name = n
 	}
-	name = strings.ToLower(strings.TrimSuffix(strings.Trim(name, "[]"), "."))
-	self := h.peer(r.Context())
-	if ip, err := netip.ParseAddr(name); err == nil {
-		return ip.Unmap() == h.listen || self.Has(name)
+	return strings.ToLower(strings.TrimSuffix(strings.Trim(name, "[]"), "."))
+}
+
+// named says a request's Host is this machine: an address of the listener's,
+// its MagicDNS name or that name's first label. A web page can have its own
+// name lead to fleetd's address, and is then no other site to its browser; it
+// cannot have fleetd's.
+//
+// A no to a name has tailscaled asked again, as the machine may have a new
+// one: the next request knows it. Until tailscaled has said a name at all, as
+// when Tailscale is just coming up, the request waits for its answer.
+func (h *host) named(r *http.Request) bool {
+	name := hostName(r)
+	ip, err := netip.ParseAddr(name)
+	is := func(self tailnet.Peer) bool {
+		if err == nil {
+			return ip.Unmap() == h.listen || self.Has(name)
+		}
+		dns := strings.ToLower(self.DNSName)
+		short, _, _ := strings.Cut(dns, ".")
+		return name != "" && (name == dns || name == short)
 	}
-	dns := strings.ToLower(self.DNSName)
-	short, _, _ := strings.Cut(dns, ".")
-	return name != "" && (name == dns || name == short)
+	self, known := h.last()
+	if is(self) {
+		return true
+	}
+	if known || h.ask == nil {
+		if h.ask != nil && err != nil {
+			h.mu.Lock()
+			h.question()
+			h.mu.Unlock()
+		}
+		return false
+	}
+	return is(h.fresh(r.Context()))
 }
 
 var errOwnHost = errors.New("the chat API takes no request from fleetd's own machine: whatever runs there, a chat session too, would pass for its owner. Call it from another device")

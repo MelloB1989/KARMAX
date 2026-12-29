@@ -70,6 +70,36 @@ files:
 `domain` takes a login with exactly that domain, never a subdomain. A tagged device is in no group, a device shared from
 another tailnet is in none by its domain, and domains where anybody can have a login (`gmail.com`) are refused.
 
+## The names fleetd answers to
+
+fleetd answers only to its own names, on every listener and for every caller. A request's `Host` must be one of these:
+
+- any IP address, or `localhost`, with any port;
+- the machine's Tailscale name, short (`box-ts`) or in full (`box-ts.example.ts.net`), and its hostname;
+- a name in `fleet.yaml` itself: in a listen address, a host's `fleetd_url` and `otlp_url`, `ssh.bind`, `console.fleetd_url`
+  or `karmax.asks.callback_url`;
+- `host.docker.internal`, the containers' name for fleetd's host;
+- a name under `names:`, for one of your own in DNS or `/etc/hosts`, or that of a proxy in front of fleetd. A proxy that
+  passes the caller's `Host` on needs that name here; `X-Forwarded-Host` is not read. There are no wildcards.
+
+```yaml
+names: [fleet.example.com]
+```
+
+Letter case, the port and a dot at the end do not matter. Any other name gets 403, with a token too. fleetd logs it with
+the names that work, once for each name, and at most 50 names for each listener. A refusal has fleetd ask tailscaled
+again, at most once a second, so a new Tailscale name works from the second request. Until tailscaled has said the
+machine's name, a request waits for its answer, and an unknown name gets 503 instead; addresses and the other names work meanwhile.
+
+The install lines (`/install.sh`, `/install.ps1`) under another name get a fixed script instead of the 403, as
+`curl -f` would not show why: it says that nothing was installed and what to do, and fails. A folder of `files:`, as
+`/tool`, gives the 403; its address without `-f` shows the reason.
+
+`fleetd -check` prints the names of each listener. `fleetd -check -as box-ts:7878` also asks each listener's check by that
+name, says served or refused, and fails when one refuses; `-as` may be given more than once. It starts no fleetd and
+writes nothing. The chat API and the rights of groups are stricter: they take the tailnet
+address and the MagicDNS name alone.
+
 ## The APIs
 
 With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, `user`): `chat.view`, `chat.create`,
