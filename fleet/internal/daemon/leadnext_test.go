@@ -148,3 +148,32 @@ func TestAProjectWhoseWorkGoesOnIsNotAskedForTheNextStep(t *testing.T) {
 		t.Errorf("fleetd gives it: told at %v: %q", at, texts)
 	}
 }
+
+func TestACancelledMilestoneIsNoOpenWork(t *testing.T) {
+	t.Parallel()
+	f, d, p := restingFleet(t, nil)
+	plan, err := f.db.PlanTasks(p.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pt := range plan {
+		if err := f.db.UpdatePlanTask(p.ID, pt.ID, ledger.PlanTaskUpdate{State: ptr(ledger.PlanCancelled)}, after(0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ms, err := f.db.Milestones(p.ID)
+	if err != nil || len(ms) == 0 {
+		t.Fatal(len(ms), err)
+	}
+	for _, m := range ms {
+		if err := f.db.SetMilestoneState(p.ID, m.ID, ledger.MilestoneCancelled, after(0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if parts, _, err := f.openParts(p, nil); err != nil || len(parts) != 0 {
+		t.Errorf("open: %q %v", parts, err)
+	}
+	if at, texts := leadHears(t, f, d, p, nextWords, 0, 60); len(at) != 0 {
+		t.Errorf("told at %v: %q", at, texts)
+	}
+}

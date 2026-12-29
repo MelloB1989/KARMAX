@@ -150,3 +150,15 @@ func noErr(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestOnlyTheNamedOperatorsCount(t *testing.T) {
+	t.Parallel()
+	r, _, _ := askRig(t)
+	if n := r.f.operators(); n != 2 {
+		t.Fatalf("%d operators without a list", n)
+	}
+	r.f.cfg.Requests.Operators = []string{"OP1@example.com", "gone@example.com"}
+	if n := r.f.operators(); n != 1 {
+		t.Errorf("%d operators, want the named one", n)
+	}
+}

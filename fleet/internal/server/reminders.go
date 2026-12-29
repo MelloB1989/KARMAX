@@ -19,6 +19,7 @@ const (
 	remindUrgent = time.Hour       // between the reminders of what is urgent
 	remindMost   = 4               // in a day, of one request; from then on once each morning
 	remindLater  = 5 * time.Minute // when it cannot be said now who may read it
+	remindSpread = 2 * time.Hour   // over which people are first told of what is older than the reminders
 	remindLines  = 10              // of one message
 )
 
@@ -38,6 +39,13 @@ func saysAnswered(r ledger.Request) bool {
 // holdsWork says that something stands still until a request is answered: a review only when it names what.
 func holdsWork(r ledger.Request) bool {
 	return r.Kind != fleetapi.RequestReview && waits(r.Kind) || r.Kind == fleetapi.RequestReview && len(r.Holds) > 0
+}
+
+// quiet says that a request only stands in the list and rings nobody: it is an agent's question that no session is left
+// for (lone_questions.go). A lead that is there again is told of the question itself.
+func quiet(r ledger.Request) bool {
+	_, is := questionOf(r.KeyOf())
+	return is
 }
 
 // remindAt is when a request that asks nobody more is brought to mind the first time: after the last word to anybody.
@@ -90,10 +98,20 @@ func (q *Requests) remind(ctx context.Context) error {
 	}
 	due := false
 	var round []ledger.Request
+	goesOn := map[string]bool{"": true} // projects
 	for _, r := range l {
+		if _, ok := goesOn[r.Project]; !ok {
+			var e error
+			if goesOn[r.Project], e = q.goesOn(r.Project); e != nil {
+				return errors.Join(err, e)
+			}
+		}
 		switch at := r.Remind; {
-		case !holdsWork(r):
+		case !goesOn[r.Project]: // nothing stands still by it; one that is active again is looked at anew
+		case !holdsWork(r) || quiet(r):
 			err = errors.Join(err, q.db().SetRemind(r.ID, time.Time{}))
+		case at.IsZero() && r.Reminds < 0: // it is older than the reminders: not in the minutes of an update
+			err = errors.Join(err, q.db().SetRemind(r.ID, q.Clock.Morning(now.Add(time.Hour))))
 		case at.IsZero():
 			err = errors.Join(err, q.db().SetRemind(r.ID, q.remindAt(r, now)))
 		case q.Clock.After(now, 0, r.Urgent && r.Production).After(now):
@@ -116,6 +134,7 @@ func (q *Requests) remind(ctx context.Context) error {
 	type person struct {
 		email      string
 		chat, loud bool
+		old        bool // something of theirs is older than the reminders
 		of         []ledger.Request
 	}
 	people := map[string]*person{}
@@ -141,7 +160,7 @@ func (q *Requests) remind(ctx context.Context) error {
 				x = &person{}
 				people[p.Login] = x
 			}
-			x.of, x.loud = append(x.of, r), x.loud || r.Urgent && r.Production
+			x.of, x.loud, x.old = append(x.of, r), x.loud || r.Urgent && r.Production, x.old || r.Reminds < 0
 			// By the same ways as before: a chat that the request did not go to, or did not reach, gets no reminder of it.
 			if q.Chat != nil && p.Chat != ledger.ChatNone && p.Error == "" && mailable(p.Email) && q.Clock.InChat(p.Login, p.Email) {
 				x.chat, x.email = true, p.Email
@@ -150,11 +169,21 @@ func (q *Requests) remind(ctx context.Context) error {
 	}
 	var ms []ledger.Reminder
 	notes := map[string]ledger.Notification{}
+	old, nth := 0, 0
+	for _, x := range people {
+		if x.old {
+			old++
+		}
+	}
 	for _, login := range slices.Sorted(maps.Keys(people)) {
-		x := people[login]
+		x, at := people[login], now
+		if x.old { // not all people at once
+			at = now.Add(remindSpread * time.Duration(nth) / time.Duration(old))
+			nth++
+		}
 		m := ledger.Reminder{Key: ledger.ReminderKey(login, x.loud, now), Login: login, Email: x.email, At: now}
 		if x.chat {
-			m.Chat, m.Due = ledger.ChatWaits, now
+			m.Chat, m.Due = ledger.ChatWaits, at
 		}
 		for _, r := range x.of {
 			m.Requests = append(m.Requests, r.ID)
@@ -164,7 +193,7 @@ func (q *Requests) remind(ctx context.Context) error {
 		if e != nil {
 			return errors.Join(err, e)
 		}
-		ms, notes[m.Key] = append(ms, m), ledger.Notification{Kind: kindOfAll(x.of), Title: title, Body: body}
+		ms, notes[m.Key] = append(ms, m), ledger.Notification{Kind: kindOfAll(x.of), Title: title, Body: body, Due: at}
 	}
 	_, e = q.db().Remind(rs, ms, notes, now) // when one ended just now, the next step looks again
 	return errors.Join(err, e)
@@ -242,15 +271,36 @@ func (q *Requests) sinceWords(r ledger.Request, now time.Time) (string, error) {
 	return s, nil
 }
 
-// openOf are the requests of a reminder that nobody answered yet.
+// goesOn says a project is active: nobody is reminded for one that is not.
+func (q *Requests) goesOn(project string) (bool, error) {
+	if project == "" {
+		return true, nil
+	}
+	p, err := q.db().Project(project)
+	if errors.Is(err, ledger.ErrNoProject) {
+		return false, nil
+	}
+	return err == nil && p.State == ledger.ProjectActive, err
+}
+
+// openOf are the requests of a reminder that nobody answered yet, but those of a project that is not active.
 func (q *Requests) openOf(m ledger.Reminder) (out []ledger.Request, err error) {
 	of, err := q.db().RequestsByID(m.Requests)
+	if err != nil {
+		return nil, err
+	}
 	for _, id := range m.Requests {
-		if r, ok := of[id]; ok && r.State == ledger.RequestOpen {
+		r, ok := of[id]
+		if !ok || r.State != ledger.RequestOpen {
+			continue
+		}
+		if on, err := q.goesOn(r.Project); err != nil {
+			return nil, err
+		} else if on {
 			out = append(out, r)
 		}
 	}
-	return out, err
+	return out, nil
 }
 
 // remindChats brings reminders to chats, and takes out of the inboxes' what was answered meanwhile.

@@ -114,7 +114,7 @@ type Request struct {
 	Holds                              []string  // the plan tasks of its project that wait for the answer
 	Production                         bool      // an urgent one about production: it is brought to mind at night too
 	Remind, Reminded                   time.Time // when it is brought to mind next and was last, zero for never; AddRequest leaves both
-	Reminds                            int       // how often on that day
+	Reminds                            int       // how often on that day; below 0 for one of before there were reminders, until its first
 	Changes                            bool      // it takes the place of an open one only, else ErrRequestOver. AddRequest reads it, and nothing keeps it
 	Except                             []string  // logins or emails, in lower case, of those who are never asked
 }
@@ -220,8 +220,8 @@ func (db *DB) AddRequest(r Request, replaces int64, class string, push time.Time
 				}
 			}
 		}
-		res, err := tx.Exec(`INSERT INTO requests(key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, tell, except_people, holds, production)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) WHERE key <> '' DO NOTHING`, r.Key, r.Asker, r.Project, r.Role, r.Topic, r.Kind, r.Title, r.Body, r.Link,
+		res, err := tx.Exec(`INSERT INTO requests(key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, tell, except_people, holds, production, remind)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,-1) ON CONFLICT(key) WHERE key <> '' DO NOTHING`, r.Key, r.Asker, r.Project, r.Role, r.Topic, r.Kind, r.Title, r.Body, r.Link,
 			string(choices), string(about), r.Authority, r.Urgent, r.Created.Unix(), unixOr0(r.Deadline), r.Step, unixOr0(r.Next), r.State, r.Tell, strings.Join(r.Except, "\n"), strings.Join(r.Holds, "\n"), r.Production)
 		if err != nil {
 			return err
@@ -301,6 +301,37 @@ func (db *DB) AskMore(r Request, people []RequestPerson, next time.Time, class s
 	return moved, nil
 }
 
+// OpenAsked are those whom the open requests were asked of as a role.
+func (db *DB) OpenAsked(role string) ([]RequestPerson, error) {
+	return db.requestPeople(`role=? AND request IN (SELECT id FROM requests WHERE state=?) ORDER BY request, rowid`, role, RequestOpen)
+}
+
+// TakeOff takes logins who were asked as a role off an open request, with what is unread of it in their inboxes and what
+// their reminders have of it. Nothing tells them. With nobody left, the next people are asked at next.
+func (db *DB) TakeOff(id int64, role string, logins []string, next time.Time) error {
+	return db.inTx(func(tx *sql.Tx) error {
+		for _, login := range logins {
+			res, err := tx.Exec(`DELETE FROM request_people WHERE request=? AND login=? AND role=? AND EXISTS (SELECT 1 FROM requests WHERE id=? AND state=?)`, id, login, role, id, RequestOpen)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n == 0 { // it ended meanwhile
+				continue
+			}
+			if _, err := tx.Exec(`DELETE FROM notifications WHERE login=? AND key=? AND read IS NULL`, login, RequestKey(id)); err != nil {
+				return err
+			}
+			if err := dropReminded(tx, id, login); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(`UPDATE requests SET next=? WHERE id=? AND state=? AND NOT EXISTS (SELECT 1 FROM request_people WHERE request=?)`, next.Unix(), id, RequestOpen, id)
+		return err
+	})
+}
+
 // HurryRequest lets the next people of an open request be asked now.
 func (db *DB) HurryRequest(id int64, now time.Time) error {
 	_, err := db.sql.Exec(`UPDATE requests SET next=? WHERE id=? AND state=? AND next>?`, now.Unix(), id, RequestOpen, now.Unix())
@@ -344,7 +375,7 @@ func closeRequest(tx *sql.Tx, id int64, state string, a RequestAnswer, tell bool
 	return err == nil, err
 }
 
-const requestCols = `id, key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, choice, words, by, surface, closed, tell, except_people, holds, production, COALESCE(remind,0), reminds, reminded`
+const requestCols = `id, key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, choice, words, by, surface, closed, tell, except_people, holds, production, MAX(COALESCE(remind,0),0), CASE WHEN remind IS NULL THEN -1 ELSE reminds END, reminded`
 
 func (db *DB) requests(where string, args ...any) ([]Request, error) {
 	rows, err := db.sql.Query(`SELECT `+requestCols+` FROM requests WHERE `+where, args...)
@@ -567,4 +598,30 @@ func (db *DB) ProjectPeople(project string) (out ProjectPeople, err error) {
 		return out, err
 	}
 	return out, json.Unmarshal([]byte(s), &out.Contacts)
+}
+
+// withdrawRequests ends what a project that closes still asks people. An extension's requests are the extension's to end.
+func withdrawRequests(tx *sql.Tx, project string, now time.Time) (bool, error) {
+	rows, err := tx.Query(`SELECT id FROM requests WHERE project=? AND state=? AND key NOT LIKE 'x:%'`, project, RequestOpen)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return false, err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		if _, err := closeRequest(tx, id, RequestWithdrawn, RequestAnswer{}, true, now); err != nil {
+			return false, err
+		}
+	}
+	return len(ids) > 0, nil
 }

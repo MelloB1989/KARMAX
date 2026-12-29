@@ -34,6 +34,9 @@ type Requests struct {
 	// ChatGroup is when what is asked of all operators comes to their chats: later (default), when it is urgent or
 	// nobody answered for next_after, and then to one after the other; never; or now, to all at once.
 	ChatGroup string `yaml:"chat_group"`
+	// Operators are the logins (or emails) of the admins who are asked, told and reminded of what goes to the operators,
+	// and who may answer it; empty is every admin.
+	Operators []string `yaml:"operators"`
 }
 
 // Values of Requests.ChatGroup.
@@ -49,6 +52,28 @@ func (r Requests) InChat(login, email string) bool {
 		s = strings.TrimSpace(s)
 		return strings.EqualFold(s, login) || strings.EqualFold(s, email)
 	})
+}
+
+// Names says an admin is one of the operators that requests go to.
+func (r Requests) Names(login, email string) bool {
+	return len(r.Operators) == 0 || slices.ContainsFunc(r.Operators, func(s string) bool {
+		s = strings.TrimSpace(s)
+		return strings.EqualFold(s, login) || strings.EqualFold(s, email)
+	})
+}
+
+// NoAdmins are those of Operators who are no admin, given the logins of all admins: they are not asked. It is an error
+// when that is all of them, for then nobody is.
+func (r Requests) NoAdmins(admins []string) (out []string, err error) {
+	for _, s := range r.Operators {
+		if s = strings.TrimSpace(s); !slices.ContainsFunc(admins, func(a string) bool { return strings.EqualFold(a, s) }) {
+			out = append(out, s)
+		}
+	}
+	if len(out) > 0 && len(out) == len(r.Operators) {
+		return out, fmt.Errorf("requests.operators: none of %s is an admin of this fleet: what goes to the operators is refused, and nobody can answer what they were asked", strings.Join(out, ", "))
+	}
+	return out, nil
 }
 
 // MostExpire is the longest deadline: the inbox keeps an item for 30 days.
@@ -85,6 +110,9 @@ func (r Requests) check() error {
 	}
 	if slices.ContainsFunc(r.ChatTo, func(s string) bool { return strings.TrimSpace(s) == "" }) {
 		return fmt.Errorf("requests.chat_to: an entry is empty: want logins") // an empty name would leave everybody out
+	}
+	if slices.ContainsFunc(r.Operators, func(s string) bool { return strings.TrimSpace(s) == "" }) {
+		return fmt.Errorf("requests.operators: an entry is empty: want logins")
 	}
 	if r.Expire < time.Hour || r.Expire > MostExpire {
 		return fmt.Errorf("requests.expire %s: want 1h to %s", r.Expire, MostExpire)

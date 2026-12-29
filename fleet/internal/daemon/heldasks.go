@@ -43,7 +43,7 @@ func (f *Fleet) askDue(now, expires time.Time) (time.Time, bool) {
 	return now, true
 }
 
-// operators is how many logins are an operator's, -1 when that cannot be read.
+// operators is how many logins are an operator's, by requests.operators if it is set, -1 when that cannot be read.
 func (f *Fleet) operators() int {
 	l, err := f.db.Devices()
 	if err != nil {
@@ -52,7 +52,7 @@ func (f *Fleet) operators() int {
 	}
 	logins := map[string]bool{}
 	for _, d := range l {
-		if d.Role == fleetapi.RoleAdmin && d.Login != "" {
+		if d.Role == fleetapi.RoleAdmin && d.Login != "" && f.cfg.Requests.Names(d.Login, "") {
 			logins[strings.ToLower(d.Login)] = true
 		}
 	}

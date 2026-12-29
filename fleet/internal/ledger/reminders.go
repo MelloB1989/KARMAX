@@ -53,13 +53,14 @@ type Reminded struct {
 
 // SetRemind sets when an open request that asks nobody more is brought to mind next; zero is never.
 func (db *DB) SetRemind(id int64, at time.Time) error {
-	_, err := db.sql.Exec(`UPDATE requests SET remind=? WHERE id=? AND state=?`, unixOr0(at), id, RequestOpen)
+	_, err := db.sql.Exec(`UPDATE requests SET reminds=CASE WHEN remind IS NULL THEN -1 ELSE reminds END, remind=? WHERE id=? AND state=?`, unixOr0(at), id, RequestOpen)
 	return err
 }
 
-// RemindRequests are the open ones that ask nobody more and are to be brought to mind by then, or of which that is not known yet.
+// RemindRequests are the open ones that ask nobody more and are to be brought to mind by then, or of which that is not known yet: -1, and NULL for one of before
+// there were reminders.
 func (db *DB) RemindRequests(by time.Time) ([]Request, error) {
-	return db.requests(`state='open' AND next=0 AND (remind IS NULL OR remind>0 AND remind<=?)`, by.Unix())
+	return db.requests(`state='open' AND next=0 AND (remind IS NULL OR remind=-1 OR remind>0 AND remind<=?)`, by.Unix())
 }
 
 // Remind files a round of reminders, all or nothing: false when one of the requests ended or was brought to mind
@@ -99,7 +100,7 @@ func (db *DB) Remind(rs []Reminded, ms []Reminder, notes map[string]Notification
 			}
 			n := notes[m.Key]
 			if _, err := tx.Exec(`INSERT INTO notifications(login, kind, key, title, body, link, sender, at, push, due) VALUES(?,?,?,?,?,?,'',?,?,?)`,
-				m.Login, n.Kind, m.Key, n.Title, n.Body, n.Link, now.Unix(), PushWaits, now.Unix()); err != nil {
+				m.Login, n.Kind, m.Key, n.Title, n.Body, n.Link, now.Unix(), PushWaits, n.Due.Unix()); err != nil {
 				return err
 			}
 		}
@@ -130,6 +131,20 @@ func settleReminders(tx *sql.Tx, id int64, now time.Time) error {
 	}
 	_, err := tx.Exec(`UPDATE reminders SET over=1, stale=0, due=?, tries=0,
 		chat=CASE WHEN asks AND (chat='sent' OR chat='waits' AND tries>0) THEN 'closing' WHEN chat='waits' THEN 'done' ELSE chat END WHERE `+of+none, now.Unix(), id)
+	return err
+}
+
+// dropReminded takes a request out of a login's reminder, which is written anew, or goes when nothing open is left in it.
+func dropReminded(tx *sql.Tx, id int64, login string) error {
+	if _, err := tx.Exec(`UPDATE reminders SET stale=1, requests=(SELECT json_group_array(value) FROM json_each(reminders.requests) WHERE value<>?)
+		WHERE login=? AND over=0 AND EXISTS (SELECT 1 FROM json_each(reminders.requests) WHERE value=?)`, id, login, id); err != nil {
+		return err
+	}
+	const none = `login=? AND over=0 AND NOT EXISTS (SELECT 1 FROM json_each(reminders.requests) j JOIN requests r ON r.id=j.value WHERE r.state='open')`
+	if _, err := tx.Exec(`DELETE FROM notifications WHERE read IS NULL AND key IN (SELECT key FROM reminders WHERE `+none+`)`, login); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE reminders SET over=1, stale=0, chat='done' WHERE `+none, login)
 	return err
 }
 

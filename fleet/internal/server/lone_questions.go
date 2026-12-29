@@ -70,9 +70,9 @@ func (q *Requests) loneQuestions(ctx context.Context) error {
 				return errors.Join(err, e)
 			}
 		}
-		people := operators(all)
+		people := q.operators(all)
 		if len(people) == 0 {
-			return errors.Join(err, errors.New("the fleet knows no operator to ask an agent's question"))
+			return errors.Join(err, errors.New(q.noOperator()+" an agent's question"))
 		}
 		text := notify.Text(a.Text)
 		r, e := q.ready(fleetapi.RequestAdd{Kind: fleetapi.RequestQuestion, Title: cut(a.Agent+" asks: "+notify.Line(text), 100),
