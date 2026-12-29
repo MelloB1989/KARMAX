@@ -167,6 +167,7 @@ type Fleet struct {
 	git func(ctx context.Context, dir string, args ...string) (string, error)
 	// The pacing and outside calls below are their package defaults; tests replace them per fleet.
 	modelPoll, modelWait, sessionWait time.Duration
+	alertWait                         time.Duration // alertOut's limit for one alert
 	orchestratorAskPoll               time.Duration
 	leadBriefTries                    int
 	leadBriefEvery                    time.Duration
@@ -277,7 +278,7 @@ func New(cfg *config.Config, db *ledger.DB, box func(string) Box, push Pusher, n
 		soonEvery: 5 * time.Second, holdAfter: 75 * time.Second, sendMus: map[string]*sync.Mutex{},
 		resendFailed: map[string]time.Time{}, resendFails: map[string]int{}, outboxAlerted: map[string]bool{}, asks: map[string]*ask{},
 		vault: vault.New(filepath.Join(cfg.StateDir, vault.KeyFile)), watch: newStream(), hosts: newHostSeries(),
-		modelPoll: modelPoll, modelWait: modelWait, sessionWait: sessionWait, orchestratorAskPoll: orchestratorAskPoll,
+		alertWait: 30 * time.Second, modelPoll: modelPoll, modelWait: modelWait, sessionWait: sessionWait, orchestratorAskPoll: orchestratorAskPoll,
 		leadBriefTries: leadBriefTries, leadBriefEvery: leadBriefEvery, jobBoardLimit: jobBoardLimit,
 		sudoCheck: sudoCheck, rescueHere: rescueHere, hostRun: HostRun, hostDocker: HostDocker}
 	f.quietWait = f.holdAfter + 2*cfg.Thresholds.Tick
@@ -860,6 +861,8 @@ func (f *Fleet) alert(ctx context.Context, name, text string) {
 func (f *Fleet) alertOut(ctx context.Context, name, text string) bool {
 	f.Log("%s", text)
 	if f.notify != nil {
+		ctx, cancel := context.WithTimeout(ctx, f.alertWait) // the CLI, used without a token, has no limit of its own
+		defer cancel()
 		if err := f.notify.Notify(ctx, text); err != nil {
 			f.Log("alert %s: %v; trying again", name, err)
 			return false

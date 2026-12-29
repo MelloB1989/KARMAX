@@ -295,11 +295,27 @@ func oneLine(s string) string {
 }
 
 // forgetNote removes a session's note: the session ended.
-func (m *Manager) forgetNote(name string) {
+func (m *Manager) forgetNote(name string) { m.forgetNoteAt(name, time.Now()) }
+
+// lastAlive is when a session that went down with its machine or its tmux server was last seen at work: when its
+// transcript was last written, or now when it has none; and after its last hook, whose turn it ends.
+func (m *Manager) lastAlive(r *record) time.Time {
+	at := time.Now()
+	if fi, err := os.Stat(m.transcriptPath(r.Claude)); err == nil && fi.ModTime().Before(at) {
+		at = fi.ModTime()
+	}
+	if fi, err := os.Stat(m.turnsFile(r.Name)); err == nil && !at.After(fi.ModTime().Add(time.Second)) {
+		at = fi.ModTime().Add(time.Second) // a stop in the second of a turn's start counts as before it
+	}
+	return at
+}
+
+// forgetNoteAt is forgetNote for a session that ended at a time of its own.
+func (m *Manager) forgetNoteAt(name string, at time.Time) {
 	m.forgetWho(name)
 	os.Remove(filepath.Join(m.notesDir(), name))
 	if f, err := os.OpenFile(m.turnsFile(name), os.O_WRONLY|os.O_APPEND, 0); err == nil { // only a lead has one: its turn is over
-		fmt.Fprintf(f, "stop %d\n", time.Now().Unix())
+		fmt.Fprintf(f, "stop %d\n", at.Unix())
 		f.Close()
 	}
 	m.notes.mu.Lock()

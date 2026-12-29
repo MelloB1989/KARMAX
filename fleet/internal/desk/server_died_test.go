@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -184,3 +185,37 @@ func TestATranscriptOfAnotherUserIsCopiedThroughSudo(t *testing.T) {
 type counter int64
 
 func (c *counter) Write(p []byte) (int, error) { *c += counter(len(p)); return len(p), nil }
+
+// A lead's turn that a dead server or a power cut broke off ended when the session was last seen alive, not when the
+// desk made it again: the hours between are no work of the lead's.
+func TestARestoredLeadsTurnEndedWhenItWasLastAlive(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ transcript, want time.Duration }{
+		"by its transcript":                      {2 * time.Hour, 2 * time.Hour},
+		"by its hook, later than its transcript": {5 * time.Hour, 3*time.Hour - time.Second},
+	} {
+		d := newTestDesk(t)
+		lead := d.create(fleetapi.DeskCreate{Name: "lead-shop", Dir: "~/code", Command: "claude --model opus"})
+		d.used(lead.Claude)
+		d.list(0)
+		now := time.Now()
+		f := d.turnsFile("lead-shop")
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		began := now.Add(-3 * time.Hour)
+		if err := os.WriteFile(f, fmt.Appendf(nil, "prompt %d\n", began.Unix()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		last := now.Add(-c.transcript)
+		if err := errors.Join(os.Chtimes(f, began, began), os.Chtimes(d.transcriptPath(lead.Claude), last, last)); err != nil {
+			t.Fatal(err)
+		}
+		d.tmux("kill-server")
+		d.list(0)
+		got, _, err := d.LeadTurns("lead-shop", 0)
+		if err != nil || len(got) != 2 || got[1].Event != "stop" || got[1].At.Unix() != now.Add(-c.want).Unix() {
+			t.Errorf("%s: %+v, %v; want a stop %s ago", name, got, err, c.want)
+		}
+	}
+}

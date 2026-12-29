@@ -566,3 +566,26 @@ func TestTheAlertOfALeadThatIsAwayIsTriedUntilItIsOut(t *testing.T) {
 		t.Errorf("alerts %q", phone.alerts)
 	}
 }
+
+// hangingNotify is `karmax notify` when it does not come back: it ends only with its context.
+type hangingNotify struct{}
+
+func (hangingNotify) Notify(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() }
+
+// An alert that hangs is given up after its limit, and tried again: it does not hold up its project's words.
+func TestAnAlertThatHangsIsGivenUp(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	if f.alertWait != 30*time.Second {
+		t.Errorf("the limit is %s", f.alertWait)
+	}
+	f.notify, f.alertWait = hangingNotify{}, 10*time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if f.alertOut(ctx, "lead-shop", "its lead has had no word") {
+		t.Error("an alert that did not go out counts as sent")
+	}
+	if ctx.Err() != nil {
+		t.Error("it hung until its caller's own end")
+	}
+}
