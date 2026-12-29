@@ -196,6 +196,16 @@ func TestTheTUIGetsHostsOnlyWhereThereAreSeveral(t *testing.T) {
 			if err := opts.Hosts.Use(ctx, id); err != nil {
 				t.Fatal(err)
 			}
+			a.took()
+			b.took()
+			if err := opts.Attach("agent-01", fleetapi.TermType).Run(); err == nil {
+				t.Error("a made-up host gave a terminal")
+			}
+			term := func(s string) bool { return strings.Contains(s, fleetapi.PathTerm+"agent-01") }
+			if !slices.ContainsFunc(a.took(), term) || slices.ContainsFunc(b.took(), term) {
+				t.Error("box-b is asked for, box-a is on the screen: its terminal was not asked of box-a alone")
+			}
+			opts.Hosts.Shown(id)
 			if got := opts.Ext.Install(); got != "" { // reached over loopback
 				t.Errorf("install from %s", got)
 			}

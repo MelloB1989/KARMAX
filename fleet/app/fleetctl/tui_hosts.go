@@ -5,8 +5,11 @@ import (
 	"os"
 	"slices"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/MelloB1989/karmax/fleet/ext/screen"
 	"github.com/MelloB1989/karmax/fleet/internal/clipboard"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/tui"
 )
@@ -54,7 +57,10 @@ func tuiHosts(ctx context.Context, opts *tui.Options, b *hosts.Book) error {
 	at := opts.HostPlace(cur.ID)
 	opts.Client, opts.Hosts = cl, live
 	opts.DeskState, opts.FilesState, opts.Local = at.DeskState, at.FilesState, at.Local
-	opts.Attach = attachOn(conn)
+	opts.Attach = func(worker string, mode fleetapi.TermMode) tea.ExecCommand {
+		id := live.Current() // the host on the screen as the key is pressed
+		return attachOn(func() (*hosts.Conn, error) { return b.Conn(id) })(worker, mode)
+	}
 	opts.Screens, opts.Ext = screen.All(), tuiExts{func() *hosts.API {
 		if a, ok := live.Client(live.Current()).(*hosts.API); ok {
 			return a
