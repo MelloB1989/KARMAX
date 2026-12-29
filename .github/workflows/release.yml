@@ -202,6 +202,8 @@ jobs:
   # A program of the module in fleet/, without CGO: each system's two builds
   # come from one runner, macOS's from a Mac for its signature.
   build-fleetdesk:
+    permissions:
+      contents: read
     strategy:
       matrix:
         include:
@@ -210,6 +212,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: fleet/go.mod
