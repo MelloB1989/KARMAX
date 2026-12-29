@@ -54,7 +54,7 @@ func (f *podFleet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			{"id":"agent-cc","title":"no devpod","owner":"ada@example.com","status":"idle"},
 			{"id":"agent-dd","title":"over","owner":"ada@example.com","status":"ended","devpod":{"state":"gone"}},
 			{"id":"`+podChat+`","title":"newer","owner":"Ada@example.com","status":"idle","devpod":{"state":"running"},"last":{"text":"y","time":"2026-02-02T03:04:05Z"}}]}`)
-	case "DELETE /v1/chat/sessions/agent-bb", "DELETE /v1/chat/sessions/agent-none", "DELETE /v1/devpods/agent-none":
+	case "DELETE /v1/chat/sessions/agent-bb", "DELETE /v1/chat/sessions/agent-none", "DELETE /v1/devpods/nobody@example.com":
 		w.WriteHeader(404)
 		io.WriteString(w, `{"error":"no such session"}`)
 	case "POST /v1/chat/sessions", "GET ":
@@ -400,11 +400,14 @@ func TestDevpodsEndOfAnother(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	c := &devpods.Client{Base: srv.URL}
-	if err := devpodsEnd(t.Context(), c, "agent-bb"); err != nil || !strings.Contains(f.had(), "DELETE /v1/devpods/agent-bb") {
+	if err := devpodsEnd(t.Context(), c, "bob+x@example.com"); err != nil || f.had() != "DELETE /v1/devpods/bob+x@example.com " {
 		t.Errorf("%v: %s", err, f.had())
 	}
-	if err := devpodsEnd(t.Context(), c, "agent-none"); err == nil {
-		t.Error("nothing was ended, and it says so")
+	if err := devpodsEnd(t.Context(), c, "nobody@example.com"); err == nil {
+		t.Error("nothing was destroyed, and it says so")
+	}
+	if err := devpodsEnd(t.Context(), c, "agent-bb"); err == nil || !strings.Contains(err.Error(), "end LOGIN") || strings.Contains(f.had(), "/v1/devpods/agent-bb") {
+		t.Errorf("%v: %s", err, f.had())
 	}
 	if err := devpodsEnd(t.Context(), c, podChat); err != nil || strings.Contains(f.had(), "/v1/devpods/"+podChat) {
 		t.Errorf("%v: %s", err, f.had())

@@ -29,7 +29,8 @@ import (
 
 const devpodsUse = `usage: fleetctl devpods open [--repo R] [--resume [ID]] [--profile P] [--aws PROFILE]… [--no-aws] [--no-github]
        fleetctl devpods ls [--json]
-       fleetctl devpods end ID`
+       fleetctl devpods end ID       your chat
+       fleetctl devpods end LOGIN    a person's devpod, for admins`
 
 // devpodsCmd is `fleetctl devpods`: a chat in a devpod of its own (docs/DEVPODS.md).
 func devpodsCmd(args []string) error {
@@ -58,24 +59,24 @@ func devpodsCmd(args []string) error {
 	return errors.New(devpodsUse)
 }
 
-// devpodsEnd ends one's own chat; of another person's an admin destroys the devpod alone.
-func devpodsEnd(ctx context.Context, c *devpods.Client, chat string) error {
-	err := c.End(ctx, chat)
-	if err == nil {
-		fmt.Println("ended; its folder in your devpod goes, and your other chats go on. The devpod is destroyed with the last one")
-		return nil
-	}
-	var refused *devpods.StatusError
-	if !errors.As(err, &refused) || refused.Code != http.StatusNotFound {
-		return err
-	}
-	if other := c.Destroy(ctx, chat); other != nil {
-		if errors.As(other, &refused) && refused.Code < 500 { // no admin, or no such devpod
+// devpodsEnd ends one's own chat by its id, or, for an admin, destroys a person's devpod by their login.
+func devpodsEnd(ctx context.Context, c *devpods.Client, which string) error {
+	if !strings.HasPrefix(which, "agent-") {
+		if err := c.Destroy(ctx, which); err != nil {
 			return err
 		}
-		return other
+		fmt.Println("the devpod of " + which + " is destroyed, for all of their chats; the chats and their backups stay theirs")
+		return nil
 	}
-	fmt.Println("its devpod is destroyed; the chat and its backup stay its owner's")
+	err := c.End(ctx, which)
+	var refused *devpods.StatusError
+	if errors.As(err, &refused) && refused.Code == http.StatusNotFound {
+		return fmt.Errorf("%w; an admin destroys another person's devpod by their login: fleetctl devpods end LOGIN", err)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println("ended; its folder in your devpod goes, and your other chats go on. The devpod is destroyed with the last one")
 	return nil
 }
 
