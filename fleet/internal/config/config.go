@@ -960,6 +960,9 @@ func (c *Config) validate() error {
 		}
 	}
 	if _, ok := c.Hosts[c.Orchestrator.Host]; !ok && len(c.Hosts) > 0 && !(c.Orchestrator.None && c.Orchestrator.Host == "") {
+		if c.Orchestrator.Host == "" {
+			return fmt.Errorf("orchestrator: unknown host %q: name the host of its session, or set orchestrator.none: true if this fleet has none", "")
+		}
 		return fmt.Errorf("orchestrator: unknown host %q", c.Orchestrator.Host)
 	}
 	if !c.Orchestrator.Native {
