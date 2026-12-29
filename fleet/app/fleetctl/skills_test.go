@@ -14,13 +14,14 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 )
 
 // skillsFleetd serves a registry the way fleetd does.
-func skillsFleetd(t *testing.T, reg *skills.Registry) *client {
+func skillsFleetd(t *testing.T, reg *skills.Registry) *hosts.Conn {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok" {
@@ -41,7 +42,7 @@ func skillsFleetd(t *testing.T, reg *skills.Registry) *client {
 		_ = reg.Pack(s.Name, w)
 	}))
 	t.Cleanup(srv.Close)
-	return &client{base: srv.URL, token: "tok"}
+	return &hosts.Conn{Base: srv.URL, Token: "tok"}
 }
 
 func put(t *testing.T, path, text string, mode os.FileMode) {

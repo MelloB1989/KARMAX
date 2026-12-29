@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // namedFleetd answers whoami with code, and /install.yaml with yaml ("404" none).
@@ -108,7 +110,7 @@ func TestRefreshNameTakesTheFleetsPresentName(t *testing.T) {
 	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "none.yaml"))
 	t.Setenv("FLEETCTL_SERVER_FILE", filepath.Join(dir, "cfg", "server"))
 	code, yaml := 200, ""
-	c := &client{base: namedFleetd(t, &code, &yaml), token: "secret", tailnet: netA}
+	c := &hosts.Conn{Base: namedFleetd(t, &code, &yaml), Token: "secret", Tailnet: netA}
 	keepInstall(netB, []byte("client: {name: Other}"))
 	for _, s := range []struct{ yaml, want string }{
 		{"client: {name: Nyx}", "Nyx"},
@@ -135,7 +137,7 @@ func TestRefreshNameTakesTheFleetsPresentName(t *testing.T) {
 	}
 	// FLEETD_URL's fleetd is not the saved one: nothing of it is kept.
 	yaml = "client: {name: Nyx}"
-	refreshName(context.Background(), &client{base: c.base})
+	refreshName(context.Background(), &hosts.Conn{Base: c.Base})
 	if got := fleetName(""); got != "KARMAX" {
 		t.Errorf("an unsaved fleetd's name was kept: %q", got)
 	}
@@ -149,7 +151,7 @@ func TestOnFleetdsHostTheNameIsCustomizeYAMLs(t *testing.T) {
 	putFile(t, filepath.Join(dir, "fleet.yaml"), "", 0o600)
 	keepInstall("", []byte("client: {name: Other}"))
 	code, yaml := 200, "client: {name: Wrong}"
-	c := &client{base: namedFleetd(t, &code, &yaml)} // loopback
+	c := &hosts.Conn{Base: namedFleetd(t, &code, &yaml)} // loopback
 	custom := filepath.Join(dir, "customize.yaml")
 	check := func(want string) {
 		t.Helper()
@@ -165,7 +167,7 @@ func TestOnFleetdsHostTheNameIsCustomizeYAMLs(t *testing.T) {
 	check("Nyx")
 	putFile(t, custom, "client: [", 0o600)
 	check("KARMAX")
-	if got := shownName(&client{base: "http://192.0.2.10:7878", tailnet: netA}); got != "KARMAX" {
+	if got := shownName(&hosts.Conn{Base: "http://192.0.2.10:7878", Tailnet: netA}); got != "KARMAX" {
 		t.Errorf("a fleet elsewhere: %q", got)
 	}
 }

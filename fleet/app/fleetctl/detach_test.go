@@ -1,6 +1,8 @@
 package fleetctl
 
-import "testing"
+import (
+	"testing"
+)
 
 // Ctrl-] leaves however the terminal sends it: once tmux or Claude Code in
 // the session has asked for extended keys, a Mac's terminal sends it as an

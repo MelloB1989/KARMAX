@@ -29,9 +29,9 @@ func askCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	c.timeout = timeout + 2*time.Minute
+	c.Timeout = timeout + 2*time.Minute
 	var rep daemon.AskReply
-	if err := c.do("POST", "/v1/ask", map[string]string{"from": from, "text": strings.Join(pos, " "), "timeout": timeout.String()}, &rep); err != nil {
+	if err := c.Do("POST", "/v1/ask", map[string]string{"from": from, "text": strings.Join(pos, " "), "timeout": timeout.String()}, &rep); err != nil {
 		if retryable(err) {
 			// Not sent again: the question may be filed, and then an answer
 			// reaches you as a message.
@@ -68,7 +68,7 @@ func answerCmd(args []string) error {
 		Queued   bool   `json:"queued"`
 		Why      string `json:"why"`
 	}
-	if err := c.do("POST", "/v1/tasks/"+url.PathEscape(pos[0])+"/answer", map[string]string{"from": from, "text": strings.Join(pos[1:], " ")}, &rep); err != nil {
+	if err := c.Do("POST", "/v1/tasks/"+url.PathEscape(pos[0])+"/answer", map[string]string{"from": from, "text": strings.Join(pos[1:], " ")}, &rep); err != nil {
 		return err
 	}
 	switch {

@@ -252,7 +252,7 @@ func (f *noFleet) find(ref string) (fleetapi.Device, error) {
 			f.log("access: the tailnet's devices could not be read: %v", err)
 		}
 		for _, p := range ps {
-			add(p.StableID, cmp.Or(p.DNSName, p.HostName), p.Login)
+			add(p.ID, cmp.Or(p.DNSName, p.HostName), p.Login)
 		}
 	}
 	for _, d := range tagged {

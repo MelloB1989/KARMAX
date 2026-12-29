@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -19,6 +18,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // detachKey is Ctrl-]: it ends the session here, whatever the mode, in
@@ -99,7 +99,7 @@ func attach(worker string, mode fleetapi.TermMode, force bool, stdin io.Reader, 
 	if tty { // the way back, where it stays in sight: the window's title
 		fmt.Fprintf(stdout, "\x1b[22;0t\x1b]0;fleetctl ssh %s · %s to go back\x07", worker, leaveKeys(mode))
 	}
-	how, err := c.term(ctx, termRun{worker: worker, mode: mode, force: force, in: stdin, out: stdout, size: size, winch: winch(ctx, size)})
+	how, err := runTerm(ctx, c, termRun{worker: worker, mode: mode, force: force, in: stdin, out: stdout, size: size, winch: winch(ctx, size)})
 	if tty {
 		// Ctrl-] cuts the session before the tmux inside can hand the
 		// terminal back: leave its alternate screen, colors, scroll region,
@@ -144,9 +144,9 @@ type termRun struct {
 	winch  <-chan struct{} // the terminal changed size
 }
 
-// term runs a session on fleetd's /v1/term until Ctrl-], or fleetd ends it.
+// runTerm runs a session on fleetd's /v1/term until Ctrl-], or fleetd ends it.
 // how is the line that says how it left; err is why it could not go on.
-func (c *client) term(ctx context.Context, t termRun) (how string, err error) {
+func runTerm(ctx context.Context, c *hosts.Conn, t termRun) (how string, err error) {
 	q := url.Values{"mode": {string(t.mode)}}
 	cols, rows, sized := t.size()
 	if sized {
@@ -156,14 +156,10 @@ func (c *client) term(ctx context.Context, t termRun) (how string, err error) {
 	if t.force {
 		q.Set("force", "1")
 	}
-	u := "ws" + strings.TrimPrefix(c.base, "http") + fleetapi.PathTerm + url.PathEscape(t.worker) + "?" + q.Encode()
-	h := http.Header{}
-	if c.token != "" {
-		h.Set("Authorization", "Bearer "+c.token)
-	}
-	ws, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPHeader: h})
+	u := "ws" + strings.TrimPrefix(c.Base, "http") + fleetapi.PathTerm + url.PathEscape(t.worker) + "?" + q.Encode()
+	ws, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: c.HTTP()})
 	if err != nil {
-		return "", termDialError(c.base, resp, err)
+		return "", hosts.TermDialError(c.Base, resp, err)
 	}
 	defer ws.CloseNow()
 	ws.SetReadLimit(16 << 20)
@@ -282,20 +278,4 @@ func orSomeone(s string) string {
 		return "an admin"
 	}
 	return s
-}
-
-// termDialError is what fleetd said when it refused the upgrade.
-func termDialError(base string, resp *http.Response, err error) error {
-	if resp == nil {
-		return fmt.Errorf("fleetd unreachable at %s: %w", base, err)
-	}
-	var b []byte
-	if resp.Body != nil {
-		b, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
-	}
-	var e struct{ Error string }
-	if json.Unmarshal(b, &e) == nil && e.Error != "" {
-		return &statusError{Code: resp.StatusCode, msg: e.Error, Body: b}
-	}
-	return &statusError{Code: resp.StatusCode, msg: "fleetd: " + resp.Status, Body: b}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 func TestProjectCloseStartsTheGraceOrClosesNow(t *testing.T) {
@@ -62,14 +63,14 @@ func TestProjectLsShowsWhenProjectsClose(t *testing.T) {
 }
 
 func TestTheTUIClientReadsTheArchive(t *testing.T) {
-	t.Setenv(operatorTokenEnv, "")
+	t.Setenv(hosts.OperatorTokenEnv, "")
 	f := &fakeFleetd{reply: map[string]string{
 		"/v1/projects/shop/conversation": mustJSON(t, fleetapi.LeadConversation{Project: "shop", Lead: "lead-shop", Turns: []fleetapi.ConversationTurn{{Role: "assistant", Text: "Done here."}}}),
 		"/v1/projects/shop/reopen":       mustJSON(t, fleetapi.ProjectSummary{ID: "shop", State: "active", Note: "conversation resumed"}),
 	}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
-	a := &apiClient{c: &client{base: srv.URL, token: "tok"}}
+	a := &hosts.API{C: &hosts.Conn{Base: srv.URL, Token: "tok"}}
 	var _ fleetapi.LeadArchiveClient = a
 	c, err := a.LeadConversation(context.Background(), "shop")
 	if err != nil || c.Lead != "lead-shop" || len(c.Turns) != 1 || c.Turns[0].Text != "Done here." {

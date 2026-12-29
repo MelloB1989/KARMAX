@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
@@ -62,8 +63,8 @@ func TestFleetsUseSwitchesThroughTheLocalAPI(t *testing.T) {
 	onA(t)
 	posts := profilesTailscaled(t, http.StatusNoContent)
 	out := captureStdout(t, func() error { return run("fleets", []string{"use", netB}) })
-	fa, _ := fleetOn(netA)
-	fb, _ := fleetOn(netB)
+	fa, _ := hosts.FleetOn(netA)
+	fb, _ := hosts.FleetOn(netB)
 	if !strings.Contains(out, "now on tailnet example-b.ts.net") || !slices.Equal(posts(), []string{"c3c3"}) || fa.Profile != "a1a1" || fb.Profile != "c3c3" {
 		t.Fatalf("out %q, posts %q, accounts %q %q", out, posts(), fa.Profile, fb.Profile)
 	}
@@ -80,9 +81,9 @@ func TestARefusedLocalAPISwitchTriesTheCommand(t *testing.T) {
 }
 
 func TestAMachineRunningASavedFleetIsAFleetHost(t *testing.T) {
-	old := localIP
-	t.Cleanup(func() { localIP = old })
-	localIP = func(ip netip.Addr) bool { return ip == netip.MustParseAddr("192.0.2.10") }
+	old := hosts.LocalIP
+	t.Cleanup(func() { hosts.LocalIP = old })
+	hosts.LocalIP = func(ip netip.Addr) bool { return ip == netip.MustParseAddr("192.0.2.10") }
 	self := tailnet.Peer{DNSName: "laptop.example-a.ts.net", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.9")}}
 	for _, c := range []struct {
 		url  string
@@ -92,13 +93,13 @@ func TestAMachineRunningASavedFleetIsAFleetHost(t *testing.T) {
 		{"http://laptop:7878", true}, {"http://laptop.example-a.ts.net:7878", true}, {"http://localhost:7878", true},
 		{"http://build-a.example-a.ts.net:7878", false},
 	} {
-		if got := urlIsHere(c.url, self, false); got != c.here {
+		if got := hosts.URLIsHere(c.url, self, false); got != c.here {
 			t.Errorf("%s here: %v", c.url, got)
 		}
 	}
 	_, _, ts := onA(t)
 	_, calls := fakeTailscale(t, ts, abTable, "", nil, 0)
-	if err := saveFleet(savedFleet{Tailnet: netC, URL: "http://192.0.2.10:7878", Host: "laptop"}); err != nil {
+	if err := hosts.SaveFleet(hosts.Fleet{Tailnet: netC, URL: "http://192.0.2.10:7878", Host: "laptop"}); err != nil {
 		t.Fatal(err)
 	}
 	wantErr(t, run("fleets", []string{"use", netB}), "this machine is a fleet host (tailnet example-c.ts.net's fleetd")
@@ -106,7 +107,7 @@ func TestAMachineRunningASavedFleetIsAFleetHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := (tuiFleets{newFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")}).List(); got != nil || len(calls()) != 0 {
+	if got := (tuiFleets{hosts.NewFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")}).List(); got != nil || len(calls()) != 0 {
 		t.Fatalf("offered %+v, ran %q", got, calls())
 	}
 }
@@ -114,19 +115,19 @@ func TestAMachineRunningASavedFleetIsAFleetHost(t *testing.T) {
 func TestAnIgnoredTokenIsSaidOnce(t *testing.T) {
 	a := newAuthFleetd(t, "fleet-a")
 	twoFleets(t, a.srv.URL, "http://192.0.2.20:7878")
-	t.Setenv(operatorTokenEnv, "op-env")
+	t.Setenv(hosts.OperatorTokenEnv, "op-env")
 	newSwitchingTailscaled(t, map[string][]fakePeer{netA: nil}, netA)
-	old := tokenNote
-	t.Cleanup(func() { tokenNote = old; tokenNoted.Clear() })
-	tokenNoted.Clear()
+	old := hosts.TokenNote
+	t.Cleanup(func() { hosts.TokenNote = old; hosts.TokenNoted.Clear() })
+	hosts.TokenNoted.Clear()
 	var said []string
-	tokenNote = func(s string) { said = append(said, s) }
+	hosts.TokenNote = func(s string) { said = append(said, s) }
 	for range 2 {
-		if err := decideOn(&client{base: a.srv.URL, tailnet: netA}); err != nil {
+		if err := decideOn(&hosts.Conn{Base: a.srv.URL, Tailnet: netA}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(said) != 1 || !strings.Contains(said[0], operatorTokenTailnetEnv) || strings.Contains(said[0], "op-env") {
+	if len(said) != 1 || !strings.Contains(said[0], hosts.OperatorTokenTailnetEnv) || strings.Contains(said[0], "op-env") {
 		t.Fatalf("said %q", said)
 	}
 }
@@ -138,14 +139,14 @@ func TestASaveWaitsForAnotherProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lockFile(f); err != nil {
+	if err := hosts.LockFile(f); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- editFleet(netA, func(f *savedFleet) { f.Label = "home" }) }()
-	all := loadFleets()
+	go func() { done <- hosts.EditFleet(netA, func(f *hosts.Fleet) { f.Label = "home" }) }()
+	all := hosts.LoadFleets()
 	all[1].Label = "office"
-	if err := saveFleets(all); err != nil {
+	if err := hosts.SaveFleets(all); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -157,8 +158,8 @@ func TestASaveWaitsForAnotherProcess(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	fa, _ := fleetOn(netA)
-	fb, _ := fleetOn(netB)
+	fa, _ := hosts.FleetOn(netA)
+	fb, _ := hosts.FleetOn(netB)
 	if fa.Label != "home" || fb.Label != "office" {
 		t.Fatalf("labels %q %q: one save lost the other's", fa.Label, fb.Label)
 	}

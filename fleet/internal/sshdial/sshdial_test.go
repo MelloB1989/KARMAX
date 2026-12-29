@@ -100,3 +100,33 @@ func TestCatReadsAFileOnTheHost(t *testing.T) {
 		t.Fatalf("ssh was run as %q", got)
 	}
 }
+
+func TestDestinationTakesAPortAndNoOption(t *testing.T) {
+	for in, want := range map[string]string{
+		"box-a": "box-a", "ada@box-a": "ada@box-a", "box-a:2222": "-p 2222 box-a", "ada@box-a:2222": "-p 2222 ada@box-a",
+		"::1": "::1", "ada@[::1]:22": "-p 22 ada@::1",
+	} {
+		got, err := destination(in)
+		if err != nil || strings.Join(got, " ") != "-o BatchMode=yes "+want {
+			t.Errorf("destination(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "-oProxyCommand=x", "ada@-x:22", "box-a:0", "box-a:ssh", "box-a:70000", ":22", "box a"} {
+		if got, err := destination(in); err == nil {
+			t.Errorf("destination(%q) = %q, want an error", in, got)
+		}
+	}
+}
+
+// A host that prints without end neither fills the memory nor holds up Cat.
+func TestCatStopsAtItsLimit(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\nexec yes\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	b, err := Cat(ctx, "box-a", "f")
+	if err == nil || !strings.Contains(err.Error(), "more than") || len(b) != 0 {
+		t.Fatalf("%d bytes, %v", len(b), err)
+	}
+}

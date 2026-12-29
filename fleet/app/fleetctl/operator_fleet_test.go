@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
@@ -69,18 +70,18 @@ func (f *authFleetd) requests() int {
 
 func writeToken(t *testing.T, tailnet, tok string, mode os.FileMode) {
 	t.Helper()
-	putFile(t, fileOf(t, tailnet, tokenFile), tok, mode)
+	putFile(t, fileOf(t, tailnet, hosts.TokenFile), tok, mode)
 }
 
 // noEnvToken unsets FLEET_OPERATOR_TOKEN until the test ends.
 func noEnvToken(t *testing.T) {
 	t.Helper()
-	t.Setenv(operatorTokenEnv, "")
-	os.Unsetenv(operatorTokenEnv)
+	t.Setenv(hosts.OperatorTokenEnv, "")
+	os.Unsetenv(hosts.OperatorTokenEnv)
 }
 
-func decideOn(c *client) error {
-	return (&apiClient{c: c}).Decide(context.Background(), 7, true, "")
+func decideOn(c *hosts.Conn) error {
+	return (&hosts.API{C: c}).Decide(context.Background(), 7, true, "")
 }
 
 func TestAnOperatorTokenGoesOnlyToItsOwnFleet(t *testing.T) {
@@ -89,11 +90,11 @@ func TestAnOperatorTokenGoesOnlyToItsOwnFleet(t *testing.T) {
 	noEnvToken(t)
 	writeToken(t, netA, "op-token-a\n", 0o600)
 	ts := newSwitchingTailscaled(t, map[string][]fakePeer{netA: nil, netB: nil}, netA)
-	if err := decideOn(&client{base: a.srv.URL, tailnet: netA}); err != nil || a.last() != "Bearer op-token-a" {
+	if err := decideOn(&hosts.Conn{Base: a.srv.URL, Tailnet: netA}); err != nil || a.last() != "Bearer op-token-a" {
 		t.Fatalf("A's own: %v %q", err, a.last())
 	}
 	ts.switchTo(netB)
-	if err := decideOn(&client{base: b.srv.URL, tailnet: netB}); err != nil || b.last() != "" {
+	if err := decideOn(&hosts.Conn{Base: b.srv.URL, Tailnet: netB}); err != nil || b.last() != "" {
 		t.Fatalf("B has none: %v %q", err, b.last())
 	}
 	if err := decideCmd("approve", []string{"9"}); err != nil || b.sawToken("op-token-a") {
@@ -106,15 +107,15 @@ func TestAFollowedSwitchNeverCarriesATokenAcross(t *testing.T) {
 	dir := twoFleets(t, a.srv.URL, b.srv.URL)
 	legacyFiles(t, dir)
 	writeServer(t, dir, a.srv.URL)
-	t.Setenv(operatorTokenEnv, "op-env")
-	t.Setenv(operatorTokenTailnetEnv, netA)
+	t.Setenv(hosts.OperatorTokenEnv, "op-env")
+	t.Setenv(hosts.OperatorTokenTailnetEnv, netA)
 	ts := newSwitchingTailscaled(t, map[string][]fakePeer{netA: nil, netB: nil}, netA)
 	c, err := newClient() // the single token is A's
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	ac := &apiClient{c: c, f: newFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")}
+	ac := &hosts.API{C: c, F: hosts.NewFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")}
 	decide := func(on *authFleetd, want string) {
 		t.Helper()
 		if err := ac.Decide(ctx, 7, true, ""); err != nil || on.last() != want {
@@ -123,9 +124,9 @@ func TestAFollowedSwitchNeverCarriesATokenAcross(t *testing.T) {
 	}
 	decide(a, "Bearer op-env")
 	ts.switchTo(netB)
-	ac.f.poll(ctx)
+	ac.F.Poll(ctx)
 	decide(b, "")
-	os.Unsetenv(operatorTokenEnv)
+	os.Unsetenv(hosts.OperatorTokenEnv)
 	decide(b, "")
 	for _, tok := range []string{"op-env", "op-legacy"} {
 		if b.sawToken(tok) {
@@ -133,7 +134,7 @@ func TestAFollowedSwitchNeverCarriesATokenAcross(t *testing.T) {
 		}
 	}
 	ts.switchTo(netA)
-	ac.f.poll(ctx)
+	ac.F.Poll(ctx)
 	decide(a, "Bearer op-legacy")
 }
 
@@ -149,10 +150,10 @@ func TestATailnetWithNoFleetdGetsNoCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	ac := &apiClient{c: c, f: newFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")}
+	ac := &hosts.API{C: c, F: hosts.NewFollower(&tailnet.Local{Socket: ts.sock}, c, "build-a")}
 	n := a.requests()
 	ts.switchTo(netC)
-	ac.f.poll(ctx)
+	ac.F.Poll(ctx)
 	if err := ac.Decide(ctx, 5, true, ""); err == nil || !strings.Contains(err.Error(), "no fleetd for this device on tailnet example-c.ts.net") {
 		t.Fatalf("err %v", err)
 	}
@@ -167,7 +168,7 @@ func TestAFleetsOwnTokenMustBePrivate(t *testing.T) {
 	legacyFiles(t, dir)
 	noEnvToken(t)
 	writeToken(t, netA, "op-token-a\n", 0o644)
-	err := decideOn(&client{base: a.srv.URL, tailnet: netA})
+	err := decideOn(&hosts.Conn{Base: a.srv.URL, Tailnet: netA})
 	if err == nil || !strings.Contains(err.Error(), "chmod 600") || !strings.Contains(err.Error(), filepath.Join("fleets", netA, "operator.token")) {
 		t.Fatalf("err %v", err)
 	}
@@ -186,9 +187,9 @@ func TestAFleetHostStillUsesItsSingleToken(t *testing.T) {
 	t.Setenv("FLEET_TOKEN", "the-full-token")
 	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "fleet.yaml"))
 	putFile(t, filepath.Join(dir, "fleet.yaml"), "", 0o600)
-	old := localIP
-	localIP = func(ip netip.Addr) bool { return ip.IsLoopback() }
-	t.Cleanup(func() { localIP = old })
+	old := hosts.LocalIP
+	hosts.LocalIP = func(ip netip.Addr) bool { return ip.IsLoopback() }
+	t.Cleanup(func() { hosts.LocalIP = old })
 	c, err := newClient()
 	if err != nil {
 		t.Fatal(err)
@@ -197,12 +198,12 @@ func TestAFleetHostStillUsesItsSingleToken(t *testing.T) {
 		t.Fatalf("a fleet host: %v %q", err, a.last())
 	}
 	t.Setenv("FLEETD_URL", "http://192.0.2.20:7878")
-	if tok, err := (&client{base: "http://192.0.2.20:7878"}).fleetOperatorToken(); err != nil || tok != "" {
+	if tok, err := (&hosts.Conn{Base: "http://192.0.2.20:7878"}).FleetOperatorToken(); err != nil || tok != "" {
 		t.Fatalf("a fleet host pointed at another fleetd: %q %v", tok, err)
 	}
 	t.Setenv("FLEETD_URL", "")
 	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "none.yaml"))
-	if err := decideOn(&client{base: a.srv.URL}); err != nil || a.last() != "" {
+	if err := decideOn(&hosts.Conn{Base: a.srv.URL}); err != nil || a.last() != "" {
 		t.Fatalf("no fleet known: %v %q", err, a.last())
 	}
 }
@@ -214,7 +215,7 @@ func TestTwoFleetsOnOneURLSendNoTokenWithoutTailscale(t *testing.T) {
 	noEnvToken(t)
 	writeServer(t, dir, a.srv.URL)
 	c, err := newClient()
-	if err != nil || c.tailnet != "" {
+	if err != nil || c.Tailnet != "" {
 		t.Fatalf("%+v %v", c, err)
 	}
 	if err := decideOn(c); err != nil || a.last() != "" || a.sawToken("op-legacy") {

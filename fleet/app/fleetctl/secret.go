@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
@@ -58,7 +59,7 @@ func secretCmd(args []string) error {
 			return err
 		}
 		var out []ledger.SecretInfo
-		if err := c.do("GET", "/v1/secrets", nil, &out); err != nil {
+		if err := c.Do("GET", "/v1/secrets", nil, &out); err != nil {
 			return err
 		}
 		if asJSON {
@@ -117,7 +118,7 @@ func secretCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := c.do("DELETE", "/v1/secrets/"+url.PathEscape(pos[0]), nil, nil); err != nil {
+		if err := c.Do("DELETE", "/v1/secrets/"+url.PathEscape(pos[0]), nil, nil); err != nil {
 			return err
 		}
 		fmt.Println("ok")
@@ -146,7 +147,7 @@ func secretCmd(args []string) error {
 			q.Set("name", name)
 		}
 		var out []ledger.Release
-		if err := c.do("GET", "/v1/secrets/audit?"+q.Encode(), nil, &out); err != nil {
+		if err := c.Do("GET", "/v1/secrets/audit?"+q.Encode(), nil, &out); err != nil {
 			return err
 		}
 		if asJSON {
@@ -218,9 +219,9 @@ func secretValue(file string, stdin *os.File) ([]byte, error) {
 }
 
 // readSecret asks fleetd for a granted secret, as this agent.
-func readSecret(c *client, name string) ([]byte, error) {
+func readSecret(c *hosts.Conn, name string) ([]byte, error) {
 	var out struct{ Value []byte }
-	if err := c.do("POST", "/v1/secrets/"+url.PathEscape(name)+"/read", nil, &out); err != nil {
+	if err := c.Do("POST", "/v1/secrets/"+url.PathEscape(name)+"/read", nil, &out); err != nil {
 		return nil, fmt.Errorf("secret %s: %w", name, err)
 	}
 	return out.Value, nil

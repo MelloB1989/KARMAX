@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // fakeFleetd records requests and answers each path with a canned body.
@@ -371,7 +373,7 @@ func TestInboxFollowSurvivesAFleetdRestartAndResumesFromTheLastID(t *testing.T) 
 	r, w, _ := os.Pipe()
 	old := os.Stdout
 	os.Stdout = w
-	err := followInbox(ctx, &client{base: srv.URL, token: "tok"}, nil, 0, false, &errOut, sleep)
+	err := followInbox(ctx, &hosts.Conn{Base: srv.URL, Token: "tok"}, nil, 0, false, &errOut, sleep)
 	w.Close()
 	os.Stdout = old
 	out, _ := io.ReadAll(r)
@@ -401,7 +403,7 @@ func TestInboxFollowBackoffCapsAt15sAndAnExpiredTokenEnds(t *testing.T) {
 	defer down.Close()
 	var sleeps []time.Duration
 	ctx, cancel := context.WithCancel(context.Background())
-	_ = followInbox(ctx, &client{base: down.URL, token: "t"}, nil, 0, false, io.Discard, func(_ context.Context, d time.Duration) error {
+	_ = followInbox(ctx, &hosts.Conn{Base: down.URL, Token: "t"}, nil, 0, false, io.Discard, func(_ context.Context, d time.Duration) error {
 		sleeps = append(sleeps, d)
 		if len(sleeps) == 7 {
 			cancel()
@@ -419,7 +421,7 @@ func TestInboxFollowBackoffCapsAt15sAndAnExpiredTokenEnds(t *testing.T) {
 			w.WriteHeader(code)
 			_, _ = io.WriteString(w, `{"error":"bad token"}`)
 		}))
-		err := followInbox(context.Background(), &client{base: bad.URL, token: "t"}, nil, 0, false, io.Discard,
+		err := followInbox(context.Background(), &hosts.Conn{Base: bad.URL, Token: "t"}, nil, 0, false, io.Discard,
 			func(context.Context, time.Duration) error {
 				t.Error("retried after a refused token")
 				return context.Canceled
@@ -521,7 +523,7 @@ func waitWith(t *testing.T, f *flaky, task string, timeout time.Duration) (strin
 	defer srv.Close()
 	var errOut bytes.Buffer
 	var slept []time.Duration
-	_, err := waitFor(context.Background(), &client{base: srv.URL, token: "t"}, "agent-03", task, -1, timeout, &errOut,
+	_, err := waitFor(context.Background(), &hosts.Conn{Base: srv.URL, Token: "t"}, "agent-03", task, -1, timeout, &errOut,
 		func(_ context.Context, d time.Duration) error { slept = append(slept, d); return nil })
 	return errOut.String(), slept, err
 }

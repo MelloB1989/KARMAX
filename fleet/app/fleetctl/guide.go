@@ -132,7 +132,7 @@ func karmaxNotes() string {
 		return ""
 	}
 	var n fleetapi.KarmaxNotes
-	if err := c.do("GET", fleetapi.PathKarmaxNotes, nil, &n); err != nil {
+	if err := c.Do("GET", fleetapi.PathKarmaxNotes, nil, &n); err != nil {
 		fmt.Fprintf(os.Stderr, "fleetctl: the operator's notes for the karmax skill could not be read (%v): it is written without them\n", err)
 		return ""
 	}

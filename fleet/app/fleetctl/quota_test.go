@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // roster is a fake fleetd's /v1/status: each call serves the next of its
@@ -68,7 +69,7 @@ func quotaWaitOn(t *testing.T, r *roster, names []string, all bool, timeout time
 	t.Cleanup(srv.Close)
 	var errOut bytes.Buffer
 	sleeps := 0
-	res, err := waitQuota(context.Background(), &client{base: srv.URL, token: "t"}, names, all, timeout, time.Millisecond, &errOut,
+	res, err := waitQuota(context.Background(), &hosts.Conn{Base: srv.URL, Token: "t"}, names, all, timeout, time.Millisecond, &errOut,
 		func(ctx context.Context, d time.Duration) error { sleeps++; return sleepCtx(ctx, d) })
 	return res, errOut.String(), sleeps, err
 }

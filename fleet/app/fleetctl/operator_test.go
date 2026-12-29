@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 func TestTheOperatorTokenComesFromTheEnvironmentOrAPrivateFile(t *testing.T) {
@@ -33,16 +35,16 @@ func TestTheOperatorTokenComesFromTheEnvironmentOrAPrivateFile(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
-			t.Setenv(operatorTokenEnv, "") // put back when the test ends
+			t.Setenv(hosts.OperatorTokenEnv, "") // put back when the test ends
 			switch c.env {
 			case "":
-				os.Unsetenv(operatorTokenEnv)
+				os.Unsetenv(hosts.OperatorTokenEnv)
 			case "-":
 			default:
-				t.Setenv(operatorTokenEnv, c.env)
+				t.Setenv(hosts.OperatorTokenEnv, c.env)
 			}
 			if c.file != "" {
-				p := operatorTokenFile()
+				p := hosts.OperatorTokenFile()
 				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -53,7 +55,7 @@ func TestTheOperatorTokenComesFromTheEnvironmentOrAPrivateFile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := operatorToken()
+			got, err := hosts.OperatorToken()
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("err = %v, want %q", err, c.wantErr)
@@ -97,7 +99,7 @@ func TestDecisionsSendTheOperatorToken(t *testing.T) {
 		{"without it", "", "Bearer the-full-token"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv(operatorTokenEnv, c.op)
+			t.Setenv(hosts.OperatorTokenEnv, c.op)
 			clear(auth)
 			if err := decideCmd("approve", []string{"7"}); err != nil {
 				t.Fatal(err)
@@ -109,7 +111,7 @@ func TestDecisionsSendTheOperatorToken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			a := &apiClient{c: cl}
+			a := &hosts.API{C: cl}
 			if err := a.Decide(context.Background(), 9, true, ""); err != nil {
 				t.Fatal(err)
 			}

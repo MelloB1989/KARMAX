@@ -20,7 +20,7 @@ const statusJSON = `{"BackendState":"Running",
 	"User":{"11":{"ID":11,"LoginName":"ram@example.com"},"12":{"ID":12,"LoginName":"sam@example.com"}},
 	"Peer":{
 		"nodekey:b":{"HostName":"runner-1","DNSName":"runner-1.tail1234.ts.net.","TailscaleIPs":["fd7a:115c:a1e0::4","100.64.0.4"],"Online":false,"Relay":"fra","UserID":12},
-		"nodekey:a":{"HostName":"build-1","DNSName":"build-1.tail1234.ts.net.","TailscaleIPs":["100.64.0.3"],"Online":true,"CurAddr":"192.168.1.20:41641","Relay":"fra","UserID":11},
+		"nodekey:a":{"ID":"nTEST1CNTRL","HostName":"build-1","DNSName":"build-1.tail1234.ts.net.","TailscaleIPs":["100.64.0.3"],"Online":true,"CurAddr":"192.168.1.20:41641","Relay":"fra","UserID":11},
 		"nodekey:c":{"HostName":"ci-1","DNSName":"ci-1.tail1234.ts.net.","TailscaleIPs":["100.64.0.5"],"Online":true,"UserID":12,"Tags":["tag:server"]}}}`
 
 func TestStatusReadsTheTailnetAndItsPeers(t *testing.T) {
@@ -53,6 +53,9 @@ func TestStatusReadsTheTailnetAndItsPeers(t *testing.T) {
 	}
 	if len(s.Peers) != 3 || s.Peers[0].Name() != "build-1" || s.Peers[1].Name() != "ci-1" || s.Peers[2].Name() != "runner-1" {
 		t.Fatalf("peers %+v", s.Peers)
+	}
+	if s.Peers[0].ID != "nTEST1CNTRL" || s.Peers[1].ID != "" {
+		t.Fatalf("device IDs %q %q", s.Peers[0].ID, s.Peers[1].ID)
 	}
 	// Yours, and tagged, are trusted; another person's is not.
 	if s.Self.Login != "ram@example.com" || s.Peers[0].Login != "ram@example.com" || s.Peers[1].Login != "" || s.Peers[2].Login != "sam@example.com" {

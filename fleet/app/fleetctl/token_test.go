@@ -41,15 +41,15 @@ func TestATokenInTheEnvironmentNeverFallsBackToTheEnvFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cl.token != c.want || cl.base != c.url {
-				t.Fatalf("token %q base %q, want %q %q", cl.token, cl.base, c.want, c.url)
+			if cl.Token != c.want || cl.Base != c.url {
+				t.Fatalf("token %q base %q, want %q %q", cl.Token, cl.Base, c.want, c.url)
 			}
 		})
 	}
 	// With neither set, a fleet host's fleetctl takes the env file's.
 	os.Unsetenv("FLEET_TOKEN")
 	os.Unsetenv("FLEET_TOKEN_FILE")
-	if cl, err := newClient(); err != nil || cl.token != "the-full-token" {
+	if cl, err := newClient(); err != nil || cl.Token != "the-full-token" {
 		t.Fatalf("the fleet host's own: %+v %v", cl, err)
 	}
 	t.Setenv("FLEET_TOKEN_FILE", filepath.Join(dir, "gone"))

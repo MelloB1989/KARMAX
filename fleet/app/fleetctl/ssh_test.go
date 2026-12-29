@@ -14,10 +14,11 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // fakeTerm is a fleetd whose /v1/term runs serve on each socket.
-func fakeTerm(t *testing.T, serve func(r *http.Request, c *websocket.Conn)) *client {
+func fakeTerm(t *testing.T, serve func(r *http.Request, c *websocket.Conn)) *hosts.Conn {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, fleetapi.PathTerm) {
@@ -42,7 +43,7 @@ func fakeTerm(t *testing.T, serve func(r *http.Request, c *websocket.Conn)) *cli
 		serve(r, c)
 	}))
 	t.Cleanup(srv.Close)
-	return &client{base: srv.URL, token: "tok"}
+	return &hosts.Conn{Base: srv.URL, Token: "tok"}
 }
 
 func sendFrame(c *websocket.Conn, f fleetapi.TermFrame) {
@@ -104,7 +105,7 @@ func TestSSHSendsResizeFirst(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.term(context.Background(), termRun{worker: "agent-03:2", mode: fleetapi.TermType, in: strings.NewReader(""), out: io.Discard, size: sizeFn, winch: winch})
+		_, err := runTerm(context.Background(), c, termRun{worker: "agent-03:2", mode: fleetapi.TermType, in: strings.NewReader(""), out: io.Discard, size: sizeFn, winch: winch})
 		done <- err
 	}()
 	if f := <-got; f.Type != fleetapi.FrameResize || f.Cols != 80 || f.Rows != 24 {
@@ -147,7 +148,7 @@ func TestCtrlBracketDetaches(t *testing.T) {
 	var err error
 	go func() {
 		defer close(done)
-		how, err = c.term(context.Background(), termRun{worker: "agent-03", mode: fleetapi.TermType, in: pr, out: out, size: size80x24})
+		how, err = runTerm(context.Background(), c, termRun{worker: "agent-03", mode: fleetapi.TermType, in: pr, out: out, size: size80x24})
 	}()
 	pw.Write([]byte("ls\r"))
 	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(out.String(), "the screen"); {
@@ -176,7 +177,7 @@ func TestAHeldFrameExitsWithTheHolder(t *testing.T) {
 		sendFrame(ws, fleetapi.TermFrame{Type: fleetapi.FrameHeld, Worker: "agent-03", Holder: "friend@example.com (friend-laptop.tail1234.ts.net)"})
 		ws.Close(websocket.StatusNormalClosure, "")
 	})
-	_, err := c.term(context.Background(), termRun{worker: "agent-03", mode: fleetapi.TermType, in: strings.NewReader(""), out: io.Discard, size: size80x24})
+	_, err := runTerm(context.Background(), c, termRun{worker: "agent-03", mode: fleetapi.TermType, in: strings.NewReader(""), out: io.Discard, size: size80x24})
 	if err == nil || !strings.HasPrefix(err.Error(), "held by friend@example.com (friend-laptop.tail1234.ts.net)") {
 		t.Fatalf("err = %v, want held by the holder", err)
 	}
@@ -188,7 +189,7 @@ func TestAnErrorFrameIsTheError(t *testing.T) {
 		sendFrame(ws, fleetapi.TermFrame{Type: fleetapi.FrameError, Error: "Error response from daemon: container fleet-agent-03 is not running"})
 		ws.Close(websocket.StatusNormalClosure, "")
 	})
-	how, err := c.term(context.Background(), termRun{worker: "agent-03", mode: fleetapi.TermWatch, in: strings.NewReader(""), out: io.Discard, size: size80x24})
+	how, err := runTerm(context.Background(), c, termRun{worker: "agent-03", mode: fleetapi.TermWatch, in: strings.NewReader(""), out: io.Discard, size: size80x24})
 	if err == nil || !strings.Contains(err.Error(), "is not running") || how != "" {
 		t.Fatalf("how %q, err %v", how, err)
 	}
@@ -203,7 +204,7 @@ func TestAReleasedTypistWatchesOn(t *testing.T) {
 		sendFrame(ws, fleetapi.TermFrame{Type: fleetapi.FrameExit})
 	})
 	out := &syncBuf{}
-	how, err := c.term(context.Background(), termRun{worker: "agent-03", mode: fleetapi.TermType, in: strings.NewReader(""), out: out, size: size80x24})
+	how, err := runTerm(context.Background(), c, termRun{worker: "agent-03", mode: fleetapi.TermType, in: strings.NewReader(""), out: out, size: size80x24})
 	if err != nil || how != "[detached from agent-03]" {
 		t.Fatalf("how %q, err %v", how, err)
 	}
@@ -214,7 +215,7 @@ func TestAReleasedTypistWatchesOn(t *testing.T) {
 
 func TestARefusedUpgradeSaysWhy(t *testing.T) {
 	c := fakeTerm(t, func(*http.Request, *websocket.Conn) {})
-	_, err := c.term(context.Background(), termRun{worker: "agent-05", mode: fleetapi.TermWatch, in: strings.NewReader(""), out: io.Discard, size: size80x24})
+	_, err := runTerm(context.Background(), c, termRun{worker: "agent-05", mode: fleetapi.TermWatch, in: strings.NewReader(""), out: io.Discard, size: size80x24})
 	if err == nil || err.Error() != "agent-05 is not yours to use" {
 		t.Fatalf("err = %v", err)
 	}
@@ -256,7 +257,7 @@ func session(t *testing.T, mode fleetapi.TermMode, what string) (how, typed stri
 	var err error
 	go func() {
 		defer close(done)
-		how, err = c.term(context.Background(), termRun{worker: "agent-03", mode: mode, in: pr, out: out, size: size80x24})
+		how, err = runTerm(context.Background(), c, termRun{worker: "agent-03", mode: mode, in: pr, out: out, size: size80x24})
 	}()
 	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(out.String(), "the screen"); {
 		if time.Now().After(deadline) {
