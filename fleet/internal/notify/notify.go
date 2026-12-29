@@ -508,6 +508,7 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 		}
 		// The device's mark as it is now, after push() made the data: each message goes to the one token alone.
 		if dm := devices[j].Mark; dm != "" {
+			msgs[i].Data = maps.Clone(msgs[i].Data) // its own: no other message may carry this device's mark
 			msgs[i].Data["mark"] = dm
 		}
 	}
