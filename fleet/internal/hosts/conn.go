@@ -139,11 +139,7 @@ func (c *Conn) Open(ctx context.Context, method, path string, body io.Reader, hd
 	if resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		var e struct{ Error string }
-		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return nil, &StatusError{Code: resp.StatusCode, Msg: e.Error, Body: b}
-		}
-		return nil, &StatusError{Code: resp.StatusCode, Msg: "fleetd: " + resp.Status, Body: b}
+		return nil, refused(resp, b)
 	}
 	return resp, nil
 }
@@ -212,11 +208,7 @@ func (c *Conn) send(method, path string, in, out any) error {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		var e struct{ Error string }
-		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return &StatusError{Code: resp.StatusCode, Msg: e.Error, Body: b}
-		}
-		return &StatusError{Code: resp.StatusCode, Msg: "fleetd: " + resp.Status, Body: b}
+		return refused(resp, b)
 	}
 	if out != nil {
 		return json.Unmarshal(b, out)
@@ -232,6 +224,16 @@ type StatusError struct {
 }
 
 func (e *StatusError) Error() string { return e.Msg }
+
+// refused is the error of an answer with an error status. Its words go to a
+// terminal, so only plain text of them is kept.
+func refused(resp *http.Response, b []byte) *StatusError {
+	var e struct{ Error string }
+	if json.Unmarshal(b, &e) == nil && e.Error != "" {
+		return &StatusError{Code: resp.StatusCode, Msg: plainLines(e.Error), Body: b}
+	}
+	return &StatusError{Code: resp.StatusCode, Msg: "fleetd: " + Plain(resp.Status), Body: b}
+}
 
 // Status is the HTTP status fleetd answered (the TUI's Files tab tells a
 // refusal from a link that broke by it).
@@ -332,9 +334,5 @@ func TermDialError(base string, resp *http.Response, err error) error {
 	if resp.Body != nil {
 		b, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
 	}
-	var e struct{ Error string }
-	if json.Unmarshal(b, &e) == nil && e.Error != "" {
-		return &StatusError{Code: resp.StatusCode, Msg: e.Error, Body: b}
-	}
-	return &StatusError{Code: resp.StatusCode, Msg: "fleetd: " + resp.Status, Body: b}
+	return refused(resp, b)
 }
