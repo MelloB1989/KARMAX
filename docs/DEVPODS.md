@@ -176,7 +176,7 @@ the backup. It is in the record as `ended`, with the admin's login.
 1. Have a machine of its own with docker, best with overlay2 on xfs mounted with `pquota` (docker then enforces `disk_gb`;
    elsewhere fleetd looks every 30 seconds, and destroys a devpod that is over it). Nothing else of the fleet runs there: fleetd
    removes every container labelled `karmax.devpod` that it does not know, so two fleets cannot share one.
-2. Build the image there: `packaging/fleet/Dockerfile.devpod`.
+2. Build the image there: `packaging/fleet/devpod-image --host user@that-machine` prints the `image:` line for step 3.
 3. In `fleet.yaml`:
 
 ```yaml
