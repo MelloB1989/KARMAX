@@ -582,7 +582,7 @@ func TestAnAlertThatHangsIsGivenUp(t *testing.T) {
 	f.notify, f.alertWait = hangingNotify{}, 10*time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	if f.alertOut(ctx, "lead-shop", "its lead has had no word") {
+	if f.alertOut(ctx, "lead-shop", "k", t0, "its lead has had no word") {
 		t.Error("an alert that did not go out counts as sent")
 	}
 	if ctx.Err() != nil {

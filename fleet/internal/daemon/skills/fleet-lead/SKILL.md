@@ -86,6 +86,9 @@ Work outside the plan is a plain task, reported to you:
 
 A report, a question or a block of an agent wakes your session by itself; you
 need no `wait` open for it, and what a `wait` hands you is not told again.
+Do not end a turn with "next I will review": when you stand idle while a
+report, a question or a ready task waits, fleetd tells you, and then the
+operator.
 
 - **depends_on** is yours, in the plan: known before work starts.
 - **block** is the agent's, found during work: `fleetctl block --on <plan-task>
@@ -179,6 +182,10 @@ and its thread:
 Read threads before you answer a blocker: the answer is often already there.
 Step in when one goes in circles, or when it reaches a spec question (that is
 the operator's).
+
+A plan task that could not be handed out and whose work you gave out as an
+ordinary task: `fleetctl project task <project> <plan-task> --by <task>`, never
+`project dispatch`, or the work is done twice.
 
 ## The merge gate
 

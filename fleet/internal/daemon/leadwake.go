@@ -283,7 +283,7 @@ func (f *Fleet) wakeLead(ctx context.Context, project string, ms []ledger.LeadMa
 	f.Log("tell lead %s: %v; trying again", leadOf(*p), err)
 	f.logErr("ledger", f.db.LeadMailUnsent(ids))
 	if now.Sub(since) >= leadOverdue && !slices.ContainsFunc(send, func(m ledger.LeadMail) bool { return !m.Alerted.IsZero() }) {
-		if f.alertOut(ctx, p.Lead, fmt.Sprintf("project %s: its lead has not had word from its agents for %s: %v. %d wait, and fleetd keeps trying. If the lead is gone: fleetctl project lead %s --restart",
+		if f.alertOut(ctx, p.Lead, "overdue:"+p.ID, now, fmt.Sprintf("project %s: its lead has not had word from its agents for %s: %v. %d wait, and fleetd keeps trying. If the lead is gone: fleetctl project lead %s --restart",
 			p.ID, Dur(now.Sub(since)), err, len(send), p.ID)) {
 			f.logErr("ledger", f.db.LeadMailAlerted(ids, now))
 		}
@@ -313,7 +313,7 @@ func (f *Fleet) giveUp(ctx context.Context, p ledger.Project, ms []ledger.LeadMa
 	for _, m := range ms { // a fleetd that stops here tells the operator later
 		f.logErr("ledger", f.db.LeadMailMaybe(m.ID, leadTries, now.Add(leadMaybeAgain[0])))
 	}
-	if f.alertOut(ctx, p.Lead, fmt.Sprintf("project %s: it is not known whether its lead was told of these, and fleetd does not try again: %s. They are in its inbox or under their tasks", p.ID, whose(ms))) {
+	if f.alertOut(ctx, p.Lead, "unsure:"+p.ID, now, fmt.Sprintf("project %s: it is not known whether its lead was told of these, and fleetd does not try again: %s. They are in its inbox or under their tasks", p.ID, whose(ms))) {
 		f.logErr("ledger: what the lead of "+p.ID+" was told", f.db.LeadMailDropped(mailIDs(ms), now))
 	}
 }

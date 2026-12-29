@@ -405,7 +405,7 @@ func (m *Manager) sync(ctx context.Context) (map[string]pane, error) {
 				r.Claude, changed = c.ID, true
 			}
 			p.claude, p.proc = true, c.PID
-			p.busy = c.Status == "busy"
+			p.busy, p.shells = c.Status == "busy", c.Status == "shell"
 			p.status = claudeStatus(c.Status)
 			p.dialog = p.status == fleetapi.StatusWaiting && c.WaitingFor == "dialog open"
 			p.asked = p.status == fleetapi.StatusWaiting && !p.dialog
@@ -684,6 +684,7 @@ func (m *Manager) list(ctx context.Context, lines int) (fleetapi.DeskList, error
 		s := r.view()
 		if p, up := live[r.Name]; up {
 			s.Running, s.Clients, s.Busy, s.Cols = true, p.clients, p.busy, p.cols
+			s.Shells = p.shells
 			s.Status, s.Title, s.Cwd, s.Peer = p.status, cleanTitle(p.title, m.Host), p.cwd, p.peer
 			line := p.line
 			if line == "" {

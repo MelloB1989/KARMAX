@@ -189,7 +189,7 @@ func TestAnAnsweredNeedIsNotListed(t *testing.T) {
 		{"shell", asked.Add(25 * time.Second), false},
 	} {
 		d.writeStatus(t, "a", c.status, c.at, false)
-		if s := got(); (s.Note != nil) != c.listed || s.Status != claudeStatus(c.status) {
+		if s := got(); (s.Note != nil) != c.listed || s.Status != claudeStatus(c.status) || s.Shells != (c.status == "shell") {
 			t.Errorf("%s at +%s: %s, note %+v; want listed %v", c.status, c.at.Sub(asked), s.Status, s.Note, c.listed)
 		}
 	}

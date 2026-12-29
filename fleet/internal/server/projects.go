@@ -38,6 +38,12 @@ type ProjectOps interface {
 }
 
 // ProjectCloseOps is closing and reopening projects, and their leads' kept conversations (project close).
+type PlanTakeOps interface {
+	TakePlanTask(ctx context.Context, project, id string, in fleetapi.PlanTaskBy, now time.Time) (*fleetapi.PlanTask, error)
+}
+
+var _ PlanTakeOps = (*daemon.Fleet)(nil)
+
 type ProjectCloseOps interface {
 	CloseProject(ctx context.Context, id string, in fleetapi.ProjectClose, now time.Time) (*fleetapi.ProjectSummary, error)
 	ReopenProject(ctx context.Context, id string, now time.Time) (*fleetapi.ProjectSummary, error)
@@ -169,6 +175,22 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			return nil, err
 		}
 		pt, err := p.DispatchPlanTask(r.Context(), r.PathValue("id"), in.Task, time.Now())
+		return pt, newSight(r, ops).refusal(err)
+	}, fullOnly...)
+	route("POST "+fleetapi.PathProject+"{id}/task", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := leadProject(r, r.PathValue("id")); err != nil {
+			return nil, err
+		}
+		var in fleetapi.PlanTaskBy
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		asLead(r, &in.From)
+		p, err := opsAs[PlanTakeOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		pt, err := p.TakePlanTask(r.Context(), r.PathValue("id"), in.Task, in, time.Now())
 		return pt, newSight(r, ops).refusal(err)
 	}, fullOnly...)
 	route("POST "+fleetapi.PathProject+"{id}/close", func(w http.ResponseWriter, r *http.Request) (any, error) {

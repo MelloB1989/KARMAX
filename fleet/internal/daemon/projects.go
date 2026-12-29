@@ -40,6 +40,7 @@ type projState struct {
 	handing    map[int64]int                                                              // messages a lead's wait is being given (leadwake.go)
 	waking     map[string]bool                                                            // projects whose lead is being told right now (leadwake.go)
 	wakeAgain  map[string]time.Time                                                       // when a lead that could not be told is tried again
+	idleSince  map[string]time.Time                                                       // since when fleetd sees a lead idle (leadidle.go)
 	closeSeen  map[string]bool                                                            // projects this fleetd's close check has looked at (close.go)
 	closeAsked map[string]bool                                                            // project@question the operator was told holds a done project open
 	wg         sync.WaitGroup
@@ -116,6 +117,9 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 		f.watchLead(ctx, p.ID, now)
 		f.keepLeadTurns(p) // projecttime.go
 		f.closeCheck(ctx, p.ID, now)
+		if cur, err := f.db.Project(p.ID); err == nil { // closeCheck may have closed it
+			f.nudgeLead(ctx, *cur, now)
+		}
 	}
 	f.proj.mu.Lock()
 	due := now.Sub(f.proj.loopAt) >= f.cfg.Projects.LoopCheck
@@ -657,7 +661,8 @@ func (f *Fleet) undelivered(ctx context.Context, p ledger.Project, t *ledger.Pla
 		return
 	}
 	f.tellLeadOnce(ctx, p, undeliveredKey(t.ID), fmt.Sprintf("plan task %s could not be given to an agent %d times in a row (%s). fleetd goes on trying by itself, less and less often, up to every %s; "+
-		"once the cause is gone, fleetctl project dispatch %s %s runs it at once.", t.ID, n, firstNonEmpty(t.Note, "no note"), Dur(maxUndelivered), p.ID, t.ID), now)
+		"once the cause is gone, fleetctl project dispatch %s %s runs it at once. If its work is done or running as another task, say so, or it is done twice: fleetctl project task %s %s --by <task>",
+		t.ID, n, firstNonEmpty(t.Note, "no note"), Dur(maxUndelivered), p.ID, t.ID, p.ID, t.ID), now)
 }
 
 func undeliveredKey(item string) string { return "undelivered:" + item + ":" }

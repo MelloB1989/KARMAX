@@ -311,10 +311,3 @@ func (db *DB) TaskArchive(task string) (string, error) {
 	}
 	return id, err
 }
-
-// WroteSince reports whether a name sent any message after the one with id.
-func (db *DB) WroteSince(name string, id int64) (bool, error) {
-	var wrote bool
-	err := db.sql.QueryRow(`SELECT EXISTS (SELECT 1 FROM relays WHERE sender=? AND id>?)`, name, id).Scan(&wrote)
-	return wrote, err
-}

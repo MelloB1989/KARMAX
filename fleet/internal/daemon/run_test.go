@@ -33,6 +33,7 @@ func newPool(t *testing.T) (*Fleet, map[string]*box) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Requests.Zone = "UTC" // t0 is at noon there
 	cfg.StateDir = t.TempDir()
 	db := openLedger(t, filepath.Join(cfg.StateDir, "fleet.db"))
 	boxes := map[string]*box{}

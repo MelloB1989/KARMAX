@@ -332,6 +332,7 @@ GET /v1/karmax/notes
 POST /v1/projects
 POST /v1/projects/{id}/import
 POST /v1/projects/{id}/dispatch
+POST /v1/projects/{id}/task
 POST /v1/projects/{id}/close
 POST /v1/projects/{id}/reopen
 POST /v1/projects/{id}/lead
