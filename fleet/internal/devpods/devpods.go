@@ -430,7 +430,24 @@ func (m *Manager) make(ctx context.Context, p *pod) (err error) {
 		p.backup = ""
 		m.mu.Unlock()
 	}
-	return nil
+	return m.mark(ctx, p.chat, p.account)
+}
+
+// mark says in a devpod which account it is on. It is the last step of making
+// one: adopt takes on none without it, for it may lack its login or its files.
+// Only linkUser can write there.
+func (m *Manager) mark(ctx context.Context, chat, account string) error {
+	_, err := m.docker(ctx, nil, "exec", "-u", linkUser, name(chat), "sh", "-c",
+		`printf %s "$1" > /run/devpod/account.part && mv /run/devpod/account.part /run/devpod/account`, "devpod", account)
+	return err
+}
+
+// marked is the account of a devpod that is whole, "" for one that is not.
+func (m *Manager) marked(ctx context.Context, chat string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	b, err := m.docker(ctx, nil, "exec", "-u", linkUser, name(chat), "sh", "-c", "cat /run/devpod/account 2>/dev/null || :")
+	return strings.TrimSpace(string(b)), err
 }
 
 // runArgs are a devpod's limits. It has no volume, no port and no environment
@@ -439,7 +456,7 @@ func (m *Manager) runArgs(p *pod) []string {
 	n := func(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 	mem := strconv.FormatInt(int64(m.MemGB*1024), 10) + "m"
 	args := []string{"run", "-d", "--rm", "--init", "--name", name(p.chat), "--hostname", "devpod",
-		"--label", label + "=1", "--label", label + ".chat=" + p.chat, "--label", label + ".account=" + p.account, "--label", label + ".owner=" + p.owner,
+		"--label", label + "=1", "--label", label + ".chat=" + p.chat, "--label", label + ".owner=" + p.owner,
 		"--user", linkUser, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ipc", "private", "--cgroupns", "private",
 		"--cpus", n(m.CPU), "--cpu-shares", strconv.Itoa(int(m.CPUShare * 1024)), "--memory", mem, "--memory-swap", mem, "--pids-limit", strconv.Itoa(m.Processes), "--ulimit", "core=0",
 		"--network", network, "--log-driver", "none",
@@ -486,7 +503,10 @@ func (m *Manager) login(ctx context.Context, chat, account string) error {
 func (m *Manager) relogin(ctx context.Context, p *pod, account string) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	err := m.login(ctx, p.chat, account)
+	err := m.mark(ctx, p.chat, account) // first: adopt gives a devpod the login of the account it is marked with
+	if err == nil {
+		err = m.login(ctx, p.chat, account)
+	}
 	if err == nil {
 		m.Log("devpod of chat %s: it goes on with the login of %s", p.chat, account)
 		return
@@ -535,8 +555,8 @@ func (m *Manager) link(ctx context.Context, p *pod) {
 }
 
 type listed struct {
-	chat, account, owner, state string
-	size                        float64 // GB, when it was asked for
+	chat, owner, state string
+	size               float64 // GB, when it was asked for
 }
 
 func (m *Manager) list(ctx context.Context, more ...string) (map[string]listed, error) {
@@ -558,8 +578,6 @@ func (m *Manager) list(ctx context.Context, more ...string) (map[string]listed, 
 			switch k {
 			case label + ".chat":
 				l.chat = v
-			case label + ".account":
-				l.account = v
 			case label + ".owner":
 				l.owner = v
 			}
@@ -596,6 +614,22 @@ func (m *Manager) adopt(ctx context.Context, begun *pod) error {
 	if err != nil {
 		return err
 	}
+	on := map[string]string{}
+	for chat, l := range there {
+		if l.state != "running" {
+			continue
+		}
+		account, err := m.marked(ctx, chat)
+		if err != nil && !noPod(err) {
+			if _, lerr := m.list(ctx); lerr != nil {
+				return lerr // the machine is away: nothing is known
+			}
+			m.Log("devpod of chat %s: nothing can be run in it: %v", chat, err)
+		}
+		if err == nil && account != "" {
+			on[chat] = account
+		}
+	}
 	var linked []*pod
 	m.mu.Lock()
 	if m.adopted {
@@ -604,7 +638,7 @@ func (m *Manager) adopt(ctx context.Context, begun *pod) error {
 	}
 	m.adopted = true
 	for chat, l := range there {
-		if l.state != "running" {
+		if on[chat] == "" { // half made, or broken: sync removes it, and its chat's devpod is gone
 			continue
 		}
 		p := m.pods[chat]
@@ -615,13 +649,16 @@ func (m *Manager) adopt(ctx context.Context, begun *pod) error {
 			p = &pod{chat: chat}
 			m.pods[chat] = p
 		}
-		p.owner, p.account, p.state = l.owner, l.account, devpods.Running
+		p.owner, p.account, p.state = l.owner, on[chat], devpods.Running
 		p.since, p.last = time.Now(), time.Now()
 		linked = append(linked, p)
 	}
 	m.mu.Unlock()
 	for _, p := range linked {
 		m.link(ctx, p)
+		if err := m.login(ctx, p.chat, on[p.chat]); err != nil {
+			m.Log("devpod of chat %s: the login of %s: %v", p.chat, on[p.chat], err)
+		}
 	}
 	m.Changed()
 	return nil
