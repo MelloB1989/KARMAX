@@ -64,6 +64,22 @@ type bulkTarget struct {
 	hc                 *http.Client
 }
 
+// sameMachine: c's host is this machine, not one that ssh reaches at its own loopback.
+func (c *Conn) sameMachine() bool { return !c.remote && SameMachine(c.Base) }
+
+// OnThisMachine is whether c's host is this machine, so that its files are at hand.
+func (c *Conn) OnThisMachine() bool { return !c.remote && OnFleetdsMachine(c.Base) }
+
+// StatePaths are the files of the TUI's choices for c's host.
+func (c *Conn) StatePaths() (desk, files string) {
+	if c.book != nil {
+		desk, _ = c.book.StateFile(c.id, DeskUIFile)
+		files, _ = c.book.StateFile(c.id, FilesUIFile)
+		return desk, files
+	}
+	return StatePaths(c.Tailnet)
+}
+
 // key tells c's host from every other.
 func (c *Conn) key() string { return cmp.Or(c.id, c.Tailnet) }
 
@@ -78,11 +94,11 @@ func (l *LANRoute) on(key string) {
 // LAN when it answers, else the tailnet.
 func (a *API) Bulk(ctx context.Context) bulkTarget {
 	api := bulkTarget{Base: a.C.Base, route: fleetapi.RouteTailnet, hc: a.C.HTTP()}
-	if SameMachine(a.C.Base) {
+	if a.C.sameMachine() {
 		api.route = fleetapi.RouteLocal
 		return api
 	}
-	if os.Getenv("FLEET_FILES_LAN") == "off" {
+	if os.Getenv("FLEET_FILES_LAN") == "off" || a.C.remote {
 		return api
 	}
 	l := &LANState
@@ -353,7 +369,7 @@ func (a *API) sendBulk(ctx context.Context, method, path string, body io.Reader,
 
 func (a *API) FilesRoute() string {
 	a = a.bound()
-	if SameMachine(a.C.Base) {
+	if a.C.sameMachine() {
 		return fleetapi.RouteLocal
 	}
 	return a.bulkKnown(bulkTarget{route: fleetapi.RouteTailnet}).route

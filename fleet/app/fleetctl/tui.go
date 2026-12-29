@@ -85,9 +85,9 @@ func tuiCmd(args []string) error {
 		opts.Screens, opts.Ext = screen.All(), tuiExts{ac}
 		opts.Name = func() string { return shownName(now()) }
 		opts.RefreshName = func(ctx context.Context) string { return refreshName(ctx, now()) }
-		opts.DeskState, opts.FilesState = hosts.StatePaths(c.Tailnet)
+		opts.DeskState, opts.FilesState = c.StatePaths()
 		opts.Clipboard = clipboard.Bridge()
-		opts.Local = hosts.OnFleetdsMachine(c.Base) && os.Getenv("FLEET_DESK_UPLOAD") != "1"
+		opts.Local = c.OnThisMachine() && os.Getenv("FLEET_DESK_UPLOAD") != "1"
 	}
 	if dir, err := os.UserConfigDir(); err == nil {
 		opts.SplashState = filepath.Join(dir, "fleetctl", "splash")

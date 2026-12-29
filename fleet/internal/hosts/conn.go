@@ -19,6 +19,17 @@ import (
 // TailnetFleet sets c to the fleetd of the tailnet this machine is on; with
 // no Tailscale up, the last one used, else the one connect saved.
 func (c *Conn) TailnetFleet() error {
+	if b, err := Open(""); err != nil {
+		return err
+	} else if f, err := b.read(); err == nil && f.byID(f.Chosen) != nil {
+		n, err := b.Conn(f.Chosen)
+		if err != nil {
+			return err
+		}
+		n.Timeout, n.Agent = c.Timeout, c.Agent
+		*c = *n
+		return nil
+	}
 	st, err := CurrentTailnet(false)
 	if err != nil {
 		if f, ok := LastFleet(); ok {
@@ -71,10 +82,16 @@ func (c *Conn) moved(err error) bool {
 
 // reachedNow records that the tailnet's fleetd answered, at most once a minute.
 func (c *Conn) reachedNow() {
-	if c.Tailnet == "" || time.Since(c.Reached) < time.Minute {
+	if c.Tailnet == "" && c.id == "" || time.Since(c.Reached) < time.Minute {
 		return
 	}
 	c.Reached = time.Now()
+	if c.id != "" {
+		if b, err := Open(""); err == nil {
+			b.touch(c.id, c.Reached)
+		}
+		return
+	}
 	TouchFleet(c.Tailnet, c.Reached)
 }
 
@@ -91,7 +108,7 @@ func (c *Conn) Open(ctx context.Context, method, path string, body io.Reader, hd
 	}
 	tr := &http.Transport{Proxy: proxyFor, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 		ExpectContinueTimeout: 3 * time.Second, DisableKeepAlives: true}
-	resp, err := (&http.Client{Transport: c.carry(tr)}).Do(req)
+	resp, err := (&http.Client{Transport: c.carry(c.over(tr))}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fleetd unreachable at %s: %w", c.Base, err)
 	}
@@ -124,6 +141,11 @@ type Conn struct {
 	// that Base was saved for.
 	here func(ctx context.Context, token bool) error
 	id   string // its host in the book; "" when it is not known to be one
+	// What a Book sets: the connections to use, itself, and whether the host
+	// is another machine though its address is a loopback one.
+	way    http.RoundTripper
+	book   *Book
+	remote bool
 }
 
 func (c *Conn) Do(method, path string, in, out any) error {
@@ -156,7 +178,7 @@ func (c *Conn) send(method, path string, in, out any) error {
 	// not the minutes TCP would wait: callers retry, or queue (tell).
 	// One request, one connection: kept, each would stay open for good, for no other call has this transport.
 	tr := &http.Transport{Proxy: proxyFor, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, DisableKeepAlives: true}
-	resp, err := (&http.Client{Timeout: timeout, Transport: c.carry(tr)}).Do(req)
+	resp, err := (&http.Client{Timeout: timeout, Transport: c.carry(c.over(tr))}).Do(req)
 	if err != nil {
 		return fmt.Errorf("fleetd unreachable at %s: %w", c.Base, err)
 	}
@@ -256,6 +278,9 @@ func (c *Conn) FleetOperatorToken() (string, error) {
 // AsOperator is c with the operator's token, when this machine holds it, for
 // the calls that decide approvals; c itself otherwise.
 func (c *Conn) AsOperator() (*Conn, error) {
+	if c.book != nil && c.Token != "" {
+		return c, nil // its host's own
+	}
 	t, err := c.FleetOperatorToken()
 	if err != nil || t == "" {
 		return c, err

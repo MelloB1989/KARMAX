@@ -125,7 +125,7 @@ func nameOr(c custom.Client) string {
 // ownFleetd: c talks to this machine's own fleetd, by the local config.
 func ownFleetd(c *hosts.Conn) bool {
 	host, err := hosts.HasFleetYAML()
-	return err == nil && host && c.Tailnet == "" && hosts.OnFleetdsMachine(c.Base)
+	return err == nil && host && c.Tailnet == "" && c.OnThisMachine()
 }
 
 // shownName is the name of the fleet c talks to, from this machine's files

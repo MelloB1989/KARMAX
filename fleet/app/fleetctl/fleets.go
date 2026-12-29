@@ -29,12 +29,18 @@ func useFleet(q string) error {
 		return fmt.Errorf("fleetctl cannot see Tailscale here (%w): pick tailnet %s in the Tailscale app's account menu", err, to.Tailnet)
 	}
 	if hosts.OnNow(context.Background(), ts) == to.Tailnet {
+		if err := hosts.ChooseTailnets(); err != nil {
+			return err
+		}
 		fmt.Printf("already on tailnet %s: fleetd %s\n", to.Tailnet, to.Host)
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "switching Tailscale to tailnet %s…\n", to.Tailnet)
 	who, err := hosts.SwitchFleet(context.Background(), ts, to, hosts.TailscaledAt(ts), nil)
 	if err != nil {
+		return err
+	}
+	if err := hosts.ChooseTailnets(); err != nil {
 		return err
 	}
 	as := who.Scope

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -20,7 +21,7 @@ const (
 
 // No test asks the real tailscaled, runs the real tailscale or reads this machine's own files.
 func TestMain(m *testing.M) {
-	if os.Getenv("HOSTS_TEST_OPEN") != "" { // TestHelperOpen, in the folder its parent made
+	if os.Getenv("HOSTS_TEST_OPEN") != "" { // a helper process, in what its parent made
 		os.Exit(m.Run())
 	}
 	dir, err := os.MkdirTemp("", "hosts-tests")
@@ -34,6 +35,7 @@ func TestMain(m *testing.M) {
 	for _, k := range []string{"FLEETD_URL", "FLEET_TOKEN", OperatorTokenEnv, OperatorTokenTailnetEnv} {
 		os.Unsetenv(k)
 	}
+	seenFor = 10 * time.Millisecond
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

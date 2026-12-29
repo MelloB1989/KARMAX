@@ -70,6 +70,7 @@ type Book struct {
 
 	mu   sync.Mutex
 	ways map[string]*http.Transport // by host ID: its connections through ssh
+	from string                     // the session that its clients write as
 	seen tailscaleSeen
 }
 

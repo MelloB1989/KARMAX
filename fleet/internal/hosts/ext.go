@@ -43,7 +43,7 @@ func (t ExtTransport) Do(ctx context.Context, method, path string, header http.H
 	if len(body) > 0 && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := (&http.Client{Transport: c.carry(extTransport),
+	resp, err := (&http.Client{Transport: c.carry(c.over(extTransport)),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if a.gone() {
 		if err == nil {

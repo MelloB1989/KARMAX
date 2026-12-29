@@ -137,16 +137,19 @@ func (c *Conn) carry(next http.RoundTripper) http.RoundTripper {
 	if err != nil || base.Host == "" {
 		base = nil // nothing is its address
 	}
-	r := &carrier{base: base, token: c.Token, agent: c.Agent, here: c.here, next: next}
-	if r.here == nil && c.Tailnet != "" {
-		r.here = func(ctx context.Context, token bool) error {
-			if !token {
-				return nil
-			}
-			return onTailnet(ctx, c.Tailnet)
-		}
+	here := c.here
+	if here == nil && c.Tailnet != "" {
+		here = savedGuard(c)
 	}
-	return r
+	return &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next}
+}
+
+// over is the connections that c's requests use: its own, else t.
+func (c *Conn) over(t http.RoundTripper) http.RoundTripper {
+	if c.way != nil {
+		return c.way
+	}
+	return t
 }
 
 // onTailnet is nil when Tailscale says that this machine is on tailnet now.
@@ -171,9 +174,9 @@ func onTailnet(ctx context.Context, tailnet string) error {
 // and has no time limit of its own.
 func (c *Conn) HTTP() *http.Client {
 	n := *c
-	n.Agent = ""
+	n.Agent = "" // some routes serve a person only
 	return n.AgentHTTP()
 }
 
 // AgentHTTP is HTTP that also says which agent calls, in an agent's container.
-func (c *Conn) AgentHTTP() *http.Client { return &http.Client{Transport: c.carry(deskHTTP())} }
+func (c *Conn) AgentHTTP() *http.Client { return &http.Client{Transport: c.carry(c.over(deskHTTP()))} }

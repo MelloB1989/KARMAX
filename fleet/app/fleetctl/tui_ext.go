@@ -20,7 +20,7 @@ func (t tuiExts) Extensions(ctx context.Context) ([]fleetapi.Extension, error) {
 
 func (t tuiExts) Install() string {
 	c := t.a.Cur()
-	if c.Base == "" || c.Tailnet == "" && hosts.OnFleetdsMachine(c.Base) { // loopback serves no builds
+	if c.Base == "" || c.Tailnet == "" && c.OnThisMachine() { // loopback serves no builds
 		return ""
 	}
 	return "curl -fsSL " + c.Base + "/install.sh | sh"

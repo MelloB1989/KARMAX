@@ -158,6 +158,7 @@ func SaveFleets(fleets []Fleet) error {
 			if _, err := b.put(f, fl); err != nil {
 				return err
 			}
+			f.Chosen = ""
 		}
 		return nil
 	})
@@ -231,6 +232,16 @@ func EditFleet(tailnet string, edit func(f *Fleet)) error {
 		h.Label, h.Profile, h.Seen = fl.Label, fl.Profile, fl.Reached
 		return nil
 	})
+}
+
+// ChooseTailnets makes commands use the tailnet's host again, after one off
+// the tailnets was chosen.
+func ChooseTailnets() error {
+	b, err := Open("")
+	if err != nil {
+		return err
+	}
+	return b.edit(func(f *bookFile) error { f.Chosen = ""; return nil })
 }
 
 // ForgetFleet removes the host that tailnet's commands use, with its token
