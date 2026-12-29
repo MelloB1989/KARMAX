@@ -686,13 +686,21 @@ func TestAHostOnAnotherTailnetHasItsTerminalsCut(t *testing.T) {
 	if !waitFor(5*time.Second, live) {
 		t.Fatal("never live")
 	}
+	d.mgr.mu.Lock()
+	terms, before := maps.Clone(d.mgr.terms), map[string]int{}
+	d.mgr.mu.Unlock()
+	dial := func(x *deskTerm) (int, bool) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		return x.gen, x.state == termLive || x.state == termConnecting
+	}
+	for name, x := range terms {
+		before[name], _ = dial(x)
+	}
 	r.h.set("box-a", func(x *hostbook.HostDesk) { x.State = hostbook.StateNeedsSwitch })
 	r.a.Update(hostsMsg{})
-	d.mgr.mu.Lock()
-	terms := maps.Clone(d.mgr.terms)
-	d.mgr.mu.Unlock()
-	for name, x := range terms { // every one: none may still be ending when the next test starts
-		if !waitFor(5*time.Second, func() bool { st, _, _ := x.status(); return st != termLive && st != termConnecting }) {
+	for name, x := range terms { // the fake takes a new connection at once: the old one has to have ended
+		if !waitFor(5*time.Second, func() bool { n, on := dial(x); return n != before[name] || !on }) {
 			t.Fatalf("%s is still connected", name)
 		}
 	}
