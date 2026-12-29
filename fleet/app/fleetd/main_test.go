@@ -5,11 +5,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
 )
@@ -80,5 +84,31 @@ func TestTheQuotaReadHasItsOwnSwitch(t *testing.T) {
 		if asked.Load() != x.asks || (q != nil) != (x.asks == 1) {
 			t.Errorf("gateway %v, quota %v: asked %d times, got %+v", x.c.GatewayOn(), x.c.QuotaOn(), asked.Load(), q)
 		}
+	}
+}
+
+func TestNamedOperatorsAreHeldAgainstTheAdmins(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "fleet.db")
+	db, err := ledger.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() // a running fleetd has it open
+	for login, role := range map[string]fleetapi.Role{"ada@example.com": fleetapi.RoleAdmin, "bob@example.com": fleetapi.RoleGuest} {
+		if err := db.Tag(fleetapi.Device{StableID: login, Name: login, Login: login, Role: role, TaggedAt: time.Now(), TaggedBy: "operator"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, err := ledger.ReadDevices(file)
+	if err != nil || len(l) != 2 {
+		t.Fatalf("%v %v", l, err)
+	}
+	cfg := &config.Config{Requests: config.Requests{Operators: []string{"ada@example.com", "bob@example.com"}}}
+	if says, err := namedOperators(cfg, l); err != nil || !strings.HasSuffix(says, ": bob@example.com") {
+		t.Errorf("%q %v", says, err)
+	}
+	cfg.Requests.Operators = []string{"bob@example.com"}
+	if _, err := namedOperators(cfg, l); err == nil {
+		t.Error("nobody is left, and it says nothing")
 	}
 }

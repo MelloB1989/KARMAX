@@ -107,6 +107,21 @@ func Main() {
 		} else if says != "" {
 			fmt.Println(says)
 		}
+		if file := filepath.Join(cfg.StateDir, "fleet.db"); len(cfg.Requests.Operators) > 0 {
+			if _, err := os.Stat(file); err != nil {
+				fmt.Printf("%s: warning: requests.operators is not checked: %v\n", *cfgPath, err)
+			} else if l, err := ledger.ReadDevices(file); err != nil {
+				fmt.Printf("%s: warning: requests.operators is not checked: %v\n", *cfgPath, err)
+			} else {
+				says, err := namedOperators(cfg, l)
+				if err != nil {
+					log.Fatalf("%s: %v", *cfgPath, err)
+				}
+				if says != "" {
+					fmt.Printf("%s: warning: %s\n", *cfgPath, says)
+				}
+			}
+		}
 		fmt.Println(cfg.KarmaxSays(env["KARMAX_API_TOKEN"] != ""))
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
@@ -114,6 +129,22 @@ func Main() {
 	if err := run(*cfgPath, *once); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// namedOperators holds requests.operators against the fleet's admins: what to say of those who are none, and an error
+// when nobody is left to ask.
+func namedOperators(cfg *config.Config, devices []fleetapi.Device) (says string, err error) {
+	var admins []string
+	for _, d := range devices {
+		if d.Role == fleetapi.RoleAdmin {
+			admins = append(admins, d.Login)
+		}
+	}
+	l, err := cfg.Requests.NoAdmins(admins)
+	if err != nil || len(l) == 0 {
+		return "", err
+	}
+	return "requests.operators: no admin, and so not asked: " + strings.Join(l, ", "), nil
 }
 
 // customFile is the operator's customization, beside the config.
@@ -179,6 +210,14 @@ func run(cfgPath string, once bool) error {
 		return err
 	}
 	defer db.Close()
+	// fleetd starts all the same: it takes a running one to make somebody an admin.
+	if l, err := db.Devices(); err != nil {
+		return err
+	} else if says, err := namedOperators(cfg, l); err != nil {
+		log.Printf("%s: ERROR: %v", cfgPath, err)
+	} else if says != "" {
+		log.Printf("%s: warning: %s", cfgPath, says)
+	}
 
 	boxes := map[string]daemon.Box{}
 	reads := map[string]*agent.Reads{} // by agent: its slots share its container

@@ -58,3 +58,25 @@ func TestRequestsConfigIsChecked(t *testing.T) {
 		t.Errorf("%+v %v", c, err)
 	}
 }
+
+func TestNamedOperators(t *testing.T) {
+	if r := (Requests{}); !r.Names("ada@example.com", "") {
+		t.Error("without a list every admin is one")
+	}
+	r := Requests{Operators: []string{" Ada@example.com", "bob@example.com"}}
+	if !r.Names("ada@example.com", "") || !r.Names("bob", "bob@example.com") || r.Names("cy@example.com", "") {
+		t.Error("the list names Ada and Bob alone")
+	}
+	if l, err := r.NoAdmins([]string{"ada@example.com", "cy@example.com"}); err != nil || len(l) != 1 || l[0] != "bob@example.com" {
+		t.Errorf("one is no admin: %q %v", l, err)
+	}
+	if _, err := r.NoAdmins([]string{"cy@example.com"}); err == nil {
+		t.Error("nobody is asked, in silence")
+	}
+	if l, err := (Requests{}).NoAdmins(nil); err != nil || l != nil {
+		t.Errorf("no list: %q %v", l, err)
+	}
+	if (Requests{Operators: []string{" "}}).check() == nil {
+		t.Error("an empty entry passes")
+	}
+}

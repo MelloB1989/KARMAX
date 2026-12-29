@@ -134,6 +134,20 @@ func settleReminders(tx *sql.Tx, id int64, now time.Time) error {
 	return err
 }
 
+// dropReminded takes a request out of a login's reminder, which is written anew, or goes when nothing open is left in it.
+func dropReminded(tx *sql.Tx, id int64, login string) error {
+	if _, err := tx.Exec(`UPDATE reminders SET stale=1, requests=(SELECT json_group_array(value) FROM json_each(reminders.requests) WHERE value<>?)
+		WHERE login=? AND over=0 AND EXISTS (SELECT 1 FROM json_each(reminders.requests) WHERE value=?)`, id, login, id); err != nil {
+		return err
+	}
+	const none = `login=? AND over=0 AND NOT EXISTS (SELECT 1 FROM json_each(reminders.requests) j JOIN requests r ON r.id=j.value WHERE r.state='open')`
+	if _, err := tx.Exec(`DELETE FROM notifications WHERE read IS NULL AND key IN (SELECT key FROM reminders WHERE `+none+`)`, login); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE reminders SET over=1, stale=0, chat='done' WHERE `+none, login)
+	return err
+}
+
 func (db *DB) reminders(where string, args ...any) ([]Reminder, error) {
 	rows, err := db.sql.Query(`SELECT key, login, email, requests, at, chat, due, tries, asks FROM reminders WHERE `+where, args...)
 	if err != nil {

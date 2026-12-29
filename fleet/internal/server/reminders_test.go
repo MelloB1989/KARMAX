@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http/httptest"
@@ -552,4 +553,30 @@ func TestTheFirstStartRingsNobodyAtOnce(t *testing.T) {
 		}
 	}
 	t.Error("the new one is not brought to mind alone")
+}
+
+// A reminder that waited for a chat that was away is not sent for a project that ended meanwhile.
+func TestAReminderThatWaitsIsNotSentOnceItsProjectEnded(t *testing.T) {
+	for state, want := range map[string]bool{ledger.ProjectActive: true, ledger.ProjectDone: false, ledger.ProjectClosed: false} {
+		m := newRequestRig(t)
+		m.byDay(9, 0)
+		m.ask(`{"to":"operator","kind":"question","title":"Blue?"}`)
+		m.pass(90*time.Minute, nil) // its own message is out
+		m.chat.fail = errors.New("away")
+		if at := m.pass(4*time.Hour, nil); len(at) == 0 {
+			t.Fatal("no reminder was tried")
+		}
+		p, err := m.db.Project("shop")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.State = state
+		if err := m.db.PutProject(*p); err != nil {
+			t.Fatal(err)
+		}
+		m.chat.fail = nil
+		if at := m.pass(40*time.Minute, nil); len(at) > 0 != want {
+			t.Errorf("%s: reminders at %v, want one: %v", state, at, want)
+		}
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -345,10 +346,24 @@ func askedAs(c ledger.Contact, all map[string]known) ledger.RequestPerson {
 	return p
 }
 
-// operators are the fleet's admins.
-func operators(all map[string]known) (out []ledger.RequestPerson) {
+// isOperator says a login is one of the operators that requests go to: an admin, whom requests.operators names if it is set.
+func (q *Requests) isOperator(all map[string]known, login string) bool {
+	k := all[strings.ToLower(login)]
+	return k.any(ofAdmin) && q.Clock.Names(login, k.Email)
+}
+
+// noOperator says that there is none, and ends in "to ask".
+func (q *Requests) noOperator() string {
+	if len(q.Clock.Operators) > 0 {
+		return "none of requests.operators in fleet.yaml is an admin of this fleet: there is no operator to ask"
+	}
+	return "the fleet knows no operator to ask"
+}
+
+// operators are all of them.
+func (q *Requests) operators(all map[string]known) (out []ledger.RequestPerson) {
 	for login, k := range all {
-		if k.any(ofAdmin) {
+		if q.isOperator(all, login) {
 			out = append(out, ledger.RequestPerson{Login: login, Email: cmp.Or(k.Email, login), Name: k.Name, Role: operatorRole})
 		}
 	}
@@ -446,10 +461,7 @@ var errOtherWords = errors.New("somebody asks something else under this key at t
 func (q *Requests) file(r ledger.Request, replaces int64, people []ledger.RequestPerson, all map[string]known, now time.Time) (*ledger.Request, bool, error) {
 	r.People = q.asking(r, people, all, now)
 	if r.Quiet {
-		for i := range r.People {
-			p := &r.People[i]
-			p.Chat, p.Token, p.Due = "", "", time.Time{}
-		}
+		inAppAlone(r.People)
 	}
 	lost := unreached(r.People, all)
 	if lost {
@@ -481,6 +493,14 @@ func (q *Requests) file(r ledger.Request, replaces int64, people []ledger.Reques
 		err = errOtherWords
 	}
 	return out, added, err
+}
+
+// inAppAlone keeps a request to people out of their chats.
+func inAppAlone(people []ledger.RequestPerson) {
+	for i := range people {
+		p := &people[i]
+		p.Chat, p.Token, p.Due = "", "", time.Time{}
+	}
 }
 
 // filed does what files a request until nobody else takes its key meanwhile.
@@ -601,7 +621,7 @@ func (q *Requests) add(in fleetapi.RequestAdd, asker string, changes *ledger.Req
 		}
 		switch l := notify.Find(named, to); {
 		case role == operatorRole:
-			people = operators(all)
+			people = q.operators(all)
 		case len(l) > 1:
 			return nil, false, badRequest{fmt.Errorf("%q fits %d contacts of %s: name one by login or email", to, len(l), in.Project)}
 		case len(l) == 1:
@@ -627,13 +647,13 @@ func (q *Requests) add(in fleetapi.RequestAdd, asker string, changes *ledger.Req
 			}
 		}
 		if len(people) == 0 { // every contact is excepted
-			people = operators(all)
+			people = q.operators(all)
 		}
 	}
 	if people = askable(r, people); len(people) == 0 && len(r.Except) > 0 {
 		return nil, false, badRequest{errors.New("nobody is left to ask: everybody it could go to is in except")}
 	} else if len(people) == 0 {
-		return nil, false, badRequest{errors.New("the fleet knows no operator to ask")}
+		return nil, false, badRequest{errors.New(q.noOperator())}
 	}
 	r.Role = role
 	return q.file(r, replaces, people, all, now)
@@ -646,6 +666,9 @@ func (q *Requests) askNext(r ledger.Request, all map[string]known, now time.Time
 		return err
 	}
 	people = q.asking(r, people, all, now)
+	if r.Quiet = quiet(r); r.Quiet {
+		inAppAlone(people)
+	}
 	switch {
 	case len(people) > 0 && unreached(people, all):
 		r.Tell, next = ledger.TellUnheard, q.Clock.After(now, 0, r.Urgent)
@@ -664,7 +687,7 @@ func (q *Requests) askNext(r ledger.Request, all map[string]known, now time.Time
 // hasOperator says there is an operator to ask in the end.
 func (q *Requests) hasOperator(r ledger.Request, all map[string]known) bool {
 	from, _, isExt := extKey(r.KeyOf())
-	return slices.ContainsFunc(operators(all), func(p ledger.RequestPerson) bool {
+	return slices.ContainsFunc(q.operators(all), func(p ledger.RequestPerson) bool {
 		return !excepted(r, p.Login, p.Email) && (!isExt || usesExt(all, p.Login, from))
 	})
 }
@@ -696,7 +719,7 @@ func (q *Requests) after(r ledger.Request, all map[string]known, now time.Time) 
 		}
 	}
 	from, _, isExt := extKey(r.KeyOf())
-	for _, p := range operators(all) {
+	for _, p := range q.operators(all) {
 		if !asked(p.Login) && !excepted(r, p.Login, p.Email) && (!isExt || usesExt(all, p.Login, from)) {
 			people = append(people, p)
 		}
@@ -724,6 +747,11 @@ func extKey(key string) (extension, of string, ok bool) {
 	return strings.Cut(rest, ":")
 }
 
+// ofOperators says a request went to the operators.
+func ofOperators(r ledger.Request) bool {
+	return r.Role == operatorRole || slices.ContainsFunc(r.People, func(p ledger.RequestPerson) bool { return p.Role == operatorRole })
+}
+
 // still says somebody who was asked is one to ask yet: a contact of the project, an operator, or whom a name meant.
 func (q *Requests) still(r ledger.Request, login string, all map[string]known) (bool, error) {
 	i := slices.IndexFunc(r.People, func(p ledger.RequestPerson) bool { return strings.EqualFold(p.Login, login) })
@@ -731,9 +759,10 @@ func (q *Requests) still(r ledger.Request, login string, all map[string]known) (
 		return false, nil
 	}
 	p := r.People[i]
-	if p.Role == operatorRole && all[p.Login].any(ofAdmin) {
+	if p.Role == operatorRole && q.isOperator(all, p.Login) {
 		return true, nil
 	}
+	unnamed := p.Role == operatorRole && !q.Clock.Names(p.Login, p.Email) // a contact yet, when a project calls a role of its own so
 	if p.Role == "" {
 		return len(all[p.Login].as) > 0, nil
 	}
@@ -744,7 +773,9 @@ func (q *Requests) still(r ledger.Request, login string, all map[string]known) (
 	if errors.Is(err, ledger.ErrNoProject) {
 		return false, nil
 	}
-	return slices.ContainsFunc(now.Contacts, func(c ledger.Contact) bool { return c.ID() == p.Login }), err
+	return slices.ContainsFunc(now.Contacts, func(c ledger.Contact) bool {
+		return c.ID() == p.Login && (!unnamed || c.Role == operatorRole)
+	}), err
 }
 
 // howEnded says how a request ended, for people.
@@ -869,7 +900,46 @@ func (q *Requests) Run(ctx context.Context) {
 
 // Step does what is due now.
 func (q *Requests) Step(ctx context.Context) error {
-	return errors.Join(q.clock(), q.loneQuestions(ctx), q.askers(ctx), q.chats(ctx), q.remind(ctx), q.remindChats(ctx))
+	return errors.Join(q.unnamed(), q.clock(), q.loneQuestions(ctx), q.askers(ctx), q.chats(ctx), q.remind(ctx), q.remindChats(ctx))
+}
+
+// unnamed takes those off the open requests who were asked as operators and whom requests.operators does not name (any
+// more), without a word to them. While none of the named is an admin nobody is taken off.
+func (q *Requests) unnamed() error {
+	if len(q.Clock.Operators) == 0 {
+		return nil
+	}
+	l, err := q.db().OpenAsked(operatorRole)
+	l = slices.DeleteFunc(l, func(p ledger.RequestPerson) bool { return q.Clock.Names(p.Login, p.Email) })
+	if err != nil || len(l) == 0 {
+		return err
+	}
+	all, err := q.N.people()
+	if err != nil || len(q.operators(all)) == 0 {
+		return err
+	}
+	of := map[int64][]string{}
+	for _, p := range l {
+		of[p.Request] = append(of[p.Request], p.Login)
+	}
+	for _, id := range slices.Sorted(maps.Keys(of)) {
+		r, e := q.db().Request(id)
+		if e != nil {
+			err = errors.Join(err, e)
+			continue
+		}
+		var off []string
+		for _, login := range of[id] {
+			ok, e := q.still(*r, login, all)
+			if err = errors.Join(err, e); e == nil && !ok {
+				off = append(off, login)
+			}
+		}
+		if len(off) > 0 { // with nobody left the named ones are asked now
+			err = errors.Join(err, q.db().TakeOff(id, operatorRole, off, q.Clock.After(q.now(), 0, r.Urgent)))
+		}
+	}
+	return err
 }
 
 func (q *Requests) clock() error {
@@ -1450,7 +1520,7 @@ func (q *Requests) extRequest(from string, x ext.Request) error {
 			}
 		}
 		if len(people) == 0 { // nobody of the project is left
-			people = slices.DeleteFunc(askable(r, operators(all)), func(p ledger.RequestPerson) bool { return !usesExt(all, p.Login, from) })
+			people = slices.DeleteFunc(askable(r, q.operators(all)), func(p ledger.RequestPerson) bool { return !usesExt(all, p.Login, from) })
 		}
 	}
 	if len(people) == 0 {
@@ -1508,7 +1578,7 @@ func (q *Requests) ExtWaits(from, key string) error {
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(r.People, func(p ledger.RequestPerson) bool { return all[p.Login].any(ofAdmin) && usesExt(all, p.Login, from) }) {
+	if !slices.ContainsFunc(r.People, func(p ledger.RequestPerson) bool { return q.isOperator(all, p.Login) && usesExt(all, p.Login, from) }) {
 		return fmt.Errorf("%w: no operator was asked, and nobody more is", ext.ErrNobodyLeft)
 	}
 	return nil
@@ -1695,6 +1765,9 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		out.Existing = !added
 		if toAdmins {
 			out.Note = "this fleet has no orchestrator: it is a request to the admins, and their answer comes to you as a message"
+			if len(q.Clock.Operators) > 0 {
+				out.Note = "this fleet has no orchestrator: it is a request to the operators, and their answer comes to you as a message"
+			}
 		}
 		return out, nil
 	}, fullOnly...)
@@ -1717,6 +1790,9 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		} else if err != nil {
 			return nil, err
 		} else if !ok {
+			if c := callerOf(r); len(q.Clock.Operators) > 0 && ofAdmin(c) && !q.Clock.Names(c.Login, "") && ofOperators(*x) {
+				return nil, forbidden{errors.New("this is asked of the operators, and requests.operators in fleet.yaml does not name you: only those it names answer it")}
+			}
 			return nil, forbidden{errors.New("you are not asked this")}
 		}
 		surface, err := surfaceOf(r, in.Surface)

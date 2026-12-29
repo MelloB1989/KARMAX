@@ -301,6 +301,37 @@ func (db *DB) AskMore(r Request, people []RequestPerson, next time.Time, class s
 	return moved, nil
 }
 
+// OpenAsked are those whom the open requests were asked of as a role.
+func (db *DB) OpenAsked(role string) ([]RequestPerson, error) {
+	return db.requestPeople(`role=? AND request IN (SELECT id FROM requests WHERE state=?) ORDER BY request, rowid`, role, RequestOpen)
+}
+
+// TakeOff takes logins who were asked as a role off an open request, with what is unread of it in their inboxes and what
+// their reminders have of it. Nothing tells them. With nobody left, the next people are asked at next.
+func (db *DB) TakeOff(id int64, role string, logins []string, next time.Time) error {
+	return db.inTx(func(tx *sql.Tx) error {
+		for _, login := range logins {
+			res, err := tx.Exec(`DELETE FROM request_people WHERE request=? AND login=? AND role=? AND EXISTS (SELECT 1 FROM requests WHERE id=? AND state=?)`, id, login, role, id, RequestOpen)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n == 0 { // it ended meanwhile
+				continue
+			}
+			if _, err := tx.Exec(`DELETE FROM notifications WHERE login=? AND key=? AND read IS NULL`, login, RequestKey(id)); err != nil {
+				return err
+			}
+			if err := dropReminded(tx, id, login); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(`UPDATE requests SET next=? WHERE id=? AND state=? AND NOT EXISTS (SELECT 1 FROM request_people WHERE request=?)`, next.Unix(), id, RequestOpen, id)
+		return err
+	})
+}
+
 // HurryRequest lets the next people of an open request be asked now.
 func (db *DB) HurryRequest(id int64, now time.Time) error {
 	_, err := db.sql.Exec(`UPDATE requests SET next=? WHERE id=? AND state=? AND next>?`, now.Unix(), id, RequestOpen, now.Unix())

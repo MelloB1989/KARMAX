@@ -101,11 +101,10 @@ func (q *Requests) remind(ctx context.Context) error {
 	goesOn := map[string]bool{"": true} // projects
 	for _, r := range l {
 		if _, ok := goesOn[r.Project]; !ok {
-			p, e := q.db().Project(r.Project)
-			if e != nil && !errors.Is(e, ledger.ErrNoProject) {
+			var e error
+			if goesOn[r.Project], e = q.goesOn(r.Project); e != nil {
 				return errors.Join(err, e)
 			}
-			goesOn[r.Project] = e == nil && p.State == ledger.ProjectActive
 		}
 		switch at := r.Remind; {
 		case !goesOn[r.Project]: // nothing stands still by it; one that is active again is looked at anew
@@ -272,15 +271,36 @@ func (q *Requests) sinceWords(r ledger.Request, now time.Time) (string, error) {
 	return s, nil
 }
 
-// openOf are the requests of a reminder that nobody answered yet.
+// goesOn says a project is active: nobody is reminded for one that is not.
+func (q *Requests) goesOn(project string) (bool, error) {
+	if project == "" {
+		return true, nil
+	}
+	p, err := q.db().Project(project)
+	if errors.Is(err, ledger.ErrNoProject) {
+		return false, nil
+	}
+	return err == nil && p.State == ledger.ProjectActive, err
+}
+
+// openOf are the requests of a reminder that nobody answered yet, but those of a project that is not active.
 func (q *Requests) openOf(m ledger.Reminder) (out []ledger.Request, err error) {
 	of, err := q.db().RequestsByID(m.Requests)
+	if err != nil {
+		return nil, err
+	}
 	for _, id := range m.Requests {
-		if r, ok := of[id]; ok && r.State == ledger.RequestOpen {
+		r, ok := of[id]
+		if !ok || r.State != ledger.RequestOpen {
+			continue
+		}
+		if on, err := q.goesOn(r.Project); err != nil {
+			return nil, err
+		} else if on {
 			out = append(out, r)
 		}
 	}
-	return out, err
+	return out, nil
 }
 
 // remindChats brings reminders to chats, and takes out of the inboxes' what was answered meanwhile.

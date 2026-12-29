@@ -510,7 +510,7 @@ request of the kind `blocked` to the admins, and the answer to `fleetctl request
 
 | Route | |
 |---|---|
-| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason, danger, suggested, why}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent, production, holds, except}`. `holds` are the plan tasks of the project that wait for the answer; `production` is for what is `urgent` too: its reminders come at night as well. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for all admins. The same `key` of the same asker is one request. When it says something else while the first waits, or has another `about.version` after it ended, it takes the first one's place under a new id, and people are asked again. What cannot be undone (delete, deploy, send, pay, merge) is asked with the kind `approval`, never as a `question`, which a plain "yes" in a chat answers: a question is a 400 when a choice has `danger: true`, or an id that decides something: `approve`, `reject`, `deny`, `pass`, `fail`, `override`, `sign_off`, `deploy`, `merge`, `delete`, `pay` or `send`, in any case, with `-` or `_`; or a label (the id, when it has none) that says so in any form of the words approve, sign off, pass, override, deploy, release, merge, delete, reject, pay or send ("Deploy now", "Approved"). The title and the body may have these words. The same holds for the kind `blocked`: it asks for help, not for a decision. `suggested: true` marks the choice that who asks would take, at most one, and `why` says why in one line of at most 160 characters: people see it in the app's data and in their chat, and nothing is ever chosen for it |
+| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason, danger, suggested, why}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent, production, holds, except}`. `holds` are the plan tasks of the project that wait for the answer; `production` is for what is `urgent` too: its reminders come at night as well. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for the operators: all admins, or those whom `requests.operators` names. The same `key` of the same asker is one request. When it says something else while the first waits, or has another `about.version` after it ended, it takes the first one's place under a new id, and people are asked again. What cannot be undone (delete, deploy, send, pay, merge) is asked with the kind `approval`, never as a `question`, which a plain "yes" in a chat answers: a question is a 400 when a choice has `danger: true`, or an id that decides something: `approve`, `reject`, `deny`, `pass`, `fail`, `override`, `sign_off`, `deploy`, `merge`, `delete`, `pay` or `send`, in any case, with `-` or `_`; or a label (the id, when it has none) that says so in any form of the words approve, sign off, pass, override, deploy, release, merge, delete, reject, pay or send ("Deploy now", "Approved"). The title and the body may have these words. The same holds for the kind `blocked`: it asks for help, not for a decision. `suggested: true` marks the choice that who asks would take, at most one, and `why` says why in one line of at most 160 characters: people see it in the app's data and in their chat, and nothing is ever chosen for it |
 | `GET /v1/requests` | `{items}`: `state=open` or `closed`, `project`; the 200 newest. A person sees those they were asked, a lead its project's, a token of the operator's side all |
 | `GET /v1/requests/{id}` | one; 404 for somebody else's too |
 | `POST /v1/requests/{id}/answer` | `{choice, text, surface, version}`: the item. With `words: true` in the item `text` alone is an answer, in the person's own words, beside the choices: so for a `question` and for `blocked`. An `approval`, `uat` or `review` takes one of its choices, and `text` only as the reason (400). 409 with `{error, item}` when somebody was first or `version` is not the item's any more; the same answer again is 200. 403 for who is not asked, and for all with the `authority` `github` or `karmax`: that is decided there. But one with `github` (not an extension's) has the one choice `answered_there`, "Already answered on GitHub": it ends the request, and whoever asked is told to look there |
@@ -525,8 +525,8 @@ what is `urgent` passes a person's quiet hours, and an `approval` for whoever le
 Who is no contact any more reads and answers nothing of the project's.
 
 fleetd asks the first contact of the role; after `next_after` the next one: of the same role, its `_backup`, then whoever is asked about the
-topic or the kind; after `operators_after` every admin. Somebody who has no way into the
-fleet, nor a chat, is passed over at once, and whoever asked is told; so they are when there is no admin to ask. Whoever is in `except` (logins or emails) is never asked, at no step: who may not decide
+topic or the kind; after `operators_after` every operator. Somebody who has no way into the
+fleet, nor a chat, is passed over at once, and whoever asked is told; so they are when there is no operator to ask. Whoever is in `except` (logins or emails) is never asked, at no step: who may not decide
 it, as the author of a change its approval. With nobody else to ask, the request is refused. A deadline before anybody is
 asked is refused. At night the clock stands still, and no request goes to a chat, but for `urgent` ones: keep `urgent` for
 problems in production. `blocked` waits for the morning like the rest, and is then the first to go out.
@@ -551,10 +551,17 @@ requests:                   # all optional
   expire: 336h              # of a request that names no deadline; at most 696h
   chat: true                # to people's own chats too, through KARMAX (needs karmax.asks); off unless set
   chat_to: [ada@example.com]  # logins of the only people whose chats get requests; everybody unless set
+  operators: [ada@example.com, bob@example.com]  # the admins whom requests to the operators go to; every admin unless set
   chat_group: later         # what is asked of all operators, in their chats: later (default) | never | now
 projects:
   require_contacts: true    # no project without a contact with the role owner; off unless set
 ```
+
+With `requests.operators` only the admins it names (by login or email) are asked, told and reminded of what goes to the operators, and only they
+answer it: another admin gets a 403 that says so. Nothing else of an admin's rights changes, and a project's contact is asked as before. Whoever was
+asked as an operator and is not named any more is taken off the open requests, and their unread items of these go; nobody tells them. An
+answer they gave stands. Somebody named who is no admin is not asked: `fleetd -check` and fleetd's log at the start say so. When none of them is one,
+`fleetd -check` fails; fleetd starts, logs an error, and refuses requests to the operators. A change of the list needs a restart.
 
 To a chat comes only what waits for that very person: a question, a blocker, an approval, a test or a review asked of them. What is asked of all
 operators is in their inboxes at once, but in a chat, with `chat_group: later`, only when nobody answered for `next_after`, or at once when it is
