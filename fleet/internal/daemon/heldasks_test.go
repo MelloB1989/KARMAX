@@ -38,6 +38,7 @@ func TestAProjectApprovalComesToTheChatByTheRulesOfRequests(t *testing.T) {
 		"one operator":                  {operators: 1, at: 0},
 		"now":                           {clock: config.Requests{ChatGroup: "now"}, operators: 2, at: 0},
 		"never":                         {clock: config.Requests{ChatGroup: "never"}, operators: 2, at: -1},
+		"never, but nobody has the app": {clock: config.Requests{ChatGroup: "never"}, operators: 0, at: 0},
 		"named":                         {clock: config.Requests{ChatTo: []string{"op0@example.com"}}, login: "Op0@example.com", operators: 2, at: 60},
 		"somebody else is named":        {clock: config.Requests{ChatTo: []string{"ada@example.com"}}, login: "op0@example.com", operators: 2, at: -1, notices: 1},
 		"nobody said whose chats":       {clock: config.Requests{ChatTo: []string{"ada@example.com"}}, operators: 2, at: -1, notices: 1},
@@ -96,6 +97,50 @@ func TestAProjectApprovalComesToTheChatByTheRulesOfRequests(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func askRig(t *testing.T) (*mergeRig, *fakeAsks, time.Time) {
+	t.Helper()
+	r, k := newMergeRig(t, mergePlan), &fakeAsks{}
+	srv := httptest.NewServer(http.HandlerFunc(k.serve))
+	t.Cleanup(srv.Close)
+	r.f.cfg.Requests = config.Requests{QuietFrom: "00:00", QuietTo: "00:00"}
+	r.f.cfg.Karmax.Asks = &config.KarmaxAsks{URL: srv.URL, CallbackURL: "http://192.0.2.10:7070"}
+	r.f.SetAsks(outbound.KarmaxAsks{URL: srv.URL, Token: "karmax-token"})
+	start := r.tick()
+	for _, n := range []string{"op0", "op1"} {
+		noErr(t, r.f.db.Tag(fleetapi.Device{Role: fleetapi.RoleAdmin, StableID: n, Name: n, Login: n + "@example.com", TaggedAt: start, TaggedBy: "operator"}))
+	}
+	return r, k, start
+}
+
+func TestAnApprovalThatWouldExpireBeforeItsTurnIsAskedNow(t *testing.T) {
+	t.Parallel()
+	for ttl, want := range map[time.Duration]int{30 * time.Minute: 1, time.Hour: 1, 2 * time.Hour: 0} {
+		r, k, start := askRig(t)
+		r.f.cfg.Merge.ApprovalTTL = ttl
+		_, err := r.f.fileProjectApproval(t.Context(), ledger.Approval{Agent: "lead-shop", Tool: "merge", Kind: ledger.ApprovalMerge, Project: "shop", Ref: "99"}, "Merge it", "why", start)
+		noErr(t, err)
+		if len(k.created) != want {
+			t.Errorf("one that lasts %s: asked %d times at once, want %d", ttl, len(k.created), want)
+		}
+	}
+}
+
+// fleetd stopped after the ask went out and before it was taken from what is held.
+func TestAnApprovalThatIsInTheChatIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
+	r, k, start := askRig(t)
+	a, err := r.f.fileProjectApproval(t.Context(), ledger.Approval{Agent: "lead-shop", Tool: "merge", Kind: ledger.ApprovalMerge, Project: "shop", Ref: "99"}, "Merge it", "why", start)
+	noErr(t, err)
+	r.f.sendHeldAsks(t.Context(), start.Add(time.Hour))
+	noErr(t, r.f.db.HoldAsk(ledger.HeldAsk{Approval: a.ID, Title: "Merge it", Body: "why", Due: start.Add(time.Hour)}))
+	r.f.sendHeldAsks(t.Context(), start.Add(61*time.Minute))
+	left, err := r.f.db.DueAsks(start.Add(2 * time.Hour))
+	noErr(t, err)
+	if len(k.created) != 1 || len(left) != 0 {
+		t.Errorf("asked %d times, %d still held", len(k.created), len(left))
 	}
 }
 

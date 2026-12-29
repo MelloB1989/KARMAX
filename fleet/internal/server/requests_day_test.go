@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -199,5 +200,25 @@ func TestWhatIsDecidedElsewhereIsOneShortMessage(t *testing.T) {
 	m.step()
 	if len(m.chat.sent) != 1 || len(m.chat.closed) != 1 {
 		t.Errorf("sent %+v, closed %q", m.chat.sent, m.chat.closed)
+	}
+}
+
+// Whom only the chat reaches is taken from the list while their request waits to go out: the asker hears of it, and the
+// next are asked.
+func TestWhoAskedHearsThatAChatTakenFromTheListWasTheOnlyWay(t *testing.T) {
+	m := newRequestRig(t)
+	out := m.ask(`{"to":"uat","kind":"uat","title":"for Cy"}`)
+	m.q.Clock.ChatTo = []string{"ada@example.com"}
+	m.step()
+	if r := m.request(out.Request); r.Tell != ledger.TellUnheard || r.Next.After(m.at) {
+		t.Errorf("tell %d, next %s", r.Tell, r.Next)
+	}
+	m.step()
+	m.step()
+	if p := m.request(out.Request).People; len(m.chat.sent) != 0 || len(p) != 2 || p[1].Login != "op@example.com" {
+		t.Errorf("sent %+v, people %+v", m.chat.sent, p)
+	}
+	if len(m.told.told) != 1 || !strings.Contains(m.told.told[0], "it did not reach Cy") {
+		t.Errorf("the asker was told %q", m.told.told)
 	}
 }

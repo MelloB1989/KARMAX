@@ -25,32 +25,38 @@ func (f *Fleet) chatAsks() Asks {
 }
 
 // askDue is when a project approval goes to the operator's chats, by requests.chat_group as what is asked of all
-// operators does; false for never. Its own inbox item is there at once.
-func (f *Fleet) askDue(now time.Time) (time.Time, bool) {
-	clock := f.cfg.Requests.Filled()
+// operators does; false for never. Its own inbox item is there at once, for the operators the fleet knows: without any,
+// the chat is the only way. What would expire before its time comes is asked now.
+func (f *Fleet) askDue(now, expires time.Time) (time.Time, bool) {
+	clock, n := f.cfg.Requests.Filled(), f.operators()
 	switch {
+	case n == 0:
+		return now, true
 	case clock.ChatGroup == config.ChatGroupNever:
 		return now, false
-	case clock.ChatGroup == config.ChatGroupNow || f.oneOperator():
+	case clock.ChatGroup == config.ChatGroupNow || n == 1: // it waits for them alone
 		return now, true
 	}
-	return clock.After(now, clock.NextAfter, false), true
+	if due := clock.After(now, clock.NextAfter, false); due.Before(expires) {
+		return due, true
+	}
+	return now, true
 }
 
-// oneOperator says that no more than one login is an operator: what is asked of the operators waits for them alone.
-func (f *Fleet) oneOperator() bool {
+// operators is how many logins are an operator's, -1 when that cannot be read.
+func (f *Fleet) operators() int {
 	l, err := f.db.Devices()
 	if err != nil {
 		f.Log("operators: %v", err)
-		return false
+		return -1
 	}
 	logins := map[string]bool{}
 	for _, d := range l {
-		if d.Role == fleetapi.RoleAdmin {
+		if d.Role == fleetapi.RoleAdmin && d.Login != "" {
 			logins[strings.ToLower(d.Login)] = true
 		}
 	}
-	return len(logins) <= 1
+	return len(logins)
 }
 
 // putOrNotify asks for an approval in the operator's chats, else tells them by a notice.
@@ -84,7 +90,7 @@ func (f *Fleet) sendHeldAsks(ctx context.Context, now time.Time) {
 			f.Log("approval %d: %v", h.Approval, err)
 			continue
 		}
-		if a.State == ledger.Pending && a.Expires.After(now) {
+		if a.State == ledger.Pending && a.Expires.After(now) && a.AskID == "" { // with an id it is out: fleetd stopped before DropAsk
 			if err := f.putOrNotify(ctx, f.chatAsks(), &a, h.Title, h.Body); err != nil {
 				f.Log("approval %d: not told: %v", a.ID, err)
 				h.Due = now.Add(askAgain)

@@ -431,6 +431,7 @@ func TestAReopenedTaskIsToldTheNewBase(t *testing.T) {
 	}
 	set(r.f, "agent-02", func(st *reconcile.State) { st.Done, st.DoneAt = true, t0.Add(time.Hour) })
 	head := r.push(t, "two")
+	r.f.Settle() // the fetches of the other branches read reuse too
 	r.f.fresh.reuse = time.Nanosecond
 	if err := r.f.Followup(ctx, "T1", "karmax", "more", t0.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)

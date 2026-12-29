@@ -473,7 +473,7 @@ func (f *Fleet) fileProjectApproval(ctx context.Context, a ledger.Approval, titl
 	f.event(a.Agent, "fleet.approval", "", map[string]any{"approval": a.ID, "kind": a.Kind, "project": a.Project, "ref": a.Ref})
 	asks := f.chatAsks()
 	if asks != nil {
-		due, ever := f.askDue(now)
+		due, ever := f.askDue(now, a.Expires)
 		if !ever {
 			return a, nil
 		}

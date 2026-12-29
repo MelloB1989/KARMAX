@@ -1101,7 +1101,8 @@ whom the operator gave `approvals.decide` for them (FLEET-ACCESS.md, Approvals):
   is in the app and the terminal at once, and follows `requests.chat_group` to
   the chat: by default when nobody decided for an hour (`requests.next_after`,
   not at night), at once with `now` or with one operator only, not at all with
-  `never`. With `requests.chat_to`, name the login of the operator whom KARMAX
+  `never`, unless the fleet knows no operator's login. One that would expire
+  before its turn is asked at once. With `requests.chat_to`, name the login of the operator whom KARMAX
   asks as `karmax.asks.login`: if the list does not have it, approvals go out
   as notices, as without `karmax.asks`. The callback is
   taken only on the listener `karmax.asks.callback_listen` names (`api`, the

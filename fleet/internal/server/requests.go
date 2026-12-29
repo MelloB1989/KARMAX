@@ -859,6 +859,9 @@ func (q *Requests) chats(ctx context.Context) error {
 					continue
 				}
 				err = errors.Join(err, q.stands(p, ledger.ChatDone, "they may not read it any more"))
+				if noAccess(all, p.Login) { // the chat was the only way to them
+					err = errors.Join(err, q.noChat(r, p, all, now))
+				}
 				continue
 			}
 			if r.Kind == fleetapi.RequestUpdate && !r.Urgent {
