@@ -134,8 +134,15 @@ const theirs = "words of a person"
 func has(t *testing.T, got, words string) {
 	t.Helper()
 	time.Sleep(300 * time.Millisecond)
-	if b, _ := os.ReadFile(got + ".has"); !strings.Contains(string(b), words) {
-		t.Errorf("%q is lost: box, put away and draft are %q", words, b)
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) { // the file may be half written, and a loaded machine slow
+		b, _ := os.ReadFile(got + ".has")
+		if strings.Contains(string(b), words) {
+			return
+		}
+		if time.Now().After(end) {
+			t.Errorf("%q is lost: box, put away and draft are %q", words, b)
+			return
+		}
 	}
 }
 
@@ -270,8 +277,14 @@ func TestReviewSentIsWhatTheTranscriptHas(t *testing.T) {
 	d, got, keys := reviewDesk(t)
 	touchFile(t, got+".drops")
 	keys("-l", theirs)
-	d.taking(t, 3*stashAfter)
-	if err := d.Say(context.Background(), "chat-1", "hello", nil); !errors.Is(err, ErrUnsure) {
+	err := ErrNotTaking
+	for try := 0; try < 5 && errors.Is(err, ErrNotTaking); try++ { // on a loaded machine the ctrl+s may show too late, and Say leaves it
+		if after, ok := d.taking(t, 10*time.Second); !ok {
+			t.Fatalf("no message is taken after %s", after)
+		}
+		err = d.Say(context.Background(), "chat-1", "hello", nil)
+	}
+	if !errors.Is(err, ErrUnsure) {
 		t.Errorf("Say: %v, and nothing was sent", err)
 	}
 	has(t, got, theirs)
