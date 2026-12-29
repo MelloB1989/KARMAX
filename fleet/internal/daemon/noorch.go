@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
@@ -27,10 +28,36 @@ const (
 )
 
 // errNoOrchestrator is what is refused as only an orchestrator could do it.
-var errNoOrchestrator = fmt.Errorf("%w: this fleet has no orchestrator (orchestrator.none)", ErrBadInput)
+var errNoOrchestrator = fmt.Errorf("%w: this fleet has no orchestrator (orchestrator.none): write to whoever gave you the work (fleetctl ask)", ErrBadInput)
 
 // alone says that the questions of agents have no orchestrator to go to, nor people (notifications.agent_questions).
 func (f *Fleet) alone() bool { return f.cfg.Orchestrator.None && !f.AgentQuestionsToPeople() }
+
+// toNobody says that a message is for an orchestrator that this fleet does not have: by its default name too, which
+// older briefs give and which may have an inbox that nobody reads. What an agent writes to it on a task of its is kept
+// under the task.
+func (f *Fleet) toNobody(from, to string, now time.Time) bool {
+	if !f.cfg.Orchestrator.None || to != "" && to != config.DefaultOrchestrator {
+		return false
+	}
+	if _, ok := f.cfg.Worker(from); ok && to != "" {
+		if t, err := f.db.Task(f.reportTask(from, now)); err == nil && t != nil && t.Assigner == to {
+			return false
+		}
+	}
+	return true
+}
+
+// HandedToLead says that a project's lead was told of an open question on a task that somebody else gave, who is gone:
+// it may answer it.
+func (f *Fleet) HandedToLead(project, task string) bool {
+	if p, ok := f.db.TaskProject(task); !ok || p != project || !f.alone() {
+		return false
+	}
+	qs, err := f.db.LoneQuestions()
+	f.logErr("unanswered questions", err)
+	return slices.ContainsFunc(qs, func(q ledger.LoneQuestion) bool { return q.Task == task && !q.Handed.IsZero() })
+}
 
 // fullTokenName is who acts with the full token and gives no name: the orchestrator, where there is one.
 func (f *Fleet) fullTokenName() string {
@@ -63,7 +90,7 @@ func (f *Fleet) lookAtDesk(ctx context.Context) deskSessions {
 // somebody else has to be. A session that is away can be told all the same: its inbox keeps it.
 func (f *Fleet) giver(q ledger.LoneQuestion, desk deskSessions, now time.Time) (told, gone bool, err error) {
 	by, window := firstNonEmpty(q.Assigner, ledger.Operator), f.cfg.Thresholds.QuestionEscalate
-	if by == fleetdAgent || ledger.IsPerson(by) && !strings.Contains(by, "/") {
+	if by == fleetdAgent || by == config.DefaultOrchestrator || ledger.IsPerson(by) && !strings.Contains(by, "/") {
 		return false, true, nil // no session is behind it
 	}
 	if project, err := f.leadProject(by); err != nil {
@@ -115,6 +142,16 @@ func (f *Fleet) leadFor(task string) string {
 		return leadOf(*p)
 	}
 	return ""
+}
+
+// leadMailOf is leadMail, but for a question told again to whoever gave a task: that is no news for the project's lead,
+// which is told itself when they are gone.
+func (f *Fleet) leadMailOf(ctx context.Context, from, to, task, kind, text string, now time.Time) *ledger.LeadMail {
+	m := f.leadMail(from, to, task, kind, text, now)
+	if m != nil && !m.Own && aboutOf(ctx) != 0 && f.alone() {
+		return nil
+	}
+	return m
 }
 
 // leads says that a name is the lead of a project now: it can be told of a question before it has given any task.
@@ -231,8 +268,9 @@ func (f *Fleet) endAsk(q ledger.Question, text string) bool {
 	if a == nil || a.done {
 		return false
 	}
-	if last, err := f.OpenQuestion(q.Task); err != nil || last == nil || last.ID != q.ID {
-		return false // it is blocked on another
+	qs, err := f.db.LoneQuestions() // not OpenQuestion: that finds the copy that whoever gave the task was told again with
+	if err != nil || slices.ContainsFunc(qs, func(o ledger.LoneQuestion) bool { return o.Task == q.Task && o.ID > q.ID }) {
+		return false // it is blocked on a later one
 	}
 	a.done = true
 	a.ch <- text
