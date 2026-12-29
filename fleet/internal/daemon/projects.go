@@ -809,7 +809,11 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 	if err != nil {
 		// A brief that went out and did not get through closed its task as undelivered; planTaskClosed keeps it named
 		// until undelivered knows whether it landed. Anything else never reached an agent: back as it was.
-		if !f.casPlan(t, ledger.PlanTaskUpdate{State: &was.State, Task: &was.Task, Session: &was.Session}, now) {
+		named := was.Task
+		if ft, e := f.db.Task(id); e == nil && was.State == ledger.PlanReady && ft.Outcome == outcomeUndelivered {
+			named = id // no agent could be started on it: undelivered counts it too
+		}
+		if !f.casPlan(t, ledger.PlanTaskUpdate{State: &was.State, Task: &named, Session: &was.Session}, now) {
 			f.noteUndelivered(id, err, now)
 			if cur, e := f.db.PlanTaskOf(id); e == nil && cur != nil {
 				*t = *cur

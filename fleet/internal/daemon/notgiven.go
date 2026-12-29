@@ -30,7 +30,7 @@ func couldNotGive(t ledger.PlanTask, ts []ledger.ProjectTask) bool {
 // heldBack says that fleetd does not hand a plan task out by itself: its last hand-out failed and nothing counted that,
 // so nobody knows whether its work was given out by another way meanwhile. Failures that are counted have their own limits.
 func heldBack(t ledger.PlanTask, ts []ledger.ProjectTask) bool {
-	return t.Undelivered == 0 && t.Tries == 0 && couldNotGive(t, ts)
+	return t.Undelivered == 0 && t.Tries == 0 && t.Handoff == "" && couldNotGive(t, ts) // one sent back by a merge has a handoff
 }
 
 // lastRun is the newest task of a plan task that is no review of fleetd's.
