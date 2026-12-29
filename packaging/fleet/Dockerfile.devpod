@@ -20,6 +20,8 @@ ARG TYPESCRIPT_VERSION
 ARG TSSERVER_LS_VERSION
 ARG PYRIGHT_VERSION
 ARG AWS_VERSION=2.31.0
+# The one that comes with node 22.12 does not know the keys that pnpm is signed with now.
+ARG COREPACK_VERSION=0.34.0
 # nftables is for fleetd, which sets the machine's rules for devpods with it.
 RUN set -eux; \
     apt-get update; apt-get install -y --no-install-recommends \
@@ -37,7 +39,7 @@ RUN set -eux; arch=$(dpkg --print-architecture); \
     curl -fsSL -o /tmp/aws.zip "https://awscli.amazonaws.com/awscli-exe-linux-${aws}-${AWS_VERSION}.zip"; \
     unzip -q /tmp/aws.zip -d /tmp; /tmp/aws/install; rm -rf /usr/local/aws-cli/v2/current/dist/awscli/examples; rm -rf /tmp/aws /tmp/aws.zip; \
     npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}" \
-      "typescript@${TYPESCRIPT_VERSION}" "typescript-language-server@${TSSERVER_LS_VERSION}" "pyright@${PYRIGHT_VERSION}"; npm cache clean --force; corepack enable; \
+      "typescript@${TYPESCRIPT_VERSION}" "typescript-language-server@${TSSERVER_LS_VERSION}" "pyright@${PYRIGHT_VERSION}" "corepack@${COREPACK_VERSION}"; npm cache clean --force; corepack enable; \
     rm -rf /root/.npm /tmp/*
 
 # devpod-link holds the values; dev is Claude and all that it runs. Neither can
@@ -61,10 +63,11 @@ RUN set -eux; \
     git config --system url."https://github.com/".insteadOf git@github.com:; \
     git config --system --add url."https://github.com/".insteadOf ssh://git@github.com/; \
     git config --system init.defaultBranch main; \
-    claude --version; /usr/bin/gh --version; aws --version; node --version; /usr/local/go/bin/go version; python3 --version; gopls version; tsc --version; du -xsh /usr/local/* /usr/lib /usr/share
+    claude --version; /usr/bin/gh --version; aws --version; node --version; /usr/local/go/bin/go version; python3 --version; gopls version; tsc --version; du -xsh /usr/local/* /usr/lib /usr/share; \
+    rm -rf /tmp/* /root/.cache /root/.config /root/.local
 ENV PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/go/bin LANG=C.UTF-8 CGO_ENABLED=0 \
     GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
-    AWS_CONFIG_FILE=/run/devpod/aws-config AWS_EC2_METADATA_DISABLED=true AWS_PAGER= \
+    AWS_CONFIG_FILE=/run/devpod/aws-config AWS_EC2_METADATA_DISABLED=true AWS_PAGER= COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 WORKDIR /home/dev/work
 USER 10001:10001
