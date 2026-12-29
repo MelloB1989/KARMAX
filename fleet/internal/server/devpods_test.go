@@ -45,6 +45,7 @@ type podDocker struct {
 	mu     sync.Mutex
 	backup []byte
 	given  []string // what was laid out from a backup
+	wrote  string   // what a turn wrote, as stream-json
 }
 
 func (d *podDocker) Run(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
@@ -71,6 +72,12 @@ func (d *podDocker) Stream(ctx context.Context, argv []string, _ io.Reader, out 
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		_, err := out.Write(d.backup)
+		return target.Result{}, err
+	}
+	if strings.Contains(strings.Join(argv, " "), `mask --stream-json < "$1.out"`) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		_, err := io.WriteString(out, d.wrote)
 		return target.Result{}, err
 	}
 	<-ctx.Done()
@@ -311,4 +318,37 @@ func TestADevpodIsGoneAndComesBack(t *testing.T) {
 		t.Errorf("fresh: %d %s", rec.Code, rec.Body)
 	}
 	m.pod(id, api.Running)
+}
+
+// The model's question comes to fleetd in what its turn wrote, and is answered by the chat's own route.
+func TestAQuestionFromADevpod(t *testing.T) {
+	t.Parallel()
+	m, _, _, d := newPodRig(t)
+	call := func(id, label string) string {
+		return `{"type":"assistant","message":{"id":"m` + id + `","content":[{"type":"tool_use","id":"` + id + `","name":"mcp__fleet__ask","input":{"question":"Which one?","choices":[{"label":"` + label + `","suggested":true,"why":"it is smaller"},{"label":"Red"}]}}]}}` + "\n"
+	}
+	result := func(id, failed string) string {
+		return `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":` + failed + `,"content":"x"}]}}` + "\n"
+	}
+	// The first was refused by the tool, the third is one too many.
+	d.wrote = call("t1", "Green") + result("t1", "true") + call("t2", "Blue") + result("t2", "false") + call("t3", "Grey") + result("t3", "false")
+	id := m.chat(adaIP, `{"profile":"dev","text":"hello"}`).ID
+	one := chats + "/" + id
+	s := streamOf(t, m.h, adaIP, one+"/stream", "")
+	var q fleetapi.ChatQuestion
+	if err := json.Unmarshal([]byte(s.podEvent("question").data), &q); err != nil || len(q.Questions) != 1 || len(q.Questions[0].Options) != 2 {
+		t.Fatalf("asked %+v %v", q, err)
+	}
+	if o := q.Questions[0].Options[0]; o.Label != "Blue" || !o.Suggested || o.Why != "it is smaller" {
+		t.Errorf("the first choice %+v", o)
+	}
+	d.mu.Lock()
+	d.wrote = ""
+	d.mu.Unlock()
+	if rec := m.do(adaIP, "POST", one+"/answer", `{"question":"`+q.ID+`","choice":"Blue"}`); rec.Code != 200 {
+		t.Fatalf("the answer: %d %s", rec.Code, rec.Body)
+	}
+	if e := s.podEvent("question"); !strings.Contains(e.data, `"answered":true`) || !strings.Contains(e.data, "Blue") {
+		t.Errorf("over: %+v", e)
+	}
 }
