@@ -145,7 +145,7 @@ func (a *API) call(ctx context.Context, method, path string, in, out any, timeou
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("fleetd at %s did not answer in time: %w", c.Base, context.DeadlineExceeded)
 		}
-		return fmt.Errorf("fleetd unreachable at %s: %w", c.Base, err)
+		return &away{c.Base, err}
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)

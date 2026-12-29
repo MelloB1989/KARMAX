@@ -109,7 +109,7 @@ func (a *API) paste(ctx context.Context, session, file string, body io.Reader, s
 	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := a.C.HTTP().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fleetd unreachable at %s: %w", a.C.Base, err)
+		return nil, &away{a.C.Base, err}
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

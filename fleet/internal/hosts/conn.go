@@ -134,7 +134,7 @@ func (c *Conn) Open(ctx context.Context, method, path string, body io.Reader, hd
 		ExpectContinueTimeout: 3 * time.Second, DisableKeepAlives: true}
 	resp, err := (&http.Client{Transport: c.carry(c.over(tr))}).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fleetd unreachable at %s: %w", c.Base, err)
+		return nil, &away{c.Base, err}
 	}
 	if resp.StatusCode >= 300 {
 		defer resp.Body.Close()
@@ -207,7 +207,7 @@ func (c *Conn) send(method, path string, in, out any) error {
 	tr := &http.Transport{Proxy: proxyFor, DialContext: dialTo(&net.Dialer{Timeout: 10 * time.Second}), DisableKeepAlives: true}
 	resp, err := (&http.Client{Timeout: timeout, Transport: c.carry(c.over(tr))}).Do(req)
 	if err != nil {
-		return fmt.Errorf("fleetd unreachable at %s: %w", c.Base, err)
+		return &away{c.Base, err}
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
@@ -326,7 +326,7 @@ func (c *Conn) AsOperator() (*Conn, error) {
 // TermDialError is what fleetd said when it refused the upgrade.
 func TermDialError(base string, resp *http.Response, err error) error {
 	if resp == nil {
-		return fmt.Errorf("fleetd unreachable at %s: %w", base, err)
+		return &away{base, err}
 	}
 	var b []byte
 	if resp.Body != nil {
