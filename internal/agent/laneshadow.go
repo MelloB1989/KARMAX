@@ -106,18 +106,6 @@ func (s *laneShadow) arrived(e bus.Event) {
 	s.notes[e.ID] = &shadowNote{evt: e, arrived: s.clock.Now()}
 }
 
-// refused forgets an event the agent did not take.
-func (s *laneShadow) refused(e bus.Event) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if n := s.notes[e.ID]; n != nil && n.taken.IsZero() {
-		delete(s.notes, e.ID)
-	}
-}
-
 func (s *laneShadow) taken(e bus.Event) {
 	if s == nil {
 		return

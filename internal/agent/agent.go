@@ -1011,8 +1011,8 @@ func (a *Agent) Resume() error {
 	return nil
 }
 
-// Send hands an event to this agent's inbox. A full inbox is reported, not
-// dropped, so the event log retries rather than losing it.
+// Send hands an event to this agent's inbox, where it waits however far behind
+// its conversation is.
 func (a *Agent) Send(e bus.Event) error {
 	a.mu.RLock()
 	if l := a.lanes; l != nil {
@@ -1025,10 +1025,7 @@ func (a *Agent) Send(e bus.Event) error {
 		return fmt.Errorf("agent %s is not running", a.def.ID)
 	}
 	shadow.arrived(e)
-	if !boxes.deliver(e) {
-		shadow.refused(e)
-		return fmt.Errorf("agent %s is too far behind on %s", a.def.ID, conversationKey(e))
-	}
+	boxes.deliver(e)
 	a.noteIfStopped(e)
 	return nil
 }
