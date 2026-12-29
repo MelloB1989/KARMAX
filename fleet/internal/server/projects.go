@@ -28,6 +28,7 @@ type ProjectOps interface {
 	AddProject(ctx context.Context, in fleetapi.ProjectAdd, now time.Time) (*fleetapi.ProjectSummary, error)
 	ProjectList(all bool) ([]fleetapi.ProjectSummary, error)
 	ProjectDetail(id string) (*fleetapi.ProjectDetail, error)
+	ProjectTime(ctx context.Context, id string, now time.Time) (*fleetapi.ProjectTime, error)
 	ImportPlan(ctx context.Context, id string, now time.Time) error
 	DispatchPlanTask(ctx context.Context, project, id string, now time.Time) (*fleetapi.PlanTask, error)
 	Threads(q fleetapi.ThreadQuery) ([]fleetapi.ThreadMessage, error)
@@ -125,6 +126,16 @@ func projectRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		}
 		return p.AddProject(r.Context(), in, time.Now())
 	}, fullOnly...)
+	route("GET "+fleetapi.PathProject+"{id}/time", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		p, err := opsAs[ProjectOps](ops)
+		if err != nil {
+			return nil, err
+		}
+		if err := maySee(r, ops, subject{Project: r.PathValue("id")}); err != nil {
+			return nil, err
+		}
+		return p.ProjectTime(r.Context(), r.PathValue("id"), time.Now())
+	}, readers...)
 	route("GET "+fleetapi.PathProject+"{id}", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		p, err := opsAs[ProjectOps](ops)
 		if err != nil {

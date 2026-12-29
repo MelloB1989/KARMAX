@@ -63,6 +63,19 @@ type Extension struct {
 	// with an error or no answer it tells at once, and after six hours of yes
 	// anyway.
 	AsksOfLead func(ctx context.Context, h Host, project string) (bool, error)
+	// Spans, when there is one, gives the times this extension knows of a
+	// project (its CI runs, its reviews) for "fleetctl project time". It has
+	// five seconds. Whoever may see the project sees them, labels too.
+	Spans func(ctx context.Context, h Host, project string) ([]Span, error)
+}
+
+// Span is a stretch of time in a project.
+type Span struct {
+	Kind  string // what went on, one lower-case word: "ci", "review"
+	Label string // which one, for the list of the longest waits
+	From  time.Time
+	To    time.Time // zero while it goes on
+	Wait  bool      // the project waited for it: it may be among the longest waits
 }
 
 // API is one right that a group can be given in customize.yaml.

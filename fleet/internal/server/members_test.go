@@ -111,6 +111,11 @@ func (f *memberFake) ProjectList(bool) ([]fleetapi.ProjectSummary, error) {
 	return []fleetapi.ProjectSummary{{ID: "web-shop", Note: secretWords, LastLine: secretWords}, {ID: "secret-one"}}, nil
 }
 
+func (f *memberFake) ProjectTime(_ context.Context, id string, _ time.Time) (*fleetapi.ProjectTime, error) {
+	return &fleetapi.ProjectTime{Project: id, Seconds: 60, Tasks: []fleetapi.TimeTask{{Item: "p1", Task: secretWords}},
+		Waits: []fleetapi.TimeWait{{Kind: fleetapi.TimeLeadAnswer, Item: "p1", Task: secretWords, What: "question"}, {Kind: fleetapi.TimeQueued, What: "job " + secretWords}}}, nil
+}
+
 func (f *memberFake) ProjectDetail(id string) (*fleetapi.ProjectDetail, error) {
 	return &fleetapi.ProjectDetail{Summary: fleetapi.ProjectSummary{ID: id, Lead: secretWords},
 		Milestones: []fleetapi.Milestone{{ID: "m1", Title: "one"}},
@@ -432,7 +437,7 @@ func TestAMemberGetsWhatIsWrittenAndNothingElse(t *testing.T) {
 	if len(ts) != 3 || !strings.HasPrefix(ts[0].ID, "other-") || ts[0].Assigner != "" || ts[0].Repo != "web" {
 		t.Errorf("tasks of the repo web: %+v", ts)
 	}
-	for _, path := range []string{"/v1/status", "/v1/projects", "/v1/projects/web-shop", "/v1/quota"} {
+	for _, path := range []string{"/v1/status", "/v1/projects", "/v1/projects/web-shop", "/v1/projects/web-shop/time", "/v1/quota"} {
 		b := m.do(adaIP, "GET", path, "").Body.String()
 		if strings.Contains(b, secretWords) || strings.Contains(b, "agent-02") || strings.Contains(b, "secret-one") || strings.Contains(b, "acct-0") {
 			t.Errorf("%s says too much: %s", path, b)
