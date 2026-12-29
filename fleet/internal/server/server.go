@@ -1517,6 +1517,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	explainRoutes(route, ops)
 	boardRoute(route, ops)
 	approvalRoutes(route, long, ops)
+	lanRoutes(route, ops)
 	notifyRoutes(route, long, ops)
 	requestRoutes(route, ops)
 	extensionRoutes(route, ops, long)

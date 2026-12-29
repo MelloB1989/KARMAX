@@ -39,6 +39,7 @@ type tailnetCustom struct {
 	record   func(Use)
 	queue    *ChatQueue
 	askEvery time.Duration // 0: never
+	via      string        // "" over Tailscale; wayLAN for the local network's listener (lan.go)
 	seen     func(ledger.PersonSeen)
 }
 
@@ -177,6 +178,10 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
 			return
 		}
+		if opts.via == wayLAN && d.Role != fleetapi.RoleAdmin { // no guests, no groups: the local way is admin devices' alone
+			writeErr(w, http.StatusForbidden, errors.New("refused"))
+			return
+		}
 		if own && d.Role != "" && !allow.Always(allow.Pattern(r)) { // anybody with an account here would have the tag's rights
 			writeErr(w, http.StatusForbidden, errors.New("fleetd's own machine has no rights over the tailnet: use http://127.0.0.1 with the operator's token there"))
 			return
@@ -243,7 +248,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		}
 		caller := func(d fleetapi.Device, grants []Grant) *Caller {
 			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-				Device: wh.Node, StableID: wh.StableID, Shared: wh.Shared, Groups: grants, Own: own, Named: named, Person: whoOf(r, groups, wh, d, grants)}
+				Device: wh.Node, StableID: wh.StableID, Shared: wh.Shared, Groups: grants, Own: own, Named: named, Person: whoOf(r, groups, wh, d, grants), Via: opts.via}
 			if d.Role == fleetapi.RoleGuest {
 				c.Lent = d.Agents
 			}

@@ -303,7 +303,10 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/desk/file` | full | `fleetctl tui` (Sessions) | the regular file at `path` on fleetd's machine, as a download |
 | `GET /v1/chat/profiles` | tailscale | your own client | the kinds of chat with a fleet agent the caller may start (`FLEET-CHAT-API.md`) |
 | `GET /v1/chat/folders` | tailscale | your own client | the folders `desk.create` lets the caller start a session in, by name |
-| `GET /v1/about` | tailscale | your own client | fleetd's version, and what may be attached, `files`, when it has a store (`FLEET-FILES.md`) |
+| `GET /v1/about` | tailscale | your own client | fleetd's version, and what may be attached, `files`, when it has a store (`FLEET-FILES.md`); `terminals: 1` to who may open one (`FLEET-DESK-TERMINALS.md`), `lan: 1` to an admin device when the local network is on (`FLEET-LAN.md`) |
+| `GET /v1/lan` | full | fleetctl, the app | the local network: its addresses and the hash of fleetd's key; an admin device over Tailscale only (`FLEET-LAN.md`) |
+| `PUT /v1/lan/key` | full | fleetctl, the app | gives the calling device's own key in, for the local network; an admin device over Tailscale only |
+| `DELETE /v1/lan/key` | full | fleetctl, the app | takes the calling device's key out |
 | `POST /v1/files` | tailscale | your own client | announce a file for a chat; answers a signed upload to the store |
 | `POST /v1/files/{id}/done` | tailscale | your own client | it is uploaded: fleetd looks whether the store has it as announced |
 | `GET /v1/files/{id}` | tailscale | your own client, `fleetctl files get` | a file's facts and a signed download, for who may read its chat; an agent (`FLEET_AGENT_KEY`) or a desk session (`X-Fleet-Session`): its own |

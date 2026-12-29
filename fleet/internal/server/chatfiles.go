@@ -532,6 +532,9 @@ func chatFileRoutes(route func(string, func(http.ResponseWriter, *http.Request) 
 		if deskOf(x.ops) != nil && mayTerminal(r, x.ops) == nil {
 			out.Terminals = 1
 		}
+		if _, err := tailscaleAdmin(r); err == nil && localNetOf(x.ops) != nil {
+			out.LAN = 1
+		}
 		return out, nil
 	}), tailscale)
 }

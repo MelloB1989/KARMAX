@@ -96,6 +96,8 @@ type Config struct {
 	// Tailnet opens the API to people on the Tailscale network; nil means
 	// it is not.
 	Tailnet *Tailnet `yaml:"tailnet"`
+	// LAN is the whole API on the local network, beside Tailscale (docs/FLEET-LAN.md).
+	LAN LAN `yaml:"lan"`
 	// Notifications pushes people's notifications to their phones; without it
 	// they are in the app's inbox alone.
 	Notifications Notifications `yaml:"notifications"`
@@ -379,6 +381,15 @@ type Tailnet struct {
 	Socket string `yaml:"socket"`
 	// Dist holds the fleetctl builds served at /dl/ (fleet/scripts/dist.sh).
 	Dist string `yaml:"dist"`
+}
+
+// LAN is the API on the local network: TLS 1.3, each device by the key it
+// gave in over Tailscale, with the rights its tag has at that moment.
+type LAN struct {
+	// Listen is where, e.g. ":7879" or "192.168.1.10:7879": a private IPv4
+	// address, or all addresses when every interface has only private ones.
+	// "" (absent) is off. It needs tailnet:, which gives the keys in.
+	Listen string `yaml:"listen"`
 }
 
 // TailscaleApp is tailnet.socket for the macOS Tailscale app's LocalAPI.

@@ -341,7 +341,7 @@ func TestTheRecordOfATerminalHasNoText(t *testing.T) {
 	defer termFake.mu.Unlock()
 	var found bool
 	for _, ev := range termFake.events {
-		if ev.Device != "nOP" {
+		if ev.Device != "nOP" || ev.Way != wayTailscale { // the local network's tests open terminals too
 			continue
 		}
 		found = true
