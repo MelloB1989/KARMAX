@@ -53,7 +53,11 @@ func (h *host) peer(ctx context.Context) tailnet.Peer {
 		h.next = time.Now().Add(5 * time.Second)
 		return h.self
 	}
-	h.self, h.next = p, time.Now().Add(time.Minute)
+	h.next = time.Now().Add(time.Minute)
+	if p.DNSName == "" { // tailscaled is still starting: the name it last said stands
+		p.DNSName, h.next = h.self.DNSName, time.Now().Add(5*time.Second)
+	}
+	h.self = p
 	return p
 }
 
@@ -82,16 +86,21 @@ func (h *host) made(r *http.Request, wh tailnet.Who) bool {
 	return false
 }
 
+// hostName is the name or address in a request's Host: lower case, without port, brackets and the last dot.
+func hostName(r *http.Request) string {
+	name := r.Host
+	if n, _, err := net.SplitHostPort(name); err == nil {
+		name = n
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.Trim(name, "[]"), "."))
+}
+
 // named says a request's Host is this machine: an address of the listener's,
 // its MagicDNS name or that name's first label. A web page can have its own
 // name lead to fleetd's address, and is then no other site to its browser; it
 // cannot have fleetd's.
 func (h *host) named(r *http.Request) bool {
-	name := r.Host
-	if n, _, err := net.SplitHostPort(name); err == nil {
-		name = n
-	}
-	name = strings.ToLower(strings.TrimSuffix(strings.Trim(name, "[]"), "."))
+	name := hostName(r)
 	self := h.peer(r.Context())
 	if ip, err := netip.ParseAddr(name); err == nil {
 		return ip.Unmap() == h.listen || self.Has(name)
