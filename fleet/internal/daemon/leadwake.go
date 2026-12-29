@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
@@ -188,15 +190,21 @@ func (f *Fleet) wakeLead(ctx context.Context, project string, ms []ledger.LeadMa
 		err = errors.New("it has no lead session")
 	} else {
 		sctx, cancel := context.WithTimeout(ctx, f.holdAfter)
-		err = f.leadGets(sctx, d, *p, leadWord(*p, send))
+		err = f.leadGets(sctx, d, *p, leadWord(*p, send, true))
 		cancel()
+		if errors.Is(err, agent.ErrOtherWords) { // one text no relay copies must not keep the others from the lead
+			f.Log("tell lead %s: %v; telling it without the agents' words", leadOf(*p), err)
+			sctx, cancel := context.WithTimeout(ctx, f.holdAfter)
+			err = f.leadGets(sctx, d, *p, leadWord(*p, send, false))
+			cancel()
+		}
 	}
 	switch {
 	case err == nil:
 		f.logErr("ledger: what the lead of "+project+" was told", f.db.LeadHas(ids, now))
 		return true
 	case lost(err): // it would go wrong the next time too
-		f.wentAstray(ctx, fleetdAgent, p.Lead, err)
+		f.alert(ctx, p.Lead, fmt.Sprintf("project %s: its lead could not be told of these, and fleetd does not try again: %s. They are in its inbox or under their tasks. %v", p.ID, whose(send), err))
 		f.logErr("ledger: what the lead of "+project+" was told", f.db.LeadMailDropped(ids, now))
 		return true
 	case ctx.Err() != nil: // fleetd stops: it may have arrived, and the next one says so
@@ -220,8 +228,21 @@ func mailIDs(ms []ledger.LeadMail) []int64 {
 	return ids
 }
 
-// leadWord is what a lead's session is told: one line for each, and how to read them whole.
-func leadWord(p ledger.Project, ms []ledger.LeadMail) string {
+// whose names the agents and tasks of ms.
+func whose(ms []ledger.LeadMail) string {
+	var l []string
+	for _, m := range ms[:min(len(ms), leadMostSaid)] {
+		l = append(l, oneLine(fmt.Sprintf("%s of %s on task %s", m.Kind, m.Agent, firstNonEmpty(m.Task, "none"))))
+	}
+	if n := len(ms) - len(l); n > 0 {
+		l = append(l, fmt.Sprintf("%d more", n))
+	}
+	return strings.Join(l, ", ")
+}
+
+// leadWord is what a lead's session is told: one line for each, and how to read them whole. What an agent wrote stands
+// in quotes on fleetd's own line, with whatever would end the line or not show written out; without words it is left out.
+func leadWord(p ledger.Project, ms []ledger.LeadMail, words bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Word from the agents of project %s:", p.ID)
 	if slices.ContainsFunc(ms, func(m ledger.LeadMail) bool { return !m.Sending.IsZero() }) {
@@ -234,7 +255,10 @@ func leadWord(p ledger.Project, ms []ledger.LeadMail) string {
 			if m.Task != "" {
 				on = " on task " + m.Task
 			}
-			fmt.Fprintf(&b, "\n- %s, %s%s, %s: %s", m.Agent, m.Kind, on, m.At.UTC().Format("15:04 UTC"), m.Line)
+			b.WriteString("\n- " + oneLine(fmt.Sprintf("%s, %s%s, %s", m.Agent, m.Kind, on, m.At.UTC().Format("15:04 UTC"))))
+			if words {
+				b.WriteString(": " + strconv.Quote(m.Line))
+			}
 			if m.Own && m.Kind == ledger.KindQuestion && m.Task != "" {
 				fmt.Fprintf(&b, "\n  answer: fleetctl answer %s \"<text>\"", m.Task)
 			}
