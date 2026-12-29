@@ -120,6 +120,11 @@ func TestAQuietLoopsQuestionThatRanOutOfTime(t *testing.T) {
 			startAsker(t, t.Context(), rt, s)
 			l := askingLoop()
 			rt.loopkitLoops = map[string]loopkit.Loop{l.Name: l}
+			// Told before it is done: a crash between the two must not lose the word.
+			if _, err := rt.store.DB().Exec(`CREATE TRIGGER told_first BEFORE UPDATE OF status ON loop_triggers WHEN NEW.status = 'done'
+				AND NOT EXISTS (SELECT 1 FROM notifications WHERE kind = 'abandoned') BEGIN SELECT RAISE(ABORT, 'done before it was told'); END`); err != nil {
+				t.Fatal(err)
+			}
 			more := map[string]any{"karmax_channel_id": "wa", "audience": "group"}
 			deliver("e1", "room", more)
 			c.advance(29 * time.Second)
@@ -136,6 +141,7 @@ func TestAQuietLoopsQuestionThatRanOutOfTime(t *testing.T) {
 			told := 0
 			if unsure {
 				told = 1
+				waitUntil(t, "the end of the message before it", func() bool { return triggerStatus(t, rt, l.Name, "e1").Status == want })
 			}
 			if n, k := s.asked.Load(), abandoned(t, rt); n != 1 || k != told {
 				t.Errorf("asked %d times, told %d times, want 1 and %d", n, k, told)
