@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
@@ -24,6 +26,7 @@ type Names struct {
 	given   []string // fleet.yaml's
 	machine []string // the hostname, and its first label
 	listens []listens
+	tailnet bool // fleet.yaml has a tailnet listener, so tailscaled is to be there
 	logf    func(string, ...any)
 
 	mu   sync.Mutex
@@ -47,7 +50,7 @@ func NewNames(cfg *config.Config, self func(context.Context) (tailnet.Peer, erro
 	if !cfg.HostFiles.On() {
 		files = ""
 	}
-	n := &Names{listens: []listens{{"api", cfg.Listen}, {"relay", cfg.RelayListen}, {"otlp", cfg.OTLPListen}, {"tailnet", listen}, {"files", files}},
+	n := &Names{tailnet: cfg.Tailnet != nil, listens: []listens{{"api", cfg.Listen}, {"relay", cfg.RelayListen}, {"otlp", cfg.OTLPListen}, {"tailnet", listen}, {"files", files}},
 		host: newHost(listen, self), given: cfg.OwnNames(), logf: log.Printf, told: map[string]int{}, seen: map[string]struct{}{}}
 	if h, err := os.Hostname(); err == nil && h != "" {
 		h = strings.ToLower(strings.TrimSuffix(h, "."))
@@ -77,16 +80,15 @@ func (n *Names) Only(listener string, h http.Handler) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
+		// The answer lists no names: whoever asked by another one may read it. The log does.
 		name := clip(r.Host)
-		if n.host.ask != nil && n.host.peer(r.Context()).DNSName == "" {
-			err := fmt.Errorf("fleetd cannot tell yet whether %q is its name, as tailscaled does not say this machine's: try again, or use %s", name, n.works(r.Context(), listener))
-			n.tell(listener, "unknown", name, "%s: %v", listener, err)
-			writeErr(w, http.StatusServiceUnavailable, err)
+		if n.tailnet && n.host.peer(r.Context()).DNSName == "" {
+			n.tell(listener, "unknown", name, "%s: cannot tell yet whether %q is this machine's name: tailscaled does not say it. These work: %s", listener, name, n.works(r.Context(), listener))
+			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot tell yet whether %q is its name, as tailscaled does not answer: try again. If this is a name of yours for it, add it under names: in fleet.yaml", name))
 			return
 		}
-		err := fmt.Errorf("fleetd is not at %q: use %s (or add the name to names: in fleet.yaml)", name, n.works(r.Context(), listener))
-		n.tell(listener, "refused", name, "%s: refused: %v", listener, err)
-		writeErr(w, http.StatusForbidden, err)
+		n.tell(listener, "refused", name, "%s: refused: fleetd does not answer to %q. These work: %s. If it is a name of yours for fleetd, add it under names: in fleet.yaml", listener, name, n.works(r.Context(), listener))
+		writeErr(w, http.StatusForbidden, fmt.Errorf("fleetd does not answer to %q. If this is a name of yours for it, add it under names: in fleet.yaml", name))
 	})
 }
 
@@ -136,7 +138,7 @@ func (n *Names) Says(ctx context.Context) []string {
 		}
 	}
 	line := strings.Join(all, ", ")
-	if n.host.ask != nil && self == "" {
+	if n.tailnet && self == "" {
 		line += "; and this machine's MagicDNS name, which tailscaled does not say now"
 	}
 	var out []string
@@ -147,4 +149,55 @@ func (n *Names) Says(ctx context.Context) []string {
 		out = append(out, fmt.Sprintf("%s (%s) answers to: %s", l.name, l.addr, line))
 	}
 	return out
+}
+
+// Try asks each listener's check by the name as, which may have a port, and
+// says for each whether it is served. The requests are real ones, each to a
+// loopback listener of its own with nothing behind the check.
+func (n *Names) Try(as string) (says []string, ok bool, err error) {
+	if as == "" || strings.ContainsFunc(as, func(c rune) bool { return c <= ' ' || c == 0x7f }) {
+		return nil, false, fmt.Errorf("%q: want NAME or NAME:PORT", as)
+	}
+	ok = true
+	for _, l := range n.listens {
+		if l.addr == "" {
+			continue
+		}
+		code, err := n.try(l.name, as)
+		if err != nil {
+			return says, false, err
+		}
+		word := "served"
+		if code != http.StatusNoContent {
+			word, ok = fmt.Sprintf("refused (%d)", code), false
+		}
+		says = append(says, fmt.Sprintf("%s (%s) at %q: %s", l.name, l.addr, as, word))
+	}
+	return says, ok, nil
+}
+
+func (n *Names) try(listener, as string) (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	s := &http.Server{Handler: n.Only(listener, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))}
+	go func() { _ = s.Serve(ln) }()
+	defer s.Close()
+	c, err := net.DialTimeout("tcp", ln.Addr().String(), 5*time.Second)
+	if err != nil {
+		return 0, err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
+	// Written by hand: an http.Client would change some names.
+	if _, err := fmt.Fprintf(c, "GET /healthz HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", as); err != nil {
+		return 0, err
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, nil
 }
