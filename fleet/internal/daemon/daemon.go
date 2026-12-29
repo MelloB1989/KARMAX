@@ -922,6 +922,9 @@ func (f *Fleet) alertHeld(ctx context.Context, now time.Time) {
 		}
 	}
 	for _, r := range long {
+		if f.cfg.Orchestrator.None && f.known(r.To) != nil {
+			continue // kept for an orchestrator of before
+		}
 		_, agent := f.cfg.Worker(r.From)
 		agent = agent && !f.AgentQuestionsToPeople() // no person hears of an agent's message
 		if agent && (asked[r.ID] || r.About != 0 || r.To == orch) {
@@ -1722,12 +1725,12 @@ func (f *Fleet) inbox(name string) bool {
 	if _, ok := f.cfg.Worker(name); ok || name == f.cfg.Orchestrator.Name {
 		return false
 	}
-	return f.db.IsSession(f.addressee(name))
+	return f.db.IsSession(f.addressee(name)) || f.cfg.Orchestrator.None && f.leads(name)
 }
 
 // CanAnswer says a reply can reach a name: an agent, the orchestrator, a person or a session with an inbox.
 func (f *Fleet) CanAnswer(name string) bool {
-	return name == f.cfg.Orchestrator.Name || f.inbox(name) || f.known(name) == nil
+	return name != "" && name == f.cfg.Orchestrator.Name || f.inbox(name) || f.known(name) == nil
 }
 
 // noTask files a message under no task, whoever sent it: what fleetd says on
@@ -1817,6 +1820,9 @@ func (f *Fleet) deliverMsg(ctx context.Context, from, to, text, task, kind strin
 func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind string, replyTo int64, now time.Time, hold bool) (int64, error) {
 	if !who.OneLine(from) {
 		return 0, fmt.Errorf("%w: nobody writes as %q", ErrBadInput, from)
+	}
+	if to == "" && f.cfg.Orchestrator.None {
+		return 0, errNoOrchestrator
 	}
 	to = f.addressee(to)
 	msg := f.seal(text)
@@ -1986,6 +1992,7 @@ func (f *Fleet) Inbox(after int64) ([]ledger.Relay, error) { return f.db.Inbox(a
 
 // InboxOf is Inbox of a session's, or a person's: what was sent to them.
 func (f *Fleet) InboxOf(to string, after int64) ([]ledger.Relay, error) {
+	f.sees(to) // noorch.go
 	return f.db.InboxOf(f.addressee(to), after)
 }
 
@@ -2051,12 +2058,19 @@ func (f *Fleet) wait(ctx context.Context, agent, task string, after int64, reade
 			return WaitResult{}, err
 		}
 	}
+	var signed time.Time
+	who := f.waiter(task, reader) // noorch.go
+	defer func() { f.sees(who) }()
 	lead := LeadWaiting(ctx) // leadwake.go
 	var met int64            // the message found on its way to the lead's session
 	t := time.NewTicker(f.waitEvery)
 	defer t.Stop()
 look:
 	for {
+		if time.Since(signed) >= seenEvery {
+			f.sees(who)
+			signed = time.Now()
+		}
 		var msgs []ledger.Relay
 		var err error
 		if task != "" {

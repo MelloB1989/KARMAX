@@ -505,7 +505,7 @@ func run(cfgPath string, once bool) error {
 		if dk != nil {
 			notices.Desk, notices.Queue = dk, f.DB()
 		}
-		requests := &server.Requests{N: notifier, Clock: cfg.Requests, Tell: f, Log: log.Printf}
+		requests := &server.Requests{N: notifier, Clock: cfg.Requests, Tell: f, Questions: f, Log: log.Printf}
 		if a := cfg.Karmax.Asks; a != nil && cfg.Requests.Chat {
 			if tok := env[a.TokenEnv]; tok != "" {
 				requests.Chat, requests.Callback = outbound.KarmaxPeople{URL: a.URL, Token: tok}, a.CallbackURL

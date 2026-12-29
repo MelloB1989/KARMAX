@@ -75,7 +75,9 @@ func requestCmd(args []string) error {
 	for _, p := range out.People {
 		to = append(to, firstOf(p.Name, p.Login))
 	}
-	if in.Kind == fleetapi.RequestFleet {
+	if out.Note != "" {
+		fmt.Println(out.Note)
+	} else if in.Kind == fleetapi.RequestFleet {
 		fmt.Printf("%s has it; the answer comes to you as a message\n", strings.Join(to, ", "))
 		return nil
 	}

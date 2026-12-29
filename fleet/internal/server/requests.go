@@ -36,6 +36,13 @@ type PeopleChat interface {
 // FleetAsker brings the orchestrator what is asked about the fleet itself (daemon.Fleet).
 type FleetAsker interface {
 	AskOfFleet(ctx context.Context, from, project, text string, now time.Time) (orchestrator string, err error)
+	NoOrchestrator() bool
+}
+
+// noOrchestrator says that there is nobody but the admins to ask about the fleet itself.
+func noOrchestrator(ops Ops) bool {
+	of, err := opsAs[FleetAsker](ops)
+	return err == nil && of.NoOrchestrator()
 }
 
 // askOfFleet is a request of the kind fleet: a message to the orchestrator, which no person is told of.
@@ -83,8 +90,10 @@ type Requests struct {
 	// Chat is nil without one. Callback is fleetd's API as KARMAX reaches it, "" when no answer can come from there.
 	Chat     PeopleChat
 	Callback string
-	Log      func(format string, a ...any)
-	Now      func() time.Time // a test's own
+	// Questions is nil where no question of an agent becomes a request (lone_questions.go).
+	Questions LoneQuestions
+	Log       func(format string, a ...any)
+	Now       func() time.Time // a test's own
 
 	stepFor time.Duration // a test's own chatsFor
 
@@ -406,6 +415,12 @@ var errOtherWords = errors.New("somebody asks something else under this key at t
 // file asks a request's first people.
 func (q *Requests) file(r ledger.Request, replaces int64, people []ledger.RequestPerson, all map[string]known, now time.Time) (*ledger.Request, bool, error) {
 	r.People = q.asking(r, people, all, now)
+	if r.Quiet {
+		for i := range r.People {
+			p := &r.People[i]
+			p.Chat, p.Token, p.Due = "", "", time.Time{}
+		}
+	}
 	lost := unreached(r.People, all)
 	if lost {
 		r.Tell = ledger.TellUnheard
@@ -419,6 +434,9 @@ func (q *Requests) file(r ledger.Request, replaces int64, people []ledger.Reques
 		if lost {
 			r.Next = q.Clock.After(now, 0, r.Urgent)
 		}
+	}
+	if r.Quiet {
+		r.Next = time.Time{} // all whom it may go to have it
 	}
 	push := now
 	if r.Kind == fleetapi.RequestUpdate && !r.Urgent {
@@ -775,7 +793,7 @@ func (q *Requests) Run(ctx context.Context) {
 
 // Step does what is due now.
 func (q *Requests) Step(ctx context.Context) error {
-	return errors.Join(q.clock(), q.askers(ctx), q.chats(ctx))
+	return errors.Join(q.clock(), q.loneQuestions(ctx), q.askers(ctx), q.chats(ctx))
 }
 
 func (q *Requests) clock() error {
@@ -820,7 +838,18 @@ func (q *Requests) askers(ctx context.Context) error {
 		if wait || r.Tell == ledger.TellUnheard && !r.Next.IsZero() && !r.Next.After(now) { // the next are asked first
 			continue
 		}
-		if _, _, isExt := extKey(r.KeyOf()); !isExt {
+		if id, ok := questionOf(r.KeyOf()); ok {
+			if e := q.answerQuestion(ctx, id, r, now); e != nil {
+				q.mu.Lock()
+				if q.again == nil {
+					q.again = map[int64]time.Time{}
+				}
+				q.again[r.ID] = now.Add(tellAgainAfter)
+				q.mu.Unlock()
+				err = errors.Join(err, fmt.Errorf("request %d: the answer did not reach %s: %w", r.ID, r.Asker, e))
+				continue
+			}
+		} else if _, _, isExt := extKey(r.KeyOf()); !isExt {
 			text := fmt.Sprintf("Your request %d (%s) %q: ", r.ID, r.Kind, r.Title)
 			if r.Tell == ledger.TellUnheard {
 				text += q.unheard(r, all)
@@ -1556,7 +1585,13 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		} else if isOperator(r) || asker == "" {
 			asker = ledger.Operator
 		}
-		if in.Kind == fleetapi.RequestFleet {
+		toAdmins := in.Kind == fleetapi.RequestFleet && noOrchestrator(ops)
+		if toAdmins {
+			if to := strings.ToLower(strings.TrimSpace(in.To)); to != "" && to != operatorRole {
+				return nil, badRequest{fmt.Errorf("a request of the kind %s goes to the admins: it names nobody", in.Kind)}
+			}
+			in.Kind, in.To = fleetapi.RequestBlocked, operatorRole
+		} else if in.Kind == fleetapi.RequestFleet {
 			return askOfFleet(r.Context(), ops, in, asker)
 		}
 		q, err := of()
@@ -1576,6 +1611,9 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			return nil, err
 		}
 		out.Existing = !added
+		if toAdmins {
+			out.Note = "this fleet has no orchestrator: it is a request to the admins, and their answer comes to you as a message"
+		}
 		return out, nil
 	}, fullOnly...)
 

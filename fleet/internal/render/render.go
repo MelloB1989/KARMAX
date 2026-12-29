@@ -102,7 +102,7 @@ func Brief(c *config.Config, name string) (string, error) {
 	var b strings.Builder
 	err := brief.Execute(&b, map[string]any{
 		"Agent": name, "Host": a.Host, "Code": c.Code, "Orchestrator": c.Orchestrator.Name,
-		"OrchestratorLocal": c.Orchestrator.Host == a.Host, "Local": local, "Remote": remote,
+		"OrchestratorLocal": !c.Orchestrator.None && c.Orchestrator.Host == a.Host, "Local": local, "Remote": remote,
 		"BuildHost": buildHost(c.Build.DockerHost), "GitHubOwners": c.GitHub.OwnerNames(),
 		"GitHubPackages": c.GitHub.PackagesTokenEnv != "", "Slots": max(a.Slots, 1), "Voice": a.Voice,
 	})

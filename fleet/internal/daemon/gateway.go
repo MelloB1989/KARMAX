@@ -183,7 +183,9 @@ func (f *Fleet) KarmaxCall(ctx context.Context, who Requester, tool string, args
 	}
 	reply.Approval = &a
 	audit("requested", map[string]any{"approval": a.ID})
-	if err := f.askOrchestrator(ctx, a, now); err != nil {
+	if f.cfg.Orchestrator.None {
+		reply.Notice = "this fleet has no orchestrator: an admin decides on it"
+	} else if err := f.askOrchestrator(ctx, a, now); err != nil {
 		var held *Held
 		if !errors.As(err, &held) {
 			f.Log("gateway: approval %d: the orchestrator was not told: %v", a.ID, err)
@@ -378,7 +380,7 @@ func (f *Fleet) Decide(id int64, by string, operator, approve bool, reason strin
 		return a, err
 	}
 	if by == "" && !operator {
-		by = f.cfg.Orchestrator.Name // the full token: the orchestrator
+		by = f.fullTokenName()
 	}
 	if by == "" {
 		return a, fmt.Errorf("%w: a decision needs who made it", ErrBadInput)
