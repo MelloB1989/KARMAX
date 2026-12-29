@@ -677,6 +677,16 @@ func (s *Supervisor) openLocked(ctx context.Context, key, kind string, pol Polic
 		}
 		sess.keepsApart = s.cfg.KeepApart
 		sess.onBackground = func(t Turn, claim func(Turn)) { s.background(key, kind, t, claim) }
+		sess.onStep = func(own bool, since time.Duration) {
+			switch {
+			case !own:
+				s.log.Info("harness: a turn is written to a session", "key", key, "kind", kind)
+			case since >= 0:
+				s.log.Info("harness: a session began a turn of its own just after a turn was written to it", "key", key, "kind", kind, "after_ms", since.Milliseconds())
+			default:
+				s.log.Info("harness: a session began a turn of its own", "key", key, "kind", kind)
+			}
+		}
 		return sess
 	}
 	var sess *Session
