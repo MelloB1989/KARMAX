@@ -223,3 +223,33 @@ func hook(t *testing.T, d *testDesk, session, event, payload string) {
 		t.Fatalf("%s hook: %v %s", event, err, out)
 	}
 }
+
+// When a lead's turns began and ended is kept, line by line; of any other session nothing is.
+func TestALeadsTurnsAreKept(t *testing.T) {
+	m := &Manager{Notes: t.TempDir()}
+	script := filepath.Join(t.TempDir(), "note.sh")
+	if err := os.WriteFile(script, []byte(hookScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"lead-shop", "api"} {
+		for _, ev := range []string{"prompt", "tool", "stop", "tool", "notification", "stop"} {
+			c := exec.Command("sh", script, ev)
+			c.Env = append(os.Environ(), "FLEET_DESK_SESSION="+s, "FLEET_DESK_NOTES="+m.Notes)
+			c.Stdin = strings.NewReader(`{"prompt":"a secret plan"}`)
+			if out, err := c.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v %s", ev, err, out)
+			}
+		}
+	}
+	got, err := m.LeadTurns("lead-shop")
+	var evs []string
+	for _, x := range got {
+		evs = append(evs, x.Event)
+	}
+	if err != nil || strings.Join(evs, " ") != "prompt stop tool stop" || time.Since(got[0].At) > time.Minute {
+		t.Errorf("%v %v", got, err)
+	}
+	if got, err := m.LeadTurns("api"); err != nil || len(got) != 0 {
+		t.Errorf("of a session that is no lead: %v %v", got, err)
+	}
+}

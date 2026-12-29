@@ -1762,7 +1762,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		if _, err := f.db.AddRelayMail(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, Delivered: mail == nil || !mail.Own, Writer: line}, mail); err != nil {
 			return 0, err
 		}
-		f.event(from, "fleet.report", "", map[string]any{"to": to, "size": len(msg)})
+		f.event(from, "fleet.report", "", map[string]any{"to": to, "task": task, "size": len(msg)})
 		return 0, nil
 	}
 	if to != f.cfg.Orchestrator.Name {

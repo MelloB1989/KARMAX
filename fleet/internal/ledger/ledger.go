@@ -96,13 +96,17 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema + buildHostsSchema + leadMailSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema + buildHostsSchema + leadMailSchema + workTimeSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger migration: %w", err)
+	}
+	if err := startRecording(db, time.Now()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("ledger work times: %w", err)
 	}
 	return &DB{sql: db}, nil
 }

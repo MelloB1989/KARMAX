@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -289,6 +290,9 @@ func (boardFake) ProjectList(bool) ([]fleetapi.ProjectSummary, error) {
 	return []fleetapi.ProjectSummary{{ID: "shop"}}, nil
 }
 
+func (boardFake) ProjectTime(context.Context, string, time.Time) (*fleetapi.ProjectTime, error) {
+	return &fleetapi.ProjectTime{}, nil
+}
 func (boardFake) ProjectDetail(string) (*fleetapi.ProjectDetail, error) {
 	return &fleetapi.ProjectDetail{Tasks: []fleetapi.PlanTask{{ID: "p1", Task: "T-shop", Title: "The till", Brief: "secret words"}}}, nil
 }

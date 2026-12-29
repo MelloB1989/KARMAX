@@ -81,6 +81,7 @@ func memberRoutes(ops Ops) map[string]memberHandler {
 		"POST /v1/tasks/{id}/cancel":                     m.cancel,
 		"GET /v1/projects":                               m.projects,
 		"GET /v1/projects/{id}":                          m.project,
+		"GET /v1/projects/{id}/time":                     m.projectTime,
 		"GET " + fleetapi.PathBoard:                      m.board,
 		"POST " + fleetapi.PathNotifySend:                notifierOf(ops).message,
 		"GET " + fleetapi.PathApprovalBoard:              m.approvals.board,
@@ -555,6 +556,32 @@ func (m members) projects(_ http.ResponseWriter, r *http.Request, c *Caller) (an
 		}
 	}
 	return out, err
+}
+
+func (m members) projectTime(_ http.ResponseWriter, r *http.Request, c *Caller) (any, error) {
+	id := r.PathValue("id")
+	if !c.seesProject(id) {
+		return nil, notYours("project", id)
+	}
+	p, err := opsAs[ProjectOps](m.ops)
+	if err != nil {
+		return nil, err
+	}
+	t, err := p.ProjectTime(r.Context(), id, time.Now())
+	if err != nil {
+		return nil, hidden(err, "project", id)
+	}
+	// A task's id is made of its brief's words, which members do not see.
+	for i := range t.Tasks {
+		t.Tasks[i].Task = ""
+	}
+	for i := range t.Waits {
+		t.Waits[i].Task = ""
+		if t.Waits[i].Kind == fleetapi.TimeQueued { // nor a job's
+			t.Waits[i].What = ""
+		}
+	}
+	return t, nil
 }
 
 func (m members) project(_ http.ResponseWriter, r *http.Request, c *Caller) (any, error) {

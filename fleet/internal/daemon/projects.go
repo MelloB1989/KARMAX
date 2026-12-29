@@ -33,12 +33,13 @@ type projState struct {
 	importErr  map[string]string
 	loopAt     time.Time
 	locks      map[string]*sync.Mutex
-	pass       sync.Mutex           // held by a plans pass; a tick that finds it held skips
-	tokens     sync.Mutex           // a lead token is minted or revoked under it, so none is minted for a closed project
-	waking     map[string]bool      // projects whose lead is being told right now (leadwake.go)
-	wakeAgain  map[string]time.Time // when a lead that could not be told is tried again
-	closeSeen  map[string]bool      // projects this fleetd's close check has looked at (close.go)
-	closeAsked map[string]bool      // project@question the operator was told holds a done project open
+	pass       sync.Mutex                                                                 // held by a plans pass; a tick that finds it held skips
+	tokens     sync.Mutex                                                                 // a lead token is minted or revoked under it, so none is minted for a closed project
+	extraSpans func(ctx context.Context, project string) ([]fleetapi.ExtraSpan, []string) // projecttime.go
+	waking     map[string]bool                                                            // projects whose lead is being told right now (leadwake.go)
+	wakeAgain  map[string]time.Time                                                       // when a lead that could not be told is tried again
+	closeSeen  map[string]bool                                                            // projects this fleetd's close check has looked at (close.go)
+	closeAsked map[string]bool                                                            // project@question the operator was told holds a done project open
 	wg         sync.WaitGroup
 }
 
@@ -111,6 +112,7 @@ func (f *Fleet) tickPlans(ctx context.Context, now time.Time) {
 		f.tellContacts(ctx, p)
 		f.advanceWith(ctx, p.ID, now, &room)
 		f.watchLead(ctx, p.ID, now)
+		f.keepLeadTurns(p) // projecttime.go
 		f.closeCheck(ctx, p.ID, now)
 	}
 	f.proj.mu.Lock()

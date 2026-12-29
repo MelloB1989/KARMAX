@@ -524,6 +524,7 @@ func run(cfgPath string, once bool) error {
 	} else {
 		started := exthost.Start(ctx, conf, f, cfg.StateDir, log.Printf)
 		f.SetAsksOfLead(started.AsksOfLead)
+		f.SetExtraSpans(started.Spans)
 		hosts.Store(started)
 		if notices != nil {
 			notices.N.AskExtensions(started.NoticesRead)

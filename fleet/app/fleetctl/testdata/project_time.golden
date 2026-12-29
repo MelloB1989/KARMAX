@@ -1,0 +1,27 @@
+wordcount: 10h05m, 2 Mar 08:00 to 2 Mar 18:05 (UTC)
+
+Where the time went. These overlap: they do not add up to the whole.
+  agents at work                                3h20m
+  tasks waiting for an agent                      45s
+  jobs queued                                     10m
+  jobs running                                  1h30m
+  agents waiting for the lead's answer          2h53m
+  waiting for a person                          1h00m
+  lead at work                           not recorded
+  pipelines.ci                                    25m
+  not recorded                                    20m
+  nobody was working                            2h00m
+  Times before 2 Mar 08:30 are partial: fleetd did not keep them yet.
+  No times came from: reviews
+
+TASK                                       QUEUED   WORKED   WAITED  REWORKS
+count                                         45s    2h00m    1h53m        1
+20260302-a-task-outside-of-the-plan-wit…       0s    1h20m    1h00m        0
+
+The longest waits
+    1h53m  2 Mar 09:24  to 2 Mar 11:17   agents waiting for the lead's answer
+           count question
+    1h00m  2 Mar 12:00  to 2 Mar 13:00   waiting for a person
+           approval 7 (merge)
+    1h05m  2 Mar 17:00  to now           pipelines.ci
+           a run whose name is much longer than the line has room for, so it is…
