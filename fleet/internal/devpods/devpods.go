@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -67,6 +68,8 @@ type Manager struct {
 	// Rooms are the fleet's accounts as they are now, and Login one's Claude login.
 	Rooms func() []accounts.Account
 	Login func(account string) string
+	// Use is how much of each account's nearest limit is used, in percent; nil when nobody knows.
+	Use func() map[string]*float64
 	// Live says a chat may have a devpod: one that has none is destroyed.
 	Live func(chat string) bool
 	// Changed says that a chat's devpod is in another state.
@@ -78,6 +81,7 @@ type Manager struct {
 	pods    map[string]*pod
 	limited map[string]time.Time // account → no turn before
 	why     map[string]string    // chat → why its last devpod did not start
+	find    bool                 // somebody waits to know which run
 	adopted bool                 // those that ran before fleetd started are known
 	synced  time.Time
 	wg      sync.WaitGroup
@@ -160,6 +164,13 @@ func (m *Manager) Need(chat, owner string, now time.Time) (ready bool) {
 	return true
 }
 
+// Find has those that run looked for, on a machine that is woken for it.
+func (m *Manager) Find() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.find = true
+}
+
 // ErrThere is a backup for a chat that has a devpod.
 var ErrThere = errors.New("this chat has a devpod: a backup is taken when it is gone")
 
@@ -220,12 +231,17 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 	var rooms []accounts.Account
 	m.mu.Lock()
 	m.init()
-	waits := len(m.waiting()) > 0
-	sync := len(m.pods) > 0 && now.Sub(m.synced) >= syncEvery || !m.adopted && now.Sub(m.synced) >= syncEvery
+	waits, find := len(m.waiting()) > 0, m.find && !m.adopted
+	sync := (len(m.pods) > 0 || !m.adopted) && now.Sub(m.synced) >= syncEvery
 	if sync {
 		m.synced = now
 	}
+	chats := slices.Collect(maps.Keys(m.pods))
 	m.mu.Unlock()
+	dead := map[string]bool{}
+	for _, chat := range chats { // asked without the lock: who answers has one of their own
+		dead[chat] = !m.Live(chat)
+	}
 	if waits {
 		rooms = accounts.Only(m.Rooms(), m.Accounts)
 	}
@@ -233,10 +249,19 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
+			if find && !m.Awake(ctx) {
+				return
+			}
 			m.sync(ctx)
 		}()
 	}
 
+	changed := false
+	defer func() {
+		if changed {
+			m.Changed()
+		}
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i := range rooms {
@@ -244,7 +269,7 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 	}
 	open, made := map[string]int{}, 0
 	for chat, p := range m.pods {
-		if !p.busy && !m.Live(chat) {
+		if !p.busy && dead[chat] {
 			if p.state == "" { // nothing was made for it
 				m.forget(p)
 				continue
@@ -269,8 +294,7 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 		open[account]++ // a start counts at once
 		if p.account = account; p.state == "" {
 			made++
-			p.state = devpods.Starting
-			m.Changed()
+			p.state, changed = devpods.Starting, true
 			continue
 		}
 		m.do(p, func() { m.relogin(ctx, p, account) })
@@ -581,7 +605,7 @@ func (m *Manager) sync(ctx context.Context) {
 		return
 	}
 	m.mu.Lock()
-	var stray []string
+	var stray, gone []string
 	for chat := range there {
 		if m.pods[chat] == nil {
 			stray = append(stray, chat)
@@ -590,11 +614,14 @@ func (m *Manager) sync(ctx context.Context) {
 	for chat, p := range m.pods {
 		if _, ok := there[chat]; !ok && !p.busy && p.state == devpods.Running && p.since.Before(began) {
 			m.Log("devpod of chat %s: it is not there any more", chat)
-			m.Broker.Wipe(chat)
+			gone = append(gone, chat)
 			m.forget(p)
 		}
 	}
 	m.mu.Unlock()
+	for _, chat := range gone {
+		m.Broker.Wipe(chat)
+	}
 	for _, chat := range stray {
 		if err := m.remove(ctx, chat); err != nil {
 			m.Log("devpod of chat %s: it is nobody's, and could not be removed: %v", chat, err)
@@ -642,9 +669,16 @@ func (m *Manager) Limited(chat string, now time.Time) {
 	}
 }
 
+func (m *Manager) use() map[string]*float64 {
+	if m.Use == nil {
+		return nil
+	}
+	return m.Use()
+}
+
 // List is what an operator sees.
 func (m *Manager) List() devpods.List {
-	use := map[string]*float64{}
+	use := m.use()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := devpods.List{Devpods: []devpods.Devpod{}, Waiting: len(m.waiting())}

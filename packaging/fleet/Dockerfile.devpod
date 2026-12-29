@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1
+#
+# The image of a devpod (docs/DEVPODS.md): the agents' image with the AWS CLI,
+# the program that holds what a chat was handed over, and two users. Built from
+# the repo root, after the agents' image:
+#
+#   docker build -f packaging/fleet/Dockerfile.devpod --build-arg BASE=karmax-fleet:latest -t karmax-devpod:latest .
+ARG BASE=karmax-fleet:latest
+FROM golang:1.26-trixie AS build
+WORKDIR /src
+COPY . .
+RUN cd fleet && CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o /out/devpod-link ./cmd/devpod-link
+
+FROM ${BASE}
+USER 0
+ARG AWS_VERSION=2.31.0
+RUN set -eux; \
+    apt-get update; apt-get install -y --no-install-recommends nftables; rm -rf /var/lib/apt/lists/*; \
+    case "$(dpkg --print-architecture)" in amd64) a=x86_64 ;; arm64) a=aarch64 ;; *) exit 1 ;; esac; \
+    curl -fsSL -o /tmp/aws.zip "https://awscli.amazonaws.com/awscli-exe-linux-${a}-${AWS_VERSION}.zip"; \
+    unzip -q /tmp/aws.zip -d /tmp; /tmp/aws/install; rm -rf /tmp/aws /tmp/aws.zip; aws --version; \
+    find / -xdev -perm /6000 -type f -exec chmod a-s {} +; \
+    groupadd -g 10001 devpod-link; useradd -u 10001 -g 10001 -M -d /nonexistent -s /usr/sbin/nologin devpod-link; \
+    groupadd -g 10002 dev; useradd -u 10002 -g 10002 -m -d /home/dev -s /bin/bash dev; \
+    chmod 700 /home/dev; install -d -o dev -g dev -m 700 /home/dev/work
+COPY --from=build /out/devpod-link /usr/local/bin/devpod-link
+# gh is the program that asks for the token first; the real one is /usr/bin/gh.
+RUN ln -s devpod-link /usr/local/bin/gh \
+ && ln -s devpod-link /usr/local/bin/git-credential-devpod \
+ && git config --system --replace-all credential.helper devpod \
+ && git config --system url."https://github.com/".insteadOf git@github.com: \
+ && git config --system --add url."https://github.com/".insteadOf ssh://git@github.com/ \
+ && git config --system init.defaultBranch main
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin \
+    LANG=C.UTF-8 GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 AWS_CONFIG_FILE=/run/devpod/aws-config AWS_EC2_METADATA_DISABLED=true AWS_PAGER= \
+    DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+WORKDIR /home/dev/work
+USER 10001:10001
+ENTRYPOINT []
+CMD ["devpod-link", "serve"]

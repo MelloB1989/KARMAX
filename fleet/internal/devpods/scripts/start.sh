@@ -1,7 +1,7 @@
 set -eu; umask 077
 t=$1 new=$2 prev=$3 model=$4 tools=$5 secs=$6 size=$7 want=$8 effort=$9
-[ "$(cat /home/dev/.devpod/profile.sum 2>/dev/null)" = "$want" ] || exit 43
 if [ -n "$prev" ] && [ ! -e "/home/dev/.claude/projects/-home-dev-work/$prev.jsonl" ]; then exit 44; fi
+[ "$(cat /home/dev/.devpod/profile.sum 2>/dev/null)" = "$want" ] || exit 43
 cd /home/dev/.devpod/turns
 cat > prompt.part
 [ "$(wc -c < prompt.part)" -eq "$size" ] || { echo "the prompt came in part" >&2; exit 1; }

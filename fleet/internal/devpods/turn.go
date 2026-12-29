@@ -49,9 +49,6 @@ func (m *Manager) Prepare(ctx context.Context, chat string, _ int, files io.Read
 	return err
 }
 
-// ErrNoSession is a session to go on from that this devpod does not have.
-var ErrNoSession = errors.New("the devpod does not have the session")
-
 func (m *Manager) Start(ctx context.Context, t agentchat.Turn) error {
 	tools := cmp.Or(strings.Join(t.Tools, ","), "default")
 	_, err := m.in(ctx, strings.NewReader(t.Prompt), t.Chat, startScript, t.ID, t.Session, t.Prev, t.Model, tools,
@@ -61,7 +58,7 @@ func (m *Manager) Start(ctx context.Context, t agentchat.Turn) error {
 		case 43:
 			return agentchat.ErrUnready
 		case 44:
-			return ErrNoSession
+			return errors.Join(agentchat.ErrUnready, agentchat.ErrNoSession)
 		}
 	}
 	return err
@@ -87,10 +84,14 @@ func (m *Manager) Look(ctx context.Context, chat, turn string) (agentchat.Seen, 
 // lost forgets a devpod that docker does not have.
 func (m *Manager) lost(chat string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if p := m.pods[chat]; p != nil && !p.busy {
-		m.Broker.Wipe(chat)
+	p := m.pods[chat]
+	gone := p != nil && !p.busy
+	if gone {
 		m.forget(p)
+	}
+	m.mu.Unlock()
+	if gone {
+		m.Broker.Wipe(chat)
 	}
 }
 
@@ -153,9 +154,9 @@ func (m *Manager) Export(ctx context.Context, chat, session string, most int64) 
 	return sum, nil
 }
 
-// Backup writes the last backup out of the devpod.
-func (m *Manager) Backup(ctx context.Context, chat string, w io.Writer) error {
-	res, err := m.Docker.Stream(ctx, append(slices.Clone(m.Exec), inArgv(chat, "exec cat /home/dev/.devpod/backup.tar.gz")...), bytes.NewReader(nil), w)
+// Backup writes the backup with a sum out of the devpod, which has the last one.
+func (m *Manager) Backup(ctx context.Context, chat, sum string, w io.Writer) error {
+	res, err := m.Docker.Stream(ctx, append(slices.Clone(m.Exec), inArgv(chat, `exec cat "/home/dev/.devpod/backup-$1.tar.gz"`, sum)...), bytes.NewReader(nil), w)
 	if err == nil && res.Exit != 0 {
 		err = fmt.Errorf("the backup ended with %d: %.200s", res.Exit, res.Stderr)
 	}

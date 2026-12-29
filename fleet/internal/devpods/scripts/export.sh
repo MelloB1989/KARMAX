@@ -1,4 +1,4 @@
-# Makes the chat's backup, as ~/.devpod/backup.tar.gz, and says its sum and size.
+# Makes the chat's backup, as ~/.devpod/backup-<sum>.tar.gz, and says its sum and size.
 # Each part goes through the mask before it is packed: a part that cannot be
 # masked is no part of it, and without the mask there is no backup.
 set -eu; set -o pipefail; umask 077
@@ -64,6 +64,8 @@ fi
 size=$(stat -c %s backup.part)
 [ "$size" -le "$most" ] || { echo "the session alone has $size bytes" >&2; exit 1; }
 sum=$(sha256sum < backup.part)
-mv backup.part /home/dev/.devpod/backup.tar.gz
+sum=${sum%% *}
+mv backup.part "/home/dev/.devpod/backup-$sum.tar.gz"
+find /home/dev/.devpod -maxdepth 1 -name 'backup-*.tar.gz' ! -name "backup-$sum.tar.gz" -delete
 rm -rf /home/dev/.devpod/export
-echo "${sum%% *} $size"
+echo "$sum $size"
