@@ -105,7 +105,10 @@ func (m *Manager) podStatus(c *Chat) (status string, place int, why string) {
 	case place > 0:
 		return fleetapi.ChatQueued, place, cmp.Or(why, c.again())
 	case s.State == devpods.Lost:
-		return fleetapi.ChatPaused, 0, podGone
+		if why != "" {
+			why += "; "
+		}
+		return fleetapi.ChatPaused, 0, why + podGone
 	}
 	return fleetapi.ChatStarting, 0, cmp.Or(why, c.again())
 }

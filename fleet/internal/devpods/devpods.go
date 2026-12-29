@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/ext/devpods"
@@ -84,6 +85,7 @@ type Manager struct {
 	find    bool                 // somebody waits to know which run
 	adopted bool                 // those that ran before fleetd started are known
 	synced  time.Time
+	noQuota atomic.Bool
 	wg      sync.WaitGroup
 }
 
@@ -393,7 +395,13 @@ func (m *Manager) make(ctx context.Context, p *pod) (err error) {
 	if err := m.remove(ctx, p.chat); err != nil { // what an earlier try left
 		return err
 	}
-	if _, err := m.docker(ctx, nil, m.runArgs(p)...); err != nil {
+	_, err = m.docker(ctx, nil, m.runArgs(p)...)
+	if err != nil && strings.Contains(err.Error(), "storage-opt") { // sync watches the size all the same
+		m.noQuota.Store(true)
+		m.Log("devpods: docker on their machine cannot limit a container's disk (it can with overlay2 on xfs with pquota): one over %d GB is destroyed when that is seen", m.DiskGB)
+		_, err = m.docker(ctx, nil, m.runArgs(p)...)
+	}
+	if err != nil {
 		return err
 	}
 	if err := m.login(ctx, p.chat, p.account); err != nil {
@@ -426,13 +434,13 @@ func (m *Manager) runArgs(p *pod) []string {
 		"--cpus", n(m.CPU), "--memory", mem, "--memory-swap", mem, "--pids-limit", "1024", "--ulimit", "core=0",
 		"--network", network, "--log-driver", "none",
 		"--tmpfs", "/run/devpod:rw,nosuid,nodev,noexec,size=16m,mode=0711,uid=10001,gid=10001"}
-	if m.DiskGB > 0 {
+	if m.DiskGB > 0 && !m.noQuota.Load() {
 		args = append(args, "--storage-opt", "size="+strconv.Itoa(m.DiskGB)+"G")
 	}
 	for _, d := range m.DNS {
 		args = append(args, "--dns", d)
 	}
-	return append(args, m.Image, "devpod-link", "serve")
+	return append(args, "--entrypoint", "devpod-link", m.Image, "serve")
 }
 
 // guard has the machine's network for devpods, with its rules in force.
@@ -516,22 +524,25 @@ func (m *Manager) link(ctx context.Context, p *pod) {
 	}()
 }
 
-type listed struct{ chat, account, owner, state string }
+type listed struct {
+	chat, account, owner, state string
+	size                        float64 // GB, when it was asked for
+}
 
-func (m *Manager) list(ctx context.Context) (map[string]listed, error) {
+func (m *Manager) list(ctx context.Context, more ...string) (map[string]listed, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	b, err := m.docker(ctx, nil, "ps", "-a", "--filter", "label="+label, "--format", "{{json .}}")
+	b, err := m.docker(ctx, nil, append([]string{"ps", "-a", "--filter", "label=" + label, "--format", "{{json .}}"}, more...)...)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]listed{}
 	for s := bufio.NewScanner(bytes.NewReader(b)); s.Scan(); {
-		var r struct{ Labels, State string }
+		var r struct{ Labels, State, Size string }
 		if err := json.Unmarshal(s.Bytes(), &r); err != nil {
 			return nil, err
 		}
-		l := listed{state: r.State}
+		l := listed{state: r.State, size: gigabytes(r.Size)}
 		for kv := range strings.SplitSeq(r.Labels, ",") {
 			k, v, _ := strings.Cut(kv, "=")
 			switch k {
@@ -548,6 +559,18 @@ func (m *Manager) list(ctx context.Context) (map[string]listed, error) {
 		}
 	}
 	return out, nil
+}
+
+// gigabytes reads the first size of docker's "1.2GB (virtual 5GB)".
+func gigabytes(s string) float64 {
+	s, _, _ = strings.Cut(s, " ")
+	for unit, by := range map[string]float64{"TB": 1e3, "GB": 1, "MB": 1e-3, "kB": 1e-6} {
+		if n, ok := strings.CutSuffix(s, unit); ok {
+			f, _ := strconv.ParseFloat(n, 64)
+			return f * by
+		}
+	}
+	return 0
 }
 
 // adopt takes on the devpods that ran before fleetd started. begun, when it is
@@ -600,7 +623,11 @@ func (m *Manager) sync(ctx context.Context) {
 		return // it is away: nothing is known to be gone
 	}
 	began := time.Now()
-	there, err := m.list(ctx)
+	var size []string
+	if m.DiskGB > 0 {
+		size = []string{"--size"}
+	}
+	there, err := m.list(ctx, size...)
 	if err != nil {
 		return
 	}
@@ -612,6 +639,12 @@ func (m *Manager) sync(ctx context.Context) {
 		}
 	}
 	for chat, p := range m.pods {
+		if l := there[chat]; l.size > float64(m.DiskGB) && !p.busy {
+			m.Log("devpod of chat %s: it has %.1f GB on disk, of at most %d: it is destroyed", chat, l.size, m.DiskGB)
+			m.why[chat] = fmt.Sprintf("its devpod had more than %d GB on disk", m.DiskGB)
+			m.do(p, func() { _ = m.destroy(ctx, chat) })
+			continue
+		}
 		if _, ok := there[chat]; !ok && !p.busy && p.state == devpods.Running && p.since.Before(began) {
 			m.Log("devpod of chat %s: it is not there any more", chat)
 			gone = append(gone, chat)
