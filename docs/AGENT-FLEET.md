@@ -350,6 +350,28 @@ Nothing is lost while the orchestrator is off: its messages are held, over a res
 without a push, until it is back. `notifications.agent_questions: people` in fleet.yaml brings back the notices to people and the alert to
 your phone ([FLEET-ACCESS.md](FLEET-ACCESS.md#agent-questions)).
 
+<a id="no-orchestrator"></a>
+#### A fleet without an orchestrator
+
+    orchestrator: {none: true}
+
+Set it when no session of the fleet is its orchestrator. Without it messages are kept for a session named `karmax`, and fleetd says so once
+when it starts, if the orchestrator is native and has no name. `none` goes with no `name`, `token_env` or `karmax_agent`. Then:
+
+1. Whoever gave the work has the question at once and at half of `question_escalate`, as above. At its end they are told "nobody else will
+   answer this: decide it, or ask a person by a request", and again each hour while it is open, at most 6 times. A lead at rest is woken for
+   each. The agent is told to go on by its own best judgement and to say what it assumed: a blocked `fleetctl ask` ends with that. The
+   question stays open, and a later answer reaches the agent as a message.
+2. When whoever gave the work is gone, the lead of the task's project has the question as well, and its token may then answer that question,
+   but not steer the task. Without a project it is one request to the
+   operators, in the app alone, without a push or a chat; their answer goes to the agent, and the request is withdrawn when the question is
+   answered elsewhere. Gone is: a person (no session is behind their task), a lead whose project is closed, an agent whose session of then
+   has ended or that is out of reach, a desk session that does not run, and any other session that for `question_escalate` has had no
+   `fleetctl wait` open, has not read its inbox, given a task or written anything. Its inbox has the question all the same.
+3. `fleetctl request --kind fleet` is a request of the kind `blocked` to the admins, with the push and the chat of any other, and says so.
+4. Nothing is kept for an orchestrator: a message to `karmax` is refused, and its sender hears so. What was held for one before stays as it is. Questions that were open before are told once anew.
+   An agent's KARMAX call that needs approval waits for an admin, and a memory suggestion is refused.
+
 ### An idle agent with a task open
 
 Its state is `waiting`, and `waits` says which of three it is, since when, and in plain words

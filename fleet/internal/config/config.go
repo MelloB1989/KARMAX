@@ -408,6 +408,9 @@ type Host struct {
 	HostLink `yaml:",inline"` // links.go
 }
 
+// DefaultOrchestrator is orchestrator.name where it is not set.
+const DefaultOrchestrator = "karmax"
+
 // Orchestrator is KARMAX's own harness session, run inside karmax-brain —
 // or, with Native, on fleetd's host itself under that host's Claude login.
 type Orchestrator struct {
@@ -828,7 +831,7 @@ func (c *Config) defaults() {
 		if o.Native {
 			c.Warnings = append(c.Warnings, `no orchestrator is set up: messages for one are kept for a session named "karmax". Name its session in orchestrator.name, or set orchestrator.none: true if this fleet has none`)
 		}
-		o.Name = "karmax"
+		o.Name = DefaultOrchestrator
 	}
 	if c.Orchestrator.Container == "" {
 		c.Orchestrator.Container = "karmax-brain"
@@ -960,6 +963,9 @@ func (c *Config) validate() error {
 		}
 	}
 	if _, ok := c.Hosts[c.Orchestrator.Host]; !ok && len(c.Hosts) > 0 && !(c.Orchestrator.None && c.Orchestrator.Host == "") {
+		if c.Orchestrator.Host == "" {
+			return fmt.Errorf("orchestrator: unknown host %q: name the host of its session, or set orchestrator.none: true if this fleet has none", "")
+		}
 		return fmt.Errorf("orchestrator: unknown host %q", c.Orchestrator.Host)
 	}
 	if !c.Orchestrator.Native {

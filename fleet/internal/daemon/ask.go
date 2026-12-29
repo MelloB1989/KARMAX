@@ -324,10 +324,18 @@ func (f *Fleet) tellOf(ctx context.Context, q ledger.Question, by, text, line st
 		return false
 	}
 	_, worker := f.cfg.Worker(by)
+	from := q.Agent
+	if _, ok := f.cfg.Worker(from); !ok && f.alone() {
+		from = fleetdAgent // the agent was taken out of the config: it can say nothing itself
+	}
 	switch p := f.ledProject(project); {
 	case project != "" && p != nil:
 		if q.To != by { // it asked somebody else: the lead has not read a word of it
-			err = f.deliverMsg(ctx, q.Agent, by, text, noTask, ledger.KindQuestion, now, true)
+			if f.alone() { // what it was not told yet of this question is one word, the latest
+				ctx = aboutQuestion(ctx, q.ID)
+				f.logErr("ledger: older words of a question", f.db.DropQuestionMail(q.ID, now))
+			}
+			err = f.deliverMsg(ctx, from, by, text, noTask, ledger.KindQuestion, now, true)
 		} else if untold, e := f.db.LeadToldLately(p.ID, q.ID, now); e != nil {
 			err = e
 		} else if !untold { // else its session is still to be told the first time
@@ -335,9 +343,9 @@ func (f *Fleet) tellOf(ctx context.Context, q ledger.Question, by, text, line st
 				Line: oneLine(firstLine(line+f.redactSecrets(q.Text), leadLineMost)), At: now})
 		}
 	case worker:
-		err = f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, by, text, noTask, "", now, true)
+		err = f.deliverMsg(aboutQuestion(ctx, q.ID), from, by, text, noTask, "", now, true)
 	default:
-		if err = f.deliverMsg(aboutQuestion(ctx, q.ID), q.Agent, by, text, q.Task, ledger.KindQuestion, now, true); err == nil {
+		if err = f.deliverMsg(aboutQuestion(ctx, q.ID), from, by, text, q.Task, ledger.KindQuestion, now, true); err == nil {
 			f.logErr("ledger: a question told again", f.db.ToldAgain(q, now))
 		}
 	}

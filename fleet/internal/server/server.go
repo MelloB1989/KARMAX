@@ -828,7 +828,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			return nil, badRequest{fmt.Errorf("answer needs text")}
 		}
 		id := r.PathValue("id")
-		if err := mayAct(r, ops, steer, subject{Task: id}); err != nil {
+		if err := mayAct(r, ops, steer, subject{Task: id}); err != nil && !leadHanded(r, ops, id) {
 			return nil, err
 		}
 		if in.From == "" && scopeOf(r) != relay {
@@ -1852,6 +1852,19 @@ func leadOwns(r *http.Request, ops Ops, task string) error {
 		return forbidden{fmt.Errorf("task %s was not given by project %s's lead", task, p)}
 	}
 	return nil
+}
+
+// leadHanded says that fleetd gave the caller, a project's lead, the open question on a task of its project that somebody
+// else gave and is not there to answer (daemon.Fleet.HandedToLead): it may answer that, and steers the task no further.
+func leadHanded(r *http.Request, ops Ops, task string) bool {
+	p, ok := leadOf(r)
+	if !ok || maySee(r, ops, subject{Task: task}) != nil {
+		return false
+	}
+	of, err := opsAs[interface {
+		HandedToLead(project, task string) bool
+	}](ops)
+	return err == nil && of.HandedToLead(p, task)
 }
 
 // leadCloses refuses a project lead's token the end of a task outside its project. A task filed under the project is

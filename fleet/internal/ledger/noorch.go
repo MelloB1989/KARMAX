@@ -70,3 +70,19 @@ func (db *DB) SessionEndedSince(agent string, at time.Time) (bool, error) {
 	err := db.sql.QueryRow(`SELECT EXISTS (SELECT 1 FROM sessions WHERE agent=? AND ended>?)`, agent, at.Unix()).Scan(&is)
 	return is, err
 }
+
+// DropQuestionMail ends what a lead was still to be told of a question in copies of it (Relay.About), but for one that
+// is on its way.
+func (db *DB) DropQuestionMail(question int64, now time.Time) error {
+	_, err := db.sql.Exec(`UPDATE lead_mail SET told=? WHERE told IS NULL AND sending IS NULL AND relay IN (SELECT id FROM relays WHERE about=? AND id<>?)`,
+		now.Unix(), question, question)
+	return err
+}
+
+// DropOverMail ends what leads were still to be told of questions that are answered or whose task is closed.
+func (db *DB) DropOverMail(now time.Time) error {
+	_, err := db.sql.Exec(`UPDATE lead_mail SET told=? WHERE told IS NULL AND sending IS NULL AND kind=? AND EXISTS (SELECT 1 FROM relays m
+		JOIN relays q ON q.id=COALESCE(m.about, m.id) JOIN tasks t ON t.id=q.task
+		WHERE m.id=lead_mail.relay AND q.kind=? AND q.sender=t.agent AND (t.closed IS NOT NULL OR `+answered("q")+`))`, now.Unix(), KindQuestion, KindQuestion)
+	return err
+}

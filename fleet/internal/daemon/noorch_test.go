@@ -150,6 +150,7 @@ func TestABlockedAskEndsWithTheWordToGoOn(t *testing.T) {
 	}()
 	waitFor(t, func() bool { q, _ := f.OpenQuestion("T1"); return q != nil })
 	before := len(boxes["agent-01"].snapshotCalls())
+	f.escalate(t.Context(), t0.Add(f.cfg.Thresholds.QuestionEscalate/2)) // it is told again, which is no other question
 	f.escalate(t.Context(), t0.Add(f.cfg.Thresholds.QuestionEscalate))
 	r := <-got
 	if r.TimedOut || !strings.Contains(r.Answer, "best judgement") {
@@ -290,6 +291,22 @@ func TestTheProjectsLeadHasTheQuestionOfAGiverThatIsGone(t *testing.T) {
 	}
 }
 
+func TestTheLeadIsNotWokenForAQuestionWhoseGiverIsThere(t *testing.T) {
+	t.Parallel()
+	f, d, _, _ := awayGiver(t, "cc-1")
+	wakes(f, t0.Add(time.Minute))
+	first := len(d.toldLead())
+	for h := range 8 {
+		at := t0.Add(time.Duration(h)*time.Hour + f.cfg.Thresholds.QuestionEscalate)
+		saw(t, f, "cc-1", at)
+		f.escalate(t.Context(), at)
+		wakes(f, at.Add(time.Minute))
+	}
+	if n := len(d.toldLead()); n != first {
+		t.Fatalf("the lead was woken %d times more: %q", n-first, d.toldLead())
+	}
+}
+
 func TestAPersonsTaskOfAProjectAsksItsLeadAtOnce(t *testing.T) {
 	t.Parallel()
 	f, _, _, p := awayGiver(t, "operator")
@@ -413,5 +430,70 @@ func TestNothingIsKeptForAnOrchestratorThatDoesNotExist(t *testing.T) {
 	noHeld(t, f)
 	if slices.Contains([]bool{f.CanAnswer("")}, true) {
 		t.Error("nobody can be answered")
+	}
+}
+
+func TestALeadThatWasAwayIsToldOnceOfAQuestionAndNotOfOneThatIsOver(t *testing.T) {
+	t.Parallel()
+	for name, over := range map[string]func(*testing.T, *Fleet){
+		"open": func(*testing.T, *Fleet) {},
+		"closed": func(t *testing.T, f *Fleet) {
+			if err := f.db.CloseTask("T1", t0.Add(6*time.Hour), "cancelled", "", ""); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"answered": func(t *testing.T, f *Fleet) {
+			if err := f.db.AddRelay(ledger.Relay{From: ram, To: "agent-03", Task: "T1", Kind: ledger.KindAnswer, Text: "Yes.", At: t0.Add(6 * time.Hour), Delivered: true}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, d, _, _ := awayGiver(t, "operator")
+			for h := range 6 { // its session takes no words
+				f.escalate(t.Context(), t0.Add(time.Duration(h)*time.Hour+f.cfg.Thresholds.QuestionEscalate))
+			}
+			over(t, f)
+			wakes(f, t0.Add(7*time.Hour))
+			want := 0
+			if name == "open" {
+				want = 1
+			}
+			if n := strings.Count(strings.Join(d.toldLead(), "\n"), nobodyElse); n != want {
+				t.Fatalf("told %d times, want %d: %q", n, want, d.toldLead())
+			}
+		})
+	}
+}
+
+func TestTheOldOrchestratorsNameTakesNothingButWhatItsTasksOwe(t *testing.T) {
+	t.Parallel()
+	f, _ := newPool(t)
+	lone(f)
+	if err := f.db.OpenTask("old", "agent-02", "karmax", t0.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.TellKind(t.Context(), "agent-01", "karmax", "hello", ledger.KindQuestion, t0); !errors.Is(err, errNoOrchestrator) {
+		t.Fatalf("taken: %v", err)
+	}
+	askedBy(t, f, "karmax", "karmax")
+	if n := forPeople(t, f, t0.Add(f.cfg.Thresholds.QuestionEscalate)); n != 1 {
+		t.Fatalf("%d questions for people", n)
+	}
+}
+
+func TestTheQuestionOfAnAgentThatIsNoLongerThereReachesItsGiver(t *testing.T) {
+	t.Parallel()
+	f, _ := newPool(t)
+	lone(f)
+	askedBy(t, f, "cc-1", "")
+	delete(f.cfg.Agents, "agent-01")
+	at := t0.Add(f.cfg.Thresholds.QuestionEscalate)
+	saw(t, f, "cc-1", at)
+	f.escalate(t.Context(), at)
+	f.escalate(t.Context(), at)
+	if n := saying(texts(t, f, "cc-1"), nobodyElse); n != 1 {
+		t.Fatalf("its giver was told %d times", n)
 	}
 }

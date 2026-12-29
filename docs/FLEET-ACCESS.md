@@ -493,7 +493,9 @@ what one may read no more is gone from both.
 ([AGENT-FLEET.md](AGENT-FLEET.md#agent-questions)). Whoever may see the agent or the task sees the question there, and may answer it there
 with `agents.steer`. With `notifications: {agent_questions: people}` in fleet.yaml it is as it was before: who gave the task, admins when that
 was the operator, and who may write to the agent about that task are told at once. When a fleet goes back to `session`, the notices of
-questions that are still open are closed without a push.
+questions that are still open are closed without a push. A fleet that has no orchestrator says so with
+`orchestrator: {none: true}` ([AGENT-FLEET.md](AGENT-FLEET.md#no-orchestrator)): only a question that no session is left for is then a
+request to the admins, without a push.
 
 <a id="requests"></a>
 **Requests** are items of the same inbox that ask for an answer, or tell something of a project. A project's lead (for its own project), the
@@ -503,7 +505,8 @@ a token. The first valid answer is everybody's: the others see who gave it and w
 
 What a lead needs of the fleet itself (one more build host, a test sign-in, a broken agent) has the kind `fleet`: `fleetctl request --kind fleet
 "<text>"`. It is no item of anybody's inbox but a message to the orchestrator, which answers with a message and asks a person itself when one
-is needed. It has a title, a body and a link alone, and is not in the list of requests.
+is needed. It has a title, a body and a link alone, and is not in the list of requests. In a fleet without an orchestrator it is a
+request of the kind `blocked` to the admins, and the answer to `fleetctl request` says so.
 
 | Route | |
 |---|---|

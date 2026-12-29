@@ -180,3 +180,60 @@ func TestARequestOfTheFleetGoesToTheAdminsWhereThereIsNoOrchestrator(t *testing.
 		t.Fatalf("it named somebody: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestALeadAnswersTheQuestionItWasHandedAndSteersNoFurther(t *testing.T) {
+	m := newRequestRig(t)
+	m.cfg.Orchestrator = config.Orchestrator{None: true, Native: true}
+	ctx, now := context.Background(), time.Now()
+	for _, x := range []struct{ task, agent, project string }{{"T-shop", "agent-03", "shop"}, {"T-other", "agent-05", "till"}} {
+		if err := m.db.CloseTask("T-op", now, "done", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(m.fleet.Assign(ctx, x.agent, x.task, "operator", "Do it.", now), m.db.SetTaskPlan(x.task, x.project, "", "")); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.fleet.TellKind(ctx, x.agent, "operator", "which till?", ledger.KindQuestion, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send := func(task, what string) int {
+		rec := m.api("POST", "/v1/tasks/"+task+"/"+what, "lead-token-shop", `{"text":"The left one."}`)
+		t.Logf("%s %s: %d %s", what, task, rec.Code, rec.Body)
+		return rec.Code
+	}
+	if c := send("T-shop", "answer"); c != 403 {
+		t.Fatalf("before it was handed the question: %d", c)
+	}
+	ticks, err := daemon.New(m.cfg, m.db, func(string) daemon.Box {
+		return blindBox{steerBox{&orchBox{}, &boxFake{files: map[string]string{}, grew: make(chan struct{})}}}
+	}, nil, m.notifyRig.told)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticks.SetLeadDesk(idleDesk{})
+	m.fleet.SetLeadDesk(idleDesk{})
+	ticks.Tick(ctx, now.Add(time.Hour))
+	if c := send("T-shop", "followup"); c != 403 {
+		t.Fatalf("a follow-up: %d", c)
+	}
+	if c := send("T-other", "answer"); c == 200 {
+		t.Fatal("it answered another project's")
+	}
+	if c := send("T-shop", "answer"); c != 200 {
+		t.Fatalf("its answer: %d", c)
+	}
+	if c := send("T-shop", "answer"); c != 403 {
+		t.Fatalf("once it is answered: %d", c)
+	}
+}
+
+// idleDesk is a desk whose sessions take every word.
+type idleDesk struct{}
+
+func (idleDesk) Create(context.Context, fleetapi.DeskCreate) (fleetapi.DeskSession, error) {
+	return fleetapi.DeskSession{}, errors.New("none is started here")
+}
+func (idleDesk) List(context.Context, int) (fleetapi.DeskList, error) {
+	return fleetapi.DeskList{}, nil
+}
+func (idleDesk) Tell(context.Context, string, string, string) error { return nil }
