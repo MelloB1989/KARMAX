@@ -211,7 +211,8 @@ func (f *Fleet) ClaudeTokenList(now time.Time) (ClaudeTokenList, error) {
 		row := ClaudeTokenRow{ClaudeTokenInfo: f.claudeTokenInfo(t, now), PoolTold: t.PoolTold, Agent: agent[t.Login]}
 		if row.Agent != "" {
 			given, err := hostctl.GivenLogin(f.cfg, row.Agent)
-			row.AgentWaits = err != nil || given != hostctl.RenderedLogin(f.cfg, row.Agent)
+			rendered, unread := hostctl.RenderedLogin(f.cfg, row.Agent)
+			row.AgentWaits = err != nil || unread != nil || given != rendered
 			if given == "" && err == nil { // the settings do not let it have the token now
 				row.Agent, row.AgentWaits = "", false
 			}

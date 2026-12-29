@@ -32,6 +32,15 @@ func (r *tokenFleet) render(t *testing.T) {
 	}
 }
 
+func (r *tokenFleet) rendered(t *testing.T, agent string) string {
+	t.Helper()
+	v, err := hostctl.RenderedLogin(r.cfg, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 func (r *tokenFleet) refuses(t *testing.T, login, agent string, status int, why string) {
 	t.Helper()
 	err := r.GiveClaudeToken(login, agent, "op@example.com", time.Now())
@@ -99,7 +108,7 @@ func TestATokenIsTheLoginOfOneAgent(t *testing.T) {
 	if got := row(); got.Agent != "agent-03" || got.AgentWaits {
 		t.Errorf("after the render: %+v", got)
 	}
-	if hostctl.RenderedLogin(r.cfg, "agent-03") != madeUpToken("asha") || hostctl.RenderedLogin(r.cfg, "agent-05") != "own-5" {
+	if r.rendered(t, "agent-03") != madeUpToken("asha") || r.rendered(t, "agent-05") != "own-5" {
 		t.Error("the render has other logins")
 	}
 	if r.AgentLogin("agent-03", "own-3") != madeUpToken("asha") || r.AgentLogin("agent-05", "own-5") != "own-5" {
@@ -119,7 +128,7 @@ func TestATokenIsTheLoginOfOneAgent(t *testing.T) {
 		t.Errorf("%s %v", agent, err)
 	}
 	r.render(t)
-	if hostctl.RenderedLogin(r.cfg, "agent-03") != "own-3" {
+	if r.rendered(t, "agent-03") != "own-3" {
 		t.Error("taken back, and still rendered")
 	}
 }
@@ -138,7 +147,7 @@ func TestANewAgentStartsOnAPersonsToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.render(t)
-	if hostctl.RenderedLogin(r.cfg, "agent-05") != madeUpToken("asha") {
+	if r.rendered(t, "agent-05") != madeUpToken("asha") {
 		t.Error("it does not have the token")
 	}
 }
@@ -265,7 +274,7 @@ func TestAnAgentWhoseTokenIsTakenAwayIsLeftOut(t *testing.T) {
 	if err != nil || strings.Contains(out, madeUpMark) || !strings.Contains(out, "agent-05: LEFT OUT") || strings.Contains(out, "agent-03: LEFT OUT") {
 		t.Fatalf("%s %v", out, err)
 	}
-	if hostctl.RenderedLogin(r.cfg, "agent-03") != "own-3" || hostctl.RenderedLogin(r.cfg, "agent-05") != "" {
+	if r.rendered(t, "agent-03") != "own-3" || r.rendered(t, "agent-05") != "" {
 		t.Error("the others are not rendered, or it is")
 	}
 
@@ -289,7 +298,7 @@ func TestAnAgentWhoseTokenIsTakenAwayIsLeftOut(t *testing.T) {
 	}
 	r.render(t)
 	r.checkLeftOut(t0.Add(2 * time.Minute))
-	if !signedRow(t, r.Fleet, "agent-05").SignedOut.IsZero() || hostctl.RenderedLogin(r.cfg, "agent-05") != "own-5" {
+	if !signedRow(t, r.Fleet, "agent-05").SignedOut.IsZero() || r.rendered(t, "agent-05") != "own-5" {
 		t.Error("it has a login, and is still held")
 	}
 	if err := r.Assign(t.Context(), "agent-05", "T1", "ram@example.com", "", t0.Add(3*time.Minute)); err != nil {
@@ -309,7 +318,7 @@ func TestALeftOutAgentGetsAnothersToken(t *testing.T) {
 	}
 	r.render(t)
 	r.checkLeftOut(t0)
-	if !r.deadLogin("agent-05").Since().IsZero() || hostctl.RenderedLogin(r.cfg, "agent-05") != madeUpToken("bela") {
+	if !r.deadLogin("agent-05").Since().IsZero() || r.rendered(t, "agent-05") != madeUpToken("bela") {
 		t.Error("still left out")
 	}
 }
@@ -492,4 +501,22 @@ func TestANewTokenThatCannotBeComparedTakesNoLoginAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	keeps(next, "given again")
+}
+
+// What an agent or the orchestrator was rendered with may be the same token: it is not passed over when it cannot be read.
+func TestARenderedLoginThatCannotBeReadIsNoOtherLogin(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	r.put(t, "asha@example.com", true, now)
+	r.render(t)
+	for _, n := range []string{"agent-03", r.cfg.Orchestrator.Container} {
+		back := unread(t, filepath.Join(hostctl.RenderDir(r.cfg), "agents", n+".env"))
+		r.refuses(t, "asha@example.com", "agent-05", http.StatusServiceUnavailable, "agents' logins")
+		back()
+	}
+	if err := os.RemoveAll(hostctl.RenderDir(r.cfg)); err != nil { // nothing rendered yet
+		t.Fatal(err)
+	}
+	if err := r.GiveClaudeToken("asha@example.com", "agent-05", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
 }

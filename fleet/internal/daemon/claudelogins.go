@@ -84,11 +84,22 @@ func (f *Fleet) sameLogin(agent, value string) error {
 			f.Log("the login given to %s: %v", n, err)
 			return claudeTokenStore("read the agents' logins")
 		}
-		if is(given) || is(hostctl.RenderedLogin(f.cfg, n)) || is(env[f.cfg.Agents[n].TokenEnv]) {
+		rendered, err := hostctl.RenderedLogin(f.cfg, n)
+		if err != nil {
+			f.Log("the login rendered for %s: %v", n, err)
+			return claudeTokenStore("read the agents' logins")
+		}
+		if is(given) || is(rendered) || is(env[f.cfg.Agents[n].TokenEnv]) {
 			return no(n)
 		}
 	}
-	if o := f.cfg.Orchestrator; is(hostctl.RenderedLogin(f.cfg, o.Container)) || is(env[o.TokenEnv]) {
+	o := f.cfg.Orchestrator
+	rendered, err := hostctl.RenderedLogin(f.cfg, o.Container)
+	if err != nil {
+		f.Log("the login rendered for %s: %v", o.Name, err)
+		return claudeTokenStore("read the agents' logins")
+	}
+	if is(rendered) || is(env[o.TokenEnv]) {
 		return no(o.Name)
 	}
 	return nil
@@ -343,7 +354,8 @@ func (f *Fleet) checkLeftOut(now time.Time) {
 			if login == "" {
 				login = strings.TrimSpace(env[f.cfg.Agents[n].TokenEnv])
 			}
-			if err == nil && login != "" && login == hostctl.RenderedLogin(f.cfg, n) {
+			rendered, unread := hostctl.RenderedLogin(f.cfg, n)
+			if err == nil && unread == nil && login != "" && login == rendered {
 				f.loginBack(f.bgCtx(), account, func(d *reconcile.DeadLogin) { d.Gone = time.Time{} }, now)
 			}
 		}
@@ -370,7 +382,7 @@ func (f *Fleet) AgentLogin(agent, own string) string {
 	if v, err := hostctl.GivenLogin(f.cfg, agent); err == nil && v == "" {
 		return own
 	}
-	if v := hostctl.RenderedLogin(f.cfg, agent); v != "" {
+	if v, err := hostctl.RenderedLogin(f.cfg, agent); err == nil && v != "" {
 		return v
 	}
 	return own
