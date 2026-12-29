@@ -109,7 +109,7 @@ func (t *ClaudeCodeTool) runDelegation(jobID string, input map[string]any, promp
 	}
 	_, whose := input[memory.PayloadSource]
 	if whose {
-		ctx = memory.WithSource(ctx, memory.SourceOf(bus.Event{Kind: bus.EventTimerFired, Payload: input}))
+		ctx = memory.WithSource(ctx, memory.SourceOf(bus.Event{Kind: bus.EventDelegationDone, Payload: input}))
 	}
 	res, err := t.run(ctx, input, prompt)
 

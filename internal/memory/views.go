@@ -342,15 +342,18 @@ func edit(handle, content string, src Source, about Date) MemoryEntry {
 // sourceOfEdit is where a reworded fact comes from: the fact it replaces and
 // whoever is changing it, for the narrower of their audiences. The operator who
 // tidies up, with their own token or in a turn of theirs, says nothing new, so
-// there it stays. It has the time of the change, unless a loop or a timer makes
-// it: that is upkeep.
+// there it stays. It has the time of the change, unless a loop, a timer or a job
+// makes it: that is upkeep, and it keeps the date it had.
 func (m *Manager) sourceOfEdit(ctx context.Context, handle string) Source {
-	out, _ := m.SourceOfFactsIn(ctx, []string{handle})
+	of, _ := m.SourceOfFactsIn(ctx, []string{handle})
+	out, by := of, SourceFrom(ctx)
 	if !operatorsEdit(ctx) {
-		out = Narrowest(out, SourceFrom(ctx).AfterTurn(ctx))
+		out = Narrowest(of, by.AfterTurn(ctx))
 	}
-	if SourceFrom(ctx).origin() != originScheduled {
-		out.Corrected = time.Now()
+	if out.Unasked = false; by.unasked() {
+		out.At, out.Dated = of.At, of.toldAt()
+	} else {
+		out.Dated = time.Now()
 	}
 	return out
 }

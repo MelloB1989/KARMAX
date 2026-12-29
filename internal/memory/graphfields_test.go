@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/internal/bus"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -529,12 +530,21 @@ func TestAWalkThatCannotReachTheLastOneStartsAnew(t *testing.T) {
 	}
 }
 
-// A correction is a telling, and a loop that rewords a memory tells nothing.
+// A correction is a telling, and a loop, a timer or a job that rewords a memory tells nothing.
 func TestACorrectedMemoryHasTheDateOfItsCorrection(t *testing.T) {
 	const handle, text = "facts/context/bees.md", "Ada keeps bees."
 	told := ChatSource("chat", "acc", "room", "ada", "1", may(3))
 	loop := WithSource(context.Background(), Internal("loop:tidy"))
 	page := WithSource(context.Background(), Correction())
+	// Set in the chat on 10 May, and fired since.
+	set := CarrySource(WithSource(context.Background(), ChatSource("chat", "acc", "room", "ada", "2", may(10))), nil)
+	fired := func(evt bus.Event) context.Context { return WithSource(context.Background(), SourceOf(evt)) }
+	timer := fired(bus.NewEvent(bus.EventTimerFired, "a", set))
+	job := fired(bus.NewEvent(bus.EventScheduledJob, "a", map[string]any{"job_id": "once:a:b", "payload": set}))
+	nobodys := fired(bus.NewEvent(bus.EventTimerFired, "a", map[string]any{"source": "self.remind"}))
+	session := WithSource(context.Background(), SourceFrom(timer).Asker().Source())
+	handed := fired(bus.NewEvent(bus.EventDelegationDone, "a", CarrySource(timer, nil)))
+	asked := fired(bus.NewEvent(bus.EventDelegationDone, "a", set))
 	for name, c := range map[string]struct {
 		ctx       context.Context
 		recorded  bool
@@ -543,6 +553,12 @@ func TestACorrectedMemoryHasTheDateOfItsCorrection(t *testing.T) {
 		"on the review page":              {page, true, true},
 		"on the review page, no record":   {page, false, true},
 		"by a loop, in the chat's record": {loop, true, false},
+		"by a timer set in a chat":        {timer, true, false},
+		"by a job set in a chat":          {job, true, false},
+		"by a timer that names no chat":   {nobodys, true, false},
+		"by a session on that timer":      {session, true, false},
+		"by what that timer delegated":    {handed, true, false},
+		"by what a chat delegated":        {asked, true, true},
 	} {
 		check := func(t *testing.T, began time.Time, at string) {
 			t.Helper()
@@ -553,7 +569,7 @@ func TestACorrectedMemoryHasTheDateOfItsCorrection(t *testing.T) {
 		}
 		t.Run(name+", local", func(t *testing.T) {
 			m := localManager(t)
-			row := store.StoredMemoryEntry{ID: "row", Namespace: "test-ns", Content: text, CreatedAt: may(3)}
+			row := store.StoredMemoryEntry{ID: "row", Namespace: "test-ns", Content: text, CreatedAt: may(1)}
 			if err := m.db.InsertMemoryEntry(row); err != nil {
 				t.Fatal(err)
 			}
@@ -569,12 +585,12 @@ func TestACorrectedMemoryHasTheDateOfItsCorrection(t *testing.T) {
 			}
 		})
 		t.Run(name+", GitLoom", func(t *testing.T) {
-			l := &datedLoom{docs: []loomDoc{{path: handle, summary: text, created: may(3), updated: may(3)}}}
+			l := &datedLoom{docs: []loomDoc{{path: handle, summary: text, created: may(1), updated: may(3)}}}
 			m, _ := managerWithGitLoom(t, fakeGitLoom(t, func(w http.ResponseWriter, r *http.Request) bool {
 				if r.URL.Path != "/v1/memories" {
 					return l.handle(w, r)
 				}
-				writeJSON(w, map[string]any{"path": handle, "content": text, "created_at": may(3).Unix(), "updated_at": may(3).Unix()})
+				writeJSON(w, map[string]any{"path": handle, "content": text, "created_at": may(1).Unix(), "updated_at": may(3).Unix()})
 				return true
 			}).URL)
 			if c.recorded {

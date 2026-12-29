@@ -281,11 +281,8 @@ func (m *Manager) toldAt(docs []string, now time.Time) (map[string]time.Time, er
 		if json.Unmarshal([]byte(r.Source), &s) != nil {
 			continue
 		}
-		if o := s.origin(); (o == originKnown || o == originDirect) && !s.At.After(now) { // a chat, no loop
-			out[r.Doc] = laterOf(out[r.Doc], s.At)
-		}
-		if !s.Corrected.After(now) {
-			out[r.Doc] = laterOf(out[r.Doc], s.Corrected)
+		if at := s.toldAt(); !at.After(now) {
+			out[r.Doc] = laterOf(out[r.Doc], at)
 		}
 	}
 	return out, err

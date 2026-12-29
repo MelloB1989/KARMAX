@@ -44,6 +44,9 @@ func TestALoopAsksAsWhoeverStartedIt(t *testing.T) {
 	} {
 		k := &loopKit{rt: f.rt, agentID: "nexus", loopName: "watch", trigger: c.trigger}
 		s := k.source()
+		if !s.Unasked {
+			t.Errorf("%s: a loop's work counts as somebody's", name)
+		}
 		who := s.Asker()
 		if who.Operator != c.operator || (who.Conversation != "") != (c.chat != "") || c.chat != "" && s.Channel != c.chat {
 			t.Errorf("%s: %+v", name, s)

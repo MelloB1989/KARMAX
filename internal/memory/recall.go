@@ -63,6 +63,8 @@ type Asker struct {
 	// own says a fact came from this person themselves. Only a read of their
 	// own namespace sets it (person.go).
 	own func(Source) bool
+	// unasked is Source.Unasked. It decides nothing about a read.
+	unasked bool
 	// shape is Source.shape, for the numbers of KARMAX_MEMORY_SCOPES=count.
 	shape chatShape
 }
@@ -99,14 +101,14 @@ func AskerFrom(ctx context.Context) Asker {
 // Asker is who an answer to work from this source goes to.
 func (s Source) Asker() Asker {
 	several := s.Group || s.Conversation != "" && !s.Direct && !s.Operator
-	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary, group: s.Group, shape: s.shape,
+	return Asker{Operator: s.Operator, Conversation: s.Conversation, Boundary: s.Boundary, group: s.Group, unasked: s.Unasked, shape: s.shape,
 		at: Source{Channel: s.Channel, Account: s.Account, Chat: s.Chat, Conversation: s.Conversation, Wider: s.Wider, Person: s.Person, Direct: s.Direct, Group: several}}
 }
 
 // Source is where work comes from whose answer goes to this asker.
 func (a Asker) Source() Source {
 	s := a.at
-	s.Operator, s.Conversation, s.Boundary, s.Group = a.Operator, a.Conversation, a.Boundary, a.group
+	s.Operator, s.Conversation, s.Boundary, s.Group, s.Unasked = a.Operator, a.Conversation, a.Boundary, a.group, a.unasked
 	return s
 }
 
