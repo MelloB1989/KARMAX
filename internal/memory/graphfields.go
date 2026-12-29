@@ -7,6 +7,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -57,6 +58,7 @@ type graphDates struct {
 	asked       map[string]bool // documents that no listing of their folder has
 	top, bottom time.Time
 	end         bool
+	gap         bool          // a walk broke off before it met the one before it
 	walking     chan struct{} // closed when the walk under way ends
 }
 
@@ -101,10 +103,11 @@ func (m *Manager) walkDates(g *gitloomBackend, docs []string) <-chan struct{} {
 // the graph is answered all the same.
 func (d *graphDates) walk(ctx context.Context, g *gitloomBackend, docs []string) (left int, ok bool) {
 	d.mu.Lock()
-	top, bottom, end := d.top, d.bottom, d.end // of the walks before
+	top, bottom, end, gap := d.top, d.bottom, d.end, d.gap // of the walks before
+	d.gap = !top.IsZero()                                  // until this one meets them
 	d.mu.Unlock()
 	joined := top.IsZero()
-	var until, newest time.Time
+	var until, newest, oldest time.Time
 	for left = graphWalkCalls; left > 0; {
 		page, err := d.list(ctx, g, g.listing(listCap, until))
 		if err != nil {
@@ -114,18 +117,23 @@ func (d *graphDates) walk(ctx context.Context, g *gitloomBackend, docs []string)
 		if newest.IsZero() {
 			newest = page.newest
 		}
-		last := page.n < listCap || page.oldest.IsZero()
+		oldest = page.oldest
+		last := page.n < listCap || oldest.IsZero()
 		d.mu.Lock()
-		d.top, d.bottom, d.end = newest, page.oldest, last
-		// An hour more than needed: a write may show up later than its time.
-		if !joined && (last || page.fresh == 0 || page.oldest.Before(top.Add(-time.Hour))) {
+		if joined {
+			d.top, d.bottom, d.end = newest, oldest, last
+		} else if last || !gap && page.fresh == 0 || oldest.Before(top.Add(-time.Hour)) {
+			// An hour more than needed: a write may show up later than its time.
 			joined = true
-			d.end = last || end
-			if bottom.Before(d.bottom) {
+			d.top, d.bottom, d.end, d.gap = newest, oldest, last || end, false
+			if bottom.Before(oldest) {
 				d.bottom = bottom
 			}
 		}
-		from, all := d.bottom, d.end
+		from, all := oldest, false
+		if joined {
+			from, all = d.bottom, d.end
+		}
 		d.mu.Unlock()
 		if joined && (all || len(d.missing(docs)) == 0) {
 			break
@@ -138,16 +146,24 @@ func (d *graphDates) walk(ctx context.Context, g *gitloomBackend, docs []string)
 		}
 		until = next
 	}
+	if !joined {
+		// More was written since than one walk reads. What it did not reach may
+		// be out of date: the next walk goes on from here.
+		d.mu.Lock()
+		d.top, d.bottom, d.end, d.gap = newest, oldest, false, false
+		maps.DeleteFunc(d.held, func(_ string, h graphDate) bool { return h.updated.Before(oldest) })
+		d.mu.Unlock()
+	}
 	return left, true
 }
 
 // walkFolders looks for the documents a walk did not reach, in their folders.
 func (d *graphDates) walkFolders(ctx context.Context, g *gitloomBackend, docs []string, left int) {
-	for ; left > 0; left-- {
-		missing := d.missing(docs)
+	full := map[string]bool{} // folders with more in them than one call lists
+	for most := graphFolders; left > 0; left-- {
 		var folders []string
-		for _, p := range missing {
-			if f := path.Dir(p); len(folders) < graphFolders && !slices.Contains(folders, f) {
+		for _, p := range d.missing(docs) {
+			if f := path.Dir(p); len(folders) < most && !full[f] && !slices.Contains(folders, f) {
 				folders = append(folders, f)
 			}
 		}
@@ -156,18 +172,24 @@ func (d *graphDates) walkFolders(ctx context.Context, g *gitloomBackend, docs []
 		}
 		o := g.listing(listCap, time.Time{})
 		o.Paths = folders
-		if _, err := d.list(ctx, g, o); err != nil {
+		page, err := d.list(ctx, g, o)
+		if err != nil {
 			return
 		}
-		if still := d.missing(docs); len(still) == len(missing) {
-			d.mu.Lock()
-			for _, p := range still {
-				if slices.Contains(folders, path.Dir(p)) {
-					d.asked[p] = true
-				}
+		if page.n >= listCap { // cut off: fewer at a time
+			if most = max(1, len(folders)/2); len(folders) == 1 {
+				full[folders[0]] = true
 			}
-			d.mu.Unlock()
+			continue
 		}
+		missing := d.missing(docs)
+		d.mu.Lock()
+		for _, p := range missing {
+			if slices.Contains(folders, path.Dir(p)) {
+				d.asked[p] = true
+			}
+		}
+		d.mu.Unlock()
 	}
 }
 

@@ -372,7 +372,8 @@ func TestEveryShownMemoryGetsItsDate(t *testing.T) {
 		{"of 4000", many(4000, apart), false, 0, 0},
 		{"of 4000, until leaves its second out", many(4000, apart), true, 0, 0},
 		{"of 7000", many(7000, apart), false, 1200, 0},
-		{"of 3000 written in one second", many(3000, func(int) time.Time { return may(28) }), false, 0, 0},
+		// No listing by time gets past that second, so they are found by folder.
+		{"of 3000 written in one second", many(3000, func(int) time.Time { return may(28) }), false, 470, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			waitFor(t, time.Minute) // for the whole walk
@@ -461,6 +462,34 @@ func TestABrokenWalkLeavesNoGap(t *testing.T) {
 	for i := range 600 {
 		if got := nodes[docs[i].path].At; got != "2026-05-20T09:30:00Z" {
 			t.Fatalf("memory %d keeps its old date %q", i, got)
+		}
+	}
+}
+
+// More was told since than one walk reads: no old date is passed off as new.
+func TestAWalkThatCannotReachTheLastOneStartsAnew(t *testing.T) {
+	waitFor(t, time.Minute)
+	docs := many(6000, func(i int) time.Time { return may(10).Add(-time.Duration(i) * time.Minute) })
+	l := &datedLoom{docs: docs, shown: oldest(docs, 1200)}
+	m, _ := managerWithGitLoom(t, fakeGitLoom(t, l.handle).URL)
+	nodesOf(t, m)
+	nodesOf(t, m)
+	l.mu.Lock()
+	for i := range l.docs {
+		l.docs[i].occurred, l.docs[i].updated = may(20), may(20).Add(-time.Duration(i)*time.Minute)
+	}
+	l.mu.Unlock()
+	for look := range 2 {
+		none := 0
+		for id, n := range nodesOf(t, m) {
+			if n.At == "" {
+				none++
+			} else if n.At != "2026-05-20T09:30:00Z" {
+				t.Fatalf("look %d: %s keeps its old date %q", look, id, n.At)
+			}
+		}
+		if look == 1 && none > 0 {
+			t.Errorf("%d undated on the second look", none)
 		}
 	}
 }
