@@ -319,8 +319,9 @@ func (d *deskTab) arrive(old *deskTab, session string, c *Ctx) tea.Cmd {
 		return nil
 	}
 	if _, ok := d.session(session); !ok {
+		d.awaits = session // just made, or gone: its next list tells
 		d.syncCursor()
-		return toast(h.nameOf(h.here)+"/"+session+" is gone", true)
+		return nil
 	}
 	d.goTo(session)
 	d.syncCursor()
@@ -512,7 +513,15 @@ func goHostCmd(id, session string) tea.Cmd {
 // farKey is a key while the cursor is on a row of another host: it moves,
 // goes there, or is refused. done is false for a key that has nothing to do
 // with the row.
-func (d *deskTab) farKey(k string, r sideRow) (cmd tea.Cmd, done bool) {
+func (d *deskTab) farKey(k string, r sideRow, c *Ctx) (cmd tea.Cmd, done bool) {
+	switch k {
+	case "x", "delete", "r":
+		if r.session != "" {
+			return d.farAct(k, r, c), true
+		}
+	case "n":
+		return d.farForm(r.host, c), true
+	}
 	switch k {
 	case "up", "k", "down", "j", "left", "h", "b", "u", "!":
 		return nil, false
@@ -521,10 +530,138 @@ func (d *deskTab) farKey(k string, r sideRow) (cmd tea.Cmd, done bool) {
 	case "esc":
 		d.syncCursor()
 		return nil, true
-	case "s", "W", "N", "l", "z", "[", "]", "{", "}", "r", "m", "x", "delete", "K", "J", "shift+up", "shift+down", "n":
+	case "s", "W", "N", "l", "z", "[", "]", "{", "}", "r", "m", "x", "delete", "K", "J", "shift+up", "shift+down":
 		return toastCmd(d.hosts.nameOf(r.host)+" is another host: ⏎ goes there first", true), true
 	}
 	return nil, false
+}
+
+// farClient is the way to another host for something asked of it now. A host
+// that is not up is asked nothing: what is wanted of it is never kept for later.
+func (d *deskTab) farClient(id string) (fleetapi.Client, tea.Cmd) {
+	x, ok := d.hosts.find(id)
+	switch {
+	case !ok:
+		return nil, toastCmd("that host is not saved any more", true)
+	case x.State == hostbook.StateNeedsSwitch:
+		return nil, toastCmd(d.hosts.nameOf(id)+" is on another tailnet: F, then ⏎ on it, switches", true)
+	case x.State == hostbook.StateChecking:
+		return nil, toastCmd(d.hosts.nameOf(id)+" has not answered yet", true)
+	case x.State != hostbook.StateUp:
+		return nil, toastCmd(offWhy(x), true)
+	}
+	if cl := d.hosts.api.Client(id); cl != nil {
+		return cl, nil
+	}
+	return nil, toastCmd("there is no way to "+d.hosts.nameOf(id)+" any more", true)
+}
+
+// farAct ends or renames another host's session from here. Host, client and
+// session are taken now, so that no change of the lists turns it to another.
+func (d *deskTab) farAct(k string, r sideRow, c *Ctx) tea.Cmd {
+	s, ok := d.sessionOf(r.host, r.session)
+	if !ok {
+		return nil
+	}
+	cl, no := d.farClient(r.host)
+	if no != nil {
+		return no
+	}
+	name := d.hosts.nameOf(r.host) + "/" + shownName(s)
+	if k == "r" {
+		d.ask = renameOf(cl, s, name)
+	} else {
+		d.confirm = endOf(cl, c, s, name)
+	}
+	return nil
+}
+
+// farForm opens the form for a new session on another host.
+func (d *deskTab) farForm(id string, c *Ctx) tea.Cmd {
+	if _, no := d.farClient(id); no != nil {
+		return no
+	}
+	d.openForm(c)
+	return d.formHost(id, c)
+}
+
+// formHosts is the hosts a session can be made on now.
+func (d *deskTab) formHosts() []string {
+	var out []string
+	for _, x := range d.hosts.list {
+		if x.ID == d.hosts.here || x.State == hostbook.StateUp && x.Why == "" {
+			out = append(out, x.ID)
+		}
+	}
+	return out
+}
+
+// formHost points the form at a host: the folders offered are that one's.
+func (d *deskTab) formHost(id string, c *Ctx) tea.Cmd {
+	f := d.form
+	f.host, f.err = id, ""
+	f.recents = d.recentsOf(id)
+	f.n++ // what was asked of the host before does not count
+	f.dir.SetValue("")
+	f.prefilled = false
+	f.offerRecent()
+	if len(f.recents) == 0 {
+		return f.lookup(d.formClient(c), c.FleetGen)
+	}
+	return nil
+}
+
+// formClient is the client of the form's host, nil when there is no way to it.
+func (d *deskTab) formClient(c *Ctx) fleetapi.Client {
+	if d.form.host == "" || d.form.host == d.here() {
+		return c.Client
+	}
+	return d.hosts.api.Client(d.form.host)
+}
+
+// recentsOf is the folders of a host's sessions, the newest first; of the
+// live host those launched in from here too.
+func (d *deskTab) recentsOf(id string) []string {
+	if id == d.here() {
+		return d.recents()
+	}
+	return recentDirs(d.sessionsOf(id), nil)
+}
+
+// sessionsOf is a host's sessions, as last known.
+func (d *deskTab) sessionsOf(id string) []fleetapi.DeskSession {
+	if id == "" || id == d.here() {
+		return d.sessions()
+	}
+	if x, ok := d.hosts.find(id); ok && x.Desk != nil {
+		return x.Desk.Sessions
+	}
+	return nil
+}
+
+// hostField is the form's line of hosts, the chosen one lit.
+func (d *deskTab) hostField(th *Theme, w int) string {
+	var out []string
+	for _, id := range d.formHosts() {
+		name := d.hosts.nameOf(id)
+		switch {
+		case id != d.form.host:
+			out = append(out, th.Muted.Render(" ○ ")+lipgloss.NewStyle().Foreground(th.Text).Render(name+" "))
+		case d.form.field == launchHost:
+			out = append(out, lipgloss.NewStyle().Foreground(th.Ground).Background(th.Amber).Bold(true).Render(" ◉ "+name+" "))
+		default:
+			out = append(out, th.Selected.Render(" ◉ "+name+" "))
+		}
+	}
+	// the chosen one stays in view, however many there are
+	for len(out) > 1 && lipgloss.Width(strings.Join(out, "")) > w {
+		if i := slices.Index(d.formHosts(), d.form.host); i > 0 && len(out) > len(d.formHosts())-i {
+			out = out[1:]
+		} else {
+			out = out[:len(out)-1]
+		}
+	}
+	return Fit(strings.Join(out, ""), w)
 }
 
 // ---- drawing ----

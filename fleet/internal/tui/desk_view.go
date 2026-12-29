@@ -272,7 +272,7 @@ func (d *deskTab) drawSidebar(c *Ctx, put func(x, y, w int, s string), side box)
 	put(x, 0, w, brand+strings.Repeat(" ", max(0, w-bw-1-lipgloss.Width(host)))+th.Muted.Render(host))
 	hints := []string{"⏎ type", "^] out", "n new", "s shell", "W workspace", "l layout", "r rename", "m move", "x end", "u news", "! notices"}
 	if d.hosts.several() {
-		hints = slices.Insert(hints, 1, "F host")
+		hints = slices.Insert(hints, 1, "F host", "/ find")
 	}
 	if d.mode == typeMode {
 		hints = []string{"^] step out", "^V paste file/image", "⌘B sidebar", "⌘U news"}
@@ -820,6 +820,8 @@ func (d *deskTab) card(c *Ctx, w int) []string {
 		return d.pick.view(d, th, min(w-4, 56))
 	case d.panel != nil:
 		return d.panel.view(d, c, min(w-4, 96))
+	case d.search != nil:
+		return d.search.view(d, c, min(w-4, 84))
 	case d.confirm != nil:
 		return confirmCard(th, d.confirm, cw)
 	}

@@ -111,6 +111,8 @@ type deskTab struct {
 	termFocus bool         // the terminal window has the focus (until told otherwise)
 	viewedAt  time.Time    // View last drew the tab: it is on screen
 	panel     *noticePanel // the notices, listed (!)
+	search    *deskSearch  // the search over the hosts (/)
+	awaits    string       // the session gone to on this host, not in its list yet
 	recent    []string
 	cmds      []string // commands launched from here, newest first (kept)
 	// want is a workspace just made: shown once the desk has it.
@@ -145,7 +147,7 @@ const maxNotices = 50
 func (d *deskTab) Title() string               { return "Sessions" }
 func (d *deskTab) Visible(me fleetapi.Me) bool { return me.Role == fleetapi.RoleAdmin }
 func (d *deskTab) Capturing() bool {
-	return d.form != nil || d.confirm != nil || d.ask != nil || d.pick != nil || d.panel != nil
+	return d.form != nil || d.confirm != nil || d.ask != nil || d.pick != nil || d.panel != nil || d.search != nil
 }
 
 // ReportFocus: the terminal says when its window gains and loses the focus,
@@ -212,6 +214,9 @@ func (d *deskTab) Help() []key.Binding {
 	k := deskKeys
 	out := []key.Binding{k.Type, k.Nav, k.Move, k.New, k.Shell, k.Workspace, k.Layout, k.Rename, k.MoveTo, k.End, k.Zoom, k.Sidebar, k.Order,
 		keyIs("[ ]", "sessions"), keyIs("{ }", "workspaces"), keyIs("alt+1–9", "workspace N"), keyIs("ctrl+v", "paste a file or image (typing)")}
+	if d.canSearch() {
+		out = append(out, keyIs("/", "find a session, on every host"))
+	}
 	if p := d.leadHere(); p != "" {
 		out = append(out, keyIs("P", "project "+p+": this lead's"))
 	}
@@ -452,7 +457,7 @@ func (d *deskTab) Update(msg tea.Msg, c *Ctx) tea.Cmd {
 		cmds = append(cmds, d.pasted(m))
 	case dirsTickMsg:
 		if d.form != nil && m.n == d.form.n {
-			cmds = append(cmds, d.form.lookup(c))
+			cmds = append(cmds, d.form.lookup(d.formClient(c), c.FleetGen))
 		}
 	case dirsMsg:
 		if d.form != nil {
@@ -575,7 +580,16 @@ func (d *deskTab) take(m deskListMsg, c *Ctx) tea.Cmd {
 	if first && d.active == "" && len(m.list.Workspaces) > 0 {
 		d.active = m.list.Workspaces[0].ID
 	}
-	return d.news(m.list, first, c)
+	news := d.news(m.list, first, c)
+	if name := d.awaits; name != "" {
+		d.awaits = ""
+		if _, ok := d.session(name); !ok {
+			return tea.Batch(news, toastCmd(d.onHost(oneLine(name))+" is gone", true))
+		}
+		d.goTo(name)
+		d.syncCursor()
+	}
+	return news
 }
 
 // news is what changed for the operator since the last list (deskNews). A
@@ -791,6 +805,8 @@ func (d *deskTab) key(m tea.KeyPressMsg, c *Ctx) tea.Cmd {
 		return d.pick.key(d, k, c)
 	case d.panel != nil:
 		return d.panel.key(d, k)
+	case d.search != nil:
+		return d.search.key(d, m)
 	}
 	if cmd, ok := d.superKey(k, c); ok {
 		return cmd
@@ -917,8 +933,12 @@ func (d *deskTab) term(name string) *deskTerm {
 // navKey: the keys that move around the desk and change it.
 func (d *deskTab) navKey(k string, c *Ctx) tea.Cmd {
 	rows := d.rows()
+	if k == "/" && d.canSearch() {
+		d.search = newDeskSearch()
+		return nil
+	}
 	if r, ok := d.cursorRow(); ok && d.far(r) {
-		if cmd, done := d.farKey(k, r); done {
+		if cmd, done := d.farKey(k, r, c); done {
 			return cmd
 		}
 	}
@@ -1102,7 +1122,12 @@ func (d *deskTab) paneStep(dx, dy int) bool {
 
 // do sends a change to fleetd: the poll that follows shows it.
 func (d *deskTab) do(c *Ctx, say string, f func(ctx context.Context, cl fleetapi.Client) (deskDoneMsg, error)) tea.Cmd {
-	cl, gen := c.Client, c.FleetGen
+	return doOn(c.Client, c, say, f)
+}
+
+// doOn is do on the host of cl.
+func doOn(cl fleetapi.Client, c *Ctx, say string, f func(ctx context.Context, cl fleetapi.Client) (deskDoneMsg, error)) tea.Cmd {
+	gen := c.FleetGen
 	if cl == nil {
 		return nil
 	}
@@ -1144,6 +1169,9 @@ func (d *deskTab) setLayout(id, layout string) {
 
 func (d *deskTab) openForm(c *Ctx) tea.Cmd {
 	d.form = newLaunchForm(c.Theme, d.recents(), d.recentCmds())
+	if d.hosts.several() {
+		d.form.host = d.hosts.here
+	}
 	if s, ok := d.session(d.focused()); ok && s.Cwd != "" {
 		d.form.dir.SetValue(shortDir(s.Cwd) + "/")
 		d.form.dir.CursorEnd()
@@ -1152,7 +1180,7 @@ func (d *deskTab) openForm(c *Ctx) tea.Cmd {
 		return cmd
 	}
 	if len(d.form.recents) == 0 {
-		return d.form.lookup(c)
+		return d.form.lookup(d.formClient(c), c.FleetGen)
 	}
 	return nil
 }
@@ -1170,13 +1198,13 @@ func (d *deskTab) shellHere(c *Ctx) tea.Cmd {
 		return cmd
 	}
 	req := fleetapi.DeskCreate{Dir: dir, Command: fleetapi.RunShell, Workspace: d.active}
-	cl, gen := c.Client, c.FleetGen
+	cl, gen, server := c.Client, c.FleetGen, d.server()
 	return tea.Batch(toastCmd("◌ a shell in "+shortDir(dir)+"…", false), func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		defer cancel()
 		s, err := cl.DeskCreate(ctx, req)
 		if err == nil && s == nil {
-			err = errors.New("fleetd made no session")
+			err = errors.New(server + " made no session")
 		}
 		return deskMadeMsg{s: s, err: err, gen: gen}
 	})
@@ -1201,10 +1229,13 @@ func (d *deskTab) recentCmds() []string {
 
 // recents is the directories offered before anything is typed: those
 // launched from here, then the desk's, newest first.
-func (d *deskTab) recents() []string {
-	ss := slices.Clone(d.sessions())
+func (d *deskTab) recents() []string { return recentDirs(d.sessions(), d.recent) }
+
+// recentDirs is first, then the directories of ss, newest first, each once.
+func recentDirs(ss []fleetapi.DeskSession, first []string) []string {
+	ss = slices.Clone(ss)
 	slices.SortStableFunc(ss, func(a, b fleetapi.DeskSession) int { return b.Created.Compare(a.Created) })
-	all := slices.Clone(d.recent)
+	all := slices.Clone(first)
 	for _, s := range ss {
 		all = append(all, s.Dir)
 	}
@@ -1226,6 +1257,10 @@ func (d *deskTab) made(m deskMadeMsg) tea.Cmd {
 			return nil
 		}
 		return toastCmd(m.err.Error(), true)
+	}
+	if m.host != "" && m.host != d.here() { // made on another host: go there
+		d.form = nil
+		return tea.Batch(toastCmd("launched "+d.hosts.nameOf(m.host)+"/"+oneLine(m.s.Name), false), goHostCmd(m.host, m.s.Name))
 	}
 	s := *m.s
 	branch := ""
@@ -1283,12 +1318,22 @@ func (d *deskTab) askRename() {
 	if !ok {
 		return
 	}
-	d.ask = newAskLine("Rename "+shownName(s), "a name to show (empty: "+s.Name+"'s own)", s.Label, func(label string, c *Ctx) tea.Cmd {
-		return d.do(c, "renamed", func(ctx context.Context, cl fleetapi.Client) (deskDoneMsg, error) {
+	d.ask = renameOf(nil, s, shownName(s))
+}
+
+// renameOf asks for session s's name to show, for cl's host; nil is the live one.
+func renameOf(cl fleetapi.Client, s fleetapi.DeskSession, name string) *askLine {
+	a := newAskLine("Rename "+name, "a name to show (empty: "+s.Name+"'s own)", s.Label, func(label string, c *Ctx) tea.Cmd {
+		on := cl
+		if on == nil {
+			on = c.Client
+		}
+		return doOn(on, c, "renamed", func(ctx context.Context, cl fleetapi.Client) (deskDoneMsg, error) {
 			return deskDoneMsg{}, cl.DeskUpdate(ctx, s.Name, fleetapi.DeskUpdate{Label: &label})
 		})
 	})
-	d.ask.empty = true
+	a.empty = true
+	return a
 }
 
 func (d *deskTab) askEnd(c *Ctx) tea.Cmd {
@@ -1315,14 +1360,19 @@ func (d *deskTab) askEnd(c *Ctx) tea.Cmd {
 	if !ok {
 		return nil
 	}
+	d.confirm = endOf(c.Client, c, s, d.onHost(shownName(s)))
+	return nil
+}
+
+// endOf asks whether to end session s of cl's host, called name.
+func endOf(cl fleetapi.Client, c *Ctx, s fleetapi.DeskSession, name string) *confirm {
 	why := "Its Claude Code session stays on disk."
 	if !isClaude(runOf(s)) {
 		why = "What runs in it stops."
 	}
-	d.confirm = &confirm{ask: fmt.Sprintf("End %s? %s", d.onHost(shownName(s)), why), act: d.do(c, "ended "+d.onHost(shownName(s)), func(ctx context.Context, cl fleetapi.Client) (deskDoneMsg, error) {
+	return &confirm{ask: fmt.Sprintf("End %s? %s", name, why), act: doOn(cl, c, "ended "+name, func(ctx context.Context, cl fleetapi.Client) (deskDoneMsg, error) {
 		return deskDoneMsg{}, cl.DeskEnd(ctx, s.Name)
 	})}
-	return nil
 }
 
 // reorder moves what the cursor is on, a session in its workspace or a
@@ -1382,6 +1432,8 @@ func (d *deskTab) paste(m tea.PasteMsg, c *Ctx) tea.Cmd {
 	switch {
 	case d.form != nil:
 		return d.form.typeInto(m)
+	case d.search != nil:
+		return d.search.typed(m)
 	case d.ask != nil:
 		var cmd tea.Cmd
 		d.ask.in, cmd = d.ask.in.Update(m)

@@ -361,7 +361,114 @@ func TestAKeyOnAnotherHostsRowDoesNothingHere(t *testing.T) {
 	}
 }
 
+// ---- acting on other hosts ----
+
 // calls is what a host was asked since n, but for the terminals kept warm.
 func (r *hostsRig) calls(id string, n int) []string {
 	return slices.DeleteFunc(slices.Clone(r.on[id].Calls[n:]), func(c string) bool { return strings.HasPrefix(c, "desk term ") })
+}
+
+func TestEndingAnotherHostsSessionAsksThatHostAlone(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.h.set("box-b", func(x *hostbook.HostDesk) { x.Desk = deskList("notes", "api", "web") }) // named as box-a's
+	r.send(hostsMsg{})
+	r.to("box-b", "api")
+	a, b := len(r.on["box-a"].Calls), len(r.on["box-b"].Calls)
+	r.press("x")
+	if v := r.view(); !strings.Contains(v, "End box-b/api?") {
+		t.Fatalf("the question names no host:\n%s", v)
+	}
+	// While it asks, both lists move under it.
+	r.h.set("box-b", func(x *hostbook.HostDesk) { x.Desk = deskList("web", "zeta", "notes", "api") })
+	r.h.set("box-a", func(x *hostbook.HostDesk) { x.Desk = deskList("web", "api") })
+	r.send(hostsMsg{})
+	r.press("y")
+	if got := r.calls("box-a", a); len(got) != 0 {
+		t.Errorf("box-a was asked: %v", got)
+	}
+	if got := r.calls("box-b", b); len(got) != 1 || !strings.Contains(got[0], "api") {
+		t.Errorf("box-b was asked: %v", got)
+	}
+}
+
+func TestRenamingAnotherHostsSession(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.h.set("box-b", func(x *hostbook.HostDesk) { x.Desk = deskList("api") })
+	r.send(hostsMsg{})
+	r.to("box-b", "api")
+	a, b := len(r.on["box-a"].Calls), len(r.on["box-b"].Calls)
+	r.press("r", "z", "enter")
+	if got := r.calls("box-a", a); len(got) != 0 {
+		t.Errorf("box-a was asked: %v", got)
+	}
+	if got := r.calls("box-b", b); len(got) != 1 || !strings.Contains(got[0], "api") {
+		t.Errorf("box-b was asked: %v", got)
+	}
+}
+
+func TestAnOffHostIsAskedNothing(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.to("box-c", "report")
+	for _, k := range []string{"x", "r", "n"} {
+		r.press(k)
+		if r.desk().Capturing() {
+			t.Errorf("%s asked something of an off host", k)
+		}
+	}
+	if len(r.on["box-c"].Calls) != 0 {
+		t.Errorf("box-c was asked: %v", r.on["box-c"].Calls)
+	}
+}
+
+func TestSearchFindsOverAllHosts(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.press("/")
+	for _, k := range "box-b" {
+		r.press(string(k))
+	}
+	fs := r.desk().search.find(r.desk())
+	if len(fs) != 2 || fs[0].row.host != "box-b" {
+		t.Fatalf("by host: %+v", fs)
+	}
+	r.press("esc", "/")
+	for _, k := range "code/docs" {
+		r.press(string(k))
+	}
+	if v := r.view(); !strings.Contains(v, "box-b/docs") || strings.Contains(v, "box-b/import  ") {
+		t.Fatalf("by folder:\n%s", v)
+	}
+	r.press("enter")
+	if r.a.c.Hosts.here != "box-b" || r.desk().search != nil {
+		t.Fatalf("on %s", r.a.c.Hosts.here)
+	}
+}
+
+func TestANewSessionOnAnotherHost(t *testing.T) {
+	r := newHostsRig(t, 120, 40)
+	r.h.set("box-b", func(x *hostbook.HostDesk) { x.Desk = deskList("infra " + fleetapi.StatusIdle) }) // a folder that is there
+	r.send(hostsMsg{})
+	r.press("n", "up")
+	f := r.desk().form
+	if f == nil || f.field != launchHost {
+		t.Fatalf("up from the folder is not the host: %+v", f)
+	}
+	a := len(r.on["box-a"].Calls)
+	r.press("right")
+	if f.host != "box-b" || !slices.Contains(f.sugg, "/home/op/code/infra") {
+		t.Fatalf("on %s, offered %v", f.host, f.sugg)
+	}
+	if v := r.view(); !strings.Contains(v, "◉ box-b") || strings.Contains(v, "○ box-c") {
+		t.Fatalf("\n%s", v)
+	}
+	r.press("right") // box-c is off: it is not offered
+	if f.host != "box-b" {
+		t.Fatalf("an off host is chosen: %s", f.host)
+	}
+	r.press("tab", "enter")
+	if got := r.calls("box-a", a); slices.ContainsFunc(got, func(c string) bool { return strings.Contains(c, "create") || strings.Contains(c, "new") }) {
+		t.Errorf("box-a was asked: %v", got)
+	}
+	if r.a.c.Hosts.here != "box-b" || r.desk().focused() == "" || r.desk().mode != typeMode {
+		t.Fatalf("here %s, in %q, awaits %q, box-b %v\n%s", r.a.c.Hosts.here, r.desk().focused(), r.desk().awaits, r.calls("box-b", 0), r.view())
+	}
 }
