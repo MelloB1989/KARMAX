@@ -13,7 +13,7 @@ import (
 
 // apply carries out what the model proposed, refusing anything it may not do:
 // touch a memory it was not shown, forget a whole document to retire one fact
-// in it, or store a secret.
+// in it, or store a secret. What it may change is what ctx says (rightsOf).
 func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResult, src memory.Source, res *Result) {
 	handle := func(n int) (string, bool) {
 		if n < 1 || n > len(shown) {
@@ -51,7 +51,7 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 			e.Source = s.narrowed(ctx, h, e.Source)
 			// The correction first: a fact retired before its replacement is
 			// stored is a fact lost when the write fails.
-			_, kept, err := s.mem.SaveInPlaceOf(memory.WithShown(memory.WithEveryMemory(ctx), shown[o.Memory-1].Entry.Content), e, h)
+			_, kept, err := s.mem.SaveInPlaceOf(memory.WithShown(ctx, shown[o.Memory-1].Entry.Content), e, h)
 			if err != nil {
 				s.log.Warn(s.cfg.Name+": could not write a correction", zap.String("memory", h), zapErr(err))
 				res.Refused++
@@ -69,7 +69,7 @@ func (s *Syncer) apply(ctx context.Context, ops []op, shown []memory.SearchResul
 				res.Refused++
 				continue
 			}
-			removed, err := s.mem.ForgetFact(memory.WithShown(memory.WithEveryMemory(ctx), shown[o.Memory-1].Entry.Content), h)
+			removed, err := s.mem.ForgetFact(memory.WithShown(ctx, shown[o.Memory-1].Entry.Content), h)
 			if err != nil || !removed {
 				s.log.Info(s.cfg.Name+": forget refused", zap.String("memory", h), zapErr(err))
 				res.Refused++
