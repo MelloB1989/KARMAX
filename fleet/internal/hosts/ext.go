@@ -12,7 +12,7 @@ import (
 
 // extTransport carries every screen's requests: one that a screen gives up on ends
 // with its context, and there is no time limit beside it.
-var extTransport = &http.Transport{Proxy: proxyFor, DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+var extTransport = &http.Transport{Proxy: proxyFor, DialContext: dialTo(&net.Dialer{Timeout: 10 * time.Second}),
 	MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}
 
 // ExtTransport is screen.Transport for one extension.

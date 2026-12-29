@@ -184,6 +184,8 @@ func seenAt(t, now time.Time) string {
 	switch d := now.Sub(t); {
 	case t.IsZero():
 		return "never"
+	case d < -time.Minute: // from a clock that was wrong
+		return t.Local().Format("2 Jan 2006 15:04")
 	case d < time.Minute:
 		return "now"
 	case d < 20*time.Hour:

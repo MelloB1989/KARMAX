@@ -47,8 +47,15 @@ type record struct {
 	Label   string `json:"label,omitempty"`   // a fleet's name, as fleets name gave it
 	Machine string `json:"machine,omitempty"` // the peer's short name
 	Device  string `json:"device,omitempty"`  // Tailscale's ID of the device, from the first contact
+	// Unconfirmed: Device took the place of another one without the person's
+	// word, so no token goes to it until they add the host again.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
+	// Old is the address under which an older fleetctl has it in fleets.json.
+	Old string `json:"old,omitempty"`
 	// Shared: its folder is the one an older fleetctl keeps for the tailnet.
 	Shared bool `json:"shared,omitempty"`
+	// unsure: Shared, but fleets.json cannot be read, so the folder may be another's by now.
+	unsure bool
 }
 
 // bookFile is hosts.json.
@@ -61,6 +68,9 @@ type bookFile struct {
 	// Taken are the entries of fleets.json that were taken over, so that a
 	// removed host does not come back.
 	Taken []string `json:"taken,omitempty"`
+	// Apart are the tailnets for which an older fleetctl went on to another
+	// host: whose its folder's files are is not known, and no host here has it.
+	Apart []string `json:"apart,omitempty"`
 }
 
 // Book is the saved hosts, in hosts.json. Every call reads the file, so what
@@ -115,14 +125,40 @@ func (b *Book) load() (f bookFile, changed bool, err error) {
 	if f.Defaults == nil {
 		f.Defaults = map[string]string{}
 	}
-	for _, old := range readFleets(b.dir) {
-		if old.Tailnet == "" || old.URL == "" || slices.Contains(f.Taken, old.takenKey()) {
+	fleets, err := readFleets(b.dir)
+	if err != nil { // it is read again next time
+		for i := range f.Hosts {
+			f.Hosts[i].unsure = f.Hosts[i].Shared
+		}
+		return f, false, nil
+	}
+	n := len(f.Taken)
+	f.Taken = slices.DeleteFunc(f.Taken, func(k string) bool { // out of the file: if it comes back, it was saved again
+		return !slices.ContainsFunc(fleets, func(o Fleet) bool { return o.takenKey() == k })
+	})
+	changed = len(f.Taken) != n
+	for _, old := range fleets {
+		if old.Tailnet == "" || old.URL == "" {
+			continue
+		}
+		for i := range f.Hosts {
+			if h := &f.Hosts[i]; h.Shared && h.Tailnet == old.Tailnet && h.URL != old.URL && h.Old != old.URL {
+				h.Shared, changed = false, true
+				if !slices.Contains(f.Apart, old.Tailnet) {
+					f.Apart = append(f.Apart, old.Tailnet)
+				}
+			}
+		}
+		if slices.Contains(f.Taken, old.takenKey()) {
 			continue
 		}
 		f.Taken, changed = append(f.Taken, old.takenKey()), true
-		if f.at(old.Tailnet, old.URL) == nil {
+		if h := f.at(old.Tailnet, old.URL); h != nil {
+			h.Old = old.URL
+		} else {
 			sum := sha256.Sum256([]byte(old.takenKey()))
 			h := f.add(old)
+			h.Old = old.URL
 			if id := hex.EncodeToString(sum[:8]); f.byID(id) == nil {
 				h.ID = id // every process that takes it over makes the same one
 			}
@@ -133,17 +169,21 @@ func (b *Book) load() (f bookFile, changed bool, err error) {
 
 func (f Fleet) takenKey() string { return f.Tailnet + " " + f.URL }
 
-// readFleets is dir's fleets.json; none when it is missing or damaged.
-func readFleets(dir string) []Fleet {
+// readFleets is dir's fleets.json: none when there is no such file, an error
+// when it cannot be read.
+func readFleets(dir string) ([]Fleet, error) {
 	b, err := os.ReadFile(filepath.Join(dir, fleetsJSON))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var f struct{ Fleets []Fleet }
-	if json.Unmarshal(b, &f) != nil {
-		return nil
+	if err := json.Unmarshal(b, &f); err != nil {
+		return nil, err
 	}
-	return f.Fleets
+	return f.Fleets, nil
 }
 
 // read is the book now. A takeover of the older files is kept when it can
@@ -240,7 +280,7 @@ func (f *bookFile) add(fl Fleet) *record {
 		Label: fl.Label, Machine: fl.Host, Device: fl.Device}
 	first, _, _ := strings.Cut(fl.Tailnet, ".")
 	h.Name = f.freeName(cmp.Or(fl.Label, fl.Host, first), "")
-	h.Shared = !slices.ContainsFunc(f.Hosts, func(o record) bool { return o.Tailnet == fl.Tailnet && o.Shared })
+	h.Shared = !slices.Contains(f.Apart, fl.Tailnet) && !slices.ContainsFunc(f.Hosts, func(o record) bool { return o.Tailnet == fl.Tailnet && o.Shared })
 	f.Hosts = append(f.Hosts, h)
 	return &f.Hosts[len(f.Hosts)-1]
 }
@@ -389,13 +429,15 @@ func (b *Book) Remove(id string) error {
 
 // drop takes h out of f, with its folder and what an older fleetctl kept of it.
 func (b *Book) drop(f *bookFile, h *record) error {
+	if h.unsure {
+		return fmt.Errorf("%s cannot be read, so whose the files in %s are is not known: nothing was removed; mend that file or move it away first", filepath.Join(b.dir, fleetsJSON), b.folder(h))
+	}
 	if err := os.RemoveAll(b.folder(h)); err != nil { // its token must not outlive it
 		return err
 	}
-	if h.Reach == ReachTailnet {
-		old := readFleets(b.dir)
-		left := slices.DeleteFunc(slices.Clone(old), func(o Fleet) bool { return o.Tailnet == h.Tailnet && o.URL == h.URL })
-		if len(left) != len(old) {
+	if old, err := readFleets(b.dir); err == nil && h.Reach == ReachTailnet {
+		its := func(o Fleet) bool { return o.Tailnet == h.Tailnet && (o.URL == h.URL || h.Shared && o.URL == h.Old) }
+		if left := slices.DeleteFunc(slices.Clone(old), its); len(left) != len(old) {
 			raw, err := json.MarshalIndent(struct {
 				Fleets []Fleet `json:"fleets"`
 			}{left}, "", "  ")
@@ -404,6 +446,11 @@ func (b *Book) drop(f *bookFile, h *record) error {
 			}
 			if err := WriteWhole(filepath.Join(b.dir, fleetsJSON), append(raw, '\n'), 0o600); err != nil {
 				return err
+			}
+			for _, o := range old {
+				if its(o) {
+					f.Taken = slices.DeleteFunc(f.Taken, func(k string) bool { return k == o.takenKey() })
+				}
 			}
 		}
 	}
@@ -438,5 +485,9 @@ func (b *Book) StateFile(id, name string) (string, error) {
 
 // token is what is kept of the owner's token of h, "" for none.
 func (b *Book) token(h *record) (string, error) {
+	if h.unsure {
+		NoteToken(fmt.Sprintf("the token kept for %s is not used: %s cannot be read, so whose it is now is not known", h.Name, filepath.Join(b.dir, fleetsJSON)))
+		return "", nil
+	}
 	return ReadOperatorToken(filepath.Join(b.folder(h), TokenFile))
 }
