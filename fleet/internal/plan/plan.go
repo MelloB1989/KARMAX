@@ -15,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // File is plan.yaml as written.
@@ -58,7 +59,8 @@ type Task struct {
 	DependsOn []string `yaml:"depends_on"`
 	Compute   *Compute `yaml:"compute"`
 	Skills    []string `yaml:"skills"`
-	Kind      string   `yaml:"kind"` // what the fleet's rules know the work as (internal/rules)
+	Kind      string   `yaml:"kind"`   // what the fleet's rules know the work as (internal/rules)
+	Branch    string   `yaml:"branch"` // an existing branch the work goes on with
 }
 
 // Compute is what a task's jobs ask for when they name nothing.
@@ -150,6 +152,8 @@ func (f File) Validate() error {
 				bad("task %q twice", t.ID)
 			case strings.Contains(t.Repo, "..") || strings.HasPrefix(t.Repo, "/"):
 				bad("task %s: repo %q: want a name relative to the code directory", t.ID, t.Repo)
+			case t.Branch != "" && safegit.CheckBranch(t.Branch) != nil:
+				bad("task %s: branch %q is not a branch name", t.ID, t.Branch)
 			case t.Compute != nil && (t.Compute.CPU < 0 || t.Compute.MemGB < 0 || t.Compute.DiskGB < 0 || t.Compute.Timeout < 0):
 				bad("task %s: compute below 0", t.ID)
 			default:
@@ -222,7 +226,7 @@ func (f File) Ledger(commit string) (ledger.Plan, Settings, error) {
 	for i, m := range f.Milestones {
 		p.Milestones = append(p.Milestones, ledger.Milestone{ID: m.ID, Ord: i + 1, Title: firstOf(m.Title, m.ID), Goal: m.Goal, Contract: m.Contract})
 		for j, t := range m.Tasks {
-			pt := ledger.PlanTask{ID: t.ID, Milestone: m.ID, Ord: j + 1, Title: firstOf(t.Title, t.ID), Brief: t.Brief, Repo: t.Repo, Kind: t.Kind}
+			pt := ledger.PlanTask{ID: t.ID, Milestone: m.ID, Ord: j + 1, Title: firstOf(t.Title, t.ID), Brief: t.Brief, Repo: t.Repo, Kind: t.Kind, Branch: t.Branch}
 			if t.Compute != nil {
 				cj, err := json.Marshal(t.Compute)
 				if err != nil {

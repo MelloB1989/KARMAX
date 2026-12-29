@@ -50,6 +50,9 @@ This holds for every host, with a mirror or without. Before fleetd hands out a t
 
 - **Source:** `sync.sources.<repo>`, else `sync.source`; else `merge.push_remotes.<repo>` (or `merge.push_remote` when its address ends in the repo's name) unless it is on this machine; else the shared clone's `origin`, read only as an ssh or https address. ssh uses fleetd's user's own key. A token goes only to the address that `chat_fetch.url` or `merge.push_remote` gives.
 - **What moves:** only `refs/remotes/origin/<base>` of `<code>/<repo>`. No branch, no checkout, no prune, no hooks.
+- **An existing branch:** `fleetctl run --branch B`, or `branch: B` on a plan task, has B fetched and named like the base, and the task starts from B. A branch the source does not have is refused.
+- **All other branches** (never `fleet/…`) are fetched after the base, in what is left of its 60s. If that fails, the task goes out all the same.
+- **Force-pushed branches:** a host's mirror takes the source's commit when all commits it had were once on the source, by the reflog of the shared clone's `origin/<branch>`. Else the branch stays, and the brief says which commit it is on and how many commits were never on the remote.
 - **Limits:** a fetch takes at most 60s, tasks at once share it, and one younger than 60s serves again. The host's mirror then has 60s to get the commit; if it does not, the brief says so.
 - **The brief** names the repo, the base, its full commit and when it was fetched.
 - **No answer:** the task waits and is tried again for up to 10 minutes. Then it goes out with `could not be refreshed, this copy is N hours old`, and its giver is told.

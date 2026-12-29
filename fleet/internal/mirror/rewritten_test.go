@@ -1,0 +1,63 @@
+package mirror
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+// A branch rewritten at the source moves on the mirror when all it had was on the source before; else it stays and the
+// brief says so. Nothing moves to a commit that is not the source's, and no agent's branch moves.
+func TestRewrittenBranches(t *testing.T) {
+	// Not parallel: fixture sets env with t.Setenv.
+	s, canon, _ := fixture(t)
+	ctx, m := context.Background(), s.MirrorPath("proj")
+	a := gitIn(t, canon, "rev-parse", "HEAD")
+	on := func(parent, msg string) string {
+		return gitIn(t, canon, "commit-tree", "-p", parent, "-m", msg, a+"^{tree}")
+	}
+	old := on(on(a, "old 1"), "old 2")
+	now := on(a, "new")
+	at := func(branch, sha string) {
+		t.Helper()
+		gitIn(t, canon, "update-ref", "--create-reflog", "-m", "fetch", origin+branch, sha)
+	}
+	source := map[string]bool{}
+	s.FromSource = func(context.Context, string) map[string]bool { return source }
+	for _, b := range []string{"moved", "mine", "unsure", "back", "ahead", "fleet/agent-02/x"} {
+		at(b, old)
+	}
+	gitIn(t, canon, "update-ref", heads+"back", old)
+	if _, err := s.Out(ctx, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	mine := gitIn(t, m, "commit-tree", "-p", old, "-m", "mine", a+"^{tree}")
+	gitIn(t, m, "update-ref", heads+"mine", mine)
+	gitIn(t, m, "update-ref", heads+"fleet/agent-02/x", old)
+	for b, sha := range map[string]string{"moved": now, "mine": now, "unsure": now, "back": a, "fleet/agent-02/x": now} {
+		at(b, sha)
+		if b != "unsure" {
+			source[b+" "+sha] = true
+		}
+	}
+	ahead := on(old, "local")
+	gitIn(t, canon, "update-ref", heads+"ahead", ahead)
+	source["ahead "+old] = true
+	for round := range 2 {
+		res, err := s.Out(ctx, "proj")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for b, want := range map[string]string{"moved": now, "mine": mine, "unsure": old, "back": a, "ahead": ahead, "fleet/agent-02/x": old, "main": a} {
+			if got := gitIn(t, m, "rev-parse", heads+b); got != want {
+				t.Errorf("round %d: the mirror's %s is at %s, want %s", round, b, got, want)
+			}
+		}
+		if got := strings.Join(res.Brief, "|"); got != "Branch mine was rewritten on the remote: "+now+"; here is still "+mine+", with 1 commits that were never on the remote." {
+			t.Errorf("round %d: brief = %q", round, got)
+		}
+	}
+	if got := gitIn(t, canon, "rev-parse", heads+"back"); got != old {
+		t.Errorf("canonical's own branch moved to %s", got)
+	}
+}

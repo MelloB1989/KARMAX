@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -778,7 +777,7 @@ func (f *Fleet) dispatch(ctx context.Context, p ledger.Project, t *ledger.PlanTa
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 	defer cancel()
 	rep, err := f.Run(dctx, RunRequest{Brief: f.planBrief(dctx, p, &was, firstNonEmpty(handoff, was.Handoff)), Repo: firstNonEmpty(t.Repo, p.Repo), From: leadOf(p),
-		Task: id, AdminWork: true, Project: p.ID, Milestone: was.Milestone, Item: was.ID, Skills: was.Skills, Kind: was.Kind}, now)
+		Task: id, AdminWork: true, Project: p.ID, Milestone: was.Milestone, Item: was.ID, Skills: was.Skills, Kind: was.Kind, Branch: was.Branch}, now)
 	if err != nil {
 		// A brief that went out and did not get through closed its task as undelivered; planTaskClosed keeps it named
 		// until undelivered knows whether it landed. Anything else never reached an agent: back as it was.
@@ -1081,7 +1080,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	from, repo := leadOf(p), firstNonEmpty(t.Repo, p.Repo)
 	was := *t
 	id := TaskID(p.ID+" "+t.ID, now)
-	if _, err := f.freshen(dctx, repo, p.ID, cmp.Or(f.fresh.hold, FreshHold)); err != nil { // before a slot is held for it
+	if _, _, err := f.freshStart(dctx, repo, p.ID, t.Branch); err != nil { // before a slot is held for it
 		return false, err
 	}
 	// The pick passes over a slot whose sibling holds another skill of one of these names, as Run's does.
@@ -1117,6 +1116,9 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	}
 	if err == nil {
 		err = f.db.SetTaskRepo(id, repo)
+	}
+	if err == nil {
+		err = f.db.SetTaskStart(id, t.Branch)
 	}
 	if err == nil && len(f.cfg.Skills.Library) > 0 && !f.Sandbox(agent) {
 		err = f.db.SetTaskKind(id, t.Kind)
