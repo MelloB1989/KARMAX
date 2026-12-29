@@ -174,12 +174,13 @@ merge_ranges() { printf '%s,%s\n' "$1" "$2" | tr ',' '\n' | awk 'NF && !seen[$0]
 
 guest_attr() { gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path "fleet/$1" --format 'value(value)' 2>/dev/null || true; }
 
-# wait_ready ID: until the startup script run for config ID reports fleet/ready ok; failed ends it.
+# wait_ready [ID]: until the startup script run for config ID (default: the one the VM's metadata has
+# at the time, which another start may have set) reports fleet/ready ok; failed ends it.
 # Each up or reconfigure sets a new fleet-config-id, so the ready of an earlier run never counts.
 wait_ready() {
   local end=$((SECONDS + wait_secs)) st why n
   while :; do
-    if [ "$(guest_attr config)" = "$1" ]; then
+    if [ "$(guest_attr config)" = "${1:-$(meta_of fleet-config-id)}" ]; then
       st=$(guest_attr ready)
       if [ "$st" = ok ]; then
         n=$(guest_attr note)
@@ -507,7 +508,16 @@ net-down)
   fi
   ;;
 stop) managed; g "${inst[@]}" stop "$name" --zone "$zone" "${proj[@]}" ;;
-start) managed; start_vm "$vm_role" ;;
+start)
+  managed
+  if [ "$vm_role" = devpods ]; then
+    # Ready is what its check says, not that it runs. A new config id, as the VM keeps the ready of its last start.
+    st=$(DRY=TERMINATED gq "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(status)')
+    [ "$st" != TERMINATED ] || g "${inst[@]}" add-metadata "$name" --zone "$zone" "${proj[@]}" --metadata "fleet-config-id=$config_id"
+  fi
+  start_vm "$vm_role"
+  if [ "$vm_role" = devpods ] && [ "$dry" = 0 ]; then wait_ready; fi
+  ;;
 ls)
   g "${inst[@]}" list "${proj[@]}" --filter 'labels.fleet-managed=true' \
     --format 'table(name,labels.fleet-role:label=ROLE,zone.basename(),machineType.basename(),status,networkInterfaces[0].accessConfigs[0].natIP:label=EXTERNAL_IP)'

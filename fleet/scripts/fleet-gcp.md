@@ -134,7 +134,7 @@ pass `--ondemand-fallback` for a spot host you need now, or `up` a host in anoth
   (the operator is alerted after `compute.alert_after`, and a job fails after `compute.queue_timeout`)
   until someone runs `fleet-gcp start NAME` (or the wake command below does). Coming (`fleet/agent-01/builder-wake`): a
   `build_hosts.<name>.wake` command fleetd runs to start a stopped build host when a job needs it. Busy is
-  any of: a running container (a buildx builder is one); a `buildctl`, `docker-buildx` or `buildkitd`
+  any of: a running container (a buildx builder is one), or a docker that runs and does not answer; a `buildctl`, `docker-buildx` or `buildkitd`
   process; `/run/fleet-build.lock` held (`flock /run/fleet-build.lock <build>` on the VM); a session
   of the fleet user over ssh, i.e. any command or shell, which includes the `docker` client of a
   `docker build` or `exec` through the ssh context (fleetd's link master alone, or a port forward, is not one).
@@ -151,14 +151,20 @@ A VM as above for containers that hold people's own access, with no agents and n
 `build_hosts`. Give it fleetd's key alone. Not spot: a chat is not taken away in the middle. What is different:
 
 - **Network:** a container reaches the internet and nothing else: not the metadata server, no private address, no other
-  container, nothing on the host. The rules (`fleet-devpod-net.service`) hold for every bridge, and docker does not start
-  without them. A container on the host's own network (`--network host`) is not held by them: never start one. DNS is
+  container, nothing on the host, and no IPv6. The rules (`fleet-devpod-net.service`) hold for every bridge, and docker
+  does not start without them. Condition: start every container with `--cap-drop ALL`. They are rules for IP: with
+  `NET_RAW` (docker's default) a container can still send its neighbours other frames, such as false ARP. A container on the host's own network (`--network host`) is not held by them: never start one. DNS is
   8.8.8.8 and 1.1.1.1, as a GCE VM's own resolver is the metadata server.
 - **Disk:** docker's data is on an xfs file with project quotas (`/var/lib/docker.xfs`, the disk but 20 GB), and every
   container is held to 5 GB. A volume, a bind mount and the container's log are not in that limit. The file does not grow
   with the disk: make the host new for a larger one.
 - **Updates:** Debian's and Docker's containerd and runc by themselves; docker-ce is held; a kernel from the next start.
-- **No swap and no service account.** `up` fails if any of this does not hold, at every start.
+  So docker-ce gets no security fix until someone lifts the hold, and containerd may come in a new major under it. The
+  package lists are renewed at a random time within 12 hours, counted anew at each start, and an idle stop does not wait
+  for an update: a host that is up for a few hours at a time can stay behind. Update it by hand now and then.
+- **No swap and no service account.** The startup script checks all of this at every start, the 5 GB with
+  a container it makes and removes. If any of it does not hold, it stops the containers and docker, and `up` and `start`
+  (the wake command) fail with the reason: both wait until the host is ready.
 - **`--idle-stop`** counts from the last container's end, so it comes on top of the time after which fleetd ends one.
 
 ## Secrets: what a new runner needs for its agents (no values here)
