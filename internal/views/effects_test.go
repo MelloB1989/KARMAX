@@ -165,6 +165,7 @@ func TestFiltersInEachOther(t *testing.T) {
 		"of two kinds":             {in(2, "a"), ".a { filter: blur(1px); backdrop-filter: blur(1px) blur(1px); }", 6},
 		"a maker's name for one":   {in(2, "a"), ".a { -webkit-backdrop-filter: blur(1px) saturate(2); backdrop-filter: blur(1px) saturate(2); }", 0},
 		"two rules for one":        {in(1, "a b"), ".a { filter: blur(1px) blur(1px) blur(1px); } .b { filter: blur(1px) blur(1px); }", 0},
+		"a short rule after":       {in(2, "a"), ".a { filter: blur(1px) blur(1px) blur(1px); } .a { filter: blur(1px); }", 6},
 		"with styles":              {strings.Repeat(`<div style="filter:blur(1px)">`, 5) + "a" + strings.Repeat("</div>", 5), "", 5},
 		"a style in a rule":        {`<div class="a"><p style="filter:blur(1px)">a</p></div>`, ".a { filter: blur(1px) blur(1px) blur(1px) blur(1px); }", 5},
 		"a box css makes":          {in(1, "a"), ".a { filter: blur(1px) blur(1px); } .a::before { filter: blur(1px) blur(1px) blur(1px); }", 5},
