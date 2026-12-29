@@ -1330,6 +1330,20 @@ func (a *Agent) PullTranscript(ctx context.Context, sid string) (*Transcript, er
 	return tr, nil
 }
 
+// TranscriptSize is how many bytes PullTranscript would copy.
+func (a *Agent) TranscriptSize(ctx context.Context, sid string) (int64, error) {
+	out, err := a.C.Read(ctx, a.readLock("size"), `cd "$HOME/.claude/projects" 2>/dev/null || exit 0
+for f in ./*/"$1".jsonl; do [ -e "$f" ] || exit 0; find "$f" "${f%.jsonl}" -type f -printf '%s\n' 2>/dev/null | awk '{n+=$1} END {printf "%d\n", n}'; exit 0; done`, sid)
+	if err != nil {
+		return 0, err
+	}
+	s := strings.TrimSpace(string(out))
+	if s == "" {
+		return 0, fmt.Errorf("session %s: %w", sid, ErrNoTranscript)
+	}
+	return strconv.ParseInt(s, 10, 64)
+}
+
 // HashTranscript is the sha256 of a session's main transcript, computed in
 // the container — what the archived copy is verified against.
 func (a *Agent) HashTranscript(ctx context.Context, sid string) (string, error) {

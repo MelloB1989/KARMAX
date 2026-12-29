@@ -1650,8 +1650,11 @@ it ends with one line of fleetd's:
 - It is read when the task reports (not at a progress note or a question) and when its session is archived;
   a lead's when a task of its project reports and when the project closes. fleetd keeps it with the task or
   the project, so it stays when the session is gone. Tasks from before fleetd did this show nothing.
-- A skill opened before the task began, in a conversation the task went on in, counts as opened and is
-  marked so. What was opened after the task closed is not counted for it.
+- Only what was opened while the task was open is counted for it. What the same conversation opened on other
+  work of whoever gave the task counts as opened and is marked so; what it opened on somebody else's work, or
+  between tasks, is left out. So is a use without a valid time, or whose name can be no skill's.
+- A report waits at most 15 seconds for all of this, and does not fetch a transcript of more than 64 MiB: that
+  one is read when the session is archived.
 - When a transcript cannot be read, the report says nothing about skills and the result says it is not known.
 
 ## Skills and checks by rule

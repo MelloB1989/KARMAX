@@ -45,7 +45,7 @@ func printSkillsUsed(w io.Writer, s *fleetapi.TaskSkills) {
 	case s == nil:
 		return
 	case s.ReadAt == nil:
-		fmt.Fprintf(w, "skills given: %s (which were opened is not known yet)\n", strings.Join(s.Given, ", "))
+		fmt.Fprintf(w, "skills given: %s (which were opened is not known yet)\n", shownSkills(s.Given))
 		return
 	case len(s.Opened) == 0:
 		fmt.Fprintln(w, "skills opened: none")
@@ -57,12 +57,12 @@ func printSkillsUsed(w io.Writer, s *fleetapi.TaskSkills) {
 		}
 		times := fmt.Sprintf("%d×", u.Times)
 		if u.Early {
-			times += ", and before this task"
+			times += ", and on other work before"
 		}
-		fmt.Fprintf(w, "%s %s  %s, first %s\n", head, u.Skill, times, u.First.Local().Format("2006-01-02 15:04"))
+		fmt.Fprintf(w, "%s %s  %s, first %s\n", head, shownSkill(u.Skill), times, u.First.Local().Format("2006-01-02 15:04"))
 	}
 	if len(s.NotOpened) > 0 {
-		fmt.Fprintf(w, "given but not opened: %s\n", strings.Join(s.NotOpened, ", "))
+		fmt.Fprintf(w, "given but not opened: %s\n", shownSkills(s.NotOpened))
 	}
 }
 

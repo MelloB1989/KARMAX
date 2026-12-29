@@ -7,11 +7,13 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
 func opens(id, skill string, at time.Time) string {
@@ -114,7 +116,7 @@ func (noPull) PullTranscript(context.Context, string) (*agent.Transcript, error)
 func TestSkillsStayWhenTheSessionIsGone(t *testing.T) {
 	t.Parallel()
 	f, b := skillsTask(t)
-	b.transcript["s-agent-03"] = opens("c0", "edit-video", minute(-5)) + opens("c1", "worktrunk", minute(1)) + opens("c2", "worktrunk", minute(9))
+	b.transcript["s-agent-03"] = opens("c1", "worktrunk", minute(1)) + opens("c2", "worktrunk", minute(9))
 	ok(t, f.Done("agent-03", "T1", "done", "", "", minute(5)))
 	f.Tick(t.Context(), minute(10))
 	f.Settle()
@@ -122,9 +124,9 @@ func TestSkillsStayWhenTheSessionIsGone(t *testing.T) {
 		t.Fatalf("the session was not archived: %q", b.snapshotCalls())
 	}
 	delete(b.transcript, "s-agent-03")
-	// edit-video was open already when the task began; what came after its close is not its.
+	// What came after its close is not its.
 	s := skillsNow(t, f, "T1")
-	if opened(s) != "edit-video 0, worktrunk 1" || !s.Opened[0].Early || s.Opened[1].Early || len(s.NotOpened) != 0 {
+	if opened(s) != "worktrunk 1" || s.Opened[0].Early || len(s.NotOpened) != 1 {
 		t.Errorf("%+v", s)
 	}
 }
@@ -132,7 +134,7 @@ func TestSkillsStayWhenTheSessionIsGone(t *testing.T) {
 func TestSubagentsSkillsCount(t *testing.T) {
 	t.Parallel()
 	f, _ := skillsTask(t)
-	ok(t, f.keepSkills(&agent.Transcript{Main: []byte(opens("c1", "worktrunk", minute(1))), Sub: map[string][]byte{
+	ok(t, f.keepSkills(t.Context(), "agent-03", &agent.Transcript{Main: []byte(opens("c1", "worktrunk", minute(1))), Sub: map[string][]byte{
 		"subagents/agent-1.jsonl":     []byte(opens("c2", "edit-video", minute(2))),
 		"subagents/agent-1.meta.json": []byte("{}"),
 	}}, []string{"T1"}, minute(3)))
@@ -225,5 +227,88 @@ func TestAClosedProjectKeepsItsLeadsSkills(t *testing.T) {
 	ok(t, err)
 	if len(pt.LeadSkills) != 1 || pt.LeadSkills[0].Skill != "grilling" {
 		t.Errorf("%+v", pt.LeadSkills)
+	}
+}
+
+// One conversation goes on through the tasks of several people: nobody reads what another's agent opened.
+func TestATaskShowsOnlyItsOwnAndItsAssignersSkills(t *testing.T) {
+	t.Parallel()
+	f, b := skillsTask(t) // T1, the operator's
+	give := func(task, by string, at int) {
+		t.Helper()
+		ok(t, f.Assign(t.Context(), "agent-03", task, by, "", minute(at)))
+	}
+	give("T2", "ram@example.com", 5)
+	give("T3", "operator", 10)
+	give("T1", "operator", 15) // again
+	b.transcript["s-agent-03"] = opens("c0", "none-given", minute(-5)) + opens("c1", "in-t1", minute(1)) + opens("c2", "in-t2", minute(7)) +
+		opens("c3", "in-t3", minute(12)) + opens("c4", "in-t1-again", minute(16))
+	for _, c := range []struct{ task, want string }{
+		{"T1", "in-t1 1, in-t3 0, in-t1-again 1"},
+		{"T2", "in-t2 1"},
+		{"T3", "in-t1 0, in-t3 1, in-t1-again 0"},
+	} {
+		ok(t, f.keepSkills(t.Context(), "agent-03", &agent.Transcript{Main: []byte(b.transcript["s-agent-03"])}, []string{c.task}, minute(20)))
+		if s := skillsNow(t, f, c.task); opened(s) != c.want {
+			t.Errorf("%s: %s; want %s", c.task, opened(s), c.want)
+		}
+	}
+}
+
+// slowBox answers each question late, or not before its asker gives up.
+type slowBox struct {
+	Box
+	asked *atomic.Int32
+}
+
+func (b slowBox) PullTranscript(ctx context.Context, _ string) (*agent.Transcript, error) {
+	b.asked.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestAReportDoesNotWaitForAHugeTranscript(t *testing.T) {
+	t.Parallel()
+	f, b := skillsTask(t)
+	b.transcript["s-agent-03"], b.transcriptSize = opens("c1", "worktrunk", minute(1)), skillsReadMost+1
+	inner, asked := f.box, &atomic.Int32{}
+	f.box = func(n string) Box { return slowBox{inner(n), asked} }
+	ok(t, f.Tell(t.Context(), "agent-03", "operator", "the video is cut", minute(2)))
+	if got := lastReport(t, f, "T1"); asked.Load() != 0 || !strings.Contains(got, "the video is cut") || strings.Contains(got, "not opened") {
+		t.Errorf("fetched %d times, report %q", asked.Load(), got)
+	}
+	if s := skillsNow(t, f, "T1"); s == nil || s.ReadAt != nil {
+		t.Errorf("%+v", s)
+	}
+}
+
+func TestReadingATranscriptEndsAtTheDeadline(t *testing.T) {
+	t.Parallel()
+	f, _ := skillsTask(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	tr := &agent.Transcript{Main: []byte(opens("c1", "worktrunk", minute(1)))}
+	if err := f.keepSkills(ctx, "agent-03", tr, []string{"T1"}, minute(2)); !errors.Is(err, context.Canceled) {
+		t.Errorf("%v", err)
+	}
+	if s := skillsNow(t, f, "T1"); s == nil || s.ReadAt != nil {
+		t.Errorf("half read, and filed: %+v", s)
+	}
+}
+
+func TestALeadsLineTooLongToReadIsPassedOver(t *testing.T) {
+	t.Parallel()
+	f, _, fd, _ := projectFleet(t, shopPlan)
+	body := strings.Repeat("x", leadPieceMax+10) + "\n" + opens("l1", "grilling", minute(1))
+	d := &readingDesk{closeDesk: &closeDesk{fakeDesk: fd, f: f, session: "lead-1", transcripts: map[string]string{"lead-1": body}}}
+	f.SetLeadDesk(d)
+	_, err := f.AddProject(t.Context(), fleetapi.ProjectAdd{ID: "shop", Repo: "shop"}, t0)
+	ok(t, err)
+	f.Settle()
+	_, err = f.db.SetLeadSession("shop", "lead-1")
+	ok(t, err)
+	f.keepLeadSkills(t.Context(), "shop", minute(2))
+	if us, _, err := f.db.SkillUses(ledger.SkillsOfLead, "shop"); err != nil || len(us) != 1 || us[0].Skill != "grilling" {
+		t.Errorf("%+v, %v", us, err)
 	}
 }

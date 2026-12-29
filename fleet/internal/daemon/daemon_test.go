@@ -29,13 +29,14 @@ var t0 = time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
 
 // box is a fake agent container.
 type box struct {
-	mu         sync.Mutex
-	obs        reconcile.Obs
-	transcript map[string]string // sid → body
-	badHash    bool
-	wts        []agent.Worktree
-	calls      []string
-	acked      int
+	mu             sync.Mutex
+	obs            reconcile.Obs
+	transcript     map[string]string // sid → body
+	transcriptSize int64             // what TranscriptSize says at least
+	badHash        bool
+	wts            []agent.Worktree
+	calls          []string
+	acked          int
 	// onStop runs when the session is stopped (Fresh): a message that
 	// landed between the archive and the kill.
 	onStop func(b *box)
@@ -151,6 +152,13 @@ func (b *box) PullTranscript(_ context.Context, sid string) (*agent.Transcript, 
 		return nil, agent.ErrNoTranscript
 	}
 	return &agent.Transcript{Project: "-work", Main: []byte(body), Sub: map[string][]byte{}}, nil
+}
+func (b *box) TranscriptSize(_ context.Context, sid string) (int64, error) {
+	body, ok := b.transcript[sid]
+	if !ok {
+		return 0, agent.ErrNoTranscript
+	}
+	return max(b.transcriptSize, int64(len(body))), nil
 }
 func (b *box) HashTranscript(_ context.Context, sid string) (string, error) {
 	body, ok := b.transcript[sid]

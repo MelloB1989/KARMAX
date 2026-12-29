@@ -22,17 +22,34 @@ type SkillUse struct {
 // elsewhere is a source somebody works on.
 var skillFile = regexp.MustCompile(`(?:^|/)\.claude/(?:.*/)?skills/([A-Za-z0-9][A-Za-z0-9._-]*)/SKILL\.md$`)
 
+// skillNamed is what a skill can be called, a plugin's (tools:go-test) and a folder's (apps/web:deploy) too. An agent writes
+// its transcript, so anything else in the place of a name is no skill.
+var skillNamed = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+
+const (
+	maxCallID = 200      // bytes of a tool call's id
+	maxLine   = 64 << 20 // of a transcript's line: a longer one is passed over
+)
+
 // quoted is what a shell does not take apart.
 var quoted = regexp.MustCompile(`'[^']*'|"[^"]*"`)
 
 // Skills reads from a transcript (.jsonl) which skills were opened. failed are the tool calls that ended in an error:
-// what they were to open was not opened, also when the call is in a part of the transcript read before.
+// what they were to open was not opened, also when the call is in a part of the transcript read before. A use without a
+// valid time is left out: nobody can say whose it is.
 func Skills(r io.Reader) (uses []SkillUse, failed []string, _ error) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 256<<10), 64<<20)
-	for sc.Scan() {
+	br := bufio.NewReaderSize(r, 256<<10)
+	var buf []byte
+	for {
+		text, err := nextLine(br, &buf)
+		if err != nil && err != io.EOF {
+			return nil, nil, err
+		}
+		if err == io.EOF && len(text) == 0 {
+			return uses, failed, nil
+		}
 		var l line
-		if json.Unmarshal(sc.Bytes(), &l) != nil || l.Type != "assistant" && l.Type != "user" {
+		if json.Unmarshal(text, &l) != nil || l.Type != "assistant" && l.Type != "user" {
 			continue
 		}
 		var blocks []struct {
@@ -48,12 +65,12 @@ func Skills(r io.Reader) (uses []SkillUse, failed []string, _ error) {
 			} `json:"input"`
 		}
 		_ = json.Unmarshal(l.Message.Content, &blocks) // a block of another shape is none of these; the others are read
-		at, _ := time.Parse(time.RFC3339Nano, l.Timestamp)
+		at, badTime := time.Parse(time.RFC3339Nano, l.Timestamp)
 		for _, b := range blocks {
-			if b.Type == "tool_result" && b.IsError {
+			if b.Type == "tool_result" && b.IsError && b.Result != "" && len(b.Result) <= maxCallID {
 				failed = append(failed, b.Result)
 			}
-			if b.Type != "tool_use" {
+			if b.Type != "tool_use" || badTime != nil || at.Unix() <= 0 || len(b.ID) > maxCallID {
 				continue
 			}
 			var names []string
@@ -66,13 +83,33 @@ func Skills(r io.Reader) (uses []SkillUse, failed []string, _ error) {
 				names = skillsRead(l.Cwd, b.Input.Command)
 			}
 			for _, n := range names {
-				if n != "" {
+				if skillNamed.MatchString(n) {
 					uses = append(uses, SkillUse{Call: cmp.Or(b.ID, l.Timestamp), Skill: n, At: at})
 				}
 			}
 		}
 	}
-	return uses, failed, sc.Err()
+}
+
+// nextLine is the next line, in buf when it is a long one; empty, without an error, when it is longer than maxLine.
+func nextLine(br *bufio.Reader, buf *[]byte) ([]byte, error) {
+	*buf = (*buf)[:0]
+	for long := false; ; {
+		part, err := br.ReadSlice('\n')
+		if err != bufio.ErrBufferFull && len(*buf) == 0 && !long {
+			return part, err
+		}
+		if long = long || len(*buf)+len(part) > maxLine; !long {
+			*buf = append(*buf, part...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if long {
+			return nil, err
+		}
+		return *buf, err
+	}
 }
 
 func skillAt(dir, file string) []string {

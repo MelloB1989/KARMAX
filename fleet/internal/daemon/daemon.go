@@ -43,6 +43,7 @@ import (
 // *agent.Agent is the real one.
 type Box interface {
 	archive.Source
+	TranscriptSize(ctx context.Context, sid string) (int64, error)
 	archive.Sink
 	Observe(ctx context.Context, now time.Time) (reconcile.Obs, error)
 	AckEvents(ctx context.Context) error
@@ -1326,7 +1327,7 @@ func (f *Fleet) archiveSession(ctx context.Context, name string, b Box, st recon
 		Worktrees: string(wts), ArchiveID: m.ID}); err != nil {
 		f.Log("ledger: end session %s: %v", sid, err)
 	}
-	f.skillsAtArchive(name, task, src.tr, m.Started, now)
+	f.skillsAtArchive(ctx, name, task, src.tr, m.Started, now)
 	f.event(name, "fleet.archive", sid, map[string]any{"id": m.ID, "kept_worktrees": len(m.KeptWorktrees())})
 	return m, nil
 }

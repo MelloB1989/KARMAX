@@ -8,8 +8,8 @@ import (
 )
 
 // skill_uses is every time a task's agent, or a project's lead, opened a skill, from its sessions' transcripts: it stays
-// when those are gone. early is a use from before the task, in the conversation it went on in. skill_looks is when a
-// transcript was last read for it: without a row nothing is known.
+// when those are gone. early is a use from the same conversation while it was on other work of whoever gave the task.
+// skill_looks is when a transcript was last read for it: without a row nothing is known.
 const skillUsesSchema = `
 CREATE TABLE IF NOT EXISTS skill_uses (kind TEXT NOT NULL, ref TEXT NOT NULL, call TEXT NOT NULL, skill TEXT NOT NULL,
   at INTEGER NOT NULL, early INTEGER NOT NULL, PRIMARY KEY (kind, ref, call, skill));
@@ -23,8 +23,8 @@ const (
 )
 
 // KeepSkillUses files what was read of a transcript at now. A use filed before is not filed twice; one whose call
-// failed is dropped.
-func (db *DB) KeepSkillUses(kind, ref string, uses []observe.SkillUse, failed []string, began, now time.Time) error {
+// failed is dropped. early says of a use that it is not from the work itself.
+func (db *DB) KeepSkillUses(kind, ref string, uses []observe.SkillUse, failed []string, early func(observe.SkillUse) bool, now time.Time) error {
 	tx, err := db.sql.Begin()
 	if err != nil {
 		return err
@@ -32,7 +32,7 @@ func (db *DB) KeepSkillUses(kind, ref string, uses []observe.SkillUse, failed []
 	defer tx.Rollback()
 	for _, u := range uses {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO skill_uses(kind, ref, call, skill, at, early) VALUES(?,?,?,?,?,?)`,
-			kind, ref, u.Call, u.Skill, u.At.Unix(), u.At.Unix() < began.Unix()); err != nil {
+			kind, ref, u.Call, u.Skill, u.At.Unix(), early(u)); err != nil {
 			return err
 		}
 	}
@@ -48,8 +48,8 @@ func (db *DB) KeepSkillUses(kind, ref string, uses []observe.SkillUse, failed []
 	return tx.Commit()
 }
 
-// SkillCount is how often a skill was opened, and when first. Early says it was open before the task began; Times does
-// not count that.
+// SkillCount is how often a skill was opened, and when first. Early says it was opened on other work in the same
+// conversation; Times does not count that.
 type SkillCount struct {
 	Skill string
 	First time.Time
@@ -81,16 +81,34 @@ func (db *DB) SkillUses(kind, ref string) (out []SkillCount, read time.Time, _ e
 	return out, time.Unix(at.Int64, 0), rows.Err()
 }
 
-// TaskSpan is from when a task was first open until when it was last; ended is zero while it is open.
-func (db *DB) TaskSpan(task string) (began, ended time.Time, _ error) {
-	var from, to sql.NullInt64
-	var open int
-	err := db.sql.QueryRow(`SELECT min(began), max(ended), count(*)-count(ended) FROM work_spans WHERE kind='task' AND ref=?`, task).Scan(&from, &to, &open)
-	if from.Valid {
-		began = time.Unix(from.Int64, 0)
+// AgentSpans is when the tasks now or last on an agent were open, and task's own wherever it was, with who gave each.
+func (db *DB) AgentSpans(agent, task string) (out []TaskSpan, _ error) {
+	rows, err := db.sql.Query(`SELECT t.id, COALESCE(t.assigner,''), w.began, w.ended FROM tasks t JOIN work_spans w ON w.kind='task' AND w.ref=t.id
+		WHERE t.agent=? OR t.id=?`, agent, task)
+	if err != nil {
+		return nil, err
 	}
-	if to.Valid && open == 0 {
-		ended = time.Unix(to.Int64, 0)
+	defer rows.Close()
+	for rows.Next() {
+		var s TaskSpan
+		var began int64
+		var ended sql.NullInt64
+		if err := rows.Scan(&s.Task, &s.Assigner, &began, &ended); err != nil {
+			return nil, err
+		}
+		s.Began, s.Ended = time.Unix(began, 0), fromUnix(ended)
+		out = append(out, s)
 	}
-	return began, ended, err
+	return out, rows.Err()
+}
+
+// TaskSpan is one time a task was open; Ended is zero while it is.
+type TaskSpan struct {
+	Task, Assigner string
+	Began, Ended   time.Time
+}
+
+// Has says that the task was open at a time, to the second as the ledger keeps it.
+func (s TaskSpan) Has(at time.Time) bool {
+	return at.Unix() >= s.Began.Unix() && (s.Ended.IsZero() || at.Unix() <= s.Ended.Unix())
 }

@@ -246,6 +246,12 @@ func TestTranscriptScriptsForReal(t *testing.T) {
 	if tr.Project != "-work" || string(tr.Main) != "{\"a\":1}\n" || string(tr.Sub["subagents/agent-x.jsonl"]) != "{\"b\":2}\n" {
 		t.Fatalf("pulled %+v", tr)
 	}
+	if n, err := l.a.TranscriptSize(ctx, "s1"); err != nil || n != 16 {
+		t.Fatalf("size = %d, %v", n, err)
+	}
+	if _, err := l.a.TranscriptSize(ctx, "s2"); !errors.Is(err, ErrNoTranscript) {
+		t.Fatalf("size of none: %v", err)
+	}
 	h, err := l.a.HashTranscript(ctx, "s1")
 	if err != nil || h != "e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c" {
 		t.Fatalf("hash = %q, %v", h, err)

@@ -45,10 +45,21 @@ func shortTime(secs int64) string {
 	}
 }
 
+// shownSkill is a skill's name for a terminal: it is from an agent's transcript.
+func shownSkill(name string) string { return cut(printable(name), 80) }
+
+func shownSkills(names []string) string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = shownSkill(n)
+	}
+	return strings.Join(out, ", ")
+}
+
 func openedNames(us []fleetapi.SkillUse) string {
 	var out []string
 	for _, u := range us {
-		out = append(out, u.Skill)
+		out = append(out, shownSkill(u.Skill))
 	}
 	return strings.Join(out, ", ")
 }
@@ -93,7 +104,7 @@ func printProjectTime(w io.Writer, t fleetapi.ProjectTime, zone *time.Location) 
 			if k.Skills != nil && k.Skills.ReadAt != nil {
 				opened = cmp.Or(openedNames(k.Skills.Opened), "none")
 				if len(k.Skills.NotOpened) > 0 {
-					not = append(not, cut(fmt.Sprintf("  %s: %s", cut(name, 27), strings.Join(k.Skills.NotOpened, ", ")), 80))
+					not = append(not, cut(fmt.Sprintf("  %s: %s", cut(name, 27), shownSkills(k.Skills.NotOpened)), 80))
 				}
 			}
 			fmt.Fprintf(w, "%-27s %7s %7s %7s %7d  %s\n", cut(name, 27), shortTime(k.Queued), shortTime(k.Worked), shortTime(k.Waited), k.Reworks, cut(opened, 19))

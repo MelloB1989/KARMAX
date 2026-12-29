@@ -24,6 +24,7 @@ func (b noBox) err() error { return fmt.Errorf("%s: %w", b.name, errNoBox) }
 func (b noBox) PullTranscript(context.Context, string) (*agent.Transcript, error) {
 	return nil, b.err()
 }
+func (b noBox) TranscriptSize(context.Context, string) (int64, error)  { return 0, b.err() }
 func (b noBox) HashTranscript(context.Context, string) (string, error) { return "", b.err() }
 func (b noBox) Worktrees(context.Context) ([]agent.Worktree, error)    { return nil, b.err() }
 func (b noBox) PushTranscript(context.Context, string, *agent.Transcript) error {

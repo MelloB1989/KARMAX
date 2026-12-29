@@ -24,6 +24,10 @@ func TestSkillsReadsWhatWasOpened(t *testing.T) {
 		{"Skill", `{"skill":"/go-test","args":"x"}`, "go-test"},
 		{"Skill", `{"skill":"tools:go-test"}`, "tools:go-test"},
 		{"Skill", `{}`, ""},
+		{"Skill", `{"skill":"apps/web:deploy"}`, "apps/web:deploy"},
+		{"Skill", `{"skill":"go-test\nskills opened: x"}`, ""},
+		{"Skill", `{"skill":"x\u001b[2J"}`, ""},
+		{"Skill", `{"skill":"` + strings.Repeat("a", 129) + `"}`, ""},
 		{"Read", `{"file_path":"` + dir + `/go-test/SKILL.md"}`, "go-test"},
 		{"Read", `{"file_path":".claude/skills/go-test/SKILL.md"}`, "go-test"},
 		{"Read", `{"file_path":"/home/op/.claude/plugins/cache/tools/1.0/skills/go-test/SKILL.md"}`, "go-test"},
@@ -62,5 +66,31 @@ func TestSkillsNamesTheCallsThatFailed(t *testing.T) {
 `))
 	if err != nil || !slices.Equal(failed, []string{"c1"}) {
 		t.Fatalf("%q, %v", failed, err)
+	}
+}
+
+func TestSkillsPassesOverWhatItCannotUse(t *testing.T) {
+	t.Parallel()
+	good := toolLine("c1", "Skill", `{"skill":"go-test"}`)
+	for name, first := range map[string]string{
+		"a broken time":      strings.Replace(toolLine("c0", "Skill", `{"skill":"postgres"}`), "2026-03-02T09:00:00.000Z", "broken", 1),
+		"no time":            strings.Replace(toolLine("c0", "Skill", `{"skill":"postgres"}`), "2026-03-02T09:00:00.000Z", "", 1),
+		"the year 1":         strings.Replace(toolLine("c0", "Skill", `{"skill":"postgres"}`), "2026-03-02", "0001-01-01", 1),
+		"a call's huge id":   toolLine(strings.Repeat("c", maxCallID+1), "Skill", `{"skill":"postgres"}`),
+		"a line of 64 MiB":   strings.Repeat("x", maxLine+1),
+		"a line of 1 MiB":    strings.Repeat("x", 1<<20),
+		"a line in two bits": strings.Repeat("x", 256<<10),
+		"an empty line":      "",
+	} {
+		for _, end := range []string{"", "\n"} {
+			uses, _, err := Skills(strings.NewReader(first + "\n" + good + end))
+			if err != nil || len(uses) != 1 || uses[0].Skill != "go-test" {
+				t.Errorf("%s: %+v, %v", name, uses, err)
+			}
+		}
+	}
+	long := toolLine("c1", "Skill", `{"skill":"go-test","args":"`+strings.Repeat("x", 1<<20)+`"}`)
+	if uses, _, err := Skills(strings.NewReader(long + "\n" + good)); err != nil || len(uses) != 2 {
+		t.Errorf("a use in a long line: %d uses, %v", len(uses), err)
 	}
 }
