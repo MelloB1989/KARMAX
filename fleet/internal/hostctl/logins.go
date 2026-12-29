@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/outbound"
@@ -45,6 +46,10 @@ func GiveLogin(cfg *config.Config, agent, token string) error {
 	}
 	file := filepath.Join(dir, agent)
 	if token == "" {
+		// It is remembered that the agent had one: see LeftOut.
+		if err := os.WriteFile(file+takenSuffix, nil, 0o600); err != nil {
+			return err
+		}
 		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -58,10 +63,42 @@ func GiveLogin(cfg *config.Config, agent, token string) error {
 	if err = errors.Join(err, tmp.Close()); err == nil {
 		err = os.Rename(tmp.Name(), file)
 	}
-	if err != nil {
-		os.Remove(tmp.Name())
+	if err == nil {
+		_ = os.Remove(file + takenSuffix) // GivenLogin counts before it
+		return nil
 	}
+	os.Remove(tmp.Name())
 	return err
+}
+
+// takenSuffix ends the name of the empty file that says an agent had a person's token, which was taken away.
+const takenSuffix = ".taken"
+
+// GivenLogins are the agents with a login given to them, and those from whom one was taken.
+func GivenLogins(cfg *config.Config) (given, taken []string) {
+	files, _ := filepath.Glob(filepath.Join(LoginDir(cfg), "*"))
+	for _, f := range files {
+		if n, ok := strings.CutSuffix(filepath.Base(f), takenSuffix); ok {
+			taken = append(taken, n)
+		} else {
+			given = append(given, n)
+		}
+	}
+	return given, taken
+}
+
+// LeftOut says that an agent has no login now, because the person's token it
+// had was taken away and env, the env file, has none of its own. The render
+// goes on without it. One that never had such a token fails the render, as a mistake in the settings.
+func LeftOut(cfg *config.Config, env map[string]string, agent string) bool {
+	if strings.TrimSpace(env[cfg.Agents[agent].TokenEnv]) != "" {
+		return false
+	}
+	if v, err := GivenLogin(cfg, agent); v != "" || err != nil {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(LoginDir(cfg), agent+takenSuffix))
+	return err == nil
 }
 
 // RenderedLogin is what an agent logs in with since the last render.
@@ -82,10 +119,12 @@ func withLogins(cfg *config.Config, env map[string]string) (*config.Config, map[
 		if err != nil {
 			return nil, nil, fmt.Errorf("the Claude token given to %s: %w", n, err)
 		}
+		a := c.Agents[n]
 		if token == "" {
+			a.LeftOut = LeftOut(cfg, env, n)
+			c.Agents[n] = a
 			continue
 		}
-		a := c.Agents[n]
 		a.TokenEnv = "claude-login/" + n // no variable's name
 		c.Agents[n], e[a.TokenEnv] = a, token
 	}

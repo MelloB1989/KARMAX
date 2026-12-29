@@ -115,8 +115,13 @@ fleetctl claude-tokens free asha@example.com        # agent-03 has its own token
 - fleetd writes the value to `claude-logins/<agent>` in its state folder, 0600, for the render, which puts it into the agent's env file as it
   does every login. A command, a message or a log never has it. A backup of the state folder has these files.
 - A token that is replaced: the agent gets the new one with the next render and up. One that is removed, or whose owner gives a new one
-  without being told, is taken from the agent, which then needs its own `token_env` again. fleetd tells the admin who gave it, and
-  the one who removed it, with the name of the agent. **The agent's container has the old token until `render` and `up`:** `DELETE` does not end it.
+  without being told, is taken from the agent, which then logs in with its own `token_env`. fleetd tells the admin who gave it, and
+  the one who removed it, with the name of the agent. **A token that is taken away ends at once in its owner's devpod, and on an agent at the
+  next `render` and `up`:** `DELETE` does not end it there.
+- An agent whose token is taken away and that has no `token_env` of its own shows as signed out at once and gets no new tasks; a task that
+  runs on it goes on. `render` leaves it out, with a line that says so, and renders all others as before; `up` leaves its container and its
+  volumes as they are, **with the old token in it** until you remove the container or give the agent a login and run `render` and `up`. An
+  agent that never had a person's token must have its `token_env`, as before, or the render fails.
 - When Anthropic refuses the token, the agent is signed out as with any login that is dead.
 
 # Shared work

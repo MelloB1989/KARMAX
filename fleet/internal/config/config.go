@@ -456,6 +456,8 @@ type Agent struct {
 	// of the operator's code, accounts or credentials in its container
 	// (docs/superpowers/specs/2026-10-25-fleetctl-tui-access-design.md, 2).
 	Sandbox bool `yaml:"sandbox"`
+	// LeftOut is for the render alone: the agent's login was a person's token, which was taken away, and it has no other (hostctl.LeftOut).
+	LeftOut bool `yaml:"-"`
 }
 
 // The voices of an agent's own terminal text. What leaves a session (messages,

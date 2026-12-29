@@ -219,3 +219,115 @@ func TestFleetdSettlesTheLoginsAsItStarts(t *testing.T) {
 	r.cfg.Agents["agent-05"] = a
 	r.refuses(t, "bela@example.com", "agent-05", http.StatusConflict, "sandbox")
 }
+
+// leftOut gives agent-05, which has no login of its own, asha's token, renders it and takes the token away again.
+func leftOut(t *testing.T, before func(r *tokenFleet)) *tokenFleet {
+	t.Helper()
+	r := newLoginFleet(t)
+	if err := os.WriteFile(r.cfg.EnvFile, []byte("O=own-o\nT3=own-3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.put(t, "asha@example.com", true, t0)
+	if err := r.GiveClaudeToken("asha@example.com", "agent-05", "op@example.com", t0); err != nil {
+		t.Fatal(err)
+	}
+	r.render(t)
+	r.checkLeftOut(t0)
+	if !r.deadLogin("agent-05").Since().IsZero() {
+		t.Fatal("signed out with a token")
+	}
+	if before != nil {
+		before(r)
+	}
+	if err := r.RemoveClaudeToken(context.Background(), "asha@example.com", "eve@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// A token that is taken away must not keep the others from being rendered.
+func TestAnAgentWhoseTokenIsTakenAwayIsLeftOut(t *testing.T) {
+	r := leftOut(t, nil)
+	if !r.told(t, "op@example.com", "agent-05", "no other login", "no new tasks") {
+		t.Error("the admin is not told")
+	}
+	if signedRow(t, r.Fleet, "agent-05").SignedOut.IsZero() || !signedRow(t, r.Fleet, "agent-03").SignedOut.IsZero() {
+		t.Error("agent-05 is to show as signed out, and it alone")
+	}
+	if err := r.Assign(t.Context(), "agent-05", "T1", "ram@example.com", "", t0); !errors.Is(err, ErrConflict) {
+		t.Errorf("it gets a task: %v", err)
+	}
+	out, err := r.Render()
+	if err != nil || strings.Contains(out, madeUpMark) || !strings.Contains(out, "agent-05: LEFT OUT") || strings.Contains(out, "agent-03: LEFT OUT") {
+		t.Fatalf("%s %v", out, err)
+	}
+	if hostctl.RenderedLogin(r.cfg, "agent-03") != "own-3" || hostctl.RenderedLogin(r.cfg, "agent-05") != "" {
+		t.Error("the others are not rendered, or it is")
+	}
+
+	// fleetd started anew knows it still.
+	f, err := New(r.cfg, r.db, r.box, r.push, r.notify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Shutdown)
+	if f.deadLogin("agent-05").Gone.IsZero() {
+		t.Error("forgotten by a restart")
+	}
+
+	// A login of its own lets it back once it is rendered, not before.
+	if err := os.WriteFile(r.cfg.EnvFile, []byte("O=own-o\nT3=own-3\nT5=own-5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.checkLeftOut(t0.Add(time.Minute))
+	if r.deadLogin("agent-05").Gone.IsZero() {
+		t.Error("let go before the render")
+	}
+	r.render(t)
+	r.checkLeftOut(t0.Add(2 * time.Minute))
+	if !signedRow(t, r.Fleet, "agent-05").SignedOut.IsZero() || hostctl.RenderedLogin(r.cfg, "agent-05") != "own-5" {
+		t.Error("it has a login, and is still held")
+	}
+	if err := r.Assign(t.Context(), "agent-05", "T1", "ram@example.com", "", t0.Add(3*time.Minute)); err != nil {
+		t.Error(err)
+	}
+}
+
+// Another person's token lets it back as well.
+func TestALeftOutAgentGetsAnothersToken(t *testing.T) {
+	r := leftOut(t, nil)
+	if _, err := r.Render(); err != nil {
+		t.Fatal(err)
+	}
+	r.put(t, "bela@example.com", true, t0)
+	if err := r.GiveClaudeToken("bela@example.com", "agent-05", "op@example.com", t0); err != nil {
+		t.Fatal(err)
+	}
+	r.render(t)
+	r.checkLeftOut(t0)
+	if !r.deadLogin("agent-05").Since().IsZero() || hostctl.RenderedLogin(r.cfg, "agent-05") != madeUpToken("bela") {
+		t.Error("still left out")
+	}
+}
+
+// What runs on it goes on: its container has the token yet, and nothing takes the task away.
+func TestATokenTakenAwayWhileATaskRunsOnItsAgent(t *testing.T) {
+	r := leftOut(t, func(r *tokenFleet) {
+		if err := r.Assign(t.Context(), "agent-05", "T1", "ram@example.com", "", t0); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if _, err := r.Render(); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		r.Tick(t.Context(), t0.Add(time.Duration(i+1)*time.Minute))
+	}
+	row := signedRow(t, r.Fleet, "agent-05")
+	if row.Task != "T1" || row.SignedOut.IsZero() {
+		t.Errorf("%+v", row)
+	}
+	if err := r.Assign(t.Context(), "agent-05", "T2", "ram@example.com", "", t0.Add(5*time.Minute)); !errors.Is(err, ErrConflict) {
+		t.Errorf("it gets another task: %v", err)
+	}
+}

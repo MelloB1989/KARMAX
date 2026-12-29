@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
+	"github.com/MelloB1989/karmax/fleet/internal/outbound"
+	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
 
 // A person's Claude token as the fixed login of one agent, at an admin's word
@@ -127,6 +129,7 @@ func (f *Fleet) TakeClaudeToken(login, by string) (agent string, err error) {
 	if agent == "" {
 		return "", &ClaudeTokenError{Status: http.StatusNotFound, Code: "no_token", Text: "no agent has a token of that name"}
 	}
+	f.checkLeftOut(time.Now())
 	f.Log("claude token of %s: %s has it no more from the next render and up on, by %s", login, agent, by)
 	return agent, nil
 }
@@ -170,7 +173,8 @@ func (f *Fleet) loginRemoved(login, by string, now time.Time) {
 		f.tellGranter(by, fmt.Sprintf("The Claude token of %s was removed, but fleetd could not take it from the agent that may have it: look in %s, and restart fleetd.", login, hostctl.LoginDir(f.cfg)), now)
 		return
 	}
-	text := fmt.Sprintf("The Claude token of %s was removed by %s. %s has it as its login until you run %s; then it logs in with its own token_env, which must be set.", login, by, l.Agent, howToRoll)
+	f.checkLeftOut(now)
+	text := fmt.Sprintf("The Claude token of %s was removed by %s. It was the login of %s. %s", login, by, l.Agent, f.thenLogsIn(l.Agent))
 	f.tellGranter(by, text, now)
 	if !strings.EqualFold(l.By, by) {
 		f.tellGranter(l.By, text, now)
@@ -191,14 +195,17 @@ func (f *Fleet) loginReplaced(t ledger.ClaudeToken, value string, now time.Time)
 	if no := f.mayLogIn(t); no != nil {
 		value = ""
 		f.logErr("the login of "+l.Agent, f.db.RemoveClaudeLogin(t.Login))
-		text = fmt.Sprintf("%s gave a new Claude token, which %s does not get: %v. It has the one before until you run %s; then it logs in with its own token_env, which must be set.", t.Login, l.Agent, no, howToRoll)
+		text = fmt.Sprintf("%s gave a new Claude token, which %s does not get: %v. ", t.Login, l.Agent, no)
 	} else if err = f.db.AddClaudeTokenUse(ledger.ClaudeTokenUse{At: now, Login: t.Login, Task: l.Agent, Via: viaAgent}); err != nil {
 		f.Log("claude token of %s: its use could not be recorded, so %s does not get it: %v", t.Login, l.Agent, err)
-		value = ""
+		value, text = "", fmt.Sprintf("%s gave a new Claude token, and fleetd could not record its use for %s: give it again. ", t.Login, l.Agent)
 	}
 	if err := hostctl.GiveLogin(f.cfg, l.Agent, value); err != nil {
 		f.Log("claude token of %s: it cannot be written for %s: %v", t.Login, l.Agent, err)
 		text = fmt.Sprintf("%s gave a new Claude token, and fleetd could not write it for %s, which has it as its login: see fleetd's log.", t.Login, l.Agent)
+	} else if value == "" {
+		f.checkLeftOut(now)
+		text += f.thenLogsIn(l.Agent)
 	}
 	f.tellGranter(l.By, text, now)
 }
@@ -244,12 +251,60 @@ func (f *Fleet) settleClaudeLogins(now time.Time) {
 			f.Log("claude token of %s: the login of %s stays as it was: %v", l.Login, l.Agent, err)
 		}
 	}
-	files, _ := filepath.Glob(filepath.Join(hostctl.LoginDir(f.cfg), "*"))
-	for _, file := range files {
-		if agent := filepath.Base(file); !want[agent] {
+	given, _ := hostctl.GivenLogins(f.cfg)
+	for _, agent := range given {
+		if !want[agent] {
 			f.logErr("the login given to "+agent, hostctl.GiveLogin(f.cfg, agent, ""))
 		}
 	}
+	f.checkLeftOut(now)
+}
+
+// checkLeftOut holds each agent whose login was taken away and that has no
+// other: it is signed out and gets no new task, until a render gave it a login.
+// A task that runs on it goes on, on the login its container has.
+func (f *Fleet) checkLeftOut(now time.Time) {
+	_, taken := hostctl.GivenLogins(f.cfg)
+	held := func(agent string) bool { return !f.deadLogin(f.cfg.Agents[agent].Account).Gone.IsZero() }
+	var look []string
+	for _, n := range f.cfg.AgentNames() {
+		if held(n) || slices.Contains(taken, n) {
+			look = append(look, n)
+		}
+	}
+	if len(look) == 0 {
+		return
+	}
+	env, err := outbound.ReadEnv(f.cfg.EnvFile)
+	if err != nil {
+		f.Log("env file: %v", err) // nothing is held or let go on a guess
+		return
+	}
+	for _, n := range look {
+		account := f.cfg.Agents[n].Account
+		switch out := hostctl.LeftOut(f.cfg, env, n); {
+		case out && !held(n):
+			f.editLogin(account, func(d *reconcile.DeadLogin) { d.Gone = now })
+			f.event(n, "fleet.signed_out", "", map[string]string{"account": account, "why": "its login was taken away"})
+			f.Log("%s: the Claude token it logged in with was taken away, and it has no other: it gets no new tasks", n)
+		case !out && held(n):
+			login, err := hostctl.GivenLogin(f.cfg, n)
+			if login == "" {
+				login = strings.TrimSpace(env[f.cfg.Agents[n].TokenEnv])
+			}
+			if err == nil && login != "" && login == hostctl.RenderedLogin(f.cfg, n) {
+				f.loginBack(f.bgCtx(), account, func(d *reconcile.DeadLogin) { d.Gone = time.Time{} }, now)
+			}
+		}
+	}
+}
+
+// thenLogsIn says what an agent does without the person's token it had, from the next render and up on.
+func (f *Fleet) thenLogsIn(agent string) string {
+	if env, err := outbound.ReadEnv(f.cfg.EnvFile); err == nil && hostctl.LeftOut(f.cfg, env, agent) {
+		return "It has no other login: it gets no new tasks, a task that runs on it goes on, and the render leaves it out until it has one. Its container keeps the old token until then, or until you remove it."
+	}
+	return "It logs in with that token until you run " + howToRoll + ", and then with its own token_env."
 }
 
 // PersonsLogin says that an agent logs in with a person's own token, or will

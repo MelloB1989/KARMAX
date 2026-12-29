@@ -1,7 +1,9 @@
 package render
 
 import (
+	"bytes"
 	"encoding/base64"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -131,6 +133,59 @@ func TestRenderNeedsEveryToken(t *testing.T) {
 	err := Render(cfg(t), short, filepath.Join(t.TempDir(), "r"))
 	if err == nil || !strings.Contains(err.Error(), "CLAUDE_TOKEN_AGENT_01") || strings.Contains(err.Error(), "sk-ant") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// An agent whose login was taken away keeps nobody else from being rendered. up must neither
+// make its container nor take it for an orphan, so its service stays, under a profile.
+func TestRenderLeavesOutAnAgentWithoutALogin(t *testing.T) {
+	c, dir := cfg(t), filepath.Join(t.TempDir(), "r")
+	if err := Render(c, env, dir); err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.ReadFile(filepath.Join(dir, "agents", "agent-01.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := c.Agents["agent-02"]
+	a.LeftOut = true
+	c.Agents["agent-02"] = a
+	short := maps.Clone(env)
+	delete(short, "CLAUDE_TOKEN_AGENT_02")
+	if err := Render(c, short, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "agents", "agent-02.env")); !os.IsNotExist(err) {
+		t.Errorf("the login it had is kept: %v", err)
+	}
+	if again, err := os.ReadFile(filepath.Join(dir, "agents", "agent-01.env")); err != nil || !bytes.Equal(again, other) {
+		t.Errorf("another agent's env file changed: %v", err)
+	}
+	b, err := Compose(c, "kali", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			ContainerName string   `yaml:"container_name"`
+			Profiles      []string `yaml:"profiles"`
+			EnvFile       []string `yaml:"env_file"`
+		}
+		Volumes map[string]any
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if s := doc.Services["agent-02"]; s.ContainerName != c.Agents["agent-02"].Container || !slices.Equal(s.Profiles, []string{LeftOutProfile}) || len(s.EnvFile) != 0 {
+		t.Errorf("its service: %+v", s)
+	}
+	if s := doc.Services["agent-01"]; len(s.Profiles) != 0 || len(s.EnvFile) == 0 {
+		t.Errorf("another's service: %+v", s)
+	}
+	for _, v := range []string{"agent-02-home", "agent-02-work"} {
+		if _, ok := doc.Volumes[v]; !ok {
+			t.Errorf("no volume %s", v)
+		}
 	}
 }
 

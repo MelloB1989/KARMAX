@@ -46,7 +46,7 @@ func claudeTokensCmd(args []string) error {
 		if err := c.do("DELETE", claudeTokensPath+"/"+url.PathEscape(pos[0])+"/agent", nil, &did); err != nil {
 			return err
 		}
-		fmt.Printf("%s logs in with its own token_env", did.Agent)
+		fmt.Printf("%s logs in with its own token_env, or is left out when that is not set,", did.Agent)
 	default:
 		return errors.New(claudeTokensUse)
 	}
