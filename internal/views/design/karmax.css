@@ -196,6 +196,7 @@ header > .k-number { margin-top: var(--k-space-9); }
 .k-list p { font-size: var(--k-size-sm); color: var(--k-muted); text-wrap: pretty; }
 .k-list .k-off b { color: var(--k-quiet); font-weight: 400; }
 .k-end { margin-left: auto; color: var(--k-quiet); font-size: var(--k-size-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.k-list > li > .k-badge:last-child { margin-left: auto; }
 .k-end.k-strong { color: var(--k-text); font-size: var(--k-size-md); font-weight: 500; letter-spacing: -.01em; }
 .k-tick { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--k-radius-md); background: var(--k-well); }
 .k-tick.k-done, .k-off > .k-tick { background: color-mix(in srgb, var(--k-done) 22%, var(--k-raised)); }
@@ -338,3 +339,12 @@ header > .k-number { margin-top: var(--k-space-9); }
 p + .k-parts, p + .k-plot, p + .k-bars, p + .k-columns, p + .k-ring, p + .k-heat, p + .k-progress { margin-top: var(--k-space-4); }
 header > p + .k-parts, header > p + .k-plot { margin-top: var(--k-space-7); }
 .k-plot + .k-legend, .k-heat + .k-legend, .k-bars + .k-legend { margin-top: var(--k-space-4); }
+
+/* A phone that is set to less motion: a view's own animations go to their last
+   picture at once, for one that only stopped could leave a part unseen. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important;
+    transition: none !important;
+  }
+}

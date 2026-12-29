@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	stdhtml "html"
 	"image"
 	_ "image/jpeg" // read the size of a jpeg
 	_ "image/png"  // read the size of a png
@@ -83,11 +84,16 @@ func Check(html, css string) error {
 	if len(r.Reasons) > 0 {
 		return r
 	}
+	p := &page{src: html, r: r}
 	if checkLetters(r, "html", html) {
-		(&page{src: html, r: r}).check()
+		p.check()
 	}
 	if checkLetters(r, "css", css) {
 		(&sheet{src: css, r: r, where: func(at int) string { return line("css", css, at) }}).check()
+	}
+	// Both have to be sound before what a rule is given to can be counted.
+	if len(r.Reasons) == 0 {
+		checkEffects(r, css, p.els, p.styles)
 	}
 	return r.err()
 }
@@ -113,8 +119,8 @@ func short(s string) string {
 	return s
 }
 
-// checkLetters refuses what no reader sees: control characters, and the marks
-// that turn the order of a line around.
+// checkLetters refuses what no reader sees, so that the words shown are the
+// words kept.
 func checkLetters(r *Refusal, what, src string) bool {
 	if !utf8.ValidString(src) {
 		r.add(what, "it is not valid UTF-8.")
@@ -133,9 +139,14 @@ func hidden(c rune) bool {
 	switch {
 	case c == '\n' || c == '\t' || c == '\r':
 		return false
-	case unicode.IsControl(c), c == 0xFEFF, c >= 0x202A && c <= 0x202E, c >= 0x2066 && c <= 0x2069:
+	case unicode.IsControl(c),
+		c == 0x061C, c == 0x180E, c == 0x200B, c == 0x200E, c == 0x200F, // marks of direction, spaces of no width
+		c >= 0x2028 && c <= 0x202E, c >= 0x2060 && c <= 0x206F, c == 0xFEFF, c >= 0xFFF9 && c <= 0xFFFB,
+		c >= 0xE0000 && c <= 0xE007F: // letters that are only a tag
 		return true
 	}
+	// The two joiners, U+200C and U+200D, stay: some scripts and many emoji
+	// are written with them.
 	return false
 }
 
@@ -248,12 +259,16 @@ type page struct {
 	r    *Refusal
 	open []openTag
 	ink  bool // something to see was found
+
+	els    []element // every tag, in the order they open
+	styles []inlineStyle
 }
 
 type openTag struct {
 	name string
 	at   int
 	bad  bool // refused already; what stands in it is not judged by it
+	el   int  // its number in els
 }
 
 func (p *page) no(at int, format string, args ...any) {
@@ -301,10 +316,24 @@ func (p *page) words(s string) {
 	if in.bad {
 		return
 	}
+	p.unseen(p.at, "the text", s)
 	if only[in.name] != nil {
 		p.no(p.at, "the text %q stands directly in <%s>; put it into one of the tags that go there.", short(strings.TrimSpace(s)), in.name)
 	} else if in.name == "svg" || svgTags[in.name] && in.name != "text" && in.name != "tspan" {
 		p.no(p.at, "the text %q stands in <%s>; in an svg text goes into <text>.", short(strings.TrimSpace(s)), in.name)
+	}
+}
+
+// unseen refuses a hidden character that is written as &…;.
+func (p *page) unseen(at int, what, s string) {
+	if !strings.Contains(s, "&") {
+		return
+	}
+	for _, c := range stdhtml.UnescapeString(s) {
+		if hidden(c) {
+			p.no(at, "%s has a &…; in it that stands for the hidden character U+%04X; take it out.", what, c)
+			return
+		}
 	}
 }
 
@@ -326,6 +355,8 @@ func (p *page) tag() bool {
 	}
 	bad := !p.allowed(start, name)
 	low := strings.ToLower(name)
+	el := len(p.els)
+	p.els = append(p.els, element{tag: low, size: 1})
 	selfClosed, ok := p.attributes(start, name, bad)
 	if !ok {
 		return false
@@ -359,7 +390,7 @@ func (p *page) tag() bool {
 		p.no(start, "<%s> stands %d tags deep, and %d is the most.", name, maxDepth+1, maxDepth)
 		return false
 	}
-	p.open = append(p.open, openTag{name, start, bad})
+	p.open = append(p.open, openTag{name, start, bad, el})
 	return true
 }
 
@@ -398,6 +429,8 @@ func (p *page) allowed(at int, name string) bool {
 		p.no(at, "<%s> may not stand in an <svg>; there only shapes and text are allowed.", name)
 	case parents[name] != nil && !slices.Contains(parents[name], in.name):
 		p.no(at, "<%s> goes only directly into <%s>.", name, strings.Join(parents[name], "> or <"))
+	case (name == "dt" || name == "dd") && in.name == "div" && (len(p.open) < 2 || p.open[len(p.open)-2].name != "dl"):
+		p.no(at, "<%s> may stand in a <div> only when that stands directly in a <dl>.", name)
 	case only[in.name] != nil && !only[in.name][name]:
 		p.no(at, "<%s> may not stand directly in <%s>.", name, in.name)
 	case blockTags[name] && p.flat() != "":
@@ -440,6 +473,7 @@ func (p *page) closing() bool {
 		}
 		return false
 	}
+	p.els[in.el].size = len(p.els) - in.el
 	p.open = p.open[:len(p.open)-1]
 	return true
 }
@@ -555,7 +589,12 @@ func (p *page) attribute(at int, tag, name, value string, has bool) {
 		}) < 0
 	}
 	switch kind {
+	case aText:
+		p.unseen(at, name+" on <"+tag+">", value)
 	case aClass:
+		for _, c := range strings.Fields(strings.ToLower(value)) {
+			p.els[len(p.els)-1].classes = append(p.els[len(p.els)-1].classes, "."+c)
+		}
 		if !plain("-_ \t\r\n") {
 			p.no(at, "class on <%s> takes names of letters, digits, - and _, not %q.", tag, short(value))
 		}
@@ -568,9 +607,11 @@ func (p *page) attribute(at int, tag, name, value string, has bool) {
 			p.no(at, "%s on <%s> takes a whole number up to 9999, not %q.", name, tag, short(value))
 		}
 	case aStyle, aPaint:
-		(&sheet{src: value, r: p.r, inline: true, where: func(int) string {
-			return line("html", p.src, at) + ", " + name + " on <" + tag + ">"
-		}}).check()
+		where := func(int) string { return line("html", p.src, at) + ", " + name + " on <" + tag + ">" }
+		(&sheet{src: value, r: p.r, inline: true, where: where}).check()
+		if kind == aStyle {
+			p.styles = append(p.styles, inlineStyle{len(p.els) - 1, value, where})
+		}
 	case aXMLNS:
 		if tag != "svg" || value != "http://www.w3.org/2000/svg" {
 			p.no(at, "xmlns on <%s> is not needed; take it out.", tag)

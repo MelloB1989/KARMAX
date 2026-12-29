@@ -67,6 +67,9 @@ func TestDesign(t *testing.T) {
 	if err := Check("<p>a</p>", Design); err != nil {
 		t.Error(err)
 	}
+	if !strings.Contains(Design, "@media (prefers-reduced-motion: reduce)") {
+		t.Error("a view's animations run on a phone that is set to less motion")
+	}
 	if DesignHash != hash([]byte(Design)) || len(DesignHash) != 16 {
 		t.Errorf("the hash is %q", DesignHash)
 	}
