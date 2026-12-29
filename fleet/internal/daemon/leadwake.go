@@ -19,12 +19,19 @@ import (
 const (
 	leadBatch    = 20 * time.Second // what comes in this time is one message
 	leadAgain    = 30 * time.Second // between tries of a lead that cannot be told
+	leadTries    = 3                // of what may have arrived each time: then the operator is told instead
 	leadOverdue  = 15 * time.Minute // then the operator is told once that the lead does not have it
 	leadLook     = 2 * time.Second
 	kindBlocked  = "blocked"
 	leadLineMost = 200
 	leadMostSaid = 20 // the lines of one message; the rest are counted
 )
+
+// leadMaybeAgain are the pauses after a send that ran out of time and may have arrived.
+var leadMaybeAgain = [leadTries - 1]time.Duration{2 * time.Minute, 10 * time.Minute}
+
+// errMayHave is a send to a lead that ran out of time after it may have arrived.
+var errMayHave = errors.New("it may have arrived")
 
 type leadWaitKey struct{}
 
@@ -37,6 +44,42 @@ func LeadWaits(ctx context.Context, project string) context.Context {
 func LeadWaiting(ctx context.Context) string {
 	p, _ := ctx.Value(leadWaitKey{}).(string)
 	return p
+}
+
+// handLead begins to give a lead's wait a message (ledger.HandLead). The function it returns says how that ended.
+func (f *Fleet) handLead(project string, relay int64, task, reader string, met bool) (string, func(written bool), error) {
+	f.proj.mu.Lock()
+	defer f.proj.mu.Unlock()
+	got, err := f.db.HandLead(project, relay, met, time.Now())
+	if err != nil || got != ledger.LeadHanded {
+		return got, nil, err
+	}
+	if f.proj.handing == nil {
+		f.proj.handing = map[int64]int{}
+	}
+	f.proj.handing[relay]++
+	return got, func(written bool) {
+		f.proj.mu.Lock()
+		defer f.proj.mu.Unlock()
+		if f.proj.handing[relay]--; f.proj.handing[relay] <= 0 {
+			delete(f.proj.handing, relay)
+		}
+		if written {
+			f.logErr("ledger: what the lead of "+project+" was handed", f.db.LeadTook(relay, task, reader, time.Now()))
+		} else {
+			f.logErr("ledger: what the lead of "+project+" was not handed", f.db.LeadTookNot(relay))
+		}
+	}, nil
+}
+
+// sendingToLead records that a word is on its way to its lead's session; false when a wait has it or is given it.
+func (f *Fleet) sendingToLead(m ledger.LeadMail, now time.Time) (bool, error) {
+	f.proj.mu.Lock()
+	defer f.proj.mu.Unlock()
+	if f.proj.handing[m.Relay] > 0 {
+		return false, nil
+	}
+	return f.db.SendingLeadMail(m.ID, now)
 }
 
 // leadMail is what a project's lead is to be told of a message: one to the lead, or one an agent files under a task of
@@ -146,10 +189,11 @@ func (f *Fleet) wakeLeads(now time.Time) {
 			}
 		}
 		if !f.goPass(&f.proj.wg, func(ctx context.Context) {
-			if f.wakeLead(ctx, project, ms, ms[i].At, now) {
+			began := time.Now()
+			if pause := f.wakeLead(ctx, project, ms, ms[i].At, now); pause == 0 {
 				done(time.Time{})
 			} else {
-				done(now.Add(leadAgain))
+				done(now.Add(time.Since(began) + pause))
 			}
 		}) {
 			done(time.Time{})
@@ -157,25 +201,25 @@ func (f *Fleet) wakeLeads(now time.Time) {
 	}
 }
 
-// wakeLead tells one project's lead ms, the oldest of which counts from since. It is false when that is to be tried again.
-func (f *Fleet) wakeLead(ctx context.Context, project string, ms []ledger.LeadMail, since, now time.Time) bool {
+// wakeLead tells one project's lead ms, the oldest of which counts from since. It returns after how long that is to be tried again, 0 for not.
+func (f *Fleet) wakeLead(ctx context.Context, project string, ms []ledger.LeadMail, since, now time.Time) time.Duration {
 	p, err := f.db.Project(project)
 	if err != nil && !errors.Is(err, ledger.ErrNoProject) {
 		f.Log("ledger: project %s: %v", project, err)
-		return false
+		return leadAgain
 	}
 	if err != nil || p.State == ledger.ProjectClosed { // nobody works on it any more
 		f.logErr("ledger: what the lead of "+project+" was to be told", f.db.LeadMailDropped(mailIDs(ms), now))
-		return true
+		return 0
 	}
 	// From here on a wait of the lead hands none of them over: they are recorded as on their way first.
 	var send []ledger.LeadMail
 	for _, m := range ms {
-		ok, err := f.db.SendingLeadMail(m.ID, now)
+		ok, err := f.sendingToLead(m, now)
 		if err != nil {
 			f.Log("ledger: what the lead of %s is to be told: %v", project, err)
 			f.logErr("ledger", f.db.LeadMailUnsent(mailIDs(send)))
-			return false
+			return leadAgain
 		}
 		if ok {
 			send = append(send, m)
@@ -184,7 +228,7 @@ func (f *Fleet) wakeLead(ctx context.Context, project string, ms []ledger.LeadMa
 	ids := mailIDs(send)
 	if !slices.ContainsFunc(send, func(m ledger.LeadMail) bool { return m.Kind != ledger.KindProgress }) {
 		f.logErr("ledger", f.db.LeadMailUnsent(ids)) // a wait took the rest: a progress note alone wakes nobody
-		return true
+		return 0
 	}
 	if d := f.leadDesk(); d == nil || p.Lead == "" {
 		err = errors.New("it has no lead session")
@@ -202,13 +246,15 @@ func (f *Fleet) wakeLead(ctx context.Context, project string, ms []ledger.LeadMa
 	switch {
 	case err == nil:
 		f.logErr("ledger: what the lead of "+project+" was told", f.db.LeadHas(ids, now))
-		return true
+		return 0
 	case lost(err): // it would go wrong the next time too
 		f.alert(ctx, p.Lead, fmt.Sprintf("project %s: its lead could not be told of these, and fleetd does not try again: %s. They are in its inbox or under their tasks. %v", p.ID, whose(send), err))
 		f.logErr("ledger: what the lead of "+project+" was told", f.db.LeadMailDropped(ids, now))
-		return true
+		return 0
 	case ctx.Err() != nil: // fleetd stops: it may have arrived, and the next one says so
-		return false
+		return leadAgain
+	case errors.Is(err, errMayHave):
+		return f.leadMayHave(ctx, *p, send, err, now)
 	}
 	f.Log("tell lead %s: %v; trying again", leadOf(*p), err)
 	f.logErr("ledger", f.db.LeadMailUnsent(ids))
@@ -217,7 +263,28 @@ func (f *Fleet) wakeLead(ctx context.Context, project string, ms []ledger.LeadMa
 			p.ID, Dur(now.Sub(since)), err, len(send), p.ID))
 		f.logErr("ledger", f.db.LeadMailAlerted(ids, now))
 	}
-	return false
+	return leadAgain
+}
+
+// leadMayHave is what follows a send of ms that may have arrived: another try after a longer pause, which says so, and
+// after leadTries of them none, but a word to the operator.
+func (f *Fleet) leadMayHave(ctx context.Context, p ledger.Project, ms []ledger.LeadMail, err error, now time.Time) (pause time.Duration) {
+	var over, again []ledger.LeadMail
+	for _, m := range ms {
+		if m.Maybe+1 >= leadTries {
+			over = append(over, m)
+			continue
+		}
+		again = append(again, m)
+		pause = max(pause, leadMaybeAgain[m.Maybe])
+	}
+	f.Log("tell lead %s: %v", leadOf(p), err)
+	f.logErr("ledger", f.db.LeadMailMaybe(mailIDs(again)))
+	if len(over) > 0 {
+		f.alert(ctx, p.Lead, fmt.Sprintf("project %s: its lead was told of these %d times, it is not known whether that arrived, and fleetd does not try again: %s. They are in its inbox or under their tasks. %v", p.ID, leadTries, whose(over), err))
+		f.logErr("ledger: what the lead of "+p.ID+" was told", f.db.LeadMailDropped(mailIDs(over), now))
+	}
+	return pause
 }
 
 func mailIDs(ms []ledger.LeadMail) []int64 {
@@ -245,8 +312,8 @@ func whose(ms []ledger.LeadMail) string {
 func leadWord(p ledger.Project, ms []ledger.LeadMail, words bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Word from the agents of project %s:", p.ID)
-	if slices.ContainsFunc(ms, func(m ledger.LeadMail) bool { return !m.Sending.IsZero() }) {
-		b.WriteString(" (fleetd was stopped while it told you this: you may have it already)")
+	if slices.ContainsFunc(ms, func(m ledger.LeadMail) bool { return !m.Sending.IsZero() || m.Maybe > 0 }) {
+		b.WriteString(" (you may have it already: fleetd does not know whether it got through before)")
 	}
 	first := int64(0)
 	for i, m := range ms {

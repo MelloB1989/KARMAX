@@ -1894,6 +1894,8 @@ func (f *Fleet) InboxOf(to string, after int64) ([]ledger.Relay, error) {
 type WaitResult struct {
 	Reason  string        `json:"reason"`
 	Message *ledger.Relay `json:"message,omitempty"`
+	// Written, when there is one, must be told once whether the caller got the message: until then it is nobody's.
+	Written func(ok bool) `json:"-"`
 	Phase   string        `json:"phase,omitempty"`
 	Task    *ledger.Task  `json:"task,omitempty"`
 }
@@ -1970,7 +1972,7 @@ look:
 					if ctx.Err() != nil { // nobody is there to take it
 						break
 					}
-					got, err := f.db.HandLead(lead, msgs[i].ID, task, reader, met == msgs[i].ID, time.Now())
+					got, written, err := f.handLead(lead, msgs[i].ID, task, reader, met == msgs[i].ID)
 					switch {
 					case err != nil:
 						return WaitResult{}, err
@@ -1987,6 +1989,7 @@ look:
 						}
 					}
 					msgs[i].Delivered = true
+					return WaitResult{Reason: "message", Message: &msgs[i], Written: written}, nil
 				} else if reader != "" {
 					if err := f.db.SetCursor(task, reader, msgs[i].ID); err != nil {
 						return WaitResult{}, err

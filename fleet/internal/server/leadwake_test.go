@@ -2,6 +2,10 @@ package server
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
@@ -38,5 +42,35 @@ func TestOnlyALeadsOwnWaitCountsAsTheLeads(t *testing.T) {
 		if rec := do(t, h, "GET", "/v1/wait?timeout=1ms&task=T-own"+c.query, c.token, ""); rec.Code != 200 || lead != c.want {
 			t.Errorf("%s %q: %d, the wait of lead %q, want %q", c.token, c.query, rec.Code, lead, c.want)
 		}
+	}
+}
+
+type brokenWriter struct{ *httptest.ResponseRecorder }
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func TestAWaitSaysWhetherItsAnswerWasWritten(t *testing.T) {
+	t.Parallel()
+	rec := httptest.NewRecorder()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, c := range map[string]struct {
+		w    http.ResponseWriter
+		ctx  context.Context
+		want bool
+	}{
+		"written":        {rec, t.Context(), true},
+		"broken":         {brokenWriter{httptest.NewRecorder()}, t.Context(), false},
+		"caller is gone": {httptest.NewRecorder(), gone, false},
+	} {
+		var said []bool
+		res := daemon.WaitResult{Reason: "message", Written: func(ok bool) { said = append(said, ok) }}
+		v, err := handed(c.w, httptest.NewRequestWithContext(c.ctx, "GET", "/v1/wait", nil))(res, nil)
+		if _, ok := v.(streamed); !ok || err != nil || len(said) != 1 || said[0] != c.want {
+			t.Errorf("%s: %v %v, said %v", name, v, err, said)
+		}
+	}
+	if !strings.Contains(rec.Body.String(), `"reason":"message"`) {
+		t.Errorf("wrote %q", rec.Body)
 	}
 }

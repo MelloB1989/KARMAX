@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/who"
@@ -164,6 +165,9 @@ func (f *Fleet) leadGets(ctx context.Context, d LeadDesk, p ledger.Project, text
 		return err
 	}
 	if err := f.tellLeadDesk(ctx, d, p.Lead, text); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, agent.ErrUnsent) && !lost(err) {
+			return fmt.Errorf("%w: %w", errMayHave, err) // leadwake.go
+		}
 		return err
 	}
 	f.event(p.Lead, "fleet.lead_told", "", map[string]string{"project": p.ID, "text": clip(text, 200)})

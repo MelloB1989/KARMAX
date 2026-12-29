@@ -131,6 +131,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "alerted", "INTEGER"},
 		{"relays", "delivered_at", "INTEGER"},
 		{"tasks", "admin_work", "INTEGER"},
+		{"lead_mail", "maybe", "INTEGER"},
 		{"tasks", "given", "TEXT"},
 		{"tasks", "auto_closed", "INTEGER"},
 		{"tasks", "ended_grants", "TEXT"},
@@ -1507,7 +1508,7 @@ func (db *DB) Retain(now time.Time, r Retention) error {
 		now.Add(-r.Relays).Unix(), Interrupted, Held, HeldForTask, PlanMerged, PlanCancelled); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM lead_mail WHERE at < ? AND told IS NOT NULL`, now.Add(-r.Relays).Unix()); err != nil {
+	if _, err := tx.Exec(`DELETE FROM lead_mail WHERE at < ? AND (told IS NOT NULL OR kind='progress')`, now.Add(-r.Relays).Unix()); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM host WHERE at < ?`, now.Add(-r.HostSamples).Unix()); err != nil {

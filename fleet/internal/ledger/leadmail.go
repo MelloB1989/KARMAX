@@ -30,6 +30,7 @@ type LeadMail struct {
 	Line    string
 	At      time.Time
 	Sending time.Time // when a send of it began that has not ended: one of a fleetd that stopped in it may have arrived
+	Maybe   int       // sends of it that ran out of time, and may have arrived
 	Alerted time.Time // when the operator was told that the lead does not have it
 }
 
@@ -65,7 +66,7 @@ func addLeadMail(e execer, m LeadMail) error {
 
 // UntoldLeads is what the leads are still to be told, oldest first.
 func (db *DB) UntoldLeads() ([]LeadMail, error) {
-	rows, err := db.sql.Query(`SELECT id, project, COALESCE(relay,0), own, task, agent, kind, line, at, sending, alerted
+	rows, err := db.sql.Query(`SELECT id, project, COALESCE(relay,0), own, task, agent, kind, line, at, sending, alerted, COALESCE(maybe,0)
 		FROM lead_mail WHERE told IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -76,7 +77,7 @@ func (db *DB) UntoldLeads() ([]LeadMail, error) {
 		var m LeadMail
 		var at int64
 		var sending, alerted sql.NullInt64
-		if err := rows.Scan(&m.ID, &m.Project, &m.Relay, &m.Own, &m.Task, &m.Agent, &m.Kind, &m.Line, &at, &sending, &alerted); err != nil {
+		if err := rows.Scan(&m.ID, &m.Project, &m.Relay, &m.Own, &m.Task, &m.Agent, &m.Kind, &m.Line, &at, &sending, &alerted, &m.Maybe); err != nil {
 			return nil, err
 		}
 		m.At, m.Sending, m.Alerted = time.Unix(at, 0), fromUnix(sending), fromUnix(alerted)
@@ -93,6 +94,11 @@ func (db *DB) SendingLeadMail(id int64, now time.Time) (bool, error) {
 // LeadMailUnsent records that a send of these did not get through.
 func (db *DB) LeadMailUnsent(ids []int64) error {
 	return db.leadMail(`UPDATE lead_mail SET sending=NULL WHERE told IS NULL AND id=?`, nil, ids)
+}
+
+// LeadMailMaybe records that a send of these ran out of time: they may have arrived.
+func (db *DB) LeadMailMaybe(ids []int64) error {
+	return db.leadMail(`UPDATE lead_mail SET sending=NULL, maybe=COALESCE(maybe,0)+1 WHERE told IS NULL AND id=?`, nil, ids)
 }
 
 // LeadMailAlerted records that the operator was told of these.
@@ -137,7 +143,7 @@ func (db *DB) LeadHas(ids []int64, now time.Time) error {
 // leadHas is LeadHas for the word whose column (id or relay) is id.
 func leadHas(tx *sql.Tx, column string, id int64, now time.Time) error {
 	if _, err := tx.Exec(`UPDATE relays SET delivered=1, delivered_at=? WHERE NOT COALESCE(delivered,0)
-		AND id IN (SELECT relay FROM lead_mail WHERE own AND told IS NULL AND `+column+`=?)`, now.Unix(), id); err != nil {
+		AND id IN (SELECT relay FROM lead_mail WHERE own AND `+column+`=?)`, now.Unix(), id); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`UPDATE lead_mail SET told=? WHERE told IS NULL AND `+column+`=?`, now.Unix(), id)
@@ -151,34 +157,49 @@ const (
 	LeadTold    = "told"    // the lead's session was told of it while the wait looked on
 )
 
-// HandLead gives a wait of a project's lead a message of a task, so that the lead's session is not told of it too. With
-// met, the wait found it on its way before: once told, it is not handed over as well. With a reader, their cursor on
-// the task moves past what is handed.
-func (db *DB) HandLead(project string, relay int64, task, reader string, met bool, now time.Time) (string, error) {
-	tx, err := db.sql.Begin()
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
+// HandLead begins to give a wait of a project's lead a message, so that the lead's session is not told of it too. It is
+// the lead's only with LeadTook; LeadTookNot puts it back. With met, the wait found it on its way before: once told, it
+// is not handed over as well. A progress note is not marked, as nothing would take the mark of a stopped fleetd away.
+func (db *DB) HandLead(project string, relay int64, met bool, now time.Time) (string, error) {
 	var sending, told bool
-	err = tx.QueryRow(`SELECT sending IS NOT NULL, told IS NOT NULL FROM lead_mail WHERE relay=? AND project=?`, relay, project).Scan(&sending, &told)
+	err := db.sql.QueryRow(`SELECT sending IS NOT NULL AND told IS NULL, told IS NOT NULL AND (NOT own OR
+		EXISTS (SELECT 1 FROM relays WHERE id=relay AND delivered)) FROM lead_mail WHERE relay=? AND project=?`, relay, project).Scan(&sending, &told)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return "", err
 	case told && met:
 		return LeadTold, nil
-	case sending && !told:
+	case sending:
 		return LeadSending, nil
-	case !told:
-		if err := leadHas(tx, "relay", relay, now); err != nil {
+	default:
+		if _, err := db.sql.Exec(`UPDATE lead_mail SET sending=? WHERE relay=? AND told IS NULL AND kind<>'progress'`, now.Unix(), relay); err != nil {
 			return "", err
 		}
+	}
+	return LeadHanded, nil
+}
+
+// LeadTook records that a lead's wait has a message. With a reader, their cursor on the task moves past it.
+func (db *DB) LeadTook(relay int64, task, reader string, now time.Time) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := leadHas(tx, "relay", relay, now); err != nil {
+		return err
 	}
 	if reader != "" {
 		if err := setCursor(tx, task, reader, relay); err != nil {
-			return "", err
+			return err
 		}
 	}
-	return LeadHanded, tx.Commit()
+	return tx.Commit()
+}
+
+// LeadTookNot records that what a wait was given did not get to it.
+func (db *DB) LeadTookNot(relay int64) error {
+	_, err := db.sql.Exec(`UPDATE lead_mail SET sending=NULL WHERE relay=? AND told IS NULL`, relay)
+	return err
 }

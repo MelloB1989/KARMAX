@@ -111,9 +111,12 @@ func TestWhatALeadsWaitHandsOverIsNotToldAgainAndTheNextWakesIt(t *testing.T) {
 	}()
 	at := t0.Add(time.Minute)
 	writes(t, f, p.Lead, ledger.KindQuestion, "which?", at)
-	if r := <-got; r.Reason != "message" || r.Message.Text != "which?" {
+	r := <-got
+	if r.Reason != "message" || r.Message.Text != "which?" {
 		t.Fatalf("the wait got %+v", r)
 	}
+	wakes(f, at.Add(time.Minute)) // while the answer is being written
+	r.Written(true)
 	wakes(f, at.Add(time.Minute))
 	if l := d.toldLead(); len(l) != 0 {
 		t.Fatalf("told of what its wait had: %q", l)
@@ -388,5 +391,76 @@ func TestATextNoRelayCopiesKeepsNoOtherFromTheLead(t *testing.T) {
 	defer out.mu.Unlock()
 	if !slices.ContainsFunc(out.alerts, func(a string) bool { return strings.Contains(a, "question of agent-03 on task T1") }) {
 		t.Errorf("alerts %q", out.alerts)
+	}
+}
+
+func TestWhatDidNotReachALeadsWaitIsToldToItsSession(t *testing.T) {
+	t.Parallel()
+	f, d, _, p := wakeFleet(t)
+	writes(t, f, p.Lead, "", "finished", t0.Add(time.Minute))
+	r, err := f.WaitNew(LeadWaits(t.Context(), p.ID), "", "T1", p.Lead)
+	if err != nil || r.Written == nil {
+		t.Fatal(r, err)
+	}
+	if got := leadInbox(t, f, p.Lead); got[0] {
+		t.Error("delivered before the answer is written")
+	}
+	r.Written(false)
+	if seen, err := f.db.Cursor("T1", p.Lead); err != nil || seen != 0 {
+		t.Errorf("the cursor moved to %d (%v)", seen, err)
+	}
+	wakes(f, t0.Add(2*time.Minute))
+	if l := d.toldLead(); len(l) != 1 || !strings.Contains(l[0], "finished") || strings.Contains(l[0], "you may have it already") {
+		t.Fatalf("told %q", l)
+	}
+	if got := leadInbox(t, f, p.Lead); !got[0] {
+		t.Error("not delivered")
+	}
+}
+
+// slowDesk's relay gets a message through and then runs out of time.
+type slowDesk struct{ *homeDesk }
+
+func (d slowDesk) Tell(ctx context.Context, name, from, text string) error {
+	if err := d.homeDesk.Tell(ctx, name, from, text); err != nil || !strings.Contains(text, "Word from") {
+		return err
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestWhatMayHaveArrivedIsToldThreeTimesAtMostAndSaysSo(t *testing.T) {
+	t.Parallel()
+	f, d, out, p := wakeFleet(t)
+	f.holdAfter = 300 * time.Millisecond
+	f.SetLeadDesk(slowDesk{d})
+	writes(t, f, p.Lead, "", "finished", t0)
+	told := func(at time.Duration, want int) {
+		t.Helper()
+		wakes(f, t0.Add(at))
+		if l := d.toldLead(); len(l) != want {
+			t.Fatalf("after %s told %d times, want %d", at, len(l), want)
+		}
+	}
+	told(time.Minute, 1)
+	told(2*time.Minute, 1)
+	told(4*time.Minute, 2)
+	told(12*time.Minute, 2)
+	told(15*time.Minute, 3)
+	told(3*time.Hour, 3)
+	l := d.toldLead()
+	if strings.Contains(l[0], "you may have it already") || !strings.Contains(l[1], "you may have it already") || !strings.Contains(l[2], "you may have it already") {
+		t.Errorf("told %q", l)
+	}
+	out.mu.Lock()
+	defer out.mu.Unlock()
+	n := 0
+	for _, a := range out.alerts {
+		if strings.Contains(a, "report of agent-03 on task T1") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d alerts: %q", n, out.alerts)
 	}
 }
