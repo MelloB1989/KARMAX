@@ -338,6 +338,8 @@ Sessions, and no person:
 3. After all of it the orchestrator gets the question, with who should have answered. It answers, or decides what is done. If a
    person is really needed, it asks them itself, in its own words, with `fleetctl request`.
 
+Only an answer or a follow-up to the agent ends a question. What the agent writes next, a note to it or a reminder does not.
+
 A task that a person gave by hand has no session behind it: its questions go to the orchestrator at once, and the person sees them at the
 task. The same holds for a question held for an agent that is away: after `question_escalate` the orchestrator has it. A sandbox agent's
 question on a guest's task stays with the guest.
