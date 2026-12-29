@@ -87,6 +87,9 @@ type Job struct {
 	// NotCompared is why Clean is not known: a file that could not be compared, or a transfer that was not whole.
 	NotCompared string `json:"not_compared,omitempty"`
 	Public      bool   `json:"public,omitempty"` // may run on a host not marked private
+	// Handed is whether the job's command was given to docker on Host: false from its placement, true from just before
+	// docker is called. Nil is not known: a fleetd that did not write this placed the job.
+	Handed *bool `json:"handed,omitempty"`
 }
 
 // Done reports whether a job has ended, however.
@@ -103,22 +106,31 @@ func (db *DB) AddJob(j Job) error {
 	if j.State == "" {
 		j.State = JobQueued
 	}
-	_, err := db.sql.Exec(`INSERT INTO jobs(id, task, project, agent, kind, cmd, repo, cpu, mem_gb, disk_gb, timeout, secrets, state, queued, cache_key, public)
+	tx, err := db.sql.Begin() // a tick that reads in between would start the job without its directory
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`INSERT INTO jobs(id, task, project, agent, kind, cmd, repo, cpu, mem_gb, disk_gb, timeout, secrets, state, queued, cache_key, public)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		j.ID, nullStr(j.Task), nullStr(j.Project), j.Agent, j.Kind, j.Cmd, nullStr(j.Repo), j.CPU, j.MemGB, j.DiskGB,
 		int64(j.Timeout/time.Second), nullStr(strings.Join(j.Secrets, ",")), j.State, j.Queued.Unix(), nullStr(j.CacheKey), j.Public)
-	if err != nil || (j.Dir == "" && len(j.Artifacts) == 0) {
+	if err != nil {
 		return err
 	}
-	_, err = db.sql.Exec(`INSERT INTO job_specs(id, dir, artifacts) VALUES(?,?,?)`, j.ID, nullStr(j.Dir), nullStr(strings.Join(j.Artifacts, "\n")))
-	return err
+	if j.Dir != "" || len(j.Artifacts) > 0 {
+		if _, err = tx.Exec(`INSERT INTO job_specs(id, dir, artifacts) VALUES(?,?,?)`, j.ID, nullStr(j.Dir), nullStr(strings.Join(j.Artifacts, "\n"))); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // JobUpdate changes a job as it moves; a nil field is left as it is.
 type JobUpdate struct {
 	State, Host, Container, LogPath, Error *string
 	ExitCode                               *int
-	CacheHit, Clean                        *bool
+	CacheHit, Clean, Handed                *bool
 	Held                                   []string // all of them; the row keeps MaxHeld and the count
 	Repo, Commit, NotCompared              *string  // as fleetd shipped them
 	Started, Ended                         *time.Time
@@ -169,6 +181,12 @@ func (db *DB) UpdateJob(id string, u JobUpdate) error {
 	if u.Clean != nil {
 		add("clean", *u.Clean)
 	}
+	if u.Handed != nil {
+		add("handed", *u.Handed)
+		if u.Started != nil { // of this placement alone: an older fleetd places a job again and leaves handed as it was
+			add("handed_at", unix(*u.Started))
+		}
+	}
 	if u.CacheHit != nil {
 		add("cache_hit", *u.CacheHit)
 	}
@@ -205,7 +223,7 @@ func (db *DB) UpdateJob(id string, u JobUpdate) error {
 // KeepPrivate puts a job about to start on host back in the queue as one for private hosts only; false when it is no
 // longer starting there. It has not run, so this is not its one rerun, and its wait goes on.
 func (db *DB) KeepPrivate(id, host string) (bool, error) {
-	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, public=0
+	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, handed=NULL, public=0
 		WHERE id=? AND host=? AND state=?`, JobQueued, id, host, JobStarting)
 	if err != nil {
 		return false, err
@@ -217,7 +235,7 @@ func (db *DB) KeepPrivate(id, host string) (bool, error) {
 // RerunJob puts a job placed on host back in the queue, once in its life: false when it is no longer placed there or
 // was put back before. Its wait starts again, so the queue timeout counts from now.
 func (db *DB) RerunJob(id, host string, now time.Time) (bool, error) {
-	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, queued=?, reruns=1, shipped_commit=NULL, clean=NULL, held=NULL, held_count=NULL, not_compared=NULL, log_path=NULL
+	res, err := db.sql.Exec(`UPDATE jobs SET state=?, host=NULL, container=NULL, started=NULL, handed=NULL, queued=?, reruns=1, shipped_commit=NULL, clean=NULL, held=NULL, held_count=NULL, not_compared=NULL, log_path=NULL
 		WHERE id=? AND host=? AND state IN (?,?) AND COALESCE(reruns,0)=0`, JobQueued, now.Unix(), id, host, JobStarting, JobRunning)
 	if err != nil {
 		return false, err
@@ -230,7 +248,7 @@ const jobCols = `id, COALESCE(task,''), COALESCE(project,''), agent, kind, cmd, 
 	COALESCE(secrets,''), COALESCE(host,''), COALESCE(container,''), state, exit_code, queued, started, ended,
 	COALESCE(cache_key,''), COALESCE(cache_hit,0), COALESCE(log_path,''), COALESCE(error,''),
 	COALESCE(dir,''), COALESCE(artifacts,''), COALESCE(public,0),
-	COALESCE(shipped_commit,''), clean, COALESCE(held,''), COALESCE(held_count,0), COALESCE(not_compared,'')`
+	COALESCE(shipped_commit,''), clean, COALESCE(held,''), COALESCE(held_count,0), COALESCE(not_compared,''), CASE WHEN handed_at=started THEN handed END`
 
 const jobFrom = ` FROM jobs LEFT JOIN job_specs USING(id)`
 
@@ -240,7 +258,7 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var secrets, globs, held string
 	var exit, started, ended sql.NullInt64
 	err := row.Scan(&j.ID, &j.Task, &j.Project, &j.Agent, &j.Kind, &j.Cmd, &j.Repo, &j.CPU, &j.MemGB, &j.DiskGB, &timeout,
-		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error, &j.Dir, &globs, &j.Public, &j.Commit, &j.Clean, &held, &j.HeldCount, &j.NotCompared)
+		&secrets, &j.Host, &j.Container, &j.State, &exit, &queued, &started, &ended, &j.CacheKey, &j.CacheHit, &j.LogPath, &j.Error, &j.Dir, &globs, &j.Public, &j.Commit, &j.Clean, &held, &j.HeldCount, &j.NotCompared, &j.Handed)
 	j.Timeout = time.Duration(timeout) * time.Second
 	if secrets != "" {
 		j.Secrets = strings.Split(secrets, ",")

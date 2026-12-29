@@ -506,7 +506,7 @@ func tarName(s string) (string, error) {
 // local reports whether a clean relative path stays inside its root.
 func local(p string) bool { return p != ".." && !strings.HasPrefix(p, "../") && !path.IsAbs(p) }
 
-func (d *dockerHosts) Start(ctx context.Context, h sched.Host, sc sched.Config, j sched.Job, image string, mounts []sched.CacheMount, env []byte) error {
+func (d *dockerHosts) Start(ctx context.Context, h sched.Host, sc sched.Config, j sched.Job, image string, mounts []sched.CacheMount, env []byte, handed func() error) error {
 	ctx, cancel := context.WithTimeout(ctx, d.f.cfg.Compute.StartTimeout)
 	defer cancel()
 	if len(env) > 0 {
@@ -531,6 +531,9 @@ func (d *dockerHosts) Start(ctx context.Context, h sched.Host, sc sched.Config, 
 	argv, err := sc.RunArgs(h, j, image, sc.JobDir(j.ID), ms)
 	if err != nil {
 		return err
+	}
+	if err := handed(); err != nil {
+		return fmt.Errorf("not given to docker: %w", err)
 	}
 	_, err = run(ctx, argv, nil)
 	return err
@@ -667,27 +670,6 @@ func (d *dockerHosts) Recorded(ctx context.Context, h sched.Host, sc sched.Confi
 		return 0, false, fmt.Errorf("the job's exit record says %q", clip(rec, 100))
 	}
 	return code, true, nil
-}
-
-func (d *dockerHosts) Begun(ctx context.Context, h sched.Host, sc sched.Config, jobID string) (bool, error) {
-	out, err := run(ctx, sched.InspectArgs(h, jobID), nil)
-	if err == nil {
-		st, _, err := sched.ParseInspect(string(out))
-		if err != nil {
-			return false, err
-		}
-		if st != "created" {
-			return true, nil
-		}
-		// Without -f docker refuses one that started since.
-		if _, err := run(ctx, append(slices.Clone(h.Exec), "rm", sched.ContainerName(jobID)), nil); err != nil {
-			return false, err
-		}
-	} else if !strings.Contains(err.Error(), "No such") {
-		return false, err
-	}
-	_, ended, err := d.Recorded(ctx, h, sc, jobID)
-	return ended, err
 }
 
 func (d *dockerHosts) Stop(ctx context.Context, h sched.Host, jobID string) (bool, error) {

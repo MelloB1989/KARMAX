@@ -31,8 +31,9 @@ type jobHosts interface {
 	// dependency caches there, returning the cache mounts the job uses and
 	// the files the deny-list kept back.
 	Ship(ctx context.Context, agent, dir string, h sched.Host, sc sched.Config, jobID, image string) (shipped, error)
-	// Start writes the job's env file (when env is not empty) and starts its container.
-	Start(ctx context.Context, h sched.Host, sc sched.Config, j sched.Job, image string, mounts []sched.CacheMount, env []byte) error
+	// Start writes the job's env file (when env is not empty) and starts its container. It calls handed right before it
+	// gives docker the command, and gives it nothing when that fails.
+	Start(ctx context.Context, h sched.Host, sc sched.Config, j sched.Job, image string, mounts []sched.CacheMount, env []byte, handed func() error) error
 	// Follow streams the container's stdout and stderr until it exits, and returns its exit code.
 	Follow(ctx context.Context, h sched.Host, sc sched.Config, jobID string, stdout, stderr io.Writer) (int, error)
 	// Fetch brings the job's artifacts dir back into dest, at most maxBytes of it.
@@ -50,9 +51,6 @@ type jobHosts interface {
 	Kill(ctx context.Context, h sched.Host, container string) error
 	// Stop ends a job's container and leaves it there with its log; it reports false when it had ended by itself.
 	Stop(ctx context.Context, h sched.Host, jobID string) (bool, error)
-	// Begun reports whether a job's command ever began. A container that never started is removed, so that it cannot
-	// start any more.
-	Begun(ctx context.Context, h sched.Host, sc sched.Config, jobID string) (bool, error)
 	// Recorded is the exit code that a job left on the host, for one whose container is gone; false when there is none.
 	Recorded(ctx context.Context, h sched.Host, sc sched.Config, jobID string) (int, bool, error)
 	// JobFiles lists the jobs that have a dir or an env file on the host.
@@ -80,6 +78,7 @@ type schedState struct {
 	sweep   map[string]hostNote  // and its last sweep
 	live    map[string]context.CancelCauseFunc
 	follow  map[string]bool      // live runners following their container
+	ending  map[string]bool      // live runners that took over a job past its time limit and end it
 	orphan  map[string]time.Time // when a followed job's container was first found gone
 	moving  map[string]bool      // live runners told that their build host leaves
 	probing map[string]bool      // build hosts with a probe out
@@ -89,6 +88,29 @@ type schedState struct {
 	misses  sched.Misses
 	sent    map[string]bool // alert keys already sent
 	wg      sync.WaitGroup
+	halt    context.Context // over once fleetd is told to stop (StopJobs)
+	stop    context.CancelFunc
+}
+
+// StopJobs says that fleetd stops: nothing is placed any more, and what fails from now on is left as it is for the next
+// fleetd. The stop may have hit the docker and ssh that fleetd runs, so their failure says nothing about the job.
+func (f *Fleet) StopJobs() { f.schedInit().stop() }
+
+func (s *schedState) halted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.halt != nil && s.halt.Err() != nil
+}
+
+// stopsNow reports whether something failed because fleetd is being stopped. A stop of the whole process group can end
+// docker a moment before fleetd hears of it, so it waits for that moment.
+func (f *Fleet) stopsNow() bool {
+	select {
+	case <-f.schedInit().halt.Done():
+		return true
+	case <-time.After(f.stopLook):
+		return false
+	}
 }
 
 var (
@@ -114,9 +136,13 @@ func (f *Fleet) schedInit() *schedState {
 	if s.clock == nil {
 		s.clock = time.Now
 	}
+	if s.halt == nil {
+		s.halt, s.stop = context.WithCancel(context.Background())
+	}
 	if s.seen == nil {
 		s.seen, s.live, s.sent = map[string]time.Time{}, map[string]context.CancelCauseFunc{}, map[string]bool{}
 		s.follow, s.orphan, s.swept = map[string]bool{}, map[string]time.Time{}, map[string]bool{}
+		s.ending = map[string]bool{}
 	}
 	if s.down == nil {
 		s.down, s.stopped = map[string]bool{}, map[string]bool{}
@@ -586,6 +612,9 @@ func (f *Fleet) tickJobs(ctx context.Context, now time.Time) {
 		return
 	}
 	s := f.schedInit()
+	if s.halted() {
+		return
+	}
 	defer f.tickHostErrs(now) // at every tick, probed in it or not
 	s.mu.Lock()
 	if !s.last.IsZero() && now.Sub(s.last) < cp.Every {
@@ -840,7 +869,12 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 			f.event("", "fleet.job.reaped", "", map[string]string{"job": a.Job, "host": a.Host, "reason": a.Reason})
 		case sched.ActTimeout:
 			if live {
-				cancel(errJobTimedOut)
+				s.mu.Lock()
+				ending := s.ending[a.Job]
+				s.mu.Unlock()
+				if !ending {
+					cancel(errJobTimedOut)
+				}
 				continue
 			}
 			if _, reached := observed[a.Host]; reached {
@@ -925,13 +959,13 @@ func (f *Fleet) reapJobs(ctx context.Context, jobs []ledger.Job, observed map[st
 
 // takeOver settles a job that an earlier fleetd left without a runner and that cannot be followed. One that was running
 // and has no container ended while that fleetd cleaned up: its result is what it recorded on the host. One that was
-// starting goes back into the queue, once, but only when its command never began: a command is not run twice. While the
-// host does not say which it is the job stays open, until the reaper gives it up (why). It reports whether the job is
-// still as it was.
+// starting goes back into the queue, once, but only when the ledger says that its command was never given to docker: a
+// command is not run twice. While the host does not answer the job stays open, until the reaper gives it up (why). It
+// reports whether the job is still as it was.
 func (f *Fleet) takeOver(ctx context.Context, j ledger.Job, why string, now time.Time) bool {
 	s := &f.sched
 	h, sc, ok := f.buildHost(j.Host)
-	if !ok {
+	if !ok || s.halted() {
 		return true
 	}
 	ctx, done := context.WithTimeout(ctx, 2*time.Minute)
@@ -964,24 +998,27 @@ func (f *Fleet) takeOver(ctx context.Context, j ledger.Job, why string, now time
 		case err != nil && why == "":
 			f.Log("job %s: its exit code on %s: %v", j.ID, j.Host, err)
 			return true
+		case err != nil && f.stopsNow():
+			return true
 		default:
 			end(ledger.JobLost, nil, "its container is gone, and no exit code of it was found: how it ended is not known")
 		}
 		return false
 	}
-	begun, err := s.hosts.Begun(ctx, h, sc, j.ID)
-	if err == nil && !begun {
-		err = cleanup() // what is left of it could still start
-	}
+	// Its container says nothing here: a stop that hits docker too, or the fleetd that stops, can have removed one whose
+	// command ran.
 	switch {
-	case err != nil && why == "":
-		f.Log("job %s: whether its command began on %s: %v", j.ID, j.Host, err)
-		return true
-	case err != nil:
-		end(ledger.JobLost, nil, "fleetd restarted while the job was starting, and its host does not say whether its command began: it was not run again")
-	case begun:
-		end(ledger.JobLost, nil, "fleetd restarted just as the job's command had begun: it was stopped, and not run again")
+	case j.Handed == nil:
+		end(ledger.JobLost, nil, "fleetd restarted while the job was starting, and the fleetd before it did not note whether the command had been given to docker: it may have run, so it was not run again")
+	case *j.Handed:
+		end(ledger.JobLost, nil, "fleetd restarted just as it had given the job's command to docker: it may have run, so it was not run again")
 	default:
+		if cleanup() != nil && why == "" {
+			return true // what was shipped goes first
+		}
+		if s.halted() {
+			return true
+		}
 		ok, err := f.db.RerunJob(j.ID, j.Host, now)
 		if err != nil {
 			f.Log("ledger: job %s: %v", j.ID, err)
@@ -1123,13 +1160,13 @@ func (f *Fleet) placeJob(j ledger.Job, host string, perHost map[string]int, now 
 	f.sched.mu.Lock()
 	_, live := f.sched.live[j.ID]
 	f.sched.mu.Unlock()
-	if live { // put back in the queue by a runner that is not done yet
+	if live || f.sched.halted() { // put back in the queue by a runner that is not done yet
 		return false
 	}
 	// Registered first, so a cancel from now on reaches the runner.
 	ctx, cancel := f.registerRunner(j.ID)
 	st := ledger.JobStarting
-	if err := f.db.UpdateJob(j.ID, ledger.JobUpdate{State: &st, Host: &host, Started: &now, If: []string{ledger.JobQueued}}); err != nil {
+	if err := f.db.UpdateJob(j.ID, ledger.JobUpdate{State: &st, Host: &host, Started: &now, Handed: new(bool), If: []string{ledger.JobQueued}}); err != nil {
 		f.dropRunner(j.ID, cancel)
 		if !errors.Is(err, ledger.ErrJobMoved) {
 			f.Log("ledger: job %s: %v", j.ID, err)
@@ -1236,7 +1273,17 @@ func (f *Fleet) capacityAlerts(ctx context.Context, jobs []ledger.Job, now time.
 // an earlier fleetd started.
 func (f *Fleet) runJob(j ledger.Job, attach bool) {
 	ctx, cancel := f.registerRunner(j.ID)
+	if s := &f.sched; attach && s.overdue(j) { // known before the next tick, which would tell it that its time is over
+		s.mu.Lock()
+		s.ending[j.ID] = true
+		s.mu.Unlock()
+	}
 	f.startRunner(ctx, cancel, j, attach)
+}
+
+// overdue reports whether a running job is past its time limit.
+func (s *schedState) overdue(j ledger.Job) bool {
+	return j.Timeout > 0 && !j.Started.IsZero() && s.clock().Sub(j.Started) >= j.Timeout
 }
 
 // registerRunner makes a job live: CancelJob and the reaper stop it through its context from now on.
@@ -1254,6 +1301,7 @@ func (f *Fleet) dropRunner(id string, cancel context.CancelCauseFunc) {
 	s.mu.Lock()
 	delete(s.live, id)
 	delete(s.follow, id)
+	delete(s.ending, id)
 	delete(s.orphan, id)
 	delete(s.moving, id)
 	s.mu.Unlock()
@@ -1343,7 +1391,13 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		sh, err = s.hosts.Ship(ctx, j.Agent, j.Dir, h, sc, j.ID, image)
 		mounts, skipped = sh.Mounts, sh.Skipped
 		if err == nil {
-			err = s.hosts.Start(ctx, h, sc, toSched(j), image, mounts, env)
+			err = s.hosts.Start(ctx, h, sc, toSched(j), image, mounts, env, func() error {
+				if s.halted() {
+					return errors.New("fleetd stops")
+				}
+				yes := true
+				return f.db.UpdateJob(j.ID, ledger.JobUpdate{Handed: &yes, If: []string{ledger.JobStarting}})
+			})
 		}
 		clear(env)
 		if errors.Is(err, errPrivateCode) && f.keepPrivate(ctx, j) {
@@ -1352,6 +1406,8 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 		if err != nil {
 			if st, msg, ok := stopped(); ok {
 				fail(st, msg)
+			} else if f.stopsNow() {
+				f.Log("job %s: fleetd stops while it starts: %v", j.ID, err)
 			} else {
 				fail(ledger.JobFailed, "start: "+err.Error())
 			}
@@ -1384,7 +1440,9 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 	}
 
 	// A time limit that passed while no fleetd ran: the container is stopped but stays until its log is read.
-	late := attach && j.Timeout > 0 && !j.Started.IsZero() && s.clock().Sub(j.Started) >= j.Timeout
+	s.mu.Lock()
+	late := s.ending[j.ID]
+	s.mu.Unlock()
 	overdue := false
 	if late {
 		c, done := context.WithTimeout(ctx, probeTimeout)
@@ -1434,6 +1492,10 @@ func (f *Fleet) runJobNow(ctx context.Context, j ledger.Job, attach bool) {
 	stderr.Flush()
 	lf.Close()
 
+	if ferr != nil && !timedOut && context.Cause(ctx) == nil && f.stopsNow() {
+		f.Log("job %s: fleetd stops while it runs: %v", j.ID, ferr)
+		return // the next fleetd follows it, or reads what it recorded
+	}
 	// A job that ended by itself has its result, whatever became of the host since.
 	if cause := context.Cause(ctx); !timedOut && cause != errJobCancelled && cause != errJobLost && (ferr != nil || exit != 0) && f.hostLeft(ctx, j.ID, h, exit) {
 		bg, done := context.WithTimeout(context.Background(), hostGoneStop)

@@ -170,6 +170,8 @@ func migrate(db *sql.DB) error {
 		{"jobs", "held", "TEXT"},
 		{"jobs", "held_count", "INTEGER"},
 		{"jobs", "not_compared", "TEXT"},
+		{"jobs", "handed", "INTEGER"},
+		{"jobs", "handed_at", "INTEGER"},
 		{"merges", "head", "TEXT"},
 		{"merges", "checked", "TEXT"},
 		{"merges", "nonce", "TEXT"},

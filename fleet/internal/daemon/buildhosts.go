@@ -352,14 +352,18 @@ func (f *Fleet) tickTempHosts(now time.Time) {
 // rerunJob puts a job back in the queue because its host left; the second time in its life the job is lost instead.
 // It reports whether the job waits again.
 func (f *Fleet) rerunJob(j ledger.Job, now time.Time) bool {
+	why := "its build host went away before its command began"
+	if was, err := f.db.GetJob(j.ID); err != nil || was.State == ledger.JobRunning || was.Handed == nil || *was.Handed {
+		why = "its build host went away: it had begun and runs again from the start"
+	}
 	ok, err := f.db.RerunJob(j.ID, j.Host, now)
 	if err != nil {
 		f.Log("ledger: job %s: %v", j.ID, err) // still placed on a host that leaves: reapJobs tries again
 		return false
 	}
 	if ok {
-		f.Log("job %s: build host %s is gone; it is queued again", j.ID, j.Host)
-		f.event(j.Agent, "fleet.job.requeued", "", map[string]string{"job": j.ID, "host": j.Host})
+		f.Log("job %s: build host %s is gone; it is queued again: %s", j.ID, j.Host, why)
+		f.event(j.Agent, "fleet.job.requeued", "", map[string]string{"job": j.ID, "host": j.Host, "why": why})
 		f.touch()
 		return true
 	}
@@ -422,6 +426,9 @@ func (f *Fleet) hostLeft(ctx context.Context, id string, h sched.Host, exit int)
 		_, err := s.hosts.Containers(c, h)
 		cancel()
 		if err != nil {
+			if f.stopsNow() { // so it says nothing about the host
+				return false
+			}
 			s.mu.Lock()
 			s.down[h.Name] = true
 			s.mu.Unlock()
