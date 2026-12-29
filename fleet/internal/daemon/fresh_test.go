@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,7 +48,7 @@ func newFreshRig(t *testing.T) *freshRig {
 	f, boxes := newPool(t)
 	r.f, r.boxes = f, boxes
 	f.cfg.Code, f.merges.fileRemotes = filepath.Dir(r.canon), true
-	f.cfg.Sync.Source = filepath.Join(root, "sources", "{repo}.git")
+	f.cfg.Sync.Fresh, f.cfg.Sync.Source = nil, filepath.Join(root, "sources", "{repo}.git")
 	f.fresh.again = 20 * time.Millisecond
 	f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
 		if slices.Contains(args, r.source) {
@@ -66,7 +67,7 @@ func newFreshRig(t *testing.T) *freshRig {
 	f.Log = func(format string, a ...any) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.logs = append(r.logs, format)
+		r.logs = append(r.logs, fmt.Sprintf(format, a...))
 	}
 	t.Cleanup(f.Shutdown)
 	return r
@@ -580,5 +581,157 @@ func TestReasonLeavesOutGitsHints(t *testing.T) {
 	err := errors.New("git fetch: exit status 1: hint: Support for <GIT_DIR>/info/grafts is deprecated\nhint: and more of it\nerror: cannot lock ref")
 	if got := reason(err); got != "git fetch: exit status 1: error: cannot lock ref" {
 		t.Errorf("reason = %q", got)
+	}
+}
+
+// unreadable breaks git in the shared clone until the returned func mends it, as a git sandbox that is down does.
+func (r *freshRig) unreadable(t *testing.T) (mend func()) {
+	t.Helper()
+	head := filepath.Join(r.canon, ".git", "HEAD")
+	if err := os.Rename(head, head+".away"); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.Rename(head+".away", head); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func (r *freshRig) logged(part string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.logs, func(l string) bool { return strings.Contains(l, part) })
+}
+
+// Whatever keeps fleetd from knowing the base counts as a source that does not answer: the task waits, then goes out with
+// a line that says so, the log has it, and its giver is told. None goes out without a word.
+func TestNoTaskGoesOutWithoutALine(t *testing.T) {
+	t.Parallel()
+	inGit := func(r *freshRig, arg string, do func(ctx context.Context) (string, error)) {
+		git := r.f.git
+		r.f.git = func(ctx context.Context, dir string, args ...string) (string, error) {
+			if slices.Contains(args, arg) {
+				return do(ctx)
+			}
+			return git(ctx, dir, args...)
+		}
+	}
+	for name, c := range map[string]struct {
+		breaks func(t *testing.T, r *freshRig)
+		says   string
+	}{
+		"git fails, no base set": {func(t *testing.T, r *freshRig) { r.unreadable(t) }, "its base branch could not be read"},
+		"git fails, base set by a project": {func(t *testing.T, r *freshRig) {
+			if err := r.f.db.PutProject(ledger.Project{ID: "shop", Repo: "shop", Base: "main", State: ledger.ProjectActive}); err != nil {
+				t.Fatal(err)
+			}
+			r.unreadable(t)
+		}, "its base branch could not be read"},
+		"the clone's origin cannot be read": {func(t *testing.T, r *freshRig) {
+			r.f.cfg.Sync.Source = ""
+			inGit(r, "remote.origin.url", func(context.Context) (string, error) { return "", errors.New("sandbox is down") })
+		}, "sandbox is down"},
+		"reading it hangs": {func(t *testing.T, r *freshRig) {
+			r.f.cfg.Sync.Source, r.f.fresh.limit = "", 300*time.Millisecond
+			inGit(r, "remote.origin.url", func(ctx context.Context) (string, error) { <-ctx.Done(); return "", ctx.Err() })
+		}, "deadline exceeded"},
+		"a panic while reading": {func(t *testing.T, r *freshRig) {
+			r.f.cfg.Sync.Source = ""
+			inGit(r, "remote.origin.url", func(context.Context) (string, error) { panic("boom") })
+		}, "fleetd failed: boom"},
+		"a panic while fetching": {func(t *testing.T, r *freshRig) { r.set(func(context.Context) error { panic("boom") }) }, "fleetd failed: boom"},
+		"the shared clone takes no ref": {func(t *testing.T, r *freshRig) {
+			inGit(r, "+"+freshRef("main")+":refs/remotes/origin/main", func(context.Context) (string, error) { return "", errors.New("cannot lock ref") })
+		}, "cannot lock ref"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFreshRig(t)
+			r.push(t, "two")
+			r.f.fresh.hold = 400 * time.Millisecond
+			c.breaks(t, r)
+			start := time.Now()
+			if err := r.run(context.Background(), "agent-02", "T1"); err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d < 400*time.Millisecond {
+				t.Errorf("it did not wait: %s", d)
+			}
+			got := relays(r.boxes["agent-02"])
+			if len(got) != 1 || !strings.Contains(got[0], "Repo shop could not be refreshed, this copy is ") || !strings.Contains(got[0], c.says) {
+				t.Errorf("brief = %q, want %q in it", got, c.says)
+			}
+			told := relays(r.boxes["karmax"])
+			if len(told) != 1 || !strings.Contains(told[0], "Task T1 went to agent-02 on a copy that may be old") {
+				t.Errorf("giver told %q", told)
+			}
+			if !r.logged("WARNING: task T1 went to agent-02") {
+				t.Error("the log says nothing")
+			}
+		})
+	}
+}
+
+// A clone that can be read again while its task waits: the task gets the source's commit.
+func TestACloneThatCanBeReadAgain(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	head := r.push(t, "two")
+	mend := r.unreadable(t)
+	done := make(chan error, 1)
+	go func() { done <- r.run(context.Background(), "agent-02", "T1") }()
+	time.Sleep(300 * time.Millisecond)
+	if got := relays(r.boxes["agent-02"]); len(got) != 0 {
+		t.Fatalf("went out before: %q", got)
+	}
+	mend()
+	if err := ended(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if got := relays(r.boxes["agent-02"]); len(got) != 1 || !strings.Contains(got[0], "at commit "+head+", fetched") {
+		t.Errorf("brief = %q", got)
+	}
+}
+
+// A repo that fleetd never refreshes is not waited for, and its brief says so all the same.
+func TestARepoThatIsNeverRefreshedHasALineToo(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	for agent, c := range map[string][2]string{"agent-01": {"group/shop", "not directly in the code directory"}, "agent-02": {"absent", "no git repo in fleetd's code directory"}} {
+		if _, err := r.f.Run(context.Background(), RunRequest{Brief: "go", Repo: c[0], Agent: agent, From: "karmax", Task: "T-" + agent}, t0); err != nil {
+			t.Fatal(err)
+		}
+		if got := relays(r.boxes[agent]); len(got) != 1 || !strings.Contains(got[0], "Repo "+c[0]+" was not refreshed") || !strings.Contains(got[0], c[1]) {
+			t.Errorf("brief = %q", got)
+		}
+		if !r.logged("repo " + c[0] + " is not refreshed before its tasks") {
+			t.Errorf("%s: the log says nothing", c[0])
+		}
+	}
+}
+
+// A git sandbox that fails with git's own exit code for "no" is not taken for a branch without the base.
+func TestAReportsBaseThatCannotBeCheckedSaysSo(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	if err := r.run(context.Background(), "agent-02", "T1"); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.canon, "branch", "fleet/agent-02/good", r.first)
+	r.unreadable(t)
+	notes := r.f.baseNotes(context.Background(), "agent-02", "branch: fleet/agent-02/good", t0)
+	if len(notes) != 1 || !strings.Contains(notes[0], "could not be checked") {
+		t.Errorf("notes = %q", notes)
+	}
+}
+
+// A lead whose repo cannot be read hears that, not nothing.
+func TestALeadHearsThatItsRepoCannotBeRead(t *testing.T) {
+	t.Parallel()
+	r := newFreshRig(t)
+	r.unreadable(t)
+	if got := r.f.leadBases(context.Background(), ledger.Project{ID: "shop", Repo: "shop", Base: "main"}); !strings.Contains(got, "Repo shop could not be refreshed") {
+		t.Errorf("the lead is told %q", got)
 	}
 }

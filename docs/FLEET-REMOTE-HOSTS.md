@@ -57,6 +57,7 @@ This holds for every host, with a mirror or without. Before fleetd hands out a t
   - `fleetctl cancel <task>` ends the wait, and so does ending the `fleetctl run` that waits. When fleetd stops, the run is answered `run it again` (503), and `fleetctl run` sends it again by itself.
 - **The base** is that of an active project on the repo, else the shared clone's own default branch (its `origin/HEAD`). When a source changed its default branch, run `git remote set-head origin -a` in the shared clone.
 - **No source known:** said once in fleetd's log and in each brief; nothing waits.
+- **Always a line:** whatever keeps fleetd from knowing the base (git fails in the shared clone, the git sandbox is down, a reading hangs) counts as a source that does not answer: the task waits, then goes out with the line, fleetd logs it and its giver is told. A repo that is no git repo directly in the code directory is not waited for, and its brief says so.
 - **The report:** fleetd adds a line when the branch lacks the commit the brief named. It refuses nothing.
 - fleetd's own reviews and guests' sandboxes are left as they are.
 

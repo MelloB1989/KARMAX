@@ -8,10 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -75,7 +75,7 @@ type baseAt struct {
 	repo, base, sha string
 	at              time.Time // when it was fetched, or how old the copy is when it was not
 	why             string    // why it is not fresh, "" when it is
-	noSource        bool
+	never           bool      // fleetd never refreshes it: nobody waits for that, and the log has said so
 }
 
 // ErrStopping ends the wait for a source when fleetd stops: nothing was started, and whoever asked sends it again.
@@ -145,6 +145,9 @@ func reason(err error) string {
 	return oneLine(clip(strings.Join(kept, " "), 200))
 }
 
+// errUnread is a shared clone whose origin could not be read, which says nothing about whether it has one.
+var errUnread = errors.New("the clone's origin could not be read")
+
 var errNoSource = errors.New("no source is known for it: set sync.source or sync.sources.<repo> in fleet.yaml")
 
 // source is where a repo's base is fetched from, and which setting says so: sync.source(s), a push remote that is not on
@@ -163,8 +166,11 @@ func (f *Fleet) source(ctx context.Context, repo string) (remote, string, error)
 		rem, err := f.pushRemote(repo)
 		return rem, "merge.push_remote", err
 	}
-	out, err := f.git(ctx, f.repoDir(repo), "config", "--get", "remote.origin.url")
-	if u = strings.TrimSpace(out); err != nil || u == "" {
+	out, err := f.git(ctx, f.repoDir(repo), "config", "--default", "", "--get", "remote.origin.url") // no error when it is not set
+	if err != nil {
+		return remote{}, "", fmt.Errorf("%w: %w", errUnread, err)
+	}
+	if u = strings.TrimSpace(out); u == "" {
 		return remote{}, "", errNoSource
 	}
 	rem, err := f.sourceAt(repo, u)
@@ -217,67 +223,118 @@ func localURL(raw string) bool {
 // freshRef holds a base in fleetd's clone as this file fetches it; the merge pipeline never reads it.
 func freshRef(base string) string { return "refs/fleet/fresh/" + base }
 
-// freshen fetches a repo's base and says where it is; nil when there is nothing to say: sync.fresh is off, or no such
-// repo is here. While its source does not answer it waits, up to hold since the first failure, and then gives the copy
-// that is here, with why. A ctx that ends before that gets *NotFresh at once: its caller tries again.
-func (f *Fleet) freshen(ctx context.Context, repo, project string, hold time.Duration) (*baseAt, error) {
-	if !f.cfg.Sync.Freshens() || !syncable(repo) {
-		return nil, nil
+// seen is what fleetd can tell of a repo before it asks its source.
+type seen struct {
+	base, copied string // the base branch, and its commit in the shared clone; "" for not known
+	rem          remote
+	bad          error // why the source cannot be asked, as a token that cannot be read
+	never        error // why fleetd never refreshes this repo: nothing to wait for
+}
+
+// look reads what fleetd knows of a repo; an error is a reading that failed, which may work when tried again.
+func (f *Fleet) look(ctx context.Context, repo, project string) (k seen, err error) {
+	defer caught(&err)
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(f.fresh.limit, freshLimit))
+	defer cancel()
+	if !syncable(repo) {
+		k.never = errors.New("it is not directly in the code directory")
+		return k, nil
 	}
-	if _, err := os.Stat(filepath.Join(f.repoDir(repo), ".git")); err != nil {
-		return nil, nil
+	if _, err := os.Stat(filepath.Join(f.repoDir(repo), ".git")); errors.Is(err, fs.ErrNotExist) {
+		k.never = errors.New("it is no git repo in fleetd's code directory")
+		return k, nil
+	} else if err != nil {
+		return k, err
 	}
-	want := f.repoBase(repo)
-	if project != "" {
-		if p, err := f.db.Project(project); err == nil && p.Repo == repo && p.Base != "" {
-			want = p.Base
-		}
+	want, err := f.baseGiven(repo, project)
+	if err != nil {
+		return k, err
 	}
 	here := &mirror.Syncer{Code: f.cfg.Code, Remote: hostlink.Spec{}, BaseOf: func(string) string { return want }}
-	base, _, copied := here.Tips(ctx, repo)
-	if base = cmp.Or(want, base); base == "" || safegit.CheckBranch(base) != nil {
+	k.base, k.copied, err = here.Base(ctx, repo)
+	if want != "" && errors.Is(err, mirror.ErrNoBase) {
+		k.base, err = want, nil // the source may have it
+	}
+	if err == nil {
+		err = safegit.CheckBranch(k.base)
+	}
+	if err != nil {
+		return k, fmt.Errorf("its base branch could not be read: %w", err)
+	}
+	k.rem, _, err = f.source(ctx, repo)
+	switch {
+	case errors.Is(err, errNoSource):
+		k.never = errNoSource
+	case errors.Is(err, errUnread):
+		return k, err
+	default:
+		k.bad = err
+	}
+	return k, nil
+}
+
+// baseGiven is the base that a project gives repo: the one named, else an active one on it; "" for none.
+func (f *Fleet) baseGiven(repo, project string) (string, error) {
+	ps, err := f.db.Projects(false)
+	if err != nil {
+		return "", err
+	}
+	base := ""
+	for _, p := range ps {
+		if p.Repo != repo || p.Base == "" {
+			continue
+		}
+		if p.ID == project {
+			return p.Base, nil
+		}
+		if base == "" && p.State == ledger.ProjectActive {
+			base = p.Base
+		}
+	}
+	return base, nil
+}
+
+// caught makes a panic an error: a task then waits, and goes out with a line that says so, as for any other failure.
+func caught(err *error) {
+	if p := recover(); p != nil {
+		*err = fmt.Errorf("fleetd failed: %v", p)
+	}
+}
+
+// freshen fetches a repo's base and says where it is. It returns nil without an error only where no line is due: no repo,
+// or sync.fresh is off. Whatever keeps fleetd from knowing the base, its source or the clone here, is one failure: it
+// waits, up to hold since the first, and then gives the copy that is here, if it knows that much, with why. A ctx that
+// ends before that gets *NotFresh at once: its caller tries again.
+func (f *Fleet) freshen(ctx context.Context, repo, project string, hold time.Duration) (*baseAt, error) {
+	if !f.cfg.Sync.Freshens() || repo == "" {
 		return nil, nil
-	}
-	old := func(why error, last time.Time) *baseAt {
-		if last.IsZero() && copied != "" {
-			out, _ := f.git(ctx, f.repoDir(repo), "show", "-s", "--format=%ct", copied)
-			if n, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64); err == nil {
-				last = time.Unix(n, 0)
-			}
-		}
-		return &baseAt{repo: repo, base: base, sha: copied, at: last, why: reason(why)}
-	}
-	rem, _, err := f.source(ctx, repo)
-	if errors.Is(err, errNoSource) {
-		s := &f.fresh
-		s.mu.Lock()
-		if s.noted == nil {
-			s.noted = map[string]bool{}
-		}
-		if !s.noted[repo] {
-			s.noted[repo] = true
-			f.Log("WARNING: repo %s is not refreshed before its tasks: %v", repo, errNoSource)
-		}
-		s.mu.Unlock()
-		b := old(errNoSource, time.Time{})
-		b.noSource = true
-		return b, nil
 	}
 	for {
 		dl, bounded := ctx.Deadline()
-		r := f.fetchFresh(ctx, rem, err, repo, base, hold, bounded)
-		if r.err != nil && f.stopping() {
-			return nil, ErrStopping
+		k, err := f.look(ctx, repo, project)
+		if k.never != nil {
+			f.noteNever(repo, k.never)
+			return f.oldCopy(ctx, repo, k, k.never, time.Time{}), nil
+		}
+		var r freshRepo
+		if err != nil {
+			r = f.unread(repo, err)
+		} else {
+			f.wasRead(repo)
+			r = f.fetchFresh(ctx, k.rem, k.bad, repo, k.base, hold, bounded)
 		}
 		if r.err == nil {
-			return &baseAt{repo: repo, base: base, sha: r.SHA, at: r.At}, nil
+			return &baseAt{repo: repo, base: k.base, sha: r.SHA, at: r.At}, nil
 		}
-		if ctx.Err() != nil {
-			return nil, &NotFresh{Repo: repo, Until: r.failing.Add(hold), Cause: r.err}
+		if f.stopping() {
+			return nil, ErrStopping
 		}
 		until := r.failing.Add(hold)
+		if ctx.Err() != nil {
+			return nil, &NotFresh{Repo: repo, Until: until, Cause: r.err}
+		}
 		if !time.Now().Before(until) {
-			return old(r.err, r.At), nil
+			return f.oldCopy(ctx, repo, k, r.err, r.At), nil
 		}
 		if bounded && dl.Before(until) {
 			return nil, &NotFresh{Repo: repo, Until: until, Cause: r.err}
@@ -289,6 +346,61 @@ func (f *Fleet) freshen(ctx context.Context, repo, project string, hold time.Dur
 		case <-time.After(min(cmp.Or(f.fresh.again, freshAgain), time.Until(until))):
 		}
 	}
+}
+
+// oldCopy is what is here of a repo that was not refreshed; last is when it was fetched, else its commit's own time counts.
+func (f *Fleet) oldCopy(ctx context.Context, repo string, k seen, why error, last time.Time) *baseAt {
+	b := &baseAt{repo: repo, base: k.base, sha: k.copied, at: last, why: reason(why), never: k.never != nil}
+	if last.IsZero() && k.copied != "" {
+		var out string
+		err := func() (err error) {
+			defer caught(&err)
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			out, err = f.git(ctx, f.repoDir(repo), "show", "-s", "--format=%ct", k.copied)
+			return err
+		}()
+		if n, perr := strconv.ParseInt(strings.TrimSpace(out), 10, 64); err == nil && perr == nil {
+			b.at = time.Unix(n, 0)
+		}
+	}
+	return b
+}
+
+// noteNever says once in the log that a repo is never refreshed.
+func (f *Fleet) noteNever(repo string, why error) {
+	s := &f.fresh
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.noted == nil {
+		s.noted = map[string]bool{}
+	}
+	if !s.noted[repo] {
+		s.noted[repo] = true
+		f.Log("WARNING: repo %s is not refreshed before its tasks: %v", repo, why)
+	}
+}
+
+// unread notes that fleetd could not read a repo here, as a fetch that failed; wasRead that it can again.
+func (f *Fleet) unread(repo string, err error) freshRepo {
+	s := &f.fresh
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f.loadFresh()
+	r := s.repos[repo+" "]
+	if r == nil {
+		r = &freshRepo{}
+		s.repos[repo+" "] = r
+	}
+	r.tried = time.Now()
+	r.fail(err)
+	return *r
+}
+
+func (f *Fleet) wasRead(repo string) {
+	f.fresh.mu.Lock()
+	defer f.fresh.mu.Unlock()
+	delete(f.fresh.repos, repo+" ")
 }
 
 // fetchFresh is one fetch of a repo's base, shared by all who ask meanwhile; its answer serves for freshReuse, a failure
@@ -316,7 +428,13 @@ func (f *Fleet) fetchFresh(ctx context.Context, rem remote, bad error, repo, bas
 		if !f.goPass(&s.wg, func(bg context.Context) {
 			sha, err := "", bad
 			if err == nil {
-				sha, err = f.pullFresh(bg, rem, repo, base, limit)
+				err = func() (err error) {
+					defer caught(&err)
+					bg, cancel := context.WithTimeout(bg, limit+seedLimit)
+					defer cancel()
+					sha, err = f.pullFresh(bg, rem, repo, base, limit)
+					return err
+				}()
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -457,18 +575,33 @@ func age(at time.Time) string {
 
 // where says the base's commit, and how fresh it is.
 func (b *baseAt) where() string {
-	at := fmt.Sprintf("base %s is at commit %s", b.base, cmp.Or(b.sha, "(none here)"))
+	at := fmt.Sprintf("base %s is at commit %s", b.base, b.sha)
+	if b.sha == "" {
+		at = "fleetd does not know the commit of its base " + cmp.Or(b.base, "branch")
+	}
 	switch {
-	case b.noSource:
+	case b.why == errNoSource.Error():
 		return fmt.Sprintf("Repo %s: no source known for this repo, so it was not refreshed, this copy is %s: %s.", b.repo, age(b.at), at)
+	case b.never:
+		return fmt.Sprintf("Repo %s was not refreshed, this copy is %s: %s (%s).", b.repo, age(b.at), at, b.why)
 	case b.why != "":
 		return fmt.Sprintf("Repo %s could not be refreshed, this copy is %s: %s (%s).", b.repo, age(b.at), at, b.why)
 	}
 	return fmt.Sprintf("Repo %s: %s, fetched from its source at %s.", b.repo, at, b.at.UTC().Format("2006-01-02 15:04:05 UTC"))
 }
 
+// line is what the brief of a task that from gave says of its repo; there is always one.
+func (b *baseAt) line(from string) string {
+	do := " Start your worktree from exactly this commit; if git does not know it yet, fetch again for up to 5 minutes, then stop and tell " + from + "."
+	if b.sha == "" {
+		do = " Fetch the repo yourself and start your worktree from the newest commit of its base; if you cannot, stop and tell " + from + "."
+	}
+	return b.where() + do + " Before your last report fetch again and merge the base in if it moved."
+}
+
 // handout makes a task's repo fresh, on the agent's host too, right before the agent gets it, and returns what fleetd
-// says of it in the brief. A guest's sandbox and fleetd's own reviews, which name their commits, get the host's sync alone.
+// says of it in the brief: a line on every way out that hands the task on. Only a guest's sandbox and fleetd's own
+// reviews, which name their commits, get the host's sync alone.
 func (f *Fleet) handout(ctx context.Context, worker, repo, project, task, from string, now time.Time) (string, error) {
 	var b *baseAt
 	if from != fleetdAgent && !f.Sandbox(worker) {
@@ -478,18 +611,18 @@ func (f *Fleet) handout(ctx context.Context, worker, repo, project, task, from s
 		}
 	}
 	note, err := f.syncOut(ctx, worker, repo)
-	if err != nil || b == nil || b.sha == "" {
+	if err != nil || b == nil {
 		return note, err
 	}
-	line := b.where() + " Start your worktree from exactly this commit; if git does not know it yet, fetch again for up to 5 minutes, then stop and tell " + from +
-		". Before your last report fetch again and merge the base in if it moved."
-	if !f.hostGets(ctx, worker, b) {
+	line := b.line(from)
+	if b.sha != "" && !f.hostGets(ctx, worker, b) {
 		line += " Your host's copy does not have this commit yet."
 	}
 	_, was, err := f.db.TaskBase(task)
 	f.logErr("the base of "+task, err)
 	f.logErr("the base of "+task, f.db.SetTaskBase(task, b.base, b.sha))
-	if b.why != "" && !b.noSource && was != b.sha {
+	if b.why != "" && !b.never && (b.sha == "" || was != b.sha) {
+		f.Log("WARNING: task %s went to %s on a copy that may be old. %s", task, worker, b.where())
 		if err := f.deliverMsg(ctx, fleetdAgent, from, own(syncNotePrefix+"Task "+task+" went to "+worker+" on a copy that may be old. "+b.where()), task, ledger.KindProgress, now, true); err != nil {
 			if held := (*Held)(nil); !errors.As(err, &held) {
 				f.Log("tell %s that %s started on an old copy: %v", from, task, err)
@@ -541,12 +674,18 @@ func (f *Fleet) baseNotes(ctx context.Context, from, text string, now time.Time)
 		return nil
 	}
 	t, err := f.db.Task(task)
-	if err != nil || !syncable(t.Repo) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
-	base, sha, err := f.db.TaskBase(task)
-	if err != nil || sha == "" {
-		return nil
+	base, sha := "", ""
+	if err == nil {
+		base, sha, err = f.db.TaskBase(task)
+	}
+	if err != nil {
+		return []string{"whether its branch contains the base commit this task was given could not be checked: " + reason(err)}
+	}
+	if sha == "" {
+		return nil // it was given none, and its brief said so
 	}
 	branches := branchesIn(text, from)
 	if len(branches) == 0 && t.Branch != "" {
@@ -561,16 +700,16 @@ func (f *Fleet) baseNotes(ctx context.Context, from, text string, now time.Time)
 		if err != nil {
 			tip, err = f.commitOf(ctx, dir, "refs/remotes/origin/"+br)
 		}
-		if err == nil {
-			_, err = f.git(ctx, dir, "merge-base", "--is-ancestor", sha, tip)
+		lacks := ""
+		if err == nil { // counted, as an exit code may be the git sandbox's
+			lacks, err = f.git(ctx, dir, "rev-list", "--count", "--max-count=1", sha, "^"+tip)
 		}
-		var exit *exec.ExitError
 		switch {
+		case err == nil && strings.TrimSpace(lacks) == "0":
 		case err == nil:
-		case errors.As(err, &exit) && exit.ExitCode() == 1:
 			notes = append(notes, fmt.Sprintf("%s does not contain the base commit this task was given (%s at %s): it was not started from it.", br, base, sha))
 		default:
-			notes = append(notes, fmt.Sprintf("whether %s contains the base commit this task was given (%s at %s) could not be checked: %s", br, base, sha, clip(err.Error(), 200)))
+			notes = append(notes, fmt.Sprintf("whether %s contains the base commit this task was given (%s at %s) could not be checked: %s", br, base, sha, reason(err)))
 		}
 	}
 	return notes
@@ -579,18 +718,22 @@ func (f *Fleet) baseNotes(ctx context.Context, from, text string, now time.Time)
 // leadBases fetches the repos of a project and tells its lead where their bases are, "" when there is nothing to tell.
 func (f *Fleet) leadBases(ctx context.Context, p ledger.Project) string {
 	repos := []string{p.Repo}
-	if ts, err := f.db.PlanTasks(p.ID, ""); err == nil {
-		for _, t := range ts {
-			if t.Repo != "" && !slices.Contains(repos, t.Repo) {
-				repos = append(repos, t.Repo)
-			}
+	ts, err := f.db.PlanTasks(p.ID, "")
+	f.logErr("the repos of project "+p.ID, err)
+	for _, t := range ts {
+		if t.Repo != "" && !slices.Contains(repos, t.Repo) {
+			repos = append(repos, t.Repo)
 		}
 	}
 	said := make([]string, len(repos))
 	var wg sync.WaitGroup
 	for i, r := range repos {
 		wg.Go(func() {
-			if b, err := f.freshen(ctx, r, p.ID, 0); err == nil && b != nil {
+			b, err := f.freshen(ctx, r, p.ID, 0)
+			switch {
+			case err != nil:
+				said[i] = fmt.Sprintf("Repo %s could not be refreshed (%s): fetch it yourself before you plan.", r, reason(err))
+			case b != nil:
 				said[i] = b.where()
 			}
 		})
@@ -608,6 +751,8 @@ func (f *Fleet) sourceView(ctx context.Context, repo, base string) (source strin
 	if !f.cfg.Sync.Freshens() {
 		return "not refreshed (sync.fresh is false)", at
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second) // a view does not wait for a git that hangs
+	defer cancel()
 	rem, from, err := f.source(ctx, repo)
 	switch {
 	case errors.Is(err, errNoSource):
