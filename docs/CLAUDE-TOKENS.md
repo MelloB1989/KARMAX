@@ -106,7 +106,8 @@ fleetctl claude-tokens free asha@example.com        # agent-03 has its own token
 `{"agent": "agent-03"}`, and `DELETE` on the same, both answer `{"ok": true, "agent": "agent-03"}`. In `GET /v1/claude-tokens` a token has
 `agent`, and `agent_waits: true` while that agent's last render does not have it. `up` refuses until a render was made after such a change.
 
-- One token serves one agent, and one agent has one token. Its owner's devpod may use it at the same time.
+- One token serves one agent, and one agent has one token. fleetd compares the token itself, not the name it is stored under, with what every
+  other agent and the orchestrator were given, were rendered with, or have in the env file. Its owner's devpod may use it at the same time.
 - Only the token of a person who was told goes to an agent (`pool_told`, so `pool: true` while people give theirs), and only one in state
   `ok` or `ending` and of an organization in `orgs`.
 - The agent must have an account to itself in `fleet.yaml` (`account`, by default its name), for its windows are kept by the account. A

@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
 func newLoginFleet(t *testing.T) *tokenFleet {
@@ -167,6 +169,8 @@ func TestATokenThatChangesUnderAnAgent(t *testing.T) {
 	}
 
 	r.put(t, "asha@example.com", true, now)
+	r.refuses(t, "asha@example.com", "agent-05", http.StatusConflict, "agent-03") // whose container has it until the next render
+	r.render(t)
 	give("asha@example.com", "agent-05")
 	if err := r.RemoveClaudeToken(context.Background(), "asha@example.com", "eve@example.com"); err != nil {
 		t.Fatal(err)
@@ -329,5 +333,83 @@ func TestATokenTakenAwayWhileATaskRunsOnItsAgent(t *testing.T) {
 	}
 	if err := r.Assign(t.Context(), "agent-05", "T2", "ram@example.com", "", t0.Add(5*time.Minute)); !errors.Is(err, ErrConflict) {
 		t.Errorf("it gets another task: %v", err)
+	}
+}
+
+// One token serves one agent whatever name it is stored under: the value counts.
+func TestTheSameTokenIsNotTheLoginOfTwoAgents(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	same := madeUpToken("same")
+	put := func(login, value string) {
+		t.Helper()
+		if _, err := r.PutClaudeToken(context.Background(), login, value, login, true, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := func(o, t3 string) {
+		t.Helper()
+		if err := os.WriteFile(r.cfg.EnvFile, []byte("O="+o+"\nT3="+t3+"\nT5=own-5\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(why string) {
+		t.Helper()
+		err := r.GiveClaudeToken("bela@example.com", "agent-05", "op@example.com", now)
+		var no *ClaudeTokenError
+		if !errors.As(err, &no) || no.Status != http.StatusConflict || !strings.Contains(no.Text, why) || strings.Contains(no.Text, madeUpMark) {
+			t.Errorf("%v, want a conflict with %s", err, why)
+		}
+		if v, _ := hostctl.GivenLogin(r.cfg, "agent-05"); v != "" {
+			t.Error("agent-05 has it all the same")
+		}
+		if ls, _ := r.db.ClaudeLogins(); slices.ContainsFunc(ls, func(l ledger.ClaudeLogin) bool { return l.Agent == "agent-05" }) {
+			t.Error("the ledger says agent-05 has it")
+		}
+	}
+	put("bela@example.com", same)
+
+	env("own-o", same)
+	refused("agent-03") // its own token_env
+	r.render(t)
+	env("own-o", "own-3")
+	refused("agent-03") // rendered, and no more in the env file
+	r.render(t)
+	env(same, "own-3")
+	refused(r.cfg.Orchestrator.Name)
+	env("own-o", "own-3")
+	put("asha@example.com", same)
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	refused("agent-03") // given, not rendered yet
+
+	if err := os.Rename(r.cfg.EnvFile, r.cfg.EnvFile+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(r.cfg.EnvFile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.refuses(t, "bela@example.com", "agent-05", http.StatusServiceUnavailable, "agents' logins") // it cannot be looked at
+	if err := errors.Join(os.Remove(r.cfg.EnvFile), os.Rename(r.cfg.EnvFile+".away", r.cfg.EnvFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Its own token_env is no other agent's.
+	put("bela@example.com", madeUpToken("bela"))
+	env("own-o", "own-3")
+	if err := os.WriteFile(r.cfg.EnvFile, []byte("O=own-o\nT3=own-3\nT5="+madeUpToken("bela")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.GiveClaudeToken("bela@example.com", "agent-05", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nor by a new token in place of the one an agent has.
+	put("bela@example.com", same)
+	if v, _ := hostctl.GivenLogin(r.cfg, "agent-05"); v != "" || !r.told(t, "op@example.com", "bela@example.com", "agent-05 does not get", "agent-03") {
+		t.Error("replaced by the token of agent-03: agent-05 has it, or nobody is told")
+	}
+	if ls, err := r.db.ClaudeLogins(); err != nil || len(ls) != 1 || ls[0].Agent != "agent-03" {
+		t.Errorf("%+v %v", ls, err)
 	}
 }

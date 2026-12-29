@@ -91,7 +91,8 @@ func Argv(cfg *config.Config, host string, up bool) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("no host %q", host)
 	}
-	args := []string{"down"}
+	// The service of an agent that was left out has a profile, and down leaves its container unless that is named.
+	args := []string{"--profile", render.LeftOutProfile, "down"}
 	if up {
 		args = []string{"up", "-d", "--remove-orphans"}
 	}
