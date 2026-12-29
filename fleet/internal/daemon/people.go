@@ -13,8 +13,8 @@ import (
 // personEvery is the least time between two writes of one person.
 const personEvery = time.Minute
 
-// people are what the ledger is still to be told of each person.
-type people struct {
+// visits are what the ledger is still to be told of each person.
+type visits struct {
 	mu  sync.Mutex
 	all map[string]*personDue
 }
@@ -44,15 +44,15 @@ func (f *Fleet) PersonSeen(p ledger.PersonSeen) {
 	if p.Login == "" {
 		return
 	}
-	f.people.mu.Lock()
-	defer f.people.mu.Unlock()
-	d := f.people.all[p.Login]
+	f.visits.mu.Lock()
+	defer f.visits.mu.Unlock()
+	d := f.visits.all[p.Login]
 	if d == nil {
-		if f.people.all == nil {
-			f.people.all = map[string]*personDue{}
+		if f.visits.all == nil {
+			f.visits.all = map[string]*personDue{}
 		}
 		d = &personDue{}
-		f.people.all[p.Login] = d
+		f.visits.all[p.Login] = d
 	}
 	d.due = seenToo(d.due, p)
 	if !d.set {
@@ -62,11 +62,11 @@ func (f *Fleet) PersonSeen(p ledger.PersonSeen) {
 }
 
 func (f *Fleet) writePerson(login string) {
-	f.people.mu.Lock()
-	d := f.people.all[login]
+	f.visits.mu.Lock()
+	d := f.visits.all[login]
 	p := d.due
 	d.due, d.set, d.wrote = ledger.PersonSeen{}, false, time.Now()
-	f.people.mu.Unlock()
+	f.visits.mu.Unlock()
 	if p.Login == "" { // KeepPeople was first
 		return
 	}
@@ -77,14 +77,14 @@ func (f *Fleet) writePerson(login string) {
 
 // KeepPeople writes at once what still waits: fleetd stops.
 func (f *Fleet) KeepPeople() {
-	f.people.mu.Lock()
+	f.visits.mu.Lock()
 	var due []string
-	for login, d := range f.people.all {
+	for login, d := range f.visits.all {
 		if d.due.Login != "" {
 			due = append(due, login)
 		}
 	}
-	f.people.mu.Unlock()
+	f.visits.mu.Unlock()
 	for _, login := range due {
 		f.writePerson(login)
 	}
@@ -92,14 +92,14 @@ func (f *Fleet) KeepPeople() {
 
 // PeopleSeen is everybody who ever came, by login, with what is not written yet.
 func (f *Fleet) PeopleSeen() ([]ledger.PersonSeen, error) {
-	f.people.mu.Lock()
+	f.visits.mu.Lock()
 	due := map[string]ledger.PersonSeen{}
-	for login, d := range f.people.all {
+	for login, d := range f.visits.all {
 		if d.due.Login != "" {
 			due[login] = d.due
 		}
 	}
-	f.people.mu.Unlock() // the ledger may be slow, and PersonSeen never waits for it
+	f.visits.mu.Unlock() // the ledger may be slow, and PersonSeen never waits for it
 	out, err := f.db.PeopleSeen()
 	if err != nil {
 		return nil, err

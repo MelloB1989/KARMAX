@@ -238,7 +238,7 @@ type Fleet struct {
 	chats       *agentchat.Manager // agentchats.go; nil without a tailnet
 	devpods     *devpods.Manager   // nil when the fleet has none
 	ctokens     claudeTokens       // claudetokens.go
-	people      people             // people.go
+	visits      visits             // people.go
 	chatLines   repoLines          // chatrepos.go
 	chatFetches chatFetches        // chatfetch.go
 
