@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -26,7 +27,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 )
 
-const devpodsUse = `usage: fleetctl devpods open [--repo R] [--resume ID] [--profile P] [--aws PROFILE]… [--no-aws] [--no-github]
+const devpodsUse = `usage: fleetctl devpods open [--repo R] [--resume [ID]] [--profile P] [--aws PROFILE]… [--no-aws] [--no-github]
        fleetctl devpods ls [--json]
        fleetctl devpods end ID`
 
@@ -52,13 +53,30 @@ func devpodsCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := devpodsClient(c).End(context.Background(), pos[0]); err != nil {
-			return err
-		}
+		return devpodsEnd(context.Background(), devpodsClient(c), pos[0])
+	}
+	return errors.New(devpodsUse)
+}
+
+// devpodsEnd ends one's own chat; of another person's an admin destroys the devpod alone.
+func devpodsEnd(ctx context.Context, c *devpods.Client, chat string) error {
+	err := c.End(ctx, chat)
+	if err == nil {
 		fmt.Println("ended; its devpod is destroyed")
 		return nil
 	}
-	return errors.New(devpodsUse)
+	var refused *devpods.StatusError
+	if !errors.As(err, &refused) || refused.Code != http.StatusNotFound {
+		return err
+	}
+	if other := c.Destroy(ctx, chat); other != nil {
+		if errors.As(other, &refused) && refused.Code < 500 { // no admin, or no such devpod
+			return err
+		}
+		return other
+	}
+	fmt.Println("its devpod is destroyed; the chat and its backup stay its owner's")
+	return nil
 }
 
 func devpodsLs(args []string) error {
@@ -104,10 +122,19 @@ func devpodsClient(c *client) *devpods.Client {
 // repoName is an owner/name or an address: it goes into a sentence to the model.
 var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~:/@-]{0,199}$`)
 
+// askWhich is a --resume without an id; no chat has it for one.
+const askWhich = "?"
+
 func devpodsOpen(args []string) error {
 	var repo, resume, profile string
 	var aws repeated
 	var noAWS, noGitHub bool
+	args = slices.Clone(args)
+	for i, a := range args { // --resume may stand alone, which the flags cannot say
+		if (a == "--resume" || a == "-resume") && (i+1 == len(args) || strings.HasPrefix(args[i+1], "-")) {
+			args[i] = "--resume=" + askWhich
+		}
+	}
 	_, pos, err := flags("devpods open", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&repo, "repo", "", "")
 		fs.StringVar(&resume, "resume", "", "")
@@ -139,6 +166,11 @@ func devpodsOpen(args []string) error {
 	t := &podTerm{c: devpodsClient(c), in: bufio.NewReader(os.Stdin), out: os.Stdout, dir: dir}
 	t.opt = devpods.Options{Chat: resume, Profile: profile, Dir: filepath.Join(dir, "devpods"),
 		Access: toShare(!noGitHub, !noAWS, aws), Confirm: t.confirm}
+	if resume == askWhich {
+		if t.opt.Chat, err = t.which(context.Background()); err != nil {
+			return err
+		}
+	}
 	if err := t.agree(); err != nil {
 		return err
 	}
@@ -194,11 +226,39 @@ type podTerm struct {
 	unsent  []devpods.Note
 	pending *question
 	offline bool
+	dialog  *devpods.Question // the chat's own question, while it is open
+	choices []devpods.Choice  // the answers to its first questions
 }
 
 type question struct {
 	what string
 	yes  chan bool
+}
+
+// which asks which of the person's own chats to take up.
+func (t *podTerm) which(ctx context.Context) (string, error) {
+	chats, err := t.c.Chats(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(chats) == 0 {
+		return "", errors.New("you have no chat to resume")
+	}
+	chats = chats[:min(len(chats), 20)]
+	for i, c := range chats {
+		last, when := "", "-"
+		if c.Last != nil {
+			last, when = c.Last.Text, clock(c.Last.Time)
+		}
+		t.say(clip(strings.Join(strings.Fields(fmt.Sprintf("%2d  %s  %s  %s", i+1, when, cmp.Or(c.Title, c.ID), last)), " "), 150))
+	}
+	fmt.Fprintf(t.out, "Which one? [1-%d] ", len(chats))
+	s, _ := t.in.ReadString('\n')
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n < 1 || n > len(chats) {
+		return "", errors.New("no chat was chosen")
+	}
+	return chats[n-1].ID, nil
 }
 
 const agreedFile = "devpods.json"
@@ -296,8 +356,8 @@ func (t *podTerm) run(repo string) error {
 		for _, m := range past {
 			if m.Role == "user" {
 				t.say("> " + m.Text)
-			} else {
-				t.say(m.Text)
+			} else if s := podWords(m); s != "" {
+				t.say(s)
 			}
 		}
 	}
@@ -354,6 +414,12 @@ func (t *podTerm) run(repo string) error {
 				return leave()
 			}
 			if t.reply(s) {
+				continue
+			}
+			if id, answers, took := t.choose(s); took {
+				if answers != nil {
+					go t.answer(ctx, id, answers)
+				}
 				continue
 			}
 			select {
@@ -463,6 +529,76 @@ func (t *podTerm) reply(s string) bool {
 	return true
 }
 
+// podWords is what a message says beside its question, which is shown on its own while it is open.
+func podWords(m devpods.Message) string {
+	if m.Question != nil && !m.Question.Answered && !m.Question.Closed {
+		return m.Said
+	}
+	return m.Text
+}
+
+// showQuestion shows the next question of the dialog. The caller holds mu.
+func (t *podTerm) showQuestion() {
+	q := t.dialog.Questions[len(t.choices)]
+	t.sayLocked("? " + q.Text)
+	for i, o := range q.Options {
+		line := fmt.Sprintf("  %d  %s", i+1, o.Label)
+		if o.About != "" {
+			line += ": " + o.About
+		}
+		t.sayLocked(line)
+	}
+	if q.Multi {
+		t.sayLocked("Type the numbers, as 1 3, or your own words.")
+	} else {
+		t.sayLocked("Type a number, or your own words.")
+	}
+}
+
+// choose takes a line as the answer to the chat's question, if one is open.
+// answers are there once each question of the dialog has one.
+func (t *podTerm) choose(s string) (id string, answers []devpods.Choice, took bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.dialog == nil || s == "/older" || s == "/fresh" {
+		return "", nil, false
+	}
+	q := t.dialog.Questions[len(t.choices)]
+	var c devpods.Choice
+	fields := strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == ',' })
+	for _, f := range fields {
+		n, err := strconv.Atoi(f)
+		if err != nil { // words, with a number in them or not
+			c = devpods.Choice{Text: s}
+			break
+		}
+		if n < 1 || n > len(q.Options) || !q.Multi && len(fields) > 1 {
+			t.sayLocked("There is no such choice; nothing was answered.")
+			return "", nil, true
+		}
+		if l := q.Options[n-1].Label; !slices.Contains(c.Choices, l) {
+			c.Choices = append(c.Choices, l)
+		}
+	}
+	if c.Text == "" && len(c.Choices) == 0 {
+		return "", nil, true
+	}
+	t.choices = append(t.choices, c)
+	if len(t.choices) < len(t.dialog.Questions) {
+		t.showQuestion()
+		return "", nil, true
+	}
+	id, answers = t.dialog.ID, t.choices
+	t.dialog, t.choices = nil, nil
+	return id, answers, true
+}
+
+func (t *podTerm) answer(ctx context.Context, id string, answers []devpods.Choice) {
+	if err := t.h.Reply(ctx, id, answers); err != nil && ctx.Err() == nil {
+		t.say("Not answered: " + err.Error())
+	}
+}
+
 // say writes whole lines.
 func (t *podTerm) say(s string) {
 	t.mu.Lock()
@@ -504,6 +640,9 @@ func (t *podTerm) event(e devpods.Event) {
 			return
 		}
 		if m.Role == "user" {
+			if m.Answers != "" { // the question's end says it
+				return
+			}
 			if i := slices.Index(t.mine, m.Text); i >= 0 {
 				t.mine = slices.Delete(t.mine, i, i+1)
 			} else {
@@ -514,12 +653,13 @@ func (t *podTerm) event(e devpods.Event) {
 		if m.Role != "assistant" {
 			return
 		}
-		if had := t.written[m.ID]; had != "" && strings.HasPrefix(m.Text, had) {
-			t.words(m.ID, m.Text[len(had):])
+		text := podWords(m)
+		if had := t.written[m.ID]; had != "" && strings.HasPrefix(text, had) {
+			t.words(m.ID, text[len(had):])
 			fmt.Fprintln(t.out)
 			t.line = false
-		} else {
-			t.sayLocked(m.Text)
+		} else if text != "" {
+			t.sayLocked(text)
 		}
 		delete(t.written, m.ID)
 	case "tool":
@@ -555,6 +695,29 @@ func (t *podTerm) event(e devpods.Event) {
 		t.status = s
 		if line := statusLine(s); line != "" && line != statusLine(was) {
 			t.sayLocked(line)
+		}
+	case devpods.EventQuestion:
+		var q devpods.Question
+		if json.Unmarshal(e.Data, &q) != nil {
+			return
+		}
+		switch {
+		case q.Answered || q.Closed:
+			if t.dialog != nil && t.dialog.ID == q.ID {
+				t.dialog, t.choices = nil, nil
+			}
+			if line := "· the question is over"; q.Answer != "" {
+				line = "· answered: " + q.Answer
+				if q.By != nil {
+					line += " (" + q.By.Name + ")"
+				}
+				t.sayLocked(line)
+			} else if q.Closed {
+				t.sayLocked(line)
+			}
+		case len(q.Questions) > 0 && (t.dialog == nil || t.dialog.ID != q.ID): // it comes again after a reconnect
+			t.dialog, t.choices = &q, nil
+			t.showQuestion()
 		}
 	case devpods.EventAccess:
 		var a devpods.Ask

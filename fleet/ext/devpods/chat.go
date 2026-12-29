@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -82,6 +84,12 @@ type Session struct {
 	Why     string `json:"why,omitempty"`
 	Place   int    `json:"place,omitempty"` // in the queue, 1 is next
 	Devpod  *State `json:"devpod"`          // nil for a chat without one
+
+	Owner string `json:"owner"`
+	Last  *struct {
+		Text string    `json:"text"`
+		Time time.Time `json:"time"`
+	} `json:"last,omitempty"`
 }
 
 // Message is one whole message of a chat.
@@ -90,6 +98,11 @@ type Message struct {
 	Role string    `json:"role"` // user, assistant
 	Text string    `json:"text"`
 	Time time.Time `json:"time"`
+
+	// Question is what the message asks; Text has it in plain words, and Said is Text without it.
+	Question *Question `json:"question,omitempty"`
+	Said     string    `json:"said,omitempty"`
+	Answers  string    `json:"answers,omitempty"` // the question's id, for a user's message that answered one
 }
 
 var (
@@ -148,7 +161,33 @@ func (c *Client) Open(ctx context.Context, o Options) (*Chat, error) {
 	case s.Status == "ended":
 		return nil, ErrEnded
 	}
+	if o.Dir != "" {
+		sweep(o.Dir, h.id, time.Now())
+	}
 	return h, nil
+}
+
+// Chats are this login's own chats with a devpod that have not ended, the last used first.
+func (c *Client) Chats(ctx context.Context) ([]Session, error) {
+	var who struct{ Name string }
+	if err := c.call(ctx, "GET", "/v1/whoami", nil, &who); err != nil {
+		return nil, err
+	}
+	var l struct{ Sessions []Session }
+	if err := c.call(ctx, "GET", pathChats, nil, &l); err != nil {
+		return nil, err
+	}
+	l.Sessions = slices.DeleteFunc(l.Sessions, func(s Session) bool { // an admin's list has everybody's
+		return s.Devpod == nil || s.Status == "ended" || !strings.EqualFold(s.Owner, who.Name) || !chatID.MatchString(s.ID)
+	})
+	used := func(s Session) time.Time {
+		if s.Last == nil {
+			return time.Time{}
+		}
+		return s.Last.Time
+	}
+	slices.SortStableFunc(l.Sessions, func(a, b Session) int { return used(b).Compare(used(a)) })
+	return l.Sessions, nil
 }
 
 // ID is the chat's own, to take it up again.
@@ -224,6 +263,15 @@ func (c *Client) End(ctx context.Context, chat string) error {
 		return fmt.Errorf("%.100q is no id of a chat", chat)
 	}
 	return c.call(ctx, "DELETE", pathChats+"/"+chat, nil, nil)
+}
+
+// Destroy is for an admin and somebody else's chat: its devpod goes, and the
+// chat and its backups stay the owner's.
+func (c *Client) Destroy(ctx context.Context, chat string) error {
+	if !chatID.MatchString(chat) {
+		return fmt.Errorf("%.100q is no id of a chat", chat)
+	}
+	return c.call(ctx, "DELETE", PathList+"/"+chat, nil, nil)
 }
 
 // Wipe takes everything that was handed over out of the devpod now, and forgets each yes.

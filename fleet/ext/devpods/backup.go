@@ -9,14 +9,47 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 )
 
 // A chat's folder has the backup, and beside it which one that is.
 const (
 	backupFile = "backup.tar.gz"
 	backupMark = "backup.json"
+	backupNew  = ".new-" // and more: one that is being written
+
+	keepBackup = 30 * 24 * time.Hour
 )
+
+// sweep removes the backups in dir that are older than 30 days, but the one of
+// the chat that is being opened. It touches nothing but what this package wrote.
+func sweep(dir, but string, now time.Time) {
+	chats, _ := os.ReadDir(dir)
+	for _, c := range chats {
+		if !c.IsDir() || !chatID.MatchString(c.Name()) || c.Name() == but { // a link is no folder
+			continue
+		}
+		in := filepath.Join(dir, c.Name())
+		files, _ := os.ReadDir(in)
+		old := func(f os.DirEntry) bool {
+			i, err := f.Info()
+			return err == nil && i.Mode().IsRegular() && now.Sub(i.ModTime()) > keepBackup
+		}
+		// The mark goes with its backup.
+		gone := !slices.ContainsFunc(files, func(f os.DirEntry) bool { return f.Name() == backupFile && !old(f) })
+		for _, f := range files {
+			own := gone && (f.Name() == backupFile || f.Name() == backupMark) || strings.HasPrefix(f.Name(), backupNew)
+			if own && old(f) {
+				os.Remove(filepath.Join(in, f.Name()))
+			}
+		}
+		if len(files) > 0 {
+			os.Remove(in) // only if nothing is left in it
+		}
+	}
+}
 
 // mark names the backup in the file. SHA is the file's own hash: two programs
 // may save at one moment, and then a mark must not stand for the other's file.
@@ -107,7 +140,7 @@ func writeFile(dir, name string, from io.Reader) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".new-*") // mode 0600
+	f, err := os.CreateTemp(dir, backupNew+"*") // mode 0600
 	if err != nil {
 		return err
 	}
