@@ -412,3 +412,57 @@ func TestDockerMemoryEndsTheCommandAlone(t *testing.T) {
 		t.Errorf("after it: %q", got)
 	}
 }
+
+// A turn is followed while it runs, stopped, and read again; what leaves is masked.
+func TestDockerATurnIsFollowedAndStopped(t *testing.T) {
+	r := newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10})
+	id := r.open("ada", "run: echo first")
+	r.answer(id, 1)
+	r.backup(id, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	const long = "00000000-0000-4000-8000-000000000001"
+	turn := agentchat.Turn{Chat: id, ID: "9-9", Session: long, Prompt: "run: sleep 50"}
+	c, _ := r.chats.Get(id)
+	turn.Files = r.in(id, "cat .devpod/profile.sum")
+	turn.Prev = c.Session
+	if err := r.pods.Start(ctx, turn); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.pods.Start(ctx, turn); err != nil {
+		t.Errorf("the same start again: %v", err)
+	}
+	if n := r.in(id, "cat .devpod/turns/*.pid | wc -l; ls .devpod/turns/9-9.started; pgrep -xc sleep"); !strings.HasSuffix(n, "\n1") {
+		t.Errorf("%s run", n)
+	}
+	r.in(id, `printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$(devpod-link login get)" >> .devpod/turns/9-9.out`)
+	var tail, wrote bytes.Buffer
+	ended := make(chan error, 1)
+	go func() { ended <- r.pods.Tail(ctx, id, "9-9", &tail) }()
+	time.Sleep(2 * time.Second)
+	if err := r.pods.Stop(ctx, id, "9-9"); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.in(id, "pgrep -fc '[s]leep 50|bin/[c]laude'"); !strings.HasPrefix(n, "0") {
+		t.Errorf("after the stop %s run", n)
+	}
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Errorf("the tail: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the tail goes on after the turn")
+	}
+	if err := r.pods.Wrote(ctx, id, "9-9", &wrote); err != nil {
+		t.Error(err)
+	}
+	for what, got := range map[string]string{"tail": tail.String(), "wrote": wrote.String()} {
+		if !strings.Contains(got, "[masked]") || strings.Contains(got, fakeLogin("a1")) {
+			t.Errorf("%s: %q", what, got)
+		}
+	}
+	if s, err := r.pods.Look(ctx, id, "9-9"); err != nil || s.State != "done" {
+		t.Errorf("a stopped turn: %+v %v", s, err)
+	}
+}
