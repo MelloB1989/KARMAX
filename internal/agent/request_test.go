@@ -172,7 +172,7 @@ func TestTheCurrentRequestIsTheOldestInFlight(t *testing.T) {
 	if got := a.CurrentRequest(); got != first {
 		t.Fatalf("current = %v, want the first", got)
 	}
-	if o := a.delegationOrigin(); o.RequestID != "ev-a" {
+	if o := a.delegationOrigin(t.Context()); o.RequestID != "ev-a" {
 		t.Errorf("a delegation started now serves %q, want ev-a", o.RequestID)
 	}
 	endFirst()

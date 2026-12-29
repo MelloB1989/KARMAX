@@ -250,10 +250,19 @@ func (a *Agent) CurrentRequest() *Request {
 	return a.current[0]
 }
 
-// delegationOrigin is the request a delegation started now serves: the one
-// the agent's thinking is on.
-func (a *Agent) delegationOrigin() builtin.DelegationOrigin {
-	req := a.CurrentRequest()
+// callersRequestKey carries the request that the session making a call works on
+// (FromSession). It is not requestKey: a turn the called tool starts is not that
+// request's own.
+type callersRequestKey struct{}
+
+// delegationOrigin is the request a delegation started with ctx serves: that of
+// the session that starts it, or, when that is not known, the one the agent's
+// thinking is on.
+func (a *Agent) delegationOrigin(ctx context.Context) builtin.DelegationOrigin {
+	req, known := ctx.Value(callersRequestKey{}).(*Request)
+	if !known {
+		req = a.CurrentRequest()
+	}
 	if req == nil {
 		return builtin.DelegationOrigin{}
 	}

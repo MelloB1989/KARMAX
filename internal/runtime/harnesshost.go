@@ -348,8 +348,9 @@ func (rt *KarmaxRuntime) runActor(run string) (work.Actor, bool) {
 }
 
 // sessionTurn is the context of the turn that the session of a token is on, for
-// the sessions an agent's turns run in: their sends are that turn's
-// (agent.FromSession). Nil for any other session, and between turns.
+// the sessions an agent's turns run in, and the app's chats: their sends and
+// delegations are that turn's (agent.FromSession). Nil for any other session,
+// and between turns.
 func (rt *KarmaxRuntime) sessionTurn(b sessiontoken.Bearer) context.Context {
 	switch {
 	case rt.harness == nil:
@@ -357,7 +358,7 @@ func (rt *KarmaxRuntime) sessionTurn(b sessiontoken.Bearer) context.Context {
 	case strings.HasPrefix(b.Confined, "agent:"):
 		return rt.harness.TurnContextOf(b.Confined)
 	case b.Session != "":
-		if key, _, ok := rt.harness.Run(b.Session); ok && strings.HasPrefix(key, "agent:") {
+		if key, _, ok := rt.harness.Run(b.Session); ok && (strings.HasPrefix(key, "agent:") || strings.HasPrefix(key, "chat:")) {
 			return rt.harness.TurnContext(b.Session)
 		}
 	}

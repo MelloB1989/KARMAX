@@ -159,8 +159,12 @@ type laneTurnKey struct{}
 
 // FromSession gives ctx, a call by a session an agent's turns run in, the turn
 // that session is on. turn is that turn's context. Without lanes it has none,
-// but for a workflow's question, whose sends the workflow must know of.
+// but for a workflow's question, whose sends the workflow must know of. The
+// request the turn works on goes with it, for the delegations the call starts.
 func FromSession(ctx, turn context.Context) context.Context {
+	if req, ok := turn.Value(requestKey{}).(*Request); ok {
+		ctx = context.WithValue(ctx, callersRequestKey{}, req)
+	}
 	if id := comms.TurnOf(turn); strings.HasPrefix(id, WorkflowTurn) {
 		ctx = comms.WithTurn(ctx, id)
 	}
