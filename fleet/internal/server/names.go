@@ -89,7 +89,7 @@ func (n *Names) Only(listener string, h http.Handler) http.Handler {
 			return
 		}
 		n.tell(listener, "refused", name, "%s: refused: fleetd does not answer to %q. These work: %s. If it is a name of yours for fleetd, add it under names: in fleet.yaml", listener, name, n.works(r.Context(), listener))
-		n.refuse(w, r, listener, http.StatusForbidden, fmt.Errorf("fleetd does not answer to %q. If this is a name of yours for it, add it under names: in fleet.yaml", name))
+		n.refuse(w, r, listener, http.StatusForbidden, fmt.Errorf("fleetd does not answer to %q. Use this machine's Tailscale name, http://<name>:%s. If this is a name of yours for it, add it under names: in fleet.yaml", name, n.port(listener)))
 	})
 }
 
@@ -119,6 +119,16 @@ func (n *Names) refuse(w http.ResponseWriter, r *http.Request, listener string, 
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, script)
+}
+
+// port is the port a listener is called at, 7878 when its address does not say.
+func (n *Names) port(listener string) string {
+	for _, l := range n.listens {
+		if _, p, err := net.SplitHostPort(l.addr); l.name == listener && err == nil && p != "" && p != "0" {
+			return p
+		}
+	}
+	return "7878"
 }
 
 // works is the names to call a listener by.
