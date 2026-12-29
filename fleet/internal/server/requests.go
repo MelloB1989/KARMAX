@@ -43,7 +43,7 @@ func askOfFleet(ctx context.Context, ops Ops, in fleetapi.RequestAdd, asker stri
 	if to := strings.ToLower(strings.TrimSpace(in.To)); to != "" && to != operatorRole {
 		return nil, badRequest{fmt.Errorf("a request of the kind %s goes to the orchestrator: it names nobody", in.Kind)}
 	}
-	if len(in.Choices) > 0 || in.Suggest != "" || !in.Deadline.IsZero() || in.Key != "" || in.About != nil || len(in.Except) > 0 || in.Authority != "" {
+	if len(in.Choices) > 0 || !in.Deadline.IsZero() || in.Key != "" || in.About != nil || len(in.Except) > 0 || in.Authority != "" {
 		return nil, badRequest{fmt.Errorf("a request of the kind %s is words alone: no choices, deadline, key, about, authority or except", in.Kind)}
 	}
 	note := notify.Note{Title: notify.Line(in.Title), Body: notify.Text(in.Body), Link: in.Link}
@@ -206,7 +206,7 @@ func (q *Requests) ready(in fleetapi.RequestAdd, asker, key string, now time.Tim
 		r.Except = append(r.Except, x)
 	}
 	if !waits(in.Kind) {
-		if len(in.Choices) > 0 || in.Suggest != "" || !in.Deadline.IsZero() {
+		if len(in.Choices) > 0 || !in.Deadline.IsZero() {
 			return bad("a request of the kind %s waits for no answer: it has no choices and no deadline", in.Kind)
 		}
 		return r, nil
