@@ -1171,9 +1171,11 @@ whom the operator gave `approvals.decide` for them (FLEET-ACCESS.md, Approvals):
   means the device that Tailscale itself calls so on this tailnet, never one
   that only calls itself so. A token given in the environment together with
   `FLEETD_URL` goes to that address as it is, and to no other: not to a saved
-  host's, a link's or a redirect's. A host over
-  ssh, or on this machine, is whatever listens on its loopback port there:
-  save one only on a machine whose users you trust. fleetd compares the hash in
+  host's, a link's or a redirect's. A saved host
+  on this machine gets a token only over a connection whose other end is your
+  own account's or root's; where the system does not say (Windows), it gets
+  none. A host over ssh is whatever listens on its loopback port there: save
+  one only on a machine whose users you trust. fleetd compares the hash in
   constant time, and refuses one that is another fleet token's. A plain
   `FLEET_OPERATOR_TOKEN` left in fleetd's env file is no longer read (fleetd
   warns at start): replace it with its hash.
