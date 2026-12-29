@@ -266,13 +266,10 @@ func CallersRequest(ctx context.Context) *Request {
 }
 
 // delegationOrigin is the request a delegation started with ctx serves: that of
-// the session that starts it, or, when that is not known, the one the agent's
-// thinking is on.
+// the turn that starts it, or none (a task's round, a job). Its result goes to
+// whoever made that request, so it is never guessed.
 func (a *Agent) delegationOrigin(ctx context.Context) builtin.DelegationOrigin {
-	req, known := ctx.Value(callersRequestKey{}).(*Request)
-	if !known {
-		req = a.CurrentRequest()
-	}
+	req := CallersRequest(ctx)
 	if req == nil {
 		return builtin.DelegationOrigin{}
 	}

@@ -2694,6 +2694,9 @@ func buildPromptFromEvent(evt bus.Event, recentMem []memory.MemoryEntry) string 
 				origin += fmt.Sprintf(" (channel %s, chat id %s)", ch, target)
 			}
 			origin += ". That is who is waiting: the outcome goes there now, with any file it made.\n"
+		} else if tool, _ := evt.Payload["tool"].(string); tool == "claude_code.call" && evt.Payload["origin_request"] == nil {
+			origin = "\nNo request from anybody is known to be waiting for it. Unless the task itself says who it is for, " +
+				"the outcome is for the operator and for nobody else.\n"
 		}
 		if status == "failed" {
 			reason, _ := evt.Payload["error"].(string)

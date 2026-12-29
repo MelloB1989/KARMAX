@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/api"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/harness"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/tools"
 	"github.com/MelloB1989/karmax/internal/tools/builtin"
@@ -61,10 +63,10 @@ func TestWhatTheAppsChatStartsIsItsOwnRequests(t *testing.T) {
 	a.SetTaskOwner(&noOwner{})
 	a.SetHarnessBrain(agent.NewHarnessBrain(harnessSenderFor{sup: rt.harness, prompts: map[string]string{}}, "agent:a", "orchestrator", nil))
 
-	ended := make(chan struct{}, 2)
+	ended := make(chan struct{}, 4)
 	t.Cleanup(func() {
 		_ = os.WriteFile(gate, nil, 0o600)
-		for range 2 {
+		for range 4 {
 			select {
 			case <-ended:
 			case <-time.After(30 * time.Second):
@@ -100,6 +102,14 @@ func TestWhatTheAppsChatStartsIsItsOwnRequests(t *testing.T) {
 		_, _ = rt.chatTurn(t.Context(), chat, "build the deck", api.ChatTurnOptions{}, func(api.ChatEvent) {})
 	}()
 	chats := tokenOf("chat_")
+	// A task's round, and a turn of the agent that no request started, as a job's is.
+	for key, kind := range map[string]string{store.TaskSessionKey("t-1"): "task", "agent:job": "orchestrator"} {
+		go func() {
+			defer func() { ended <- struct{}{} }()
+			_, _ = rt.harness.SendWith(t.Context(), key, kind, "go on", harness.Options{})
+		}()
+	}
+	tasks, jobs := tokenOf("task_t_1"), tokenOf("agent_job")
 	if c := a.CurrentRequest(); c != other {
 		t.Fatalf("the request in flight is %v, want the other", c)
 	}
@@ -132,6 +142,38 @@ func TestWhatTheAppsChatStartsIsItsOwnRequests(t *testing.T) {
 	}
 	if got := requestOf(agents, "look up the invoice"); got != other.ID {
 		t.Errorf("the agent's delegation is recorded under %q, want %q", got, other.ID)
+	}
+	// The other's request goes on as a task: what is recorded under it ends in the
+	// report that its chat gets.
+	others, _, err := rt.store.TakeOverRequest(store.Task{RequestID: other.ID, Goal: "send the invoice",
+		ChannelID: other.ChannelID, Target: other.Target, Status: store.TaskBlocked}, "out of time")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for whose, token := range map[string]string{"a task": tasks, "a job": jobs, "a caller nobody knows": madeUpWorker} {
+		prompt := "look up the salary for " + whose
+		if got := requestOf(token, prompt); got != "" {
+			t.Errorf("the delegation of %s is recorded under %q, want no request", whose, got)
+		}
+		var id, payload string
+		if err := rt.store.DB().QueryRow(`SELECT id FROM tasks WHERE goal = ?`, prompt).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		done := builtin.DelegationEventID(strings.TrimPrefix(id, "delegation-"))
+		if err := rt.store.DB().QueryRow(`SELECT payload FROM event_log WHERE event_id = ?`, done).Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(payload, other.Target) {
+			t.Errorf("the result for %s is addressed to the other's chat: %s", whose, payload)
+		}
+		evt := bus.Event{ID: done, Kind: bus.EventDelegationDone, AgentID: "a"}
+		if err := json.Unmarshal([]byte(payload), &evt.Payload); err != nil {
+			t.Fatal(err)
+		}
+		rt.delegationToTask(evt)
+		if got, _, _ := rt.store.GetTask(others.ID); strings.Contains(got.Progress, "A delegation started for this request") {
+			t.Errorf("the other's task was given the result for %s: %s", whose, got.Progress)
+		}
 	}
 	reportsTo := func(token, goal string) string {
 		t.Helper()
