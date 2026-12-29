@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,9 +23,12 @@ func TestAKeptHostOutlivesARestart(t *testing.T) {
 	})
 	hosts.hold = make(chan struct{})
 	ctx := context.Background()
+	var passed atomic.Int64 // runners read the clock while it moves
+	clock := func() time.Time { return t0.Add(time.Duration(passed.Load())) }
+	f.sched.clock = clock
 	tick := func(f *Fleet, at time.Duration) {
 		t.Helper()
-		f.sched.clock = func() time.Time { return t0.Add(at) }
+		passed.Store(int64(at))
 		f.tickJobs(ctx, t0.Add(at))
 	}
 	why := func(f *Fleet, id string) string {
@@ -72,7 +76,7 @@ func TestAKeptHostOutlivesARestart(t *testing.T) {
 
 	f.StopJobs()
 	g := again(t, f, nil)
-	g.sched.hosts, g.stopLook = hosts, time.Millisecond
+	g.sched.hosts, g.sched.clock, g.stopLook = hosts, clock, time.Millisecond
 	tick(g, 20*time.Minute)
 	if got := why(g, big.ID); got != want {
 		t.Errorf("after the restart: %q, want %q", got, want)
