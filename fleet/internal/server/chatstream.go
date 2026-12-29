@@ -410,6 +410,7 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, seen ch
 	var blocks []struct {
 		Type, ID string
 		Of       string `json:"tool_use_id"`
+		Failed   bool   `json:"is_error"`
 	}
 	var l chatLine
 	if json.Unmarshal(line, &l) == nil && l.Message != nil {
@@ -421,7 +422,7 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, seen ch
 			out = append(out, deskEvent{msg: &m})
 			continue
 		}
-		t := fleetapi.ChatTool{ID: m.ID, Tool: m.Tool, Text: m.Text, State: fleetapi.ToolRunning}
+		t := fleetapi.ChatTool{ID: m.ID, Tool: m.Tool, Text: m.Text, State: fleetapi.ToolRunning, Call: m.Call}
 		out = append(out, deskEvent{tool: &t})
 		if n, err := strconv.Atoi(m.ID[strings.LastIndexByte(m.ID, '-')+1:]); err == nil && n < len(blocks) && blocks[n].ID != "" {
 			tools[blocks[n].ID] = t
@@ -434,6 +435,10 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, seen ch
 		if t, ok := tools[bl.Of]; ok && bl.Type == "tool_result" {
 			delete(tools, bl.Of)
 			t.State = fleetapi.ToolDone
+			if t.Call != nil {
+				c := agentchat.EndCall(*t.Call, bl.Failed, l.Timestamp)
+				t.Call = &c
+			}
 			out = append(out, deskEvent{tool: &t})
 			if t.Tool == "AskUserQuestion" {
 				out = append(out, deskEvent{over: questionOver(line, bl.Of)})
@@ -713,6 +718,6 @@ func agentMessage(x agentchat.Chat, y ledger.ChatMessage) fleetapi.ChatMessage {
 	if x.Waiting(y) {
 		msg.State = fleetapi.ChatWaiting
 	}
-	msg.Stopped = stoppedOf(y.More.Stopped)
+	msg.Stopped, msg.Calls = stoppedOf(y.More.Stopped), y.More.Did
 	return msg
 }

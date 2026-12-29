@@ -22,11 +22,17 @@ CREATE TABLE IF NOT EXISTS agent_chat_messages (
 CREATE TABLE IF NOT EXISTS agent_chat_asks (
   login TEXT NOT NULL, scope TEXT NOT NULL, id TEXT NOT NULL, sum TEXT NOT NULL, chat TEXT NOT NULL, message INTEGER NOT NULL,
   PRIMARY KEY (login, scope, id));
+CREATE TABLE IF NOT EXISTS agent_chat_calls (
+  chat TEXT NOT NULL, id TEXT NOT NULL, message INTEGER NOT NULL, call TEXT NOT NULL,
+  PRIMARY KEY (chat, id));
 CREATE INDEX IF NOT EXISTS agent_chat_messages_chat ON agent_chat_messages(chat, id);
 `
 
 // ErrNoChat is a chat the ledger has never heard of.
 var ErrNoChat = errors.New("no such chat")
+
+// ErrNoCall is a call of a tool that is not kept.
+var ErrNoCall = errors.New("no such call, or it is not kept any more")
 
 // ChatMessage is one message of a chat.
 type ChatMessage struct {
@@ -43,6 +49,9 @@ type ChatMessage struct {
 // ChatMore is what only some messages have. It is kept as JSON.
 type ChatMore struct {
 	Stopped *ChatStopped `json:"stopped,omitempty"`
+	// Calls are filed with what went in and out, and read without.
+	Calls []fleetapi.ToolCallWhole `json:"-"`
+	Did   []fleetapi.ToolCall      `json:"calls,omitempty"`
 }
 
 // ChatStopped is who stopped an answer, and when.
@@ -53,6 +62,9 @@ type ChatStopped struct {
 
 // row is m as its column has it, nil for nothing.
 func (m ChatMore) row() (any, error) {
+	for _, c := range m.Calls {
+		m.Did = append(m.Did, c.ToolCall)
+	}
 	b, err := json.Marshal(m)
 	if err != nil || string(b) == "{}" {
 		return nil, err
@@ -139,6 +151,9 @@ func (db *DB) fileChat(id string, owner *string, state func(msg int64) any, add 
 		if msg, err = res.LastInsertId(); err != nil {
 			return 0, err
 		}
+		if err := fileCalls(tx, id, msg, add.More.Calls); err != nil {
+			return 0, err
+		}
 	}
 	b, err := json.Marshal(state(msg))
 	if err != nil {
@@ -203,8 +218,10 @@ func (db *DB) ClearChat(id string, state any) error {
 	if _, err := tx.Exec(`UPDATE agent_chats SET state=? WHERE id=?`, string(b), id); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM agent_chat_messages WHERE chat=?`, id); err != nil {
-		return err
+	for _, t := range []string{"agent_chat_messages", "agent_chat_calls"} {
+		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE chat=?`, id); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -213,6 +230,38 @@ func (db *DB) ClearChat(id string, state any) error {
 func (db *DB) DropChat(id string) error {
 	_, err := db.sql.Exec(`DELETE FROM agent_chats WHERE id=?`, id)
 	return err
+}
+
+// callsBytes is how much of one answer's calls is kept: what is beyond has its line in the message, and no more.
+const callsBytes = 1 << 20
+
+func fileCalls(tx *sql.Tx, chat string, message int64, calls []fleetapi.ToolCallWhole) error {
+	size := 0
+	for _, c := range calls {
+		b, err := json.Marshal(c)
+		if err != nil {
+			return err
+		}
+		if size += len(b); size > callsBytes {
+			return nil
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO agent_chat_calls(chat, id, message, call) VALUES(?,?,?,?)`, chat, c.ID, message, string(b)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ChatCall is one call of a tool in a chat, nil when it is not kept.
+func (db *DB) ChatCall(chat, id string) (*fleetapi.ToolCallWhole, error) {
+	var s string
+	if err := db.sql.QueryRow(`SELECT call FROM agent_chat_calls WHERE chat=? AND id=?`, chat, id).Scan(&s); errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	c := &fleetapi.ToolCallWhole{}
+	return c, json.Unmarshal([]byte(s), c)
 }
 
 // ChatMessages are a chat's messages after one, oldest first, at most limit.

@@ -235,7 +235,28 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR&last=100
 - A cursor's form is fleetd's own: compare it, keep it, do not read it. One that fleetd cannot read is a 400.
 - A compacted session goes on in the same transcript: its cursors stay good.
 
-A tool's `text` is its input, cut at 2000 characters; its output is not shown.
+A tool's `text` is its input, cut at 2000 characters. **What an assistant does** is in `call`, the same object everywhere:
+
+```json
+{"id":"toolu_01","name":"Bash","title":"go test ./...","state":"ok","at":"2026-01-02T03:04:05Z","ms":5120}
+```
+
+- `state`: `started`, `ok` or `failed`. `title`: a path, a command or the words looked for, one line of at most 200 characters,
+  or `""`. `ms`, how long it took, comes once it is over; `at` may be missing.
+- A session here has it in each message with the role `tool`. A call that ended after the page with its message is in the
+  list `ended` beside `messages` of a later answer.
+- A chat with a fleet agent has `calls` in the assistant's message, in order, at most 200: kept with the chat. There are no
+  messages with the role `tool`.
+- What went in and out comes when it is asked for, to whoever may read there:
+
+```sh
+curl $F/v1/chat/sessions/chat-0123456789abcdef/tools/toolu_01
+# {"id":"toolu_01","name":"Bash",…,"input":"{\"command\":\"go test ./...\"}","output":"ok …","input_cut":false,"output_cut":true}
+```
+
+  Each is at most 8 KB, `…_cut` when it was longer. The secrets that fleetd holds and what looks like one are blanked. 404: no
+  such call, or it is not kept: of one answer the first MB is.
+- Who watches an agent of the fleet gets no `call`. A client that does not know these fields loses nothing it had.
 
 **As it goes**: `text/event-stream`, for both kinds of session.
 
@@ -247,7 +268,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 |---|---|
 | `message` | as in `/messages`, with its `cursor` |
 | `delta` | `{id, text, new?}`: more text of an answer that is not whole yet; the `message` with that id replaces it. `new`: the text begins here, drop what you have under this id. From fleet agents only |
-| `tool` | `{id, tool, text, state}`: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
+| `tool` | `{id, tool, text, state, call?}`, `call` as above: `running`, then `done` with the same id; one still running once the status is `idle` or `ended` is over |
 | `status` | `{status, since?, why?, place?}`, at the start and when it changes |
 | `thinking` | `{on}`: `true` when a fleet agent thinks, after its tools or before its words, `false` when it goes on or is done. What it thinks is not told |
 | `question` | as under **Answer**, when it opens and at the start of a stream while it is open; `{id, answered: true}` or `{id, closed: true}` when it is over. With `by`, who answered over this API, and `answer`, their words in short (200 characters): at once, or in a second event for the same `id`; none for an answer at the terminal |
@@ -258,7 +279,7 @@ curl -N "$F/v1/chat/sessions/chat-0123456789abcdef/stream?after=$CURSOR"
 
 - After a cut send the last event's `id` as `Last-Event-ID` (a browser does) or `after`: nothing is lost or comes twice.
   A `message`'s id is its `cursor`, good for `/messages` too; the ids of other events are for the stream alone.
-- Tools come as `tool`, not as `message`. A fleet agent's are not stored: they come while its turn runs.
+- Tools come as `tool`, not as `message`. A fleet agent's come while its turn runs, and are in its answer's `calls` after it.
 - A fleet agent's answer has the id `answer-<n>` here, its number in the chat; in `/messages` its id is its cursor.
 - An answer's last words come with its `message`: text is held back by the length of the longest key in the container.
 - How evenly words come is the model's own. Measured after tool rounds with Claude Code 2.1.356: Haiku 5.5 wrote its answer

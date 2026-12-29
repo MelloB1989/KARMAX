@@ -110,6 +110,7 @@ const (
 	chatLive = chatOne + "/stream"
 	chatSets = chatOne + "/settings"
 	chatStop = chatOne + "/stop"
+	chatCall = chatOne + "/tools/{call}"
 	watched  = "/v1/agents/{slot}/chat"
 )
 
@@ -135,12 +136,12 @@ func with(routes []string, more ...[]string) []string {
 // Table is every API a group can be given.
 var Table = []API{
 	{Name: ChatView, Access: true, About: "list and read chat sessions on fleetd's host",
-		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, filesOpen)},
+		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "GET " + chatCall}, filesOpen)},
 	{Name: ChatCreate, Access: true, About: "start a chat session on fleetd's host", Routes: with([]string{"POST " + chats}, filesAttach)},
 	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: with([]string{"POST " + chatMsgs, "DELETE " + chatBack, "POST " + chatOut, "POST " + chatAnsw, "POST " + chatStop}, filesAttach)},
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
-		Routes: with([]string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets, "POST " + chatStop}, filesAttach, filesOpen),
+		Routes: with([]string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "GET " + chatCall, "POST " + chatMsgs, "POST " + chatSets, "POST " + chatStop}, filesAttach, filesOpen),
 		Limits: []string{Profiles, Repos, Sessions, Models, Efforts, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
@@ -155,7 +156,7 @@ var Table = []API{
 	{Name: Projects, About: "projects and their plans' progress, without briefs",
 		Routes: []string{"GET /v1/projects", "GET /v1/projects/{id}", "GET /v1/projects/{id}/time"}, Limits: []string{ProjectN}, Needs: []string{ProjectN}},
 	{Name: DeskView, Named: true, About: "list and read the named sessions of the desk, a project's lead among them",
-		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, filesOpen), Limits: []string{Sessions, ProjectN}},
+		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "GET " + chatCall}, filesOpen), Limits: []string{Sessions, ProjectN}},
 	{Name: DeskSend, Named: true, About: "write to the named sessions of the desk: a shell as the OS user each runs as",
 		Routes: with([]string{"POST " + chatMsgs, "DELETE " + chatBack, "POST " + chatOut, "POST " + chatSets, "POST " + chatStop}, filesAttach), Limits: []string{Sessions, ProjectN, Models, Efforts}},
 	{Name: DeskAnswer, Named: true, About: "answer the questions of the named sessions of the desk, in one's own words too",

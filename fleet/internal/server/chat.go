@@ -342,6 +342,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			if queue != nil {
 				r = r.WithContext(context.WithValue(r.Context(), queueKey{}, queue))
 			}
+			r = withBlank(r, ops)
 			if v, done, err := ac.serve(w, r, c); done {
 				return v, chatErr(r, err)
 			}
@@ -555,6 +556,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	chatSettingsRoute(handle, d, &writes, ac.last.forget)
 	chatSubjectRoute(handle)
 	chatStopRoute(handle, d, &writes, queue)
+	chatCallRoute(handle, d)
 	chatQueueRoute(route, d, queue)
 	watchedRoutes(route, long, ops)
 	handle("DELETE "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
@@ -692,7 +694,7 @@ func chatRead(r *http.Request, d ChatDesk, after string, page chatPage, wait tim
 		if first {
 			queued = out.Queue
 		}
-		if !reflect.DeepEqual(queued, out.Queue) || page.back() || out.Anew || len(out.Messages) > 0 || out.More || out.Status == fleetapi.ChatEnded || left <= 0 || ctx.Err() != nil {
+		if !reflect.DeepEqual(queued, out.Queue) || page.back() || out.Anew || len(out.Messages) > 0 || len(out.Ended) > 0 || out.More || out.Status == fleetapi.ChatEnded || left <= 0 || ctx.Err() != nil {
 			return out, nil
 		}
 		every := chatPoll
@@ -747,8 +749,11 @@ func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor s
 		return out, err
 	}
 	var used int
-	out.Messages, used = chatMessagesAs(b, from, deskSeen(ctx, d, s))
+	seen := deskSeen(ctx, d, s)
+	seen.ends = map[string]callEnd{}
+	out.Messages, used = chatMessagesAs(b, from, seen)
 	out.Messages = pos.after(b, out.Messages)
+	out.Ended = endedCalls(ctx, d, s, from, out.Messages, seen)
 	if used == 0 && len(b) == chatPiece {
 		used = len(b) // one line longer than a piece (an image): passed over
 	}
@@ -893,13 +898,15 @@ type chatReader struct {
 	wrote   wroteBy
 	files   chatFileOf
 	named   func(id, text string, at time.Time) (string, *who.Person) // the id that a message had while it waited, and its writer
+	blank   func(string) string                                       // takes secrets out of a call
+	ends    map[string]callEnd                                        // the calls that ended in what was read, nil when nobody asks
 	stopped func(at time.Time) *fleetapi.ChatStopped                  // who stopped an answer over this API, nil for nobody
 	// peer is a message of the fleet's to an agent, as the viewer may see it. cut takes the note of files off its whole text.
 	peer func(from, words string, at time.Time, m *fleetapi.ChatMessage, cut func(string) string) (*fleetapi.ChatBy, string)
 }
 
 func deskSeen(ctx context.Context, d ChatDesk, s fleetapi.DeskSession) chatReader {
-	seen := chatReader{wrote: wroteIn(d), files: filesIn(ctx, s.Name)}
+	seen := chatReader{wrote: wroteIn(d), files: filesIn(ctx, s.Name), blank: blankIn(ctx)}
 	if q := queueIn(ctx); q != nil {
 		seen.named = func(id, text string, at time.Time) (string, *who.Person) { return q.named(s.Name, id, text, at) }
 		seen.stopped = func(at time.Time) *fleetapi.ChatStopped { return q.stopper(s, at) }
@@ -998,8 +1005,10 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 			continue
 		}
 		var blocks []struct {
-			Type, Text, Name string
-			Input            json.RawMessage
+			Type, Text, Name, ID string
+			Of                   string `json:"tool_use_id"`
+			Failed               bool   `json:"is_error"`
+			Input                json.RawMessage
 		}
 		if json.Unmarshal(content, &blocks) != nil {
 			continue
@@ -1021,7 +1030,15 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 				if deskMemoryUse.Match(bl.Input) {
 					text = agentchat.LookedInto
 				}
-				add(n, fleetapi.ChatMessage{Role: fleetapi.TurnTool, Tool: bl.Name, Text: text})
+				m := fleetapi.ChatMessage{Role: fleetapi.TurnTool, Tool: bl.Name, Text: text}
+				if show == nil && bl.ID != "" { // who watches an agent has what show lets through
+					m.Call = &deskCall(bl.ID, bl.Name, bl.Input, l.Timestamp, seen.blank).ToolCall
+				}
+				add(n, m)
+			case "tool_result":
+				if seen.ends != nil && bl.Of != "" {
+					seen.ends[bl.Of] = callEnd{at: l.Timestamp, failed: bl.Failed}
+				}
 			}
 		}
 	}

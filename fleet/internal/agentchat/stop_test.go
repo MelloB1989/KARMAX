@@ -37,7 +37,7 @@ func (h stopHost) Stop(_ context.Context, chat, turn string) error {
 	return nil
 }
 
-func (h stopHost) Tail(_ context.Context, _, _ string, w io.Writer) error {
+func (h stopHost) Wrote(_ context.Context, _, _ string, w io.Writer) error {
 	_, err := io.WriteString(w, h.said)
 	return err
 }

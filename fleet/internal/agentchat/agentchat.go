@@ -211,6 +211,8 @@ type Manager struct {
 	// FilesMost is how many bytes of files one chat has in its container at most.
 	FilesMost int64
 	Log       func(format string, args ...any)
+	// Mask takes the secrets that fleetd holds out of a text; nil: only what looks like one goes.
+	Mask func() (func(string) string, error)
 
 	mu      sync.Mutex
 	chats   map[string]*Chat
@@ -843,7 +845,7 @@ func (m *Manager) turnNow(c Chat, change func(*Chat) []ledger.ChatMessage) {
 	x.Turn = &t
 	add := change(&x)
 	if is.Turn.Stop != nil && x.Turn == nil && len(add) == 0 { // it would be tried again
-		add = cut(&x, *is.Turn, "", false, time.Now())
+		add = cut(&x, *is.Turn, "", nil, false, time.Now())
 	}
 	m.save(x, add...)
 }
@@ -1195,6 +1197,10 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 			use = m.keepSession(ctx, c, c.Turn.Agent, c.Turn.Session)
 			defer func() { m.dropOld(c.ID) }()
 		}
+		var did []fleetapi.ToolCallWhole
+		if r := m.turnRead(ctx, c, 10*time.Second); r != nil {
+			did = r.did(false)
+		}
 		m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
 			x.Agent, x.Session, x.Answered = x.Turn.Agent, x.Turn.Session, x.Turn.Upto
 			x.On, x.Moves, x.Fresh = x.Agent, 0, false
@@ -1202,7 +1208,7 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 				x.Session, x.On = "", ""
 			}
 			x.Turn, x.Tries, x.Last, x.Since, x.After = nil, 0, now.UTC(), now.UTC(), time.Time{}
-			return []ledger.ChatMessage{{Role: fleetapi.TurnAssistant, Text: s.Text, At: now}}
+			return []ledger.ChatMessage{{Role: fleetapi.TurnAssistant, Text: s.Text, At: now, More: ledger.ChatMore{Calls: did}}}
 		})
 	default: // done without an answer, or died
 		m.Log("chat %s: turn %s on %s: %s %q", c.ID, c.Turn.ID, c.Turn.Agent, s.State, s.Err)

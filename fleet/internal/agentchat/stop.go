@@ -60,7 +60,7 @@ func (m *Manager) Stop(ctx context.Context, id string, by who.Person, now time.T
 	case err != nil:
 		m.Log("chat %s: its turn on %s was not stopped, and is asked again: %v", id, t.Agent, err)
 	case !t.Live: // nothing was said yet; a start that is on its way sees that it is over
-		m.turnNow(x, func(x *Chat) []ledger.ChatMessage { return cut(x, *x.Turn, "", false, now) })
+		m.turnNow(x, func(x *Chat) []ledger.ChatMessage { return cut(x, *x.Turn, "", nil, false, now) })
 	}
 	m.wake()
 	for {
@@ -104,42 +104,35 @@ func (m *Manager) halt(ctx context.Context, c Chat) error {
 // stopped files what a turn that is to end said until then.
 func (m *Manager) stopped(ctx context.Context, c Chat) {
 	text, use := "", false
+	var did []fleetapi.ToolCallWhole
 	if err := m.halt(ctx, c); err != nil {
 		if ctx.Err() != nil || time.Since(c.Turn.Stop.At) < stopTries {
 			return // asked again
 		}
 		m.Log("chat %s: its turn on %s was stopped, and may still run: %v", c.ID, c.Turn.Agent, err)
-	} else if text, use = m.saidBy(ctx, c); use && c.Keep > 0 {
+	} else if text, did, use = m.saidBy(ctx, c); use && c.Keep > 0 {
 		use = m.keepSession(ctx, c, c.Turn.Agent, c.Turn.Session)
 		defer m.dropOld(c.ID)
 	}
 	if ctx.Err() != nil {
 		return
 	}
-	m.turnNow(c, func(x *Chat) []ledger.ChatMessage { return cut(x, *x.Turn, text, use, time.Now()) })
+	m.turnNow(c, func(x *Chat) []ledger.ChatMessage { return cut(x, *x.Turn, text, did, use, time.Now()) })
 }
 
-// saidBy is all that a turn which is over said, and whether the chat can go on from its session.
-func (m *Manager) saidBy(ctx context.Context, c Chat) (text string, use bool) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	h := m.Host(c.Turn.Agent)
-	t, ok := h.(Tailer)
-	if !ok {
-		return "", false
+// saidBy is all that a turn which is over said and did, and whether the chat can go on from its session.
+func (m *Manager) saidBy(ctx context.Context, c Chat) (text string, did []fleetapi.ToolCallWhole, use bool) {
+	r := m.turnRead(ctx, c, 30*time.Second)
+	if r == nil {
+		return "", nil, false
 	}
-	r := &reader{turn: c.Turn.ID, tell: func(Live) {}, end: cancel, lent: func() keys { return m.keysOf(c.ID) }}
-	if err := t.Tail(ctx, c.ID, c.Turn.ID, r); r.leak {
-		return "", false
-	} else if err != nil {
-		m.Log("chat %s: what its stopped turn on %s said is not known: %v", c.ID, c.Turn.Agent, err)
-		return "", false
-	}
-	if p, ok := h.(PoolHost); ok { // one that was stopped at once has none, or an empty one
-		b, err := p.Session(ctx, c.ID, c.Turn.Session)
+	if p, ok := m.Host(c.Turn.Agent).(PoolHost); ok { // one that was stopped at once has none, or an empty one
+		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		b, err := p.Session(sctx, c.ID, c.Turn.Session)
 		use = err == nil && bytes.Contains(b, []byte(`"type":"assistant"`))
 	}
-	return r.said(), use
+	return r.said(), r.did(true), use
 }
 
 // said is all the words of a turn that is over. The end of the last ones goes
@@ -158,13 +151,13 @@ func (r *reader) said() string {
 }
 
 // cut has a chat go on after a turn that was stopped: from its session, else from what was said.
-func cut(x *Chat, t running, text string, use bool, now time.Time) []ledger.ChatMessage {
+func cut(x *Chat, t running, text string, did []fleetapi.ToolCallWhole, use bool, now time.Time) []ledger.ChatMessage {
 	x.Agent, x.Answered, x.Session, x.On = t.Agent, t.Upto, "", ""
 	if use {
 		x.Session, x.On = t.Session, t.Agent
 	}
 	x.Turn, x.Tries, x.Moves, x.Fresh, x.Last, x.Since, x.After = nil, 0, 0, false, now.UTC(), now.UTC(), time.Time{}
-	return []ledger.ChatMessage{{Role: fleetapi.TurnAssistant, Text: cmp.Or(text, fleetapi.ChatStoppedText), At: now, More: ledger.ChatMore{Stopped: t.Stop}}}
+	return []ledger.ChatMessage{{Role: fleetapi.TurnAssistant, Text: cmp.Or(text, fleetapi.ChatStoppedText), At: now, More: ledger.ChatMore{Stopped: t.Stop, Calls: did}}}
 }
 
 // stopScript ends the turn that holds its lock, first in a way that has Claude Code write its session.

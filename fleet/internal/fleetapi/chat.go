@@ -159,6 +159,10 @@ type ChatMessage struct {
 	State string `json:"state,omitempty"`
 	// Stopped, of an answer that a person ended before it was whole: Text is what was said until then, or ChatStoppedText.
 	Stopped *ChatStopped `json:"stopped,omitempty"`
+	// Call, of a tool's use in a session, is that call as it is known here.
+	Call *ToolCall `json:"call,omitempty"`
+	// Calls are what an agent did for this answer, in order.
+	Calls []ToolCall `json:"calls,omitempty"`
 	// Cursor is where one goes on after it, in a page from the end (last, before).
 	Cursor string `json:"cursor,omitempty"`
 }
@@ -206,4 +210,6 @@ type ChatMessages struct {
 	Anew bool `json:"anew,omitempty"`
 	// Queue is what waits for a session on fleetd's host, as it is now.
 	Queue []QueuedMessage `json:"queue,omitempty"`
+	// Ended are calls of messages before these that are over now.
+	Ended []ToolCall `json:"ended,omitempty"`
 }

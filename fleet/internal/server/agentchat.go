@@ -373,6 +373,8 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	switch {
 	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatStop):
 		return a.stop(r, m)
+	case r.PathValue("call") != "":
+		return a.call(r, m, x)
 	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatAnswer):
 		return nil, conflict{errors.New("an agent asks in its text, and has no question open: answer with a message")}
 	case r.Method == http.MethodDelete && r.URL.Query().Get("remove") == "1":
