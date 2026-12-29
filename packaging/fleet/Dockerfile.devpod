@@ -1,40 +1,70 @@
 # syntax=docker/dockerfile:1
 #
-# The image of a devpod (docs/DEVPODS.md): the agents' image with the AWS CLI,
-# the program that holds what a chat was handed over, and two users. Built from
-# the repo root, after the agents' image:
-#
-#   docker build -f packaging/fleet/Dockerfile.devpod --build-arg BASE=karmax-fleet:latest -t karmax-devpod:latest .
-ARG BASE=karmax-fleet:latest
+# The image of a devpod (docs/DEVPODS.md): what reads and type-checks code, git,
+# gh, aws and Claude Code for a chat, and devpod-link, which holds what the chat
+# was handed over. There is no compiler for C, no browser and no database. It is not made from the agents' image: nothing of the fleet is in it, and
+# no name, key or token. Build it with packaging/fleet/devpod-image, which gives
+# it the agents' versions (the ARGs without a value).
 FROM golang:1.26-trixie AS build
-WORKDIR /src
-COPY . .
-RUN cd fleet && CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o /out/devpod-link ./cmd/devpod-link
+WORKDIR /src/fleet
+COPY fleet/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o /out/devpod-link ./cmd/devpod-link
+ARG GOPLS_VERSION
+RUN CGO_ENABLED=0 GOBIN=/out go install -trimpath -ldflags '-s -w' "golang.org/x/tools/gopls@${GOPLS_VERSION}"
 
-FROM ${BASE}
-USER 0
+FROM debian:trixie-slim
+ARG CLAUDE_VERSION
+ARG NODE_VERSION
+ARG GO_VERSION
+ARG TYPESCRIPT_VERSION
+ARG TSSERVER_LS_VERSION
+ARG PYRIGHT_VERSION
 ARG AWS_VERSION=2.31.0
+# nftables is for fleetd, which sets the machine's rules for devpods with it.
 RUN set -eux; \
-    apt-get update; apt-get install -y --no-install-recommends nftables; rm -rf /var/lib/apt/lists/*; \
-    case "$(dpkg --print-architecture)" in amd64) a=x86_64 ;; arm64) a=aarch64 ;; *) exit 1 ;; esac; \
-    curl -fsSL -o /tmp/aws.zip "https://awscli.amazonaws.com/awscli-exe-linux-${a}-${AWS_VERSION}.zip"; \
-    unzip -q /tmp/aws.zip -d /tmp; /tmp/aws/install; rm -rf /tmp/aws /tmp/aws.zip; aws --version; \
-    find / -xdev -perm /6000 -type f -exec chmod a-s {} +; \
+    apt-get update; apt-get install -y --no-install-recommends \
+      ca-certificates curl git jq ripgrep procps less unzip xz-utils \
+      python3 python3-venv python3-pip nftables; \
+    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg; \
+    chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg; \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list; \
+    apt-get update; apt-get install -y --no-install-recommends gh; \
+    rm -rf /var/lib/apt/lists/*
+RUN set -eux; arch=$(dpkg --print-architecture); \
+    case "$arch" in amd64) node=x64; aws=x86_64 ;; arm64) node=arm64; aws=aarch64 ;; *) echo "unsupported $arch"; exit 1 ;; esac; \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node}.tar.xz" | tar -xJ --no-same-owner -C /usr/local --strip-components=1; \
+    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" | tar -xz --no-same-owner -C /usr/local; \
+    curl -fsSL -o /tmp/aws.zip "https://awscli.amazonaws.com/awscli-exe-linux-${aws}-${AWS_VERSION}.zip"; \
+    unzip -q /tmp/aws.zip -d /tmp; /tmp/aws/install; rm -rf /usr/local/aws-cli/v2/current/dist/awscli/examples; rm -rf /tmp/aws /tmp/aws.zip; \
+    npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}" \
+      "typescript@${TYPESCRIPT_VERSION}" "typescript-language-server@${TSSERVER_LS_VERSION}" "pyright@${PYRIGHT_VERSION}"; npm cache clean --force; corepack enable; \
+    rm -rf /root/.npm /tmp/*
+
+# devpod-link holds the values; dev is Claude and all that it runs. Neither can
+# become the other, or root: no file here gives another user's rights.
+RUN set -eux; \
     groupadd -g 10001 devpod-link; useradd -u 10001 -g 10001 -M -d /nonexistent -s /usr/sbin/nologin devpod-link; \
     groupadd -g 10002 dev; useradd -u 10002 -g 10002 -m -d /home/dev -s /bin/bash dev; \
-    chmod 700 /home/dev; install -d -o dev -g dev -m 700 /home/dev/work
-COPY --from=build /out/devpod-link /usr/local/bin/devpod-link
-# gh is the program that asks for the token first; the real one is /usr/bin/gh.
-RUN ln -s devpod-link /usr/local/bin/gh \
- && ln -s devpod-link /usr/local/bin/git-credential-devpod \
- && git config --system --replace-all credential.helper devpod \
- && git config --system url."https://github.com/".insteadOf git@github.com: \
- && git config --system --add url."https://github.com/".insteadOf ssh://git@github.com/ \
- && git config --system init.defaultBranch main
-ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin \
-    LANG=C.UTF-8 GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 AWS_CONFIG_FILE=/run/devpod/aws-config AWS_EC2_METADATA_DISABLED=true AWS_PAGER= \
+    chmod 700 /home/dev; install -d -o dev -g dev -m 700 /home/dev/work; \
+    find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+COPY --from=build /out/ /usr/local/bin/
+COPY packaging/fleet/devpod/git /usr/local/bin/git
+# Claude Code's LSP tool: claude --plugin-dir /opt/devpod/lsp
+COPY packaging/fleet/devpod/lsp /opt/devpod/lsp
+# git asks devpod-link; so does gh, which is devpod-link here and then runs
+# /usr/bin/gh. aws and the SDKs read the profiles that it writes.
+RUN set -eux; \
+    ln -s devpod-link /usr/local/bin/gh; ln -s devpod-link /usr/local/bin/git-credential-devpod; \
+    git config --system credential.helper devpod; \
+    git config --system url."https://github.com/".insteadOf git@github.com:; \
+    git config --system --add url."https://github.com/".insteadOf ssh://git@github.com/; \
+    git config --system init.defaultBranch main; \
+    claude --version; /usr/bin/gh --version; aws --version; node --version; /usr/local/go/bin/go version; python3 --version; gopls version; tsc --version; du -xsh /usr/local/* /usr/lib /usr/share
+ENV PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/go/bin LANG=C.UTF-8 CGO_ENABLED=0 \
+    GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
+    AWS_CONFIG_FILE=/run/devpod/aws-config AWS_EC2_METADATA_DISABLED=true AWS_PAGER= \
     DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 WORKDIR /home/dev/work
 USER 10001:10001
-ENTRYPOINT []
-CMD ["devpod-link", "serve"]
+ENTRYPOINT ["devpod-link"]
+CMD ["serve"]

@@ -1,0 +1,28 @@
+#!/bin/sh
+# git in a devpod (/usr/local/bin/git): a clone from GitHub has the last commit
+# alone, unless the command says itself how much it wants. A devpod is there to
+# read code in, and is small. Every other command is git's as it is.
+real=/usr/bin/git
+case " $* " in
+  *" clone "*github.com[:/]*) ;;
+  *) exec "$real" "$@" ;;
+esac
+case " $* " in
+  *" --depth"* | *" --filter"* | *" --shallow"* | *" --bare "* | *" --mirror "* | *" --reference"*) exec "$real" "$@" ;;
+esac
+# Put it right after "clone", if that is the command and no option's value.
+n=$# seen=
+while [ "$n" -gt 0 ]; do
+  a=$1; shift; n=$((n - 1)); set -- "$@" "$a"
+  [ -z "$seen" ] || continue
+  case $a in
+    -C | -c) [ "$n" -gt 0 ] || break; a=$1; shift; n=$((n - 1)); set -- "$@" "$a" ;;
+    -*) ;;
+    clone)
+      seen=1
+      set -- "$@" --depth=1 --filter=blob:none
+      echo "devpod: only the last commit is cloned; git fetch --unshallow gets the history, git clone --filter=blob:none has it from the start" >&2 ;;
+    *) seen=no ;;
+  esac
+done
+exec "$real" "$@"
