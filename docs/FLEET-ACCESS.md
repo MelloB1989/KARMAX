@@ -56,7 +56,7 @@ profiles:
     agents: [agent-07]                 # sandboxes (fleet.yaml sandbox: true), unless trusted: true is written here
     brief: helpdesk.md                 # beside customize.yaml: the agent's instruction
     model: sonnet
-    repos: [web, api]                  # their default branch as last fetched, in folders of these names
+    repos: [web, api]                  # their default branch as last fetched, in folders of these names; each has .fleet-commit, which says the commit
     more_repos: {names: ["*"], except: [infra]}   # those a chat may open while it runs (below)
     exclude: ["payroll*", hr/private]  # files that stay out, beside those that always do (below)
     tools: [Read, Grep, Glob]          # the default

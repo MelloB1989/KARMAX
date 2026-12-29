@@ -3,9 +3,11 @@ package daemon
 import (
 	"archive/tar"
 	"bytes"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,8 +37,42 @@ func TestAChatsCheckoutIsTheFetchedBranch(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "untracked"), []byte("s"), 0o644)
 	var b bytes.Buffer
 	at, err := f.chatArchive(t.Context(), "web", &b)
-	if err != nil || time.Since(at) > time.Hour {
+	if err != nil || time.Since(at.At) > time.Hour {
 		t.Fatalf("%v %v", at, err)
+	}
+	head := func(ref string) string {
+		out, err := exec.Command("git", "-C", dir, "rev-parse", ref).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	one := head("origin/main")
+	if at.SHA != one || at.Branch != "main" || !at.Fetched.IsZero() {
+		t.Errorf("%+v, want %s of main, fetched at an unknown time", at, one)
+	}
+	// The time of a fetch counts only if it brought this commit of this branch.
+	then := time.Now().Add(-time.Hour).Truncate(time.Second)
+	const of = " of https://example.com/web\n"
+	for line, want := range map[string]time.Time{
+		one + "\t\tbranch 'main'" + of:                                                          then,
+		one + "\tnot-for-merge\tbranch 'main'" + of:                                             then,
+		head("HEAD") + "\t\tbranch 'main'" + of:                                                 {},
+		one + "\t\tbranch 'feature'" + of:                                                       {},
+		head("HEAD") + "\t\tbranch 'main'" + of + one + "\tnot-for-merge\tbranch 'main-2'" + of: {},
+	} {
+		name := filepath.Join(dir, ".git", "FETCH_HEAD")
+		os.WriteFile(name, []byte(line), 0o644)
+		os.Chtimes(name, then, then)
+		if at, err := f.chatArchive(t.Context(), "web", io.Discard); err != nil || !at.Fetched.Equal(want) {
+			t.Errorf("%q: fetched %v, want %v (%v)", line, at.Fetched, want, err)
+		}
+	}
+	// The branch is what the source calls it.
+	git("update-ref", "refs/remotes/origin/trunk", "HEAD")
+	git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+	if at, err := f.chatArchive(t.Context(), "web", io.Discard); err != nil || at.Branch != "trunk" || at.SHA != head("HEAD") {
+		t.Errorf("%+v %v", at, err)
 	}
 	got := map[string]string{}
 	for tr := tar.NewReader(&b); ; {

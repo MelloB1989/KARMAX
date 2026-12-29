@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -68,6 +70,10 @@ func TestARepoIsFetchedOnce(t *testing.T) {
 	f.aged(t, "api", fetchedAt, time.Hour)
 	if err := f.chatFetch(t.Context(), "api"); err != nil || !strings.Contains(chatText(t, f, "api"), "# newer") {
 		t.Errorf("%v, or the old one is still there", err)
+	}
+	source, _ := exec.Command("git", "-C", filepath.Join(from, "api"), "rev-parse", "HEAD").Output()
+	if at, err := f.chatArchive(t.Context(), "api", io.Discard); err != nil || at.SHA != strings.TrimSpace(string(source)) || at.Branch != "" || time.Since(at.Fetched) > time.Minute {
+		t.Errorf("after the refresh: %+v %v, want commit %s fetched now", at, err, source)
 	}
 	f.aged(t, "api", fetchedAt, time.Hour)
 	os.RemoveAll(filepath.Join(from, "api"))
