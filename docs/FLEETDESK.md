@@ -3,17 +3,60 @@
 `fleetdesk` is one program for Linux and macOS. `fleetdesk host` serves the
 Claude Code sessions of the machine it runs on. It needs no fleetd, no agents
 and no `fleet.yaml`. Sessions run in tmux, so they go on when the host stops.
+`fleetdesk` alone opens the desk: the sessions of all your hosts in one place.
+A host is a machine with `fleetdesk host` or with fleetd.
 
 ## Install
 
     curl -fsSL https://github.com/MelloB1989/KARMAX/releases/latest/download/fleetdesk-install.sh | sh
 
 It checks the download against the release's `checksums.txt`, which proves that
-it arrived whole, not who built it, and puts one file into `~/.local/bin`. The host also needs `tmux`. Without `claude` on the PATH
-of your login shell it serves, and only shells can start.
+it arrived whole, not who built it, and puts one file into `~/.local/bin`. The
+host also needs `tmux`. Without `claude` on the PATH of your login shell it
+serves, and only shells can start.
 
     fleetdesk host            # serve until it is stopped
     fleetdesk host install    # have systemd (Linux) or launchd (macOS) run it
+
+## The desk over several hosts
+
+    fleetdesk hosts add <address> [--name <name>]          # on your tailnet
+    fleetdesk hosts add --ssh [user@]host [--name <name>]  # over ssh
+    fleetdesk
+
+One host is live: its session is on the screen. The others are lists beside
+it, each with its state. A host that is off keeps its last list, with the time
+of it. `⏎` on a session of another host goes there. `F` lists the hosts, `/`
+finds a session on any of them, `n` starts one, with the host as the first
+field. `x` and `r` ask the host of the row under the cursor, and the question
+names it. A host that is off is asked nothing, and nothing is kept for later.
+A host on another tailnet `needs a switch`: only `⏎` on it in the list of `F`
+switches Tailscale.
+
+The same in commands. A session is `<host>/<session>`:
+
+    fleetdesk ls [--host <host>] [--json]
+    fleetdesk new <folder> --host <host> [--name <name>] [--branch <branch>]
+    fleetdesk attach <host>/<session> [--force]
+    fleetdesk peek <host>/<session>
+    fleetdesk tell <host>/<session> "<text>"
+    fleetdesk stop <host>/<session>
+    fleetdesk archive <host>/<session>
+    fleetdesk new --resume <host>/<session>
+
+The host may be left out where only one has a session of that name. While a
+host does not answer it has to be said, for that one may have the name too.
+`archive` ends the session and notes on this machine how to bring it back.
+
+One keyboard at a time types in a session. A second one is refused, and
+`--force` takes it over; the first then watches.
+
+`fleetctl` shares the saved hosts, and has the same desk in `fleetctl tui` and
+`fleetctl desk`, and the same commands under `fleetctl sessions`.
+
+**Over ssh the owner's token goes to what answers on the host's port there.**
+While the desk of that host is down, that can be a program of another account
+on the machine. Save a machine that others use by its tailnet address instead.
 
 ## Where it listens
 
