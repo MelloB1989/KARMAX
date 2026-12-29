@@ -16,17 +16,19 @@ const (
 	// leadIdleFor is how long a lead's session has been idle before it is told of what waits for it, and how long what
 	// its wake-up told it (leadwake.go) is not told again.
 	leadIdleFor = 10 * time.Minute
+	// leadShellsFor is how long a lead whose turn is over waits for a command it left running; then it is idle all the same.
+	leadShellsFor = 2 * time.Hour
 	// leadIdleMost is how many things one message names.
 	leadIdleMost = 20
 )
 
-// leadIdlePauses is how long after the last word each next one comes while nothing moves: the lead is told, told twice
-// more, and then the operator is, once.
+// leadIdlePauses is how long after the last word of a thing the next one comes while nothing is done with it: the lead
+// is told, told twice more, and then the operator is, once.
 var leadIdlePauses = [...]time.Duration{0, 30 * time.Minute, 2 * time.Hour, 30 * time.Minute}
 
 // leadItem is one thing that waits for a project's lead.
 type leadItem struct {
-	key   string // the same for as long as nothing happens to it, without blanks
+	key   string // the same until somebody does something with it, whatever its agent writes
 	since time.Time
 	text  string // fleetd's own words: an agent's could forge a line
 	how   string
@@ -34,82 +36,80 @@ type leadItem struct {
 	up    bool // the orchestrator was told of it already (ask.go)
 }
 
-// nudgeLead tells a project's lead of what waits for it while its session stands idle (leadIdlePauses). Something that
-// was dealt with begins the rounds anew; something that only came in does not, so that the operator is told in the end.
+// nudgeLead tells a project's lead of what waits for it while its session stands idle. Each thing has rounds of its own
+// (leadIdlePauses), and only an act on it begins them anew: it closed, followed up, answered, queued or given. That it is
+// out of sight for a while does not.
 func (f *Fleet) nudgeLead(ctx context.Context, p ledger.Project, now time.Time) {
 	d := f.leadDesk()
 	if d == nil || p.Lead == "" || p.State != ledger.ProjectActive || f.cfg.Tasks.CloseAfter() <= 0 {
 		return
 	}
-	all, err := f.waitsForLead(p, now)
+	all, given, err := f.waitsForLead(p, now)
 	if err != nil {
 		f.Log("project %s: what waits for its lead: %v", p.ID, err)
 		return
 	}
-	was, err := f.db.LeadIdle(p.ID)
+	told, err := f.db.LeadNudges(p.ID)
 	if err != nil {
 		f.Log("ledger: project %s: what its idle lead was told: %v", p.ID, err)
 		return
 	}
-	waits := func(key string) bool {
-		return slices.ContainsFunc(all, func(i leadItem) bool { return i.key == key })
-	}
-	forget := func() bool {
-		was = ledger.LeadIdle{}
-		err := f.db.SetLeadIdle(p.ID, was)
-		f.logErr("ledger: what the idle lead of "+p.ID+" was told", err)
-		return err == nil
-	}
-	if slices.ContainsFunc(was.Keys, func(k string) bool { return !waits(k) }) && !forget() {
-		return
-	}
-	due := slices.DeleteFunc(slices.Clone(all), func(i leadItem) bool { return i.quiet })
-	if was.Rounds >= len(leadIdlePauses) {
-		if !slices.ContainsFunc(due, func(i leadItem) bool { return !slices.Contains(was.Keys, i.key) }) || !forget() {
+	for _, key := range given {
+		if _, ok := told[key]; !ok {
+			continue
+		}
+		if err := f.db.SetLeadNudges(p.ID, map[string]ledger.LeadNudge{key: {}}); err != nil {
+			f.Log("ledger: project %s: what its idle lead was told: %v", p.ID, err)
 			return
 		}
 	}
-	if len(due) == 0 || was.Rounds > 0 && now.Sub(was.At) < leadIdlePauses[was.Rounds] {
+	due := slices.DeleteFunc(all, func(i leadItem) bool {
+		n := told[i.key]
+		return i.quiet || n.Told >= len(leadIdlePauses) || n.Told > 0 && now.Sub(n.At) < leadIdlePauses[n.Told]
+	})
+	if len(due) == 0 {
 		return
 	}
-	idle := f.leadIdleSince(ctx, p, now)
-	if idle.IsZero() || now.Sub(idle) < leadIdleFor {
+	since, enough := f.leadIdleSince(ctx, p, now)
+	if since.IsZero() || now.Sub(since) < enough {
 		return
 	}
 	if what, err := f.db.LeadAwaits(p.ID, leadNames(p), []string{ledger.Operator, f.cfg.Orchestrator.Name}, now); err != nil || what != "" {
 		f.logErr("ledger: what the lead of "+p.ID+" waits for", err)
 		return
 	}
-	is := ledger.LeadIdle{Keys: was.Keys, Rounds: was.Rounds + 1, At: now}
-	if is.Rounds == len(leadIdlePauses) {
-		due = slices.DeleteFunc(due, func(i leadItem) bool { return i.up || !slices.Contains(was.Keys, i.key) })
-	}
+	var lead, up []leadItem
+	was, is := map[string]ledger.LeadNudge{}, map[string]ledger.LeadNudge{}
 	for _, i := range due {
-		if !slices.Contains(is.Keys, i.key) {
-			is.Keys = append(slices.Clone(is.Keys), i.key)
+		n := told[i.key]
+		is[i.key] = ledger.LeadNudge{Told: n.Told + 1, At: now}
+		if n.Told < len(leadIdlePauses)-1 {
+			lead, was[i.key] = append(lead, i), n
+		} else if !i.up {
+			up = append(up, i)
 		}
 	}
-	if err := f.db.SetLeadIdle(p.ID, is); err != nil { // first: a restart must not tell it twice
+	if err := f.db.SetLeadNudges(p.ID, is); err != nil { // first: a restart must not tell it twice
 		f.Log("ledger: what the idle lead of %s is told: %v", p.ID, err)
 		return
 	}
-	if is.Rounds == len(leadIdlePauses) {
-		if len(due) > 0 {
-			f.alert(ctx, p.Lead, fmt.Sprintf("project %s: its lead was told %d times and does not move. These wait for it:%s\nWrite to it, or bring it back with: fleetctl project lead %s --restart",
-				p.ID, is.Rounds-1, itemLines(due, false, now), p.ID))
-		}
+	if len(up) > 0 {
+		f.alert(ctx, p.Lead, fmt.Sprintf("project %s: its lead was told %d times of these, and nothing was done with them:%s\nWrite to it, or bring it back with: fleetctl project lead %s --restart",
+			p.ID, len(leadIdlePauses)-1, itemLines(up, false, now), p.ID))
+	}
+	if len(lead) == 0 {
 		return
 	}
 	sctx, cancel := context.WithTimeout(ctx, f.holdAfter)
 	defer cancel()
 	err = f.leadGets(sctx, d, p, fmt.Sprintf("Project %s: your session has been idle for %s, and these wait for you, the oldest first:%s\nGo on with them now. The project's state: fleetctl project show %s",
-		p.ID, Dur(now.Sub(idle)), itemLines(due, true, now), p.ID))
+		p.ID, Dur(now.Sub(since)), itemLines(lead, true, now), p.ID))
 	if err != nil && !errors.Is(err, errMayHave) {
 		f.Log("tell idle lead %s: %v; trying again", p.Lead, err)
-		f.logErr("ledger: what the idle lead of "+p.ID+" was told", f.db.SetLeadIdle(p.ID, was))
+		f.logErr("ledger: what the idle lead of "+p.ID+" was told", f.db.SetLeadNudges(p.ID, was))
 		return
 	}
-	f.event(p.Lead, "fleet.lead_idle", "", map[string]any{"project": p.ID, "round": is.Rounds, "waits": len(due)})
+	f.event(p.Lead, "fleet.lead_idle", "", map[string]any{"project": p.ID, "waits": len(lead)})
 }
 
 func itemLines(is []leadItem, how bool, now time.Time) string {
@@ -127,12 +127,13 @@ func itemLines(is []leadItem, how bool, now time.Time) string {
 	return b.String()
 }
 
-// leadIdleSince is since when a project's lead has nothing running and asks nobody anything, zero while it does.
-func (f *Fleet) leadIdleSince(ctx context.Context, p ledger.Project, now time.Time) time.Time {
+// leadIdleSince is since when a project's lead is in no turn and asks nobody anything, zero while it is; and how long
+// that must last before it stands idle: longer while a command it started runs on.
+func (f *Fleet) leadIdleSince(ctx context.Context, p ledger.Project, now time.Time) (since time.Time, enough time.Duration) {
 	s, _, err := f.leadSession(ctx, p)
 	f.proj.mu.Lock()
 	waking, seen := f.proj.waking[p.ID], f.proj.idleSince[p.ID]
-	idle := err == nil && s != nil && s.Running && !s.Unseen && !s.Busy && s.Status == fleetapi.StatusIdle && s.AskedAt.IsZero() && !waking
+	idle := err == nil && s != nil && s.Running && !s.Unseen && !s.Busy && (s.Status == fleetapi.StatusIdle || s.Status == fleetapi.StatusBackground) && s.AskedAt.IsZero() && !waking
 	if !idle {
 		delete(f.proj.idleSince, p.ID)
 	} else if seen.IsZero() {
@@ -144,7 +145,11 @@ func (f *Fleet) leadIdleSince(ctx context.Context, p ledger.Project, now time.Ti
 	}
 	f.proj.mu.Unlock()
 	if !idle {
-		return time.Time{}
+		return time.Time{}, 0
+	}
+	enough = leadIdleFor
+	if s.Shells || s.Status == fleetapi.StatusBackground {
+		enough = leadShellsFor
 	}
 	// What is on file outlives a restart of fleetd, and knows of a turn between two looks.
 	var ended time.Time
@@ -157,26 +162,26 @@ func (f *Fleet) leadIdleSince(ctx context.Context, p ledger.Project, now time.Ti
 		ended = later(ended, ts[len(ts)-1].At)
 	}
 	if ended.IsZero() {
-		return seen
+		return seen, enough
 	}
-	return ended
+	return ended, enough
 }
 
-// waitsForLead is what waits for a project's lead by the ledger, the oldest first.
-func (f *Fleet) waitsForLead(p ledger.Project, now time.Time) ([]leadItem, error) {
+// waitsForLead is what waits for a project's lead by the ledger, the oldest first; given are the keys of the plan tasks an agent has
+// been given meanwhile.
+func (f *Fleet) waitsForLead(p ledger.Project, now time.Time) (out []leadItem, given []string, _ error) {
 	names := leadNames(p)
 	merges, err := f.db.Merges(p.ID, false)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []leadItem
 	seen := map[string]bool{}
 	reported := func(t *ledger.Task) error {
 		if seen[t.ID] {
 			return nil
 		}
 		seen[t.ID] = true
-		i, err := f.taskForLead(p, t, now)
+		i, err := f.taskForLead(p, t, merges, now)
 		if err != nil || i == nil {
 			return err
 		}
@@ -192,33 +197,36 @@ func (f *Fleet) waitsForLead(p ledger.Project, now time.Time) ([]leadItem, error
 	for _, name := range names {
 		ts, err := f.db.TasksBy(true, "", name, 0)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for i := range ts {
 			if ts[i].Assigner != name {
 				continue
 			}
 			if err := reported(&ts[i]); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
 	plan, err := f.db.PlanTasks(p.ID, "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, pt := range plan {
+		if pt.Task != "" {
+			given = append(given, "ready:"+pt.ID)
+		}
 		switch {
 		case pt.State == ledger.PlanReview && pt.Task != "": // its task may have closed by itself: nobody has read the branch for that
 			t, err := f.db.Task(pt.Task)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if !t.Closed.IsZero() && !t.AutoClosed {
 				continue // the lead closed it
 			}
 			if err := reported(t); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		case pt.State == ledger.PlanReady && pt.Task == "" && (!f.cfg.Projects.Dispatch() || pt.Tries >= maxTries): // else fleetd gives it
 			out = append(out, leadItem{key: "ready:" + pt.ID, since: pt.Updated, text: fmt.Sprintf("plan task %s is ready and given to nobody, and an agent is free", pt.ID),
@@ -232,43 +240,62 @@ func (f *Fleet) waitsForLead(p ledger.Project, now time.Time) ([]leadItem, error
 			for _, pt := range plan {
 				at = later(at, pt.Updated)
 			}
-			out = append(out, leadItem{key: "close", since: at, text: "everything is done and the project is still open",
+			out = append(out, leadItem{key: fmt.Sprintf("close:%d", at.Unix()), since: at, text: "everything is done and the project is still open",
 				how: fmt.Sprintf("only the operator closes it (fleetctl project close %s --now): ask with fleetctl tell operator \"<text>\" --kind question, or add work", p.ID)})
 		}
 	}
 	slices.SortStableFunc(out, func(a, b leadItem) int { return a.since.Compare(b.since) })
-	return out, nil
+	return out, given, nil
 }
 
-// taskForLead is what a task of a lead's waits for it with: its agent's last word is a report or a question to the
-// lead, and nobody wrote to the agent about it since. nil when that is not so.
-func (f *Fleet) taskForLead(p ledger.Project, t *ledger.Task, now time.Time) (*leadItem, error) {
-	s, err := f.db.Standing(t.ID, t.Agent)
-	if err != nil || s.Last == nil || slices.ContainsFunc(s.After, func(r ledger.Relay) bool { return f.instructs(t, r) }) {
+// reportNudge is what the key of a task's report begins with.
+func reportNudge(task string) string { return "report:" + task + ":" }
+
+// taskForLead is what a task of a lead's waits for it with: its agent's last report, or question to the lead, and nobody
+// who gives it work wrote to the agent since. nil when that is not so.
+func (f *Fleet) taskForLead(p ledger.Project, t *ledger.Task, merges []ledger.Merge, now time.Time) (*leadItem, error) {
+	words, err := f.db.WordsAbout(t.ID, t.Agent)
+	if err != nil {
 		return nil, err
 	}
-	i := &leadItem{since: s.Last.At}
-	switch s.Last.Kind {
-	case ledger.KindQuestion:
-		if !t.Closed.IsZero() || !slices.Contains(leadNames(p), s.Last.To) {
-			return nil, nil
+	var last *ledger.Relay
+	var act, merge int64 // the last word to the agent, and the last time its branch was queued: a report after it is another thing
+	for i, r := range words {
+		_, peer := f.cfg.Worker(r.From)
+		switch {
+		case r.Task != t.ID && (r.Task != "" || !t.Closed.IsZero() && r.At.After(t.Closed)):
+			// about another task: a closed one's agent works on
+		case r.To == t.Agent && r.From != fleetdAgent && f.instructs(t, r) && (!peer || r.From == t.Assigner):
+			last, act = nil, r.ID
+		case r.From == t.Agent && r.Task == t.ID && (r.Kind == ledger.KindReport || r.Kind == ledger.KindQuestion && slices.Contains(leadNames(p), r.To)):
+			last = &words[i]
 		}
-		i.key, i.text = fmt.Sprintf("question:%d", s.Last.ID), fmt.Sprintf("a question of %s on task %s is not answered", t.Agent, t.ID)
-		i.how = fmt.Sprintf("read it: fleetctl threads --task %s, and answer: fleetctl answer %s \"<text>\"", t.ID, t.ID)
-	case ledger.KindReport:
-		if st := f.State(t.Agent); st.Task == t.ID && !f.idle(t.Agent) {
-			return nil, nil // it is still at it
-		}
-		i.key, i.text = fmt.Sprintf("report:%d", s.Last.ID), fmt.Sprintf("task %s is reported by %s, and neither closed, followed up nor queued to merge", t.ID, t.Agent)
-		i.how = fmt.Sprintf("read it: fleetctl diff %s, then fleetctl merge %s --project %s --queue, or fleetctl followup %s \"<text>\", or fleetctl done --task %s", t.ID, t.ID, p.ID, t.ID, t.ID)
-	default:
+	}
+	if last == nil || last.Kind == ledger.KindQuestion && !t.Closed.IsZero() {
 		return nil, nil
 	}
-	if q, err := f.db.EscalatedAt(s.Last.ID); err != nil {
-		return nil, err
-	} else if !q.IsZero() {
-		i.up = true
+	for _, m := range merges {
+		if m.Task == t.ID {
+			merge = max(merge, m.ID)
+		}
 	}
-	i.quiet, err = f.db.LeadToldLately(p.ID, s.Last.ID, now.Add(-leadIdleFor))
+	i := &leadItem{since: last.At}
+	if last.Kind == ledger.KindQuestion {
+		i.key, i.text = fmt.Sprintf("question:%s:%d", t.ID, act), fmt.Sprintf("a question of %s on task %s is not answered", t.Agent, t.ID)
+		i.how = fmt.Sprintf("read it: fleetctl threads --task %s, and answer: fleetctl answer %s \"<text>\"", t.ID, t.ID)
+	} else {
+		i.key, i.text = fmt.Sprintf("%s%d:%d", reportNudge(t.ID), act, merge), fmt.Sprintf("task %s is reported by %s, and neither closed, followed up nor queued to merge", t.ID, t.Agent)
+		i.how = fmt.Sprintf("read it: fleetctl diff %s, then fleetctl merge %s --project %s --queue, or fleetctl followup %s \"<text>\", or fleetctl done --task %s", t.ID, t.ID, p.ID, t.ID, t.ID)
+		if st := f.State(t.Agent); st.Task == t.ID && !f.idle(t.Agent) {
+			i.quiet = true // it is still at it
+		}
+	}
+	at, err := f.db.EscalatedAt(last.ID)
+	if err != nil {
+		return nil, err
+	}
+	i.up = !at.IsZero()
+	lately, err := f.db.LeadToldLately(p.ID, last.ID, now.Add(-leadIdleFor))
+	i.quiet = i.quiet || lately
 	return i, err
 }

@@ -54,6 +54,7 @@ type loginWatch struct {
 	doubt            time.Time // since when on's login is to be tried, for a refusal that does not count by itself
 	good, proved     time.Time // when any login of it last worked, and when a container's did
 	start            time.Time // when a task last could not start for the login, until it works
+	unsure           time.Time // since when the tries of an account set aside get no answer
 	tried            time.Time
 	trying           bool
 }
@@ -290,12 +291,43 @@ func (f *Fleet) tryLogin(ctx context.Context, account string, now time.Time) {
 		case err == nil:
 			f.liftLogin(account) // the refused one cannot be asked, and this one works
 		case errors.Is(err, quotaprobe.ErrDenied):
+			f.mu.Lock()
+			f.login(account).unsure = time.Time{}
+			f.mu.Unlock()
 			f.noteRefusal(account, name, now)
 			f.judgeLogins(ctx, []string{account}, now)
 		default:
 			continue
 		}
 		return
+	}
+	f.mu.Lock()
+	if w := f.login(account); w.unsure.IsZero() && !f.dead[account].Aside.IsZero() {
+		w.unsure = now
+	}
+	f.mu.Unlock()
+	f.asideUnsure(ctx, account, now)
+}
+
+// asideUnsure ends setAside for an account whose tries get no answer, for that proves nothing (an expired login that
+// Claude Code would renew, no network): at once when any login of the account has worked since, else after refusedStale.
+// While the container's own answer is no, a quota probe that works does not end it: its login may be another.
+func (f *Fleet) asideUnsure(ctx context.Context, account string, now time.Time) {
+	f.mu.Lock()
+	w, aside := f.login(account), f.dead[account].Aside
+	unsure := !aside.IsZero() && !w.unsure.IsZero()
+	worked, over := unsure && w.good.After(aside), unsure && now.Sub(w.unsure) >= refusedStale
+	if worked || over {
+		w.unsure, w.start = time.Time{}, time.Time{}
+	}
+	f.mu.Unlock()
+	switch {
+	case worked:
+		f.loginBack(ctx, account, func(d *reconcile.DeadLogin) { d.Aside, d.AsideTold = time.Time{}, false })
+	case over:
+		f.dropAside(account)
+		first, _ := f.accountAgents(account)
+		f.event(first, "fleet.set_aside_over", "", map[string]string{"account": account, "why": "its login could not be tried"})
 	}
 }
 
@@ -411,7 +443,7 @@ func (f *Fleet) setAside(ctx context.Context, name string, now time.Time) {
 	account := f.worker(name).Account
 	f.mu.Lock()
 	w := f.login(account)
-	w.start, w.tried = now, time.Time{} // tried on the next tick
+	w.start, w.tried, w.unsure = now, time.Time{}, time.Time{} // tried on the next tick
 	if w.on == "" {
 		w.on = name
 	}
@@ -472,6 +504,7 @@ func (f *Fleet) probeWorked(ctx context.Context, account string, now time.Time) 
 	w.probe, w.good = refusals{}, now
 	f.mu.Unlock()
 	f.loginBack(ctx, account, func(d *reconcile.DeadLogin) { d.Probe, d.ProbeTold = time.Time{}, false })
+	f.asideUnsure(ctx, account, now)
 }
 
 // loginWorked is a turn, a relay or a try that got through in name's
@@ -483,7 +516,7 @@ func (f *Fleet) loginWorked(ctx context.Context, name string, now time.Time) {
 	x := f.login(w.Account)
 	x.good = now
 	if mine(x.on) {
-		x.container, x.on, x.doubt, x.start, x.proved = refusals{}, "", time.Time{}, time.Time{}, now
+		x.container, x.on, x.doubt, x.start, x.unsure, x.proved = refusals{}, "", time.Time{}, time.Time{}, time.Time{}, now
 	}
 	f.mu.Unlock()
 	f.loginBack(ctx, w.Account, func(d *reconcile.DeadLogin) {
@@ -491,6 +524,7 @@ func (f *Fleet) loginWorked(ctx context.Context, name string, now time.Time) {
 			*d = reconcile.DeadLogin{}
 		}
 	})
+	f.asideUnsure(ctx, w.Account, now)
 }
 
 // loginBack ends a hold by proof, and tells you when nothing of what you were
@@ -515,7 +549,7 @@ func (f *Fleet) loginBack(ctx context.Context, account string, edit func(*reconc
 func (f *Fleet) liftLogin(account string) {
 	f.mu.Lock()
 	if w := f.logins[account]; w != nil { // the refusals until now do not count any more
-		w.probe, w.container, w.on, w.doubt, w.start = refusals{}, refusals{}, "", time.Time{}, time.Time{}
+		w.probe, w.container, w.on, w.doubt, w.start, w.unsure = refusals{}, refusals{}, "", time.Time{}, time.Time{}, time.Time{}
 	}
 	f.mu.Unlock()
 	f.dropHold(account)

@@ -234,6 +234,9 @@ func (f *Fleet) requeue(ctx context.Context, p *ledger.Project, m *ledger.Merge,
 	if m.State == ledger.MergeRunning {
 		return fmt.Errorf("%w: merge %d is running", ErrConflict, m.ID)
 	}
+	if err := f.db.ForgetLeadNudges(p.ID, reportNudge(m.Task)); err != nil {
+		return err
+	}
 	if m.Review == ledger.GateFailed {
 		f.startReview(ctx, p, m, now)
 	}

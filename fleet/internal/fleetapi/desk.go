@@ -102,6 +102,7 @@ type DeskSession struct {
 	Claude   string    `json:"claude_session,omitempty"`
 	Restored time.Time `json:"restored,omitzero"` // when a restart last brought it back
 	Busy     bool      `json:"busy,omitempty"`    // Claude Code is in a turn (not StatusBackground)
+	Shells   bool      `json:"shells,omitempty"`  // its turn is over (StatusIdle), and commands it started run on
 	Clients  int       `json:"clients,omitempty"` // terminals attached now
 	// Workspace is the id of the workspace it is in; Label the name the
 	// operator gave it ("" shows Name).

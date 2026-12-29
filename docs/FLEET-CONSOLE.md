@@ -488,9 +488,11 @@ after 15 minutes tells the operator once.
 A lead whose session stands idle for 10 minutes while something waits for it is told what, the oldest first and since
 when: a task reported and neither closed, followed up nor queued to merge; a question not answered; a plan task that is
 ready while an agent is free and fleetd does not give it by itself; a project that is done and that fleetd does not
-close by itself. It is told again 30 minutes and then 2 hours later if nothing of it moved. After another 30 minutes the
-operator is told once, and then nothing is said until something changes. Something the lead dealt with begins this
-anew. Nothing is said while the lead works, while a build of its own or a merge's checks run, while a person it asked
+close by itself. Each thing has rounds of its own: the lead is told of it again 30 minutes and then 2
+hours later while nothing is done with it, and after another 30 minutes the operator is told once. Then nothing more is
+said of it. Only an act on it begins its rounds anew (closed, followed up, answered, queued to merge, given), not a turn
+or another word of its agent. Nothing is said while the lead works, while a build of its own or a merge's checks run, while
+a command it left running goes on (2 hours at most), while a person it asked
 has not answered, or while the project is paused; what the lead was told in the last 10 minutes is left out. This is a
 lead's only reminder, and `tasks: {close_reported_after: 0}` switches it off with the others.
 
