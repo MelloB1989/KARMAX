@@ -175,6 +175,12 @@ func TestAMirrorCarriesOriginsBranches(t *testing.T) {
 	}
 	_ = f.db.SetTaskRepo("T3", "proj")
 	_ = f.db.SetTaskStart("T3", "fleet/session/r25")
+	linkGit(t, canon, "branch", "-q", "fleet/agent-01/x", a) // an agent's own branch, named as a base: it stays
+	if err := f.db.OpenTask("T4", "agent-03", "karmax", t0); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.db.SetTaskRepo("T4", "proj")
+	_ = f.db.SetTaskStart("T4", "fleet/agent-01/x")
 	note, err := f.syncOut(ctx, "agent-03", "proj")
 	if err != nil || !strings.Contains(note, "origin/base/release-25 is pc2's own ("+l+")") {
 		t.Errorf("note = %q, %v", note, err)
@@ -191,5 +197,19 @@ func TestAMirrorCarriesOriginsBranches(t *testing.T) {
 	f.syncHost(ctx, "pc2", f.links.syncers["pc2"])
 	if got := linkGit(t, m, "rev-parse", "-q", "--verify", "refs/heads/local-only"); got != a {
 		t.Errorf("local-only by pattern = %q", got)
+	}
+}
+
+// agentBranch tells an agent's own fleet/ branch, which never goes to another host, from any other under fleet/.
+func TestAgentBranch(t *testing.T) {
+	t.Parallel()
+	f, _ := newPool(t)
+	for b, want := range map[string]bool{
+		"fleet/agent-01/x": true, "fleet/agent-01-2/x": true, "fleet/agent-01": false, "fleet/session/release-25": false,
+		"fleet/agent-99/x": false, "fleet/agent-01-z/x": false, "main": false, "team/fleet/agent-01/x": false,
+	} {
+		if got := f.agentBranch(b); got != want {
+			t.Errorf("agentBranch(%q) = %v", b, got)
+		}
 	}
 }

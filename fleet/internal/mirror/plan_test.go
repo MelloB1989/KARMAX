@@ -62,20 +62,20 @@ func TestOutgoing(t *testing.T) {
 func TestOutgoingScope(t *testing.T) {
 	t.Parallel()
 	canon := map[string]string{
-		"refs/heads/main":                           "b",
-		"refs/remotes/origin/main":                  "c",
-		"refs/heads/local-only":                     "a",
-		"refs/heads/release-25":                     "x", // diverged from origin's c
-		"refs/remotes/origin/release-25":            "c",
-		"refs/remotes/origin/fleet/session/r25":     "c",
-		"refs/remotes/origin/team/app":              "b",
-		"refs/remotes/upstream/vendor":              "a", // on a remote that is not origin
-		"refs/heads/vendor":                         "a",
-		"refs/heads/clash":                          "x", // diverged, and a branch base/clash is already there
-		"refs/remotes/origin/clash":                 "c",
-		"refs/remotes/origin/base/clash":            "b",
-		"refs/heads/fleet/agent-01/topic":           "c",
-		"refs/remotes/origin/release-26-candidate":  "b",
+		"refs/heads/main":                          "b",
+		"refs/remotes/origin/main":                 "c",
+		"refs/heads/local-only":                    "a",
+		"refs/heads/release-25":                    "x", // diverged from origin's c
+		"refs/remotes/origin/release-25":           "c",
+		"refs/remotes/origin/fleet/session/r25":    "c",
+		"refs/remotes/origin/team/app":             "b",
+		"refs/remotes/upstream/vendor":             "a", // on a remote that is not origin
+		"refs/heads/vendor":                        "a",
+		"refs/heads/clash":                         "x", // diverged, and a branch base/clash is already there
+		"refs/remotes/origin/clash":                "c",
+		"refs/remotes/origin/base/clash":           "b",
+		"refs/heads/fleet/agent-01/topic":          "c",
+		"refs/remotes/origin/release-26-candidate": "b",
 	}
 	for _, c := range []struct {
 		name string

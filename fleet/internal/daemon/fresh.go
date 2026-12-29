@@ -538,7 +538,7 @@ func (f *Fleet) unreachable(ctx context.Context, worker string, b *baseAt) strin
 	if s == nil || b.sha == "" {
 		return ""
 	}
-	if strings.HasPrefix(b.base, "fleet/") {
+	if f.agentBranch(b.base) {
 		if tip, err := f.commitOf(ctx, f.repoDir(b.repo), "refs/fleet/checkouts/"+s.Host+"/heads/"+b.base); err == nil {
 			if _, err := f.git(ctx, f.repoDir(b.repo), "merge-base", "--is-ancestor", b.sha, tip); err == nil {
 				return "" // one of that host's own agents made it
@@ -552,11 +552,32 @@ func (f *Fleet) unreachable(ctx context.Context, worker string, b *baseAt) strin
 	return ""
 }
 
-// startBranches is mirror.Syncer's Named: the branches of repo that open tasks go on with.
+// startBranches is mirror.Syncer's Named: the branches of repo that open tasks go on with, but for an agent's own
+// fleet/<agent>/ branches, which never go to another host. Any other fleet/ branch (origin's fleet/session/…) goes.
 func (f *Fleet) startBranches(repo string) []string {
 	bs, err := f.db.StartBranches(repo)
 	f.logErr("the branches of tasks on "+repo, err)
-	return bs
+	return slices.DeleteFunc(bs, f.agentBranch)
+}
+
+// agentBranch reports whether branch is an agent's: fleet/<agent>/… or fleet/<agent>-<slot>/… of an agent
+// fleet.yaml lists.
+func (f *Fleet) agentBranch(branch string) bool {
+	rest, ok := strings.CutPrefix(branch, "fleet/")
+	a, _, sub := strings.Cut(rest, "/")
+	if !ok || !sub {
+		return false
+	}
+	if _, ok := f.cfg.Agents[a]; ok {
+		return true
+	}
+	if i := strings.LastIndexByte(a, '-'); i > 0 {
+		if _, err := strconv.Atoi(a[i+1:]); err == nil {
+			_, ok := f.cfg.Agents[a[:i]]
+			return ok
+		}
+	}
+	return false
 }
 
 // fromSource is mirror.Syncer's FromSource: what fleetd's clone has from the repo's source.

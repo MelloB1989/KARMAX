@@ -75,6 +75,14 @@ hosts:
     exec: [docker, --context, pc2]
     fleetd_url: http://192.168.1.10:7879     # Kali's LAN address
     otlp_url: http://192.168.1.10:4318
+    # karmax: false            # default true; false: agents on this host get no memory and no KARMAX
+    #                          # tools, whoever gives their task, and their brief leaves those out
+    #                          # (meant for a host with code: mirror: docs/FLEET-REMOTE-HOSTS.md)
+
+# sync:                        # hosts with code: mirror (docs/FLEET-REMOTE-HOSTS.md)
+#   repos: [KARMAX]            # default: every repo a task names; set, the only repos a mirror host gets
+#   branches: [release-*, team/**]   # default: every branch of origin's; a local branch on no remote goes
+#                              # only when it matches, or as a task's base (fleetctl run --branch B)
 
 orchestrator:
   host: kali

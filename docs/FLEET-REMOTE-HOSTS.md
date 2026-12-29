@@ -34,15 +34,28 @@ hosts:
       agent_user: agent                    # required with code: mirror: the agents' uid, owns the checkouts
       host_key: ssh-ed25519 AAAAC3Nza…     # required, unless trust_first_use: true
       trust_first_use: false               # default; true keeps the first key seen when host_key is unset
+    karmax: false                          # default true; false: its agents get no memory and no KARMAX tools
     # exec, fleetd_url and otlp_url are derived; set them only to override.
 
 sync:
   every: 2m        # default; at least 10s
-  repos: [KARMAX]  # default: every repo a task to the host names
+  repos: [KARMAX]  # default: every repo a task to the host names; set, the only repos a mirror host ever gets
+  branches: [main, release-*, team/**]   # default: every branch of origin's; the base and tasks' branches go anyway
   source: git@github.com:example-org/{repo}.git   # where every repo is fetched from before a task
   sources: {wordcount: https://github.com/example/wordcount.git}   # the exceptions
   fresh: true      # default; false hands tasks out without fetching
 ```
+
+## What a mirror host gets
+
+A host with `code: mirror` holds copies of the code outside fleetd's machine, so it gets only what fleet.yaml lets go:
+
+- **Repos:** only a repo directly in the code directory. A run, follow-up or plan task on a nested name (`team/app`) for an agent there is refused, and the refusal names the flat repo (`name it app`) when one exists. A task without a repo is not affected.
+- **`sync.repos`**, when set, is an allow-list for every mirror host: a repo it does not list never goes there, whoever names it (a run, a follow-up, a plan task, a resumed session, the sync round, a repo remembered from before a restart). The refusal names `sync.repos`. When fleetd picks the agent itself, agents on such a host are passed over and `fleetctl pick` says why. Unset, every repo a task names goes, as before. Hosts that share fleetd's code are not affected.
+- **Branches, by default:** every branch of origin's (`refs/remotes/origin/*` in the shared clone), and every local branch some remote has, as the fresher of the two; tags; fleetd's own refs of the host's tasks. In the host's checkout a plain `git fetch` shows them as `origin/<branch>`; a local branch of the same name there is never touched. A local branch of the shared clone that is on no remote does not go. Agents' `fleet/<agent>/…` branches never go to another host.
+- **`sync.branches`:** patterns on the branch name (`release-*`, as `path.Match`, or `team/**` for everything under `team/`). Set, only branches they match go, origin's or local; it is how a local branch on no remote goes. A pattern never sends an agent's `fleet/…` branch.
+- **The base always goes:** the repo's base, and each branch an open task starts from (`fleetctl run --branch B`, `branch: B` on a plan task), whatever `sync.branches` says, and also when it is a local branch on no remote or a `fleet/…` branch that is no agent's (`fleet/session/release-25`).
+- **A named base that diverged:** when the shared clone's local `B` and `origin/B` each have commits the other lacks, the mirror's `B` is origin's and the local one goes beside it as `base/B` (the agent sees `origin/base/B`), unless a branch `base/B` already goes. The brief says so: `origin/B is the remote's, and origin/base/B is <host>'s own (<commit>)`.
 
 ## Fresh code before a task
 
@@ -51,7 +64,7 @@ This holds for every host, with a mirror or without. Before fleetd hands out a t
 - **Source:** `sync.sources.<repo>`, else `sync.source`; else `merge.push_remotes.<repo>` (or `merge.push_remote` when its address ends in the repo's name) unless it is on this machine; else the shared clone's `origin`, read only as an ssh or https address. ssh uses fleetd's user's own key. A token goes only to the address that `chat_fetch.url` or `merge.push_remote` gives.
 - **What moves:** only `refs/remotes/origin/<base>` of `<code>/<repo>`. No branch, no checkout, no prune, no hooks.
 - **An existing branch:** `fleetctl run --branch B`, or `branch: B` on a plan task, has B fetched and named like the base, and the task starts from B. A new task on a branch the source does not have is refused. Work that was begun before (a follow-up, a parked plan task) then goes on from the base, and its brief says so. B is asked for each time, never taken from a fetch a moment ago, so it can be pushed right before.
-  - An agent's `fleet/…` branch does not go to other hosts: a run on one is refused there. Name an agent on fleetd's own machine, or push the branch under another name.
+  - An agent's `fleet/<agent>/…` branch does not go to other hosts: a run on one is refused there. Other `fleet/…` branches (`fleet/session/…`) go. Name an agent on fleetd's own machine, or push the branch under another name.
   - An old branch in the way of the name (`feature` and `feature/x`): the shared clone is not pruned, so the brief gives the commit's id, which is there. An agent on another host cannot get it: the run is refused until the old branch is removed from the shared clone.
 - **All other branches** (never `fleet/…`) are fetched in the background, for at most 10 minutes; no task waits for them. Before a brief a host's mirror gets only the base and the branches that open tasks name; the others follow with `sync.every`, 200 a round.
 - **Force-pushed branches:** a host's mirror takes the source's commit when all commits it had were once on the source, by the reflog of the shared clone's `origin/<branch>`. Else the branch stays, and the brief says which commit it is on and how many commits were never on the remote.
