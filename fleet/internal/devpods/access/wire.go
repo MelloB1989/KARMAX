@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,13 +18,16 @@ import (
 )
 
 // Up is a line from the devpod's program to fleetd: a request, that it is asked
-// no more, or, without an ID, that a wipe is done.
+// no more, or, without an ID, that a wipe is done, or that a chat uses what
+// another chat of the person was given. Chat is known by the user that asks.
 type Up struct {
 	ID     uint64 `json:"id"`
+	Chat   string `json:"chat,omitempty"`
 	Kind   string `json:"kind,omitempty"`
 	Name   string `json:"name,omitempty"`
 	Cancel bool   `json:"cancel,omitempty"`
 	Wiped  uint64 `json:"wiped,omitempty"`
+	Shared bool   `json:"shared,omitempty"`
 }
 
 // Down is a line from fleetd to the devpod's program: the state, whenever it
@@ -33,13 +38,14 @@ type Down struct {
 	Reply
 }
 
-// State is what the program knows of the chat. Now is fleetd's clock, by which
+// State is what the program knows of the person's chats. Now is fleetd's clock, by which
 // the program reads all other times: a devpod's machine may have another. Away
 // is since when no client is connected. Wipe is the number of a wipe that is not confirmed yet: it is in
 // every State until it is, and is done once on each pipe.
 type State struct {
 	Client bool              `json:"client"`
-	Offer  []devpods.Offered `json:"offer,omitempty"`
+	Offer  []devpods.Offered `json:"offer,omitempty"` // to any chat of the person
+	Chats  []string          `json:"chats,omitempty"` // all there are: what another one alone was given goes
 	Now    time.Time         `json:"now"`
 	Away   time.Time         `json:"away,omitzero"`
 	Wipe   uint64            `json:"wipe,omitempty"`
@@ -50,6 +56,7 @@ type Reply struct {
 	Values Values    `json:"values,omitempty"`
 	Until  time.Time `json:"until,omitzero"`
 	Refuse string    `json:"refuse,omitempty"`
+	Own    bool      `json:"own,omitempty"` // for the chat that asked alone
 }
 
 // MostLine is the longest line of either side.
@@ -68,6 +75,9 @@ func ReplyLine(id uint64, r Reply) []byte {
 	if id != 0 {
 		out = append(strconv.AppendUint(append(out, `"id":`...), id, 10), ',')
 	}
+	if r.Own {
+		out = append(out, `"own":true,`...)
+	}
 	if r.Refuse != "" {
 		return append(append(append(out, `"refuse":`...), refuse...), "}\n"...)
 	}
@@ -85,19 +95,19 @@ func ReplyLine(id uint64, r Reply) []byte {
 	return append(out, "}}\n"...)
 }
 
-// Link is fleetd's end of one `devpod-link attach` in the chat's devpod: its
-// standard input and output. Whatever is asked there is asked for this chat, and
-// answers go nowhere else. It returns when the pipe breaks or ctx ends, and
-// closes both.
-func (b *Broker) Link(ctx context.Context, id string, stdin io.WriteCloser, stdout io.ReadCloser) error {
+// Link is fleetd's end of one `devpod-link attach` in a person's devpod: its
+// standard input and output. owner is their login. Whatever is asked there is
+// asked for a chat of theirs, and answers go nowhere else. It returns when the
+// pipe breaks or ctx ends, and closes both.
+func (b *Broker) Link(ctx context.Context, owner string, stdin io.WriteCloser, stdout io.ReadCloser) error {
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(ctx, func() { _, _ = stdin.Close(), stdout.Close() })
 	defer stop()
 	dirty := make(chan struct{}, 1)
 	dirty <- struct{}{}
 	b.mu.Lock()
-	c := b.chat(id)
-	c.links[dirty] = true
+	p := b.person(strings.ToLower(owner))
+	p.links[dirty] = true
 	b.mu.Unlock()
 
 	var wg sync.WaitGroup
@@ -106,7 +116,8 @@ func (b *Broker) Link(ctx context.Context, id string, stdin io.WriteCloser, stdo
 		_, _ = stdin.Close(), stdout.Close()
 		wg.Wait()
 		b.mu.Lock()
-		delete(c.links, dirty)
+		delete(p.links, dirty)
+		b.forget(p)
 		b.mu.Unlock()
 	}()
 
@@ -127,9 +138,9 @@ func (b *Broker) Link(ctx context.Context, id string, stdin io.WriteCloser, stdo
 			}
 			writing.Lock()
 			b.mu.Lock()
-			state := &State{Client: len(c.clients) > 0, Offer: slices.Clone(c.offer), Now: b.now(), Away: c.away}
-			if c.wiped < c.wipes {
-				state.Wipe = c.wipes
+			state := &State{Client: p.away.IsZero(), Offer: p.offers(), Chats: slices.Sorted(maps.Keys(p.chats)), Now: b.now(), Away: p.away}
+			if p.wiped < p.wipes {
+				state.Wipe = p.wipes
 			}
 			line, _ := json.Marshal(Down{State: state})
 			b.mu.Unlock()
@@ -138,16 +149,22 @@ func (b *Broker) Link(ctx context.Context, id string, stdin io.WriteCloser, stdo
 		}
 	})
 	answer := func(ctx context.Context, up Up) {
-		a, err := b.ask(ctx, id, up.Kind, up.Name)
+		var a *ask
+		var err error = &Refusal{"this is no chat of the person whose devpod this is"}
+		if b.owner(up.Chat) == p.owner {
+			a, err = b.ask(ctx, up.Chat, up.Kind, up.Name)
+		}
 		writing.Lock()
 		defer writing.Unlock()
 		var reply Reply
 		if err == nil {
 			defer a.values.Wipe()
 			b.mu.Lock()
-			reply = Reply{Values: a.values, Until: a.until}
-			if a.wipes != c.wipes {
+			reply = Reply{Values: a.values, Until: a.until, Own: a.own}
+			if a.wipes != p.wipes {
 				reply = Reply{Refuse: "the person took the access back"}
+			} else if b.chats[up.Chat] == nil {
+				reply = Reply{Refuse: "the chat has ended"}
 			}
 			b.mu.Unlock()
 		} else if r := (*Refusal)(nil); errors.As(err, &r) {
@@ -165,11 +182,15 @@ func (b *Broker) Link(ctx context.Context, id string, stdin io.WriteCloser, stdo
 	lines.Buffer(nil, 4<<10)
 	for lines.Scan() {
 		var up Up
-		if err := json.Unmarshal(lines.Bytes(), &up); err != nil || (up.ID == 0) == (up.Wiped == 0) {
+		if err := json.Unmarshal(lines.Bytes(), &up); err != nil || (up.ID == 0) == (up.Wiped == 0 && !up.Shared) {
 			return errors.New("the devpod's program sent a line that is none of ours")
 		}
 		if up.Wiped != 0 {
-			b.confirm(id, c, up.Wiped)
+			b.confirm(p, up.Wiped)
+			continue
+		}
+		if up.Shared {
+			b.shared(p, up.Chat, up.Kind, up.Name)
 			continue
 		}
 		if up.Cancel {

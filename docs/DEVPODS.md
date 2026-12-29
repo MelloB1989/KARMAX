@@ -19,6 +19,11 @@ read it. So give such a profile to your own team alone. The login is masked in t
   broken over lines, cut over two pieces of a stream, or cut off. It does not find one that was changed otherwise: with separators in
   between (the columns of `xxd`), reversed, in base32, compressed or encrypted. A value under 16 characters is refused (400), as
   masking it would hide ordinary words.
+- **Chats of one person are apart, but on one machine**: they share the devpod's memory, CPUs and disk, and each sees the names and
+  arguments of the others' processes. So a value does not belong on a command line.
+- **Language servers are not shared between chats**, as each chat has files and a user of its own. One starts when a turn first
+  asks for it, and goes with the turn. TypeScript's and Python's have 768 MB at most, Go's aims at 600: a very large repository may
+  need more, and then its server ends and the chat reads without it.
 - **A machine that is suspended as a whole** stops the devpods' clocks: the 10 minutes and the hour go on when it wakes. fleetd says
   since when the client is gone, so the 10 minutes are over at once when it is connected again.
 - To mask a value after it was wiped, the devpod keeps its first 8 characters, its length and a keyed sum, never the whole.
@@ -46,7 +51,10 @@ docker run -d --rm --init --name <name> --hostname devpod --user 10001:10001 --c
 
 - `devpod-link serve` is the main process, as user 10001: it has the values in its memory alone. If it ends, the devpod ends; it
   ends by itself when fleetd was away for 30 minutes.
-- The chat and all that it runs is user 10002, `dev`, in `/home/dev/work`. It cannot become root or 10001.
+- All chats of a person are in one devpod. Each is a user of its own, 10101 to 10299, with its home in `/work/<chat>` (0700). A
+  chat cannot read another's files, stop its processes, or become 10001 or root. fleetd writes the chat's id to
+  `/run/devpod/chats/<user>` before anything of the chat runs, and empties the file when the chat has ended. serve knows by the
+  kernel which user asks, and so which chat: no file, no access.
 - git and gh ask `devpod-link` for the token, and aws for its profiles, without any set-up in the chat.
 - `git clone` from GitHub gets the last commit alone, unless the command has a `--depth` or a `--filter` of its own.
 - For Claude Code: `--plugin-dir /opt/devpod/lsp` (language servers) and `--mcp-config /opt/devpod/mcp.json` (the tool
@@ -135,7 +143,11 @@ Then every client has `event: access_over`, `{"id":"3f9c…","how":"answered"}`:
 **Refresh** is the same thing: the devpod uses a value until `expires`, and one hour at the most, then it asks again. So a
 yes to a production profile, once given, is the client's to remember for its hour.
 
-**Wipe.** `DELETE $S/access` takes everything that was handed over out of the devpod now. It answers `{"how":"wiped"}` once
+**All chats of a person** use what one of them was given, without another question: `record` of a further chat has the `answered`
+entries that it may use, and when it uses one, it gets the event `access_shared` (`{"kind":"github"}`) and a record with
+`"how":"shared"`. What is offered with `"ask":true` is never shared: each chat asks for its own.
+
+**Wipe.** `DELETE $S/access` takes everything that was handed over to any chat of the person out of their devpod now. It answers `{"how":"wiped"}` once
 the devpod has confirmed it, or after 2 seconds `{"how":"ordered"}`: the devpod cannot be reached at the moment, and wipes as
 the first thing when it can, or by itself 10 minutes after it lost fleetd. The record has `ordered`, and `wiped` when it is done.
 

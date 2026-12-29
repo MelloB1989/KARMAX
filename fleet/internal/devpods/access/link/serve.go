@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -29,6 +30,10 @@ const (
 	askSocket     = "ask.sock"     // for every user of the devpod
 	controlSocket = "control.sock" // for serve's own user alone
 	awsConfig     = "aws-config"
+	// chatsDir has a file for each user of a chat, by the user's number, with the
+	// chat's id. fleetd writes it before anything of the chat runs, and empties it
+	// when the chat has ended. A user without one, or with an empty one, gets nothing.
+	chatsDir = "chats"
 
 	mostLogin = 64 << 10
 	// Without fleetd for this long, serve ends and the devpod with it, also in the
@@ -46,7 +51,8 @@ type request struct {
 	Name string `json:"name,omitempty"`
 }
 
-type key struct{ kind, name string }
+// key is one thing that may be held: chat is "" for what all chats may use.
+type key struct{ chat, kind, name string }
 
 type server struct {
 	dir, self string
@@ -68,15 +74,19 @@ type server struct {
 	// showed, as one that waited in the pipe shows more. nil before the first.
 	ahead  *time.Duration
 	config string
+	// What is given to one chat alone, as far as an offer says so; without a chat.
+	single map[key]bool
 }
 
 type held struct {
 	access.Reply
+	used   map[string]bool // the chats that had it
 	expiry *time.Timer
 }
 
 // flight is a request that waits for fleetd, and all who wait for it.
 type flight struct {
+	chat    string // in whose name it is asked
 	id      uint64
 	done    chan struct{}
 	waiting int
@@ -102,7 +112,7 @@ func (s *server) serve(ctx context.Context) error {
 		s.alone.Stop()
 	}()
 	s.mu.Lock()
-	err := s.writeConfig(nil)
+	err := errors.Join(os.MkdirAll(filepath.Join(s.dir, chatsDir), 0o700), s.writeConfig(nil))
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -159,17 +169,28 @@ func (s *server) serve(ctx context.Context) error {
 
 // ask answers the commands in the devpod.
 func (s *server) ask(conn net.Conn, r *bufio.Reader, q request) {
+	chat := s.chatOf(conn)
 	switch q.Op {
 	case "get":
-		line := s.get(conn, key{q.Kind, q.Name})
+		line := access.ReplyLine(0, access.Reply{Refuse: "this user has no chat in the devpod"})
+		if chat != "" {
+			line = s.get(conn, chat, q.Kind, q.Name)
+		}
 		_, _ = conn.Write(line)
 		clear(line)
 	case "drop":
+		if chat == "" {
+			return
+		}
 		s.mu.Lock()
-		s.forget(key{q.Kind, q.Name})
+		s.forget(key{chat, q.Kind, q.Name})
+		s.forget(key{"", q.Kind, q.Name})
 		s.mu.Unlock()
 		_, _ = fmt.Fprintln(conn, "ok") // only now may the next command ask
 	case "login":
+		if chat == "" {
+			return
+		}
 		s.mu.Lock()
 		login := slices.Clone(s.login)
 		s.mu.Unlock()
@@ -201,35 +222,71 @@ func (f frames) Write(p []byte) (int, error) {
 	return f.w.Write(p)
 }
 
+// chatOf is the chat of the user at the other end, "" for none. The kernel says
+// who that is: a chat cannot name another.
+func (s *server) chatOf(conn net.Conn) string {
+	uid, ok := peer(conn)
+	if !ok {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(s.dir, chatsDir, strconv.Itoa(uid)))
+	if id := strings.TrimSpace(string(b)); err == nil && access.IsChat(id) {
+		return id
+	}
+	return ""
+}
+
 // get gives the reply to one command as a line, which the caller overwrites.
-func (s *server) get(conn net.Conn, k key) []byte {
+func (s *server) get(conn net.Conn, chat, kind, name string) []byte {
 	refuse := func(why string) []byte { return access.ReplyLine(0, access.Reply{Refuse: why}) }
-	if !access.CanBe(k.kind, k.name) {
+	if !access.CanBe(kind, name) {
 		return refuse("there is no such access")
 	}
-	s.mu.Lock()
-	if h := s.held[k]; h != nil && time.Now().Before(h.Until) {
-		defer s.mu.Unlock()
-		return access.ReplyLine(0, h.Reply)
-	}
-	f := s.flights[k]
-	if f == nil {
-		s.last++
-		f = &flight{id: s.last, done: make(chan struct{})}
-		if !s.send(access.Up{ID: f.id, Kind: k.kind, Name: k.name}) {
-			s.mu.Unlock()
-			return refuse(noFleet)
-		}
-		s.flights[k] = f
-	}
-	f.waiting++
-	s.mu.Unlock()
-
 	left := make(chan struct{}) // the command ended: it reads until then and says nothing
 	go func() {
 		_, _ = io.Copy(io.Discard, conn)
 		close(left)
 	}()
+	line, again := s.once(left, key{chat, kind, name}, false)
+	if again {
+		line, _ = s.once(left, key{chat, kind, name}, true)
+	}
+	return line
+}
+
+// once gives what is held, or asks for it. Chats that want the same at once wait
+// for one request, in the name of the first. again says that this one brought
+// nothing for k's chat, which must ask in its own name (own): it was refused to
+// the other chat, or is for that one alone.
+func (s *server) once(left <-chan struct{}, k key, own bool) (line []byte, again bool) {
+	refuse := func(why string) []byte { return access.ReplyLine(0, access.Reply{Refuse: why}) }
+	all := key{"", k.kind, k.name}
+	s.mu.Lock()
+	own = own || s.single[all]
+	for _, at := range []key{k, all} {
+		if h := s.held[at]; h != nil && time.Now().Before(h.Until) && (at == k || !s.single[all]) {
+			defer s.mu.Unlock()
+			s.uses(h, k)
+			return access.ReplyLine(0, h.Reply), false
+		}
+	}
+	at := all
+	if own {
+		at = k
+	}
+	f := s.flights[at]
+	if f == nil {
+		s.last++
+		f = &flight{id: s.last, chat: k.chat, done: make(chan struct{})}
+		if !s.send(access.Up{ID: f.id, Chat: k.chat, Kind: k.kind, Name: k.name}) {
+			s.mu.Unlock()
+			return refuse(noFleet), false
+		}
+		s.flights[at] = f
+	}
+	f.waiting++
+	s.mu.Unlock()
+
 	late := time.NewTimer(devpods.AskWait + 10*time.Second) // fleetd says it before
 	defer late.Stop()
 	select {
@@ -242,23 +299,36 @@ func (s *server) get(conn net.Conn, k key) []byte {
 	f.waiting--
 	select {
 	case <-f.done:
-		var line []byte
-		if f.refuse != "" {
+		switch {
+		case f.chat != k.chat && s.pipe != nil && (f.refuse != "" || f.reply.Own):
+			again = true
+		case f.refuse != "":
 			line = refuse(f.refuse)
-		} else {
+		default:
 			line = access.ReplyLine(0, f.reply)
+			if h := s.held[all]; h != nil && !f.reply.Own {
+				s.uses(h, k)
+			}
 		}
 		if f.waiting == 0 {
 			f.reply.Values.Wipe()
 		}
-		return line
+		return line, again
 	default:
 	}
-	if f.waiting == 0 {
-		delete(s.flights, k)
+	if f.waiting == 0 && s.flights[at] == f {
+		delete(s.flights, at)
 		s.send(access.Up{ID: f.id, Cancel: true})
 	}
-	return refuse("the fleet did not answer")
+	return refuse("the fleet did not answer"), false
+}
+
+// uses tells fleetd when a chat has for the first time what another was given. s.mu is held.
+func (s *server) uses(h *held, k key) {
+	if !h.used[k.chat] {
+		h.used[k.chat] = true
+		s.send(access.Up{Shared: true, Chat: k.chat, Kind: k.kind, Name: k.name})
+	}
 }
 
 // send writes a line to fleetd. s.mu is held.
@@ -293,23 +363,29 @@ func (s *server) control(conn net.Conn, r *bufio.Reader, q request) {
 	}
 }
 
-// sameUser is beside the socket's mode: what runs in the chat must never be able
+// sameUser is beside the socket's mode: what runs in a chat must never be able
 // to play fleetd.
 func sameUser(conn net.Conn) bool {
-	u, ok := conn.(*net.UnixConn)
-	if !ok {
-		return false
+	uid, ok := peer(conn)
+	return ok && uid == os.Getuid()
+}
+
+// peer is the user at the other end of a socket, as the kernel says.
+func peer(conn net.Conn) (uid int, ok bool) {
+	u, is := conn.(*net.UnixConn)
+	if !is {
+		return 0, false
 	}
 	raw, err := u.SyscallConn()
 	if err != nil {
-		return false
+		return 0, false
 	}
-	same := false
 	err = raw.Control(func(fd uintptr) {
-		cred, err := syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
-		same = err == nil && int(cred.Uid) == os.Getuid()
+		if cred, err := syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED); err == nil {
+			uid, ok = int(cred.Uid), true
+		}
 	})
-	return err == nil && same
+	return uid, ok && err == nil
 }
 
 // attach reads fleetd's lines until the pipe breaks or another one replaces it.
@@ -374,6 +450,17 @@ func (s *server) take(d access.Down) {
 		} else {
 			s.left(s.here(d.State.Away))
 		}
+		s.single = map[key]bool{}
+		for _, o := range d.State.Offer {
+			if o.Ask {
+				s.single[key{"", o.Kind, o.Name}] = true
+			}
+		}
+		for k := range s.held {
+			if k.chat != "" && !slices.Contains(d.State.Chats, k.chat) {
+				s.forget(k) // that chat has ended
+			}
+		}
 		if err := s.writeConfig(d.State.Offer); err != nil {
 			fmt.Fprintln(os.Stderr, "devpod-link:", err)
 		}
@@ -383,7 +470,7 @@ func (s *server) take(d access.Down) {
 			continue
 		}
 		delete(s.flights, k)
-		s.keep(k, f, d.Reply)
+		s.keep(key{f.chat, k.kind, k.name}, f, d.Reply)
 		close(f.done)
 		return
 	}
@@ -398,7 +485,8 @@ func (s *server) here(t time.Time) time.Time {
 	return t.Add(*s.ahead)
 }
 
-// keep makes a value known to the masks before anybody gets it.
+// keep makes a value known to the masks before anybody gets it. k has the chat
+// that asked.
 func (s *server) keep(k key, f *flight, reply access.Reply) {
 	now := time.Now()
 	reply.Until = s.here(reply.Until)
@@ -420,12 +508,15 @@ func (s *server) keep(k key, f *flight, reply access.Reply) {
 		reply.Values.Wipe()
 		return
 	}
-	f.reply = access.Reply{Values: access.Values{}, Until: reply.Until}
+	f.reply = access.Reply{Values: access.Values{}, Until: reply.Until, Own: reply.Own}
 	for name, v := range reply.Values {
 		f.reply.Values[name] = slices.Clone(v)
 	}
+	h := &held{Reply: reply, used: map[string]bool{k.chat: true}}
+	if !reply.Own {
+		k.chat = ""
+	}
 	s.forget(k)
-	h := &held{Reply: reply}
 	h.expiry = time.AfterFunc(reply.Until.Sub(now), func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -504,7 +595,7 @@ func (s *server) refuseAll(why string) {
 // in it: each names the command that asks for one.
 func (s *server) writeConfig(offer []devpods.Offered) error {
 	var b strings.Builder
-	b.WriteString("# Written by devpod-link: the profiles that the person offers to this chat.\n")
+	b.WriteString("# Written by devpod-link: the profiles that the person offers to their chats.\n")
 	for _, o := range offer {
 		if o.Kind != devpods.AWS {
 			continue

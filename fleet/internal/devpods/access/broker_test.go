@@ -390,6 +390,11 @@ func TestEnd(t *testing.T) {
 		if a := f.Access("a"); a.Client || len(a.Record) != 0 {
 			t.Fatalf("%+v", a)
 		}
+		f.Broker.mu.Lock()
+		defer f.Broker.mu.Unlock()
+		if len(f.people) != 0 || len(f.chats) != 0 {
+			t.Fatal("the person of the last chat is not forgotten")
+		}
 	})
 }
 

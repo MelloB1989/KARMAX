@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,7 +18,9 @@ import (
 
 const (
 	mostRecord = 200
-	mostOpen   = 20 // requests of one devpod at once
+	mostOpen   = 20  // requests of one chat at once
+	mostOfAll  = 500 // things offered to all chats of a person: they must fit into one line (MostLine)
+	nobody     = "the person's own program is not connected to this chat, so nobody can be asked"
 	wipeWait   = 2 * time.Second
 )
 
@@ -28,28 +32,43 @@ type Broker struct {
 	// lock held.
 	Owner func(chat string) string
 	// Notify has devpods.EventAccess with an Ask and EventAccessOver with an
-	// Over, for the owner's streams with access=1 alone.
+	// Over, and EventAccessShared with an InUse, for the owner's streams with access=1 alone.
 	Notify func(chat, event string, data any)
 
 	now    func() time.Time
 	record func(chat string, r devpods.Record)
 
-	mu    sync.Mutex
+	mu     sync.Mutex
+	chats  map[string]*chat
+	people map[string]*person // by login, in lower case
+}
+
+// person is who has a devpod, with all of their chats in it.
+type person struct {
+	owner string
 	chats map[string]*chat
+	links map[chan struct{}]bool
+	given []given   // what all chats may use, since the last wipe
+	away  time.Time // since when no client is connected on any chat, zero while one is
+	// Wipes that were ordered, and those that the devpod has confirmed. The first
+	// is ordered for everybody: fleetd may have been restarted before the devpod
+	// had the last one.
+	wipes, wiped uint64
+	confirmed    chan struct{} // closed, and another made, when wiped rises
+}
+
+// given is an answer that all chats of a person may use.
+type given struct {
+	chat string // that asked
+	devpods.Record
 }
 
 type chat struct {
+	of      *person
 	clients map[*client]bool
 	offer   []devpods.Offered
 	open    map[string]*ask
 	record  []devpods.Record // the oldest first
-	links   map[chan struct{}]bool
-	away    time.Time // since when no client is connected, zero while one is
-	// Wipes that were ordered, and those that the devpod has confirmed. The first
-	// is ordered for every chat: fleetd may have been restarted before the devpod
-	// had the last one.
-	wipes, wiped uint64
-	confirmed    chan struct{} // closed, and another made, when wiped rises
 }
 
 type client struct{ device string }
@@ -63,22 +82,40 @@ type ask struct {
 	reason string
 	values Values
 	until  time.Time
-	wipes  uint64 // the chat's, when it was answered
+	own    bool   // the values are for this chat alone
+	wipes  uint64 // the person's, when it was answered
 }
 
 // New makes a Broker. record is called for each request that is over and each
 // wipe, for the caller to keep; it may be nil.
 func New(now func() time.Time, record func(chat string, r devpods.Record)) *Broker {
-	return &Broker{now: now, record: record, chats: map[string]*chat{}}
+	return &Broker{now: now, record: record, chats: map[string]*chat{}, people: map[string]*person{}}
+}
+
+// person gives the state of a login, in lower case. b.mu is held.
+func (b *Broker) person(owner string) *person {
+	p := b.people[owner]
+	if p == nil {
+		p = &person{owner: owner, chats: map[string]*chat{}, links: map[chan struct{}]bool{},
+			away: b.now(), wipes: 1, confirmed: make(chan struct{})}
+		b.people[owner] = p
+	}
+	return p
+}
+
+// forget drops a person without a chat and without a devpod. b.mu is held.
+func (b *Broker) forget(p *person) {
+	if len(p.chats) == 0 && len(p.links) == 0 && b.people[p.owner] == p {
+		delete(b.people, p.owner)
+	}
 }
 
 // chat gives a chat's state. b.mu is held.
-func (b *Broker) chat(id string) *chat {
+func (b *Broker) chat(id, owner string) *chat {
 	c := b.chats[id]
 	if c == nil {
-		c = &chat{clients: map[*client]bool{}, open: map[string]*ask{}, links: map[chan struct{}]bool{},
-			away: b.now(), wipes: 1, confirmed: make(chan struct{})}
-		b.chats[id] = c
+		c = &chat{of: b.person(owner), clients: map[*client]bool{}, open: map[string]*ask{}}
+		b.chats[id], c.of.chats[id] = c, c
 	}
 	return c
 }
@@ -87,19 +124,63 @@ func (b *Broker) owner(id string) string {
 	if b.Owner == nil {
 		return ""
 	}
-	return b.Owner(id)
+	return strings.ToLower(b.Owner(id))
 }
 
-func (b *Broker) owns(id, login string) bool { return login != "" && login == b.owner(id) }
+func (b *Broker) owns(id, login string) bool {
+	return login != "" && strings.ToLower(login) == b.owner(id)
+}
 
-// changed tells the chat's links to send its state. b.mu is held.
-func (c *chat) changed() {
-	for l := range c.links {
+// changed has the person's links send their state. b.mu is held.
+func (p *person) changed(now time.Time) {
+	here := false
+	for _, c := range p.chats {
+		here = here || len(c.clients) > 0
+	}
+	if !p.away.IsZero() && now.Sub(p.away) >= devpods.WipeAfter {
+		p.given = nil // the devpod has wiped it by itself
+	}
+	if here {
+		p.away = time.Time{}
+	} else if p.away.IsZero() {
+		p.away = now
+	}
+	for l := range p.links {
 		select {
 		case l <- struct{}{}:
 		default:
 		}
 	}
+}
+
+// offers is what the chats of a person are offered, each thing once, in the
+// order of the chats' names. If one chat's offer says that a person must be
+// asked for it, all of them do. b.mu is held.
+func (p *person) offers() []devpods.Offered {
+	var all []devpods.Offered
+	at := map[[2]string]int{}
+	for _, id := range slices.Sorted(maps.Keys(p.chats)) {
+		for _, o := range p.chats[id].offer {
+			k := [2]string{o.Kind, o.Name}
+			if i, ok := at[k]; ok {
+				all[i].Ask = all[i].Ask || o.Ask
+			} else if len(all) < mostOfAll {
+				at[k] = len(all)
+				all = append(all, o)
+			}
+		}
+	}
+	return all
+}
+
+// alone says that a thing is given to one chat and not to the person's others. b.mu is held.
+func (p *person) alone(kind, name string) bool {
+	for _, c := range p.chats {
+		if o := c.offered(kind, name); o != nil && o.Ask {
+			return true
+		}
+	}
+	return false
 }
 
 // Connect says that a stream with access=1 is open, until close is called. The
@@ -110,18 +191,17 @@ func (b *Broker) Connect(id, login, device string) (close func()) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	c, cl := b.chat(id), &client{device}
+	c, cl := b.chat(id, strings.ToLower(login)), &client{device}
 	c.clients[cl] = true
-	c.away = time.Time{}
-	c.changed()
+	c.of.changed(b.now())
 	return sync.OnceFunc(func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		delete(c.clients, cl)
-		if len(c.clients) == 0 && c.away.IsZero() {
-			c.offer, c.away = nil, b.now()
+		if len(c.clients) == 0 {
+			c.offer = nil
 		}
-		c.changed()
+		c.of.changed(b.now())
 	})
 }
 
@@ -135,7 +215,7 @@ func (b *Broker) Offer(id, login string, offer []devpods.Offered) error {
 		return err
 	}
 	b.mu.Lock()
-	c := b.chat(id)
+	c := b.chat(id, strings.ToLower(login))
 	if len(c.clients) == 0 {
 		b.mu.Unlock()
 		return ErrNoClient
@@ -149,7 +229,7 @@ func (b *Broker) Offer(id, login string, offer []devpods.Offered) error {
 			over = append(over, a)
 		}
 	}
-	c.changed()
+	c.of.changed(b.now())
 	b.mu.Unlock()
 	for _, a := range over {
 		b.over(id, a, login, "", nil)
@@ -193,13 +273,16 @@ func (b *Broker) Ask(ctx context.Context, id, kind, name string) (map[string]str
 // ask gives an answered request; the caller wipes its values.
 func (b *Broker) ask(ctx context.Context, id, kind, name string) (*ask, error) {
 	owner := b.owner(id)
+	if owner == "" {
+		return nil, &Refusal{nobody}
+	}
 	b.mu.Lock()
-	c := b.chat(id)
+	c := b.chat(id, owner)
 	o := c.offered(kind, name)
 	var reason string
 	switch {
-	case owner == "" || len(c.clients) == 0:
-		reason = "the person's own program is not connected to this chat, so nobody can be asked"
+	case len(c.clients) == 0:
+		reason = nobody
 	case o == nil:
 		if !CanBe(kind, name) {
 			reason = "there is no such access"
@@ -214,7 +297,7 @@ func (b *Broker) ask(ctx context.Context, id, kind, name string) (*ask, error) {
 		return nil, &Refusal{reason}
 	}
 	now := b.now()
-	a := &ask{done: make(chan struct{}), Ask: devpods.Ask{
+	a := &ask{done: make(chan struct{}), own: c.of.alone(kind, name), Ask: devpods.Ask{
 		ID: newID(), Kind: kind, Name: name, Ask: o.Ask, Time: now, Until: now.Add(devpods.AskWait),
 	}}
 	c.open[a.ID] = a
@@ -260,7 +343,7 @@ func newID() string {
 
 // finish ends an open request. b.mu is held.
 func (c *chat) finish(a *ask, how string) {
-	a.how, a.wipes = how, c.wipes
+	a.how, a.wipes = how, c.of.wipes
 	delete(c.open, a.ID)
 	close(a.done)
 }
@@ -288,8 +371,8 @@ func (b *Broker) AnswerFrom(id, login, device, askID string, answer devpods.Answ
 func (b *Broker) answer(id string, device *string, askID string, answer devpods.Answer) (*ask, *time.Time, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	c := b.chat(id)
-	if len(c.clients) == 0 {
+	c := b.chats[id]
+	if c == nil || len(c.clients) == 0 {
 		return nil, nil, ErrNoClient
 	}
 	now := b.now()
@@ -316,27 +399,37 @@ func (b *Broker) answer(id string, device *string, askID string, answer devpods.
 	}
 	a.values, a.until = values, until
 	c.finish(a, devpods.Answered)
+	if !a.own {
+		c.of.given = slices.DeleteFunc(c.of.given, func(g given) bool { return g.Kind == a.Kind && g.Name == a.Name })
+		c.of.given = append(c.of.given, given{id, a.entry(c.of.owner, *device, &until)})
+	}
 	return a, &until, nil
 }
 
-// Wipe takes back all that was handed over, also what is on its way. It gives
+// Wipe takes back all that was handed over to any chat of the person whose chat
+// this is, also what is on its way: they are in one devpod. It gives
 // devpods.Wiped when the devpod has confirmed it, and devpods.Ordered if it has
 // not within wipeWait: then the order is the first thing that the next Link says.
 func (b *Broker) Wipe(id string) (how string) {
 	owner := b.owner(id)
+	if owner == "" {
+		return devpods.Ordered
+	}
 	b.mu.Lock()
-	c := b.chat(id)
-	c.wipes++
-	mine := c.wipes
-	c.changed()
+	p := b.chat(id, owner).of
+	p.wipes++
+	p.given = nil
+	mine := p.wipes
+	tell := b.noteAll(p, devpods.Ordered)
+	p.changed(b.now())
 	b.mu.Unlock()
-	b.keep(id, devpods.Record{Time: b.now(), Login: owner, How: devpods.Ordered})
+	tell()
 
 	late := time.NewTimer(wipeWait)
 	defer late.Stop()
 	for {
 		b.mu.Lock()
-		done, next, reachable := c.wiped >= mine, c.confirmed, len(c.links) > 0
+		done, next, reachable := p.wiped >= mine, p.confirmed, len(p.links) > 0
 		b.mu.Unlock()
 		switch {
 		case done:
@@ -353,44 +446,88 @@ func (b *Broker) Wipe(id string) (how string) {
 }
 
 // confirm takes the devpod's word that it has done the wipes up to n.
-func (b *Broker) confirm(id string, c *chat, n uint64) {
+func (b *Broker) confirm(p *person, n uint64) {
 	b.mu.Lock()
-	news := n > c.wiped && n <= c.wipes
-	asked := news && n > 1 // the first is nobody's order
+	news := n > p.wiped && n <= p.wipes
+	tell := func() {}
+	if news && n > 1 { // the first is nobody's order
+		tell = b.noteAll(p, devpods.Wiped) // before Wipe says so
+	}
 	if news {
-		c.wiped = n
-		close(c.confirmed)
-		c.confirmed = make(chan struct{})
+		p.wiped = n
+		close(p.confirmed)
+		p.confirmed = make(chan struct{})
 	}
 	b.mu.Unlock()
-	if asked {
-		b.keep(id, devpods.Record{Time: b.now(), Login: b.owner(id), How: devpods.Wiped})
+	tell()
+}
+
+// noteAll puts a wipe into the record of every chat of a person, and gives what
+// is to be called without the lock. b.mu is held.
+func (b *Broker) noteAll(p *person, how string) (tell func()) {
+	r := devpods.Record{Time: b.now(), Login: p.owner, How: how}
+	chats := slices.Sorted(maps.Keys(p.chats))
+	for _, id := range chats {
+		p.chats[id].note(r)
+	}
+	return func() {
+		for _, id := range chats {
+			if b.record != nil {
+				b.record(id, r)
+			}
+		}
 	}
 }
 
-// End forgets a chat that has ended. One whose devpod alone is gone keeps its
-// clients and its offer for the next devpod.
-func (b *Broker) End(id string) {
-	owner := b.owner(id)
+// note adds to a chat's record. b.mu is held.
+func (c *chat) note(r devpods.Record) {
+	c.record = append(c.record, r)
+	if len(c.record) > mostRecord {
+		c.record = slices.Delete(c.record, 0, len(c.record)-mostRecord)
+	}
+}
+
+// shared is the devpod's word that a chat uses for the first time what another
+// chat of the person was given.
+func (b *Broker) shared(p *person, id, kind, name string) {
+	if b.owner(id) != p.owner || !CanBe(kind, name) {
+		return
+	}
 	b.mu.Lock()
-	c := b.chat(id)
+	b.chat(id, p.owner)
+	b.mu.Unlock()
+	b.notify(id, devpods.EventAccessShared, devpods.InUse{Kind: kind, Name: name})
+	b.keep(id, devpods.Record{Time: b.now(), Login: p.owner, Kind: kind, Name: name, How: devpods.Shared})
+}
+
+// End forgets a chat that has ended, and has the devpod forget what that chat
+// alone was given. With their last chat, the person is forgotten. A chat whose
+// devpod alone is gone keeps its clients and its offer for the next devpod.
+func (b *Broker) End(id string) {
+	b.mu.Lock()
+	c := b.chats[id]
+	if c == nil {
+		b.mu.Unlock()
+		return
+	}
 	delete(b.chats, id)
+	delete(c.of.chats, id)
 	var over []*ask
 	for _, a := range c.open {
 		a.reason = "the chat has ended"
 		c.finish(a, devpods.Gone)
 		over = append(over, a)
 	}
+	c.of.changed(b.now())
+	b.forget(c.of)
 	b.mu.Unlock()
 	for _, a := range over {
-		b.notify(id, devpods.EventAccessOver, devpods.Over{ID: a.ID, How: a.how})
-		if b.record != nil {
-			b.record(id, a.entry(owner, "", nil))
-		}
+		b.over(id, a, c.of.owner, "", nil)
 	}
 }
 
-// Access is what a chat may have, is asking for and had since fleetd started.
+// Access is what a chat may have, is asking for and had since fleetd started,
+// and what other chats of the person were given that it may use now.
 // The caller checks who may see it.
 func (b *Broker) Access(id string) devpods.Access {
 	b.mu.Lock()
@@ -406,7 +543,13 @@ func (b *Broker) Access(id string) devpods.Access {
 		out.Open = append(out.Open, a.Ask)
 	}
 	slices.SortFunc(out.Open, func(x, y devpods.Ask) int { return x.Time.Compare(y.Time) })
+	for _, g := range c.of.given {
+		if g.chat != id && g.Until.After(b.now()) {
+			out.Record = append(out.Record, g.Record)
+		}
+	}
 	out.Record = append(out.Record, c.record...)
+	slices.SortStableFunc(out.Record, func(x, y devpods.Record) int { return x.Time.Compare(y.Time) })
 	slices.Reverse(out.Record)
 	return out
 }
@@ -423,10 +566,8 @@ func (b *Broker) over(id string, a *ask, login, device string, until *time.Time)
 
 func (b *Broker) keep(id string, r devpods.Record) {
 	b.mu.Lock()
-	c := b.chat(id)
-	c.record = append(c.record, r)
-	if len(c.record) > mostRecord {
-		c.record = slices.Delete(c.record, 0, len(c.record)-mostRecord)
+	if c := b.chats[id]; c != nil { // else it has ended
+		c.note(r)
 	}
 	b.mu.Unlock()
 	if b.record != nil {

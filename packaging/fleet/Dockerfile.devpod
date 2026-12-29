@@ -42,12 +42,13 @@ RUN set -eux; arch=$(dpkg --print-architecture); \
       "typescript@${TYPESCRIPT_VERSION}" "typescript-language-server@${TSSERVER_LS_VERSION}" "pyright@${PYRIGHT_VERSION}" "corepack@${COREPACK_VERSION}"; npm cache clean --force; corepack enable; \
     rm -rf /root/.npm /tmp/*
 
-# devpod-link holds the values; dev is Claude and all that it runs. Neither can
-# become the other, or root: no file here gives another user's rights.
+# devpod-link holds the values. Each chat is a user of its own (fleetd gives out
+# the numbers), with its home in /work: no chat can read or stop another, become
+# devpod-link or become root, as no file here gives another user's rights.
 RUN set -eux; \
     groupadd -g 10001 devpod-link; useradd -u 10001 -g 10001 -M -d /nonexistent -s /usr/sbin/nologin devpod-link; \
-    groupadd -g 10002 dev; useradd -u 10002 -g 10002 -m -d /home/dev -s /bin/bash dev; \
-    chmod 700 /home/dev; install -d -o dev -g dev -m 700 /home/dev/work; \
+    for n in $(seq 10101 10299); do echo "chat$n:x:$n:$n::/work:/bin/bash" >> /etc/passwd; echo "chat$n:x:$n:" >> /etc/group; done; \
+    install -d -m 1777 /work; \
     find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 COPY --from=build /out/ /usr/local/bin/
 COPY packaging/fleet/devpod/git /usr/local/bin/git
@@ -69,7 +70,7 @@ ENV PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/go/bin LANG=C.UTF-8 CGO_ENABLED
     GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
     AWS_CONFIG_FILE=/run/devpod/aws-config AWS_EC2_METADATA_DISABLED=true AWS_PAGER= COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-WORKDIR /home/dev/work
+WORKDIR /work
 USER 10001:10001
 ENTRYPOINT ["devpod-link"]
 CMD ["serve"]
