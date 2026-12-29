@@ -420,9 +420,10 @@ func (b *Broker) Wipe(id string) (how string) {
 	p.wipes++
 	p.given = nil
 	mine := p.wipes
+	tell := b.noteAll(p, devpods.Ordered)
 	p.changed(b.now())
 	b.mu.Unlock()
-	b.keepAll(p, devpods.Ordered)
+	tell()
 
 	late := time.NewTimer(wipeWait)
 	defer late.Stop()
@@ -448,25 +449,41 @@ func (b *Broker) Wipe(id string) (how string) {
 func (b *Broker) confirm(p *person, n uint64) {
 	b.mu.Lock()
 	news := n > p.wiped && n <= p.wipes
-	asked := news && n > 1 // the first is nobody's order
+	tell := func() {}
+	if news && n > 1 { // the first is nobody's order
+		tell = b.noteAll(p, devpods.Wiped) // before Wipe says so
+	}
 	if news {
 		p.wiped = n
 		close(p.confirmed)
 		p.confirmed = make(chan struct{})
 	}
 	b.mu.Unlock()
-	if asked {
-		b.keepAll(p, devpods.Wiped)
+	tell()
+}
+
+// noteAll puts a wipe into the record of every chat of a person, and gives what
+// is to be called without the lock. b.mu is held.
+func (b *Broker) noteAll(p *person, how string) (tell func()) {
+	r := devpods.Record{Time: b.now(), Login: p.owner, How: how}
+	chats := slices.Sorted(maps.Keys(p.chats))
+	for _, id := range chats {
+		p.chats[id].note(r)
+	}
+	return func() {
+		for _, id := range chats {
+			if b.record != nil {
+				b.record(id, r)
+			}
+		}
 	}
 }
 
-// keepAll puts a wipe into the record of every chat of a person.
-func (b *Broker) keepAll(p *person, how string) {
-	b.mu.Lock()
-	chats := slices.Sorted(maps.Keys(p.chats))
-	b.mu.Unlock()
-	for _, id := range chats {
-		b.keep(id, devpods.Record{Time: b.now(), Login: p.owner, How: how})
+// note adds to a chat's record. b.mu is held.
+func (c *chat) note(r devpods.Record) {
+	c.record = append(c.record, r)
+	if len(c.record) > mostRecord {
+		c.record = slices.Delete(c.record, 0, len(c.record)-mostRecord)
 	}
 }
 
@@ -550,10 +567,7 @@ func (b *Broker) over(id string, a *ask, login, device string, until *time.Time)
 func (b *Broker) keep(id string, r devpods.Record) {
 	b.mu.Lock()
 	if c := b.chats[id]; c != nil { // else it has ended
-		c.record = append(c.record, r)
-		if len(c.record) > mostRecord {
-			c.record = slices.Delete(c.record, 0, len(c.record)-mostRecord)
-		}
+		c.note(r)
 	}
 	b.mu.Unlock()
 	if b.record != nil {

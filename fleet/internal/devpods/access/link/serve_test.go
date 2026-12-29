@@ -568,6 +568,13 @@ func TestNeverAnothersValue(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, s := range w.pods {
+		for there := false; !there; time.Sleep(time.Millisecond) {
+			s.mu.Lock()
+			there = s.pipe != nil && s.client && len(s.single) == 2
+			s.mu.Unlock()
+		}
+	}
 	mark := func(chat, kind, name string) string {
 		return fmt.Sprintf("%016x-for-%s-%s-%s-", rand.Uint64(), chat, kind, name)
 	}
