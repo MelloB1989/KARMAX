@@ -41,13 +41,13 @@ func (h *bookHosts) Client(id string) fleetapi.Client {
 }
 
 func (h *bookHosts) Use(ctx context.Context, id string) error {
-	if err := h.b.Use(ctx, id); err != nil {
-		return err
-	}
+	return h.b.Use(ctx, id)
+}
+
+func (h *bookHosts) Shown(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.cur = id
-	return nil
 }
 
 // PlaceOf is Options.HostPlace over the saved hosts.

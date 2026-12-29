@@ -49,9 +49,14 @@ func (f *fakeHosts) Use(ctx context.Context, id string) error {
 	defer f.mu.Unlock()
 	f.used = append(f.used, id)
 	if f.err == nil {
-		f.cur = id
 	}
 	return f.err
+}
+
+func (f *fakeHosts) Shown(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cur = id
 }
 
 // set changes a host's entry, and tells of it.
@@ -470,5 +475,60 @@ func TestANewSessionOnAnotherHost(t *testing.T) {
 	}
 	if r.a.c.Hosts.here != "box-b" || r.desk().focused() == "" || r.desk().mode != typeMode {
 		t.Fatalf("here %s, in %q, awaits %q, box-b %v\n%s", r.a.c.Hosts.here, r.desk().focused(), r.desk().awaits, r.calls("box-b", 0), r.view())
+	}
+}
+
+// What is typed between the asking for a host and its coming is meant for
+// neither of the two.
+func TestNoKeyActsWhileTheDeskIsOnItsWay(t *testing.T) {
+	for _, typing := range []bool{false, true} {
+		r := newHostsRig(t, 120, 40)
+		if typing {
+			r.desk().goTo(r.desk().sessions()[0].Name)
+		}
+		r.a.Update(goHostMsg{"box-b", "docs"})
+		if r.a.switching == "" || r.h.Current() != "box-a" {
+			t.Fatalf("no move is under way, or box-b is current before it is shown: %q", r.h.Current())
+		}
+		focused, before := r.desk().focused(), [2]int{len(r.on["box-a"].Calls), len(r.on["box-b"].Calls)}
+		for _, k := range []string{"s", "x", "n", "enter", "y"} {
+			if _, cmd := r.a.Update(deskKey(k)); r.desk().form != nil || r.desk().focused() != focused {
+				t.Errorf("typing %v: %s did something (%v)", typing, k, cmd)
+			}
+		}
+		r.a.Update(tea.PasteMsg{Content: "ls"})
+		if n := [2]int{len(r.on["box-a"].Calls), len(r.on["box-b"].Calls)}; n != before {
+			t.Errorf("typing %v: the hosts were asked %v times, not %v", typing, n, before)
+		}
+		if _, cmd := r.a.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}); cmd == nil {
+			t.Error("ctrl+c does not end the program")
+		}
+		r.a.Update(hostUsedMsg{id: "box-b", session: "docs", cl: r.h.cl["box-b"]})
+		if r.h.Current() != "box-b" || r.a.moving() {
+			t.Errorf("shown is %s", r.h.Current())
+		}
+	}
+}
+
+// The desk never leaves a host by itself: it says that the host is gone, once, and waits.
+func TestAHostThatIsGoneIsSaidAndNotLeft(t *testing.T) {
+	for _, st := range []hostbook.State{hostbook.StateNeedsSwitch, hostbook.StateOff} {
+		r := newHostsRig(t, 120, 40)
+		d := r.desk()
+		d.goTo(d.sessions()[0].Name)
+		was := d.focused()
+		r.h.set("box-a", func(x *hostbook.HostDesk) { x.State = st })
+		r.send(hostsMsg{})
+		if r.a.c.Hosts.here != "box-a" || r.desk() != d || d.mode != typeMode || d.focused() != was {
+			t.Fatalf("%s: on %s, typing %v, in %q", st, r.a.c.Hosts.here, r.desk().mode == typeMode, r.desk().focused())
+		}
+		if s := r.a.toast.Text; !strings.Contains(s, "box-a is ") || !strings.Contains(s, "F has the other hosts") {
+			t.Errorf("%s: said %q", st, s)
+		}
+		n := r.a.toastN
+		r.send(hostsMsg{})
+		if r.a.toastN != n {
+			t.Errorf("%s: said again", st)
+		}
 	}
 }

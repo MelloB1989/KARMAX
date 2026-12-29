@@ -26,9 +26,10 @@ type Hosts interface {
 	List() []hostbook.HostDesk
 	Changed() <-chan struct{} // closed at the next change of List
 	Client(id string) fleetapi.Client
-	Current() string
-	// Use makes a host the current one; it may have to change the tailnet.
+	Current() string // the one on the screen
+	// Use makes a host the one that is used; it may have to change the tailnet.
 	Use(ctx context.Context, id string) error
+	Shown(id string) // the screen is this host's from now on
 }
 
 // HostPlace is what of a host lies on this machine.
@@ -60,6 +61,7 @@ type deskHosts struct {
 	news  map[string]*deskNews
 	// unread is the news not seen of the hosts that are not live.
 	unread map[string]map[string]string
+	gone   bool // it was said that the live host is gone
 }
 
 func newDeskHosts(api Hosts) *deskHosts {
@@ -218,12 +220,38 @@ func (a *App) hostsChanged() tea.Cmd {
 	if a.picker != nil && a.picker.hosts != nil {
 		a.picker.setHosts(h)
 	}
-	cmds := []tea.Cmd{wait}
+	cmds := []tea.Cmd{wait, h.leaves()}
 	if d, _ := a.desk(); d != nil {
 		cmds = append(cmds, d.tell(fresh, &a.c), d.Update(hostsMsg{}, &a.c))
 	}
 	return tea.Batch(cmds...)
 }
+
+// leaves says once that the live host is gone. The desk stays on it all the
+// same: only the person goes to another host, for they may be typing.
+func (h *deskHosts) leaves() tea.Cmd {
+	x, ok := h.find(h.here)
+	if !ok || x.State == hostbook.StateUp {
+		h.gone = false
+		return nil
+	}
+	if h.gone || x.State != hostbook.StateNeedsSwitch && x.State != hostbook.StateOff && x.State != hostbook.StateDenied {
+		return nil
+	}
+	h.gone = true
+	why := offWhy(x)
+	if x.State == hostbook.StateNeedsSwitch {
+		why = h.nameOf(x.ID) + " is gone: this machine is on another tailnet now"
+	}
+	if h.several() {
+		why += " · F has the other hosts"
+	}
+	return toast(why, true)
+}
+
+// moving: the person asked for another host, and it is not on the screen yet.
+// What they do until then is meant for neither.
+func (a *App) moving() bool { return a.switching != "" && a.c.Hosts.several() }
 
 // goHost goes to a host, and to a session of it. sw: a change of tailnet is
 // what the person asked for.
@@ -291,7 +319,8 @@ func (a *App) hostUsed(m hostUsedMsg) tea.Cmd {
 	if old != nil {
 		h.unread[h.here] = old.unread
 	}
-	h.here, h.moved = m.id, true
+	h.here, h.moved, h.gone = m.id, true, false
+	h.api.Shown(m.id)
 	a.opts.Client = m.cl
 	return a.startOver(func(d *deskTab) tea.Cmd { return d.arrive(old, m.session, &a.c) })
 }
