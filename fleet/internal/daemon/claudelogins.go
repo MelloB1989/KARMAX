@@ -284,6 +284,11 @@ func (f *Fleet) settleClaudeLogins(now time.Time) {
 		return
 	}
 	want := map[string]bool{}
+	type lostLogin struct {
+		ledger.ClaudeLogin
+		why error
+	}
+	var lost []lostLogin
 	for _, l := range ls {
 		t, _, err := f.db.ClaudeToken(l.Login)
 		if err != nil && !errors.Is(err, ledger.ErrNoClaudeToken) {
@@ -302,6 +307,9 @@ func (f *Fleet) settleClaudeLogins(now time.Time) {
 		}
 		if err != nil {
 			f.Log("claude token of %s: %s does not log in with it from the next render on: %v", l.Login, l.Agent, err)
+			if f.PersonsLogin(l.Agent) { // taken away by this start: a later one finds nothing given, and is silent
+				lost = append(lost, lostLogin{l, err})
+			}
 			continue
 		}
 		want[l.Agent] = true
@@ -325,6 +333,9 @@ func (f *Fleet) settleClaudeLogins(now time.Time) {
 		}
 	}
 	f.checkLeftOut(now)
+	for _, l := range lost { // the admin who gave the token hears it, not the log alone
+		f.tellGranter(l.By, fmt.Sprintf("As fleetd started, %s stopped logging in with the Claude token of %s: %v. %s", l.Agent, l.Login, l.why, f.thenLogsIn(l.Agent)), now)
+	}
 }
 
 // checkLeftOut holds each agent whose login was taken away and that has no

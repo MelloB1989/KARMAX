@@ -595,3 +595,45 @@ func TestAStartThatCannotGiveALoginTellsWhoGaveIt(t *testing.T) {
 		t.Error("a conflict at the start: the admin who gave asha's token is not told")
 	}
 }
+
+// A start that takes a person's token from its agent, as it may not log in with it any more, tells the admin who gave it, once.
+func TestAStartThatTakesALoginAwayTellsWhoGaveIt(t *testing.T) {
+	r, now := newLoginFleet(t), time.Now()
+	r.put(t, "asha@example.com", true, now)
+	if err := r.GiveClaudeToken("asha@example.com", "agent-03", "op@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	r.render(t)
+	count := func() int {
+		t.Helper()
+		ls, err := r.db.InboxOf("op@example.com", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, l := range ls {
+			if strings.Contains(l.Text, "As fleetd started, agent-03 stopped logging in with the Claude token of asha@example.com") {
+				n++
+			}
+		}
+		return n
+	}
+	was := r.cfg.ClaudeTokens
+	r.cfg.ClaudeTokens = &config.ClaudeTokens{Required: true, Pool: true, Orgs: []string{"org-another"}}
+	r.SetClaudeTokens(r.a)
+	if r.PersonsLogin("agent-03") {
+		t.Error("still given")
+	}
+	if count() != 1 || !r.told(t, "op@example.com", "agent-03 stopped logging in", "claude_tokens.orgs") {
+		t.Errorf("told %d times, want once with why", count())
+	}
+	r.SetClaudeTokens(r.a) // nothing more is taken away
+	if count() != 1 {
+		t.Errorf("a second start told it again: %d", count())
+	}
+	r.cfg.ClaudeTokens = was
+	r.SetClaudeTokens(r.a)
+	if !r.PersonsLogin("agent-03") || count() != 1 {
+		t.Errorf("back: given %v, told %d", r.PersonsLogin("agent-03"), count())
+	}
+}
