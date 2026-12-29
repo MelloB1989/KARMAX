@@ -740,7 +740,7 @@ func TestACheckoutHasNoSecrets(t *testing.T) {
 		got = append(got, h.Name)
 	}
 	slices.Sort(got)
-	if strings.Join(got, " ") != "cwd/team/web/main.go cwd/team/web/public.txt" {
+	if strings.Join(got, " ") != "cwd/team/web/.fleet-commit cwd/team/web/main.go cwd/team/web/public.txt" {
 		t.Errorf("checked out %q", got)
 	}
 	if !strings.Contains(logged, "notes.txt") || !strings.Contains(logged, "wide.txt") {
