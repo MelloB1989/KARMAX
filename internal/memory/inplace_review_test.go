@@ -28,7 +28,7 @@ func TestInPlaceTheOldFactsOwnWriteIsNotCancelled(t *testing.T) {
 	r := newOutRig(t)
 	r.st.set(func() { r.st.refuse = refusing("ten from March") })
 	old := r.save("harbour", oldFact)
-	_, kept, err := r.m.SaveInPlaceOf(context.Background(), fact("opening", newFact), old.ID)
+	_, kept, err := r.m.SaveInPlaceOf(WithEveryMemory(context.Background()), fact("opening", newFact), old.ID)
 	t.Log(kept, err)
 	r.runFor(6 * time.Hour)
 	if !r.holds(oldFact) {
@@ -44,7 +44,7 @@ func TestInPlaceTheNewFactForgottenWhileTheOldWaits(t *testing.T) {
 	r.st.set(func() { r.st.held = true })
 	saved, kept := r.inPlaceOfOld(newFact)
 	t.Log(saved, kept)
-	ok, err := r.m.ForgetFact(own(), saved.ID)
+	ok, err := r.m.ForgetFact(WithEveryMemory(own()), saved.ID)
 	t.Log("forget", ok, err)
 	r.st.set(func() { r.st.held = false })
 	r.st.apply()
@@ -60,10 +60,10 @@ func TestInPlaceTheNewFactForgottenBetweenTheCalls(t *testing.T) {
 	live(t)
 	r := inPlaceRig(t)
 	saved := r.save("opening", newFact)
-	if ok, err := r.m.ForgetFact(own(), saved.ID); !ok || err != nil {
+	if ok, err := r.m.ForgetFact(WithEveryMemory(own()), saved.ID); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	t.Log(r.m.inPlaceOf(context.Background(), oldPath, saved))
+	t.Log(r.m.inPlaceOf(WithEveryMemory(context.Background()), oldPath, saved))
 	r.runFor(6 * time.Hour)
 	if !r.holds(oldFact) {
 		t.Errorf("nothing took its place, and the old fact went: %v", r.files())
@@ -87,7 +87,7 @@ func TestInPlaceTheNewFactInTheSameDocument(t *testing.T) {
 	for _, h := range []string{kpath + "#" + serverSlug(sectionHeaders(doc)[0])} {
 		e, _ := r.m.load(context.Background(), h)
 		t.Log(h, e)
-		saved, kept, err := r.m.SaveInPlaceOf(context.Background(), fact("kestrel", newFact), h)
+		saved, kept, err := r.m.SaveInPlaceOf(WithEveryMemory(context.Background()), fact("kestrel", newFact), h)
 		t.Logf("%+v %v %v", saved, kept, err)
 	}
 	r.settle()
@@ -108,7 +108,7 @@ func TestInPlaceTheSaveReplacedAnotherSection(t *testing.T) {
 	doc := r.st.doc(kpath)
 	r.m.reconcile, r.m.reconcileCfg.Merge = &decider{verdict: VerdictUpdates, of: "half past nine", p: 1}, true
 	h := kpath + "#" + serverSlug(sectionHeaders(doc)[0])
-	saved, kept, err := r.m.SaveInPlaceOf(context.Background(), fact("kestrel", newFact), h)
+	saved, kept, err := r.m.SaveInPlaceOf(WithEveryMemory(context.Background()), fact("kestrel", newFact), h)
 	t.Logf("%s %+v %v %v", h, saved, kept, err)
 	r.settle()
 	if got := r.st.doc(kpath); kept[0] == nil && strings.Contains(got, oldFact) {
@@ -126,7 +126,7 @@ func TestInPlaceAHowto(t *testing.T) {
 		t.Skip("path")
 	}
 	r.st.set(func() { r.st.files[p] = "# Deploy\n\nWhen to use: a release\n\n1. Build\n2. Ship" })
-	saved, kept, err := r.m.SaveInPlaceOf(context.Background(), fact("opening", newFact), p)
+	saved, kept, err := r.m.SaveInPlaceOf(WithEveryMemory(context.Background()), fact("opening", newFact), p)
 	t.Log(saved, kept, err)
 	r.settle()
 	if r.st.doc(p) == "" {
@@ -141,7 +141,7 @@ func TestInPlaceTwoLoops(t *testing.T) {
 	r := inPlaceRig(t)
 	r.st.set(func() { r.st.refuse = refusing("eleven") })
 	_, k1 := r.inPlaceOfOld(newFact)
-	_, k2, err := r.m.SaveInPlaceOf(context.Background(), fact("summer", "The harbour desk opens at eleven."), oldPath)
+	_, k2, err := r.m.SaveInPlaceOf(WithEveryMemory(context.Background()), fact("summer", "The harbour desk opens at eleven."), oldPath)
 	t.Log(k1, k2, err)
 	r.runFor(6 * time.Hour)
 	if !r.holds(newFact) {
@@ -162,7 +162,7 @@ func TestInPlaceAChain(t *testing.T) {
 		r := inPlaceRig(t)
 		r.st.set(func() { r.st.refuse = refusing(bad) })
 		saved, kept := r.inPlaceOfOld(newFact)
-		_, k2, err := r.m.SaveInPlaceOf(context.Background(), fact("summer", newer), saved.ID)
+		_, k2, err := r.m.SaveInPlaceOf(WithEveryMemory(context.Background()), fact("summer", newer), saved.ID)
 		r.runFor(6 * time.Hour)
 		if !r.holds(oldFact) && !r.holds(newFact) && !r.holds(newer) {
 			t.Errorf("refusing %q: nothing is left (%v %v %v): %v", bad, kept, k2, err, r.files())
@@ -182,7 +182,7 @@ func TestInPlaceTheNewFactEnds(t *testing.T) {
 	e := fact("opening", "The harbour desk is closed today.")
 	x := r.clock.now().Add(3 * time.Hour)
 	e.ExpiresAt = &x
-	saved, kept, err := r.m.SaveInPlaceOf(context.Background(), e, oldPath)
+	saved, kept, err := r.m.SaveInPlaceOf(WithEveryMemory(context.Background()), e, oldPath)
 	t.Log(saved, kept, err)
 	r.runFor(5 * time.Hour)
 	r.st.set(func() { r.st.held, r.st.queue = false, nil })
@@ -199,7 +199,7 @@ func TestInPlaceTwoLoopsTheFirstRefused(t *testing.T) {
 	r := inPlaceRig(t)
 	r.st.set(func() { r.st.refuse = refusing("ten from March") })
 	r.inPlaceOfOld(newFact)
-	_, k2, err := r.m.SaveInPlaceOf(context.Background(), fact("summer", "The harbour desk opens at eleven."), oldPath)
+	_, k2, err := r.m.SaveInPlaceOf(WithEveryMemory(context.Background()), fact("summer", "The harbour desk opens at eleven."), oldPath)
 	t.Log(k2, err)
 	r.runFor(6 * time.Hour)
 	if r.holds(oldFact) {
@@ -219,7 +219,7 @@ func TestInPlaceACanonicalTakenBack(t *testing.T) {
 	r.m.reconcile, r.m.reconcileCfg.Merge = &decider{verdict: VerdictSame, of: "ten from March", p: 1}, true
 	saved, kept := r.inPlaceOfOld(newFact) // the other loop says the same
 	t.Logf("%+v %v", saved, kept)
-	r.m.ForgetFact(context.Background(), canon.ID)
+	r.m.ForgetFact(WithEveryMemory(context.Background()), canon.ID)
 	r.st.set(func() { r.st.held = false })
 	r.st.apply()
 	r.runFor(6 * time.Hour)
@@ -249,7 +249,7 @@ func TestInPlaceTheOldFactIsRecalledAfterARefusal(t *testing.T) {
 	un, _ := r.o.unsaved("test-ns")
 	for _, u := range un {
 		if u.adds() {
-			ok, err := r.m.ForgetFact(own(), u.ID)
+			ok, err := r.m.ForgetFact(WithEveryMemory(own()), u.ID)
 			t.Log("the refused fact forgotten:", ok, err)
 		}
 	}
@@ -268,7 +268,7 @@ func outboxRows(t *testing.T, r *outRig) {
 // What memmerge.applyWaiting does when no original may go.
 
 func merge(t *testing.T, r *outRig, canon string, ids ...string) {
-	saved, kept, err := r.m.SaveInPlaceOf(context.Background(), fact("opening", canon), ids...)
+	saved, kept, err := r.m.SaveInPlaceOf(WithEveryMemory(context.Background()), fact("opening", canon), ids...)
 	t.Logf("%+v %v %v", saved, kept, err)
 	for _, k := range kept {
 		if k == nil {
@@ -300,7 +300,7 @@ func TestInPlaceTheOldFactsWriteGoesFirst(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		r := newOutRig(t)
 		old := r.save("harbour", oldFact)
-		if _, kept, err := r.m.SaveInPlaceOf(context.Background(), fact("opening", newFact), old.ID); err != nil || kept[0] != nil {
+		if _, kept, err := r.m.SaveInPlaceOf(WithEveryMemory(context.Background()), fact("opening", newFact), old.ID); err != nil || kept[0] != nil {
 			t.Fatal(kept, err)
 		}
 		if restart {

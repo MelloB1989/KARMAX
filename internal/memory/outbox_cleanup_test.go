@@ -455,10 +455,10 @@ func TestACleanUpLeavesRoomForOrdinaryWrites(t *testing.T) {
 		var err error
 		switch o.kind {
 		case "forget":
-			_, err = r.m.ForgetFact(own, o.handle)
+			_, err = r.m.ForgetFact(WithEveryMemory(own), o.handle)
 			delete(want[o.path], o.was)
 		case "correct":
-			_, err = r.m.Correct(own, o.handle, o.now)
+			_, err = r.m.Correct(WithEveryMemory(own), o.handle, o.now)
 			delete(want[o.path], o.was)
 			want[o.path][o.now] = true
 		case "add":

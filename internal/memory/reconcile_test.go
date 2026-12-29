@@ -220,7 +220,7 @@ func TestForgettingTheHandleOfAFactThatWasReplacedKeepsItsReplacement(t *testing
 		if got := r.save("kestrel", monday); got.State != SaveReplaced {
 			t.Fatalf("outbox %v: %+v", on, got)
 		}
-		removed, err := r.m.ForgetFact(context.Background(), kpath)
+		removed, err := r.m.ForgetFact(WithEveryMemory(context.Background()), kpath)
 		r.clock.advance(2 * time.Hour)
 		r.settle()
 		if doc := r.st.doc(kpath); !strings.Contains(doc, "Monday") {
@@ -236,7 +236,7 @@ func TestForgettingTheHandleOfAFactThatWasReplacedKeepsItsReplacement(t *testing
 	if _, err := m.Save(context.Background(), fact("kestrel", monday)); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = m.ForgetFact(context.Background(), all[0].ID)
+	_, _ = m.ForgetFact(WithEveryMemory(context.Background()), all[0].ID)
 	if left, _ := m.Recent(5); len(left) != 1 || left[0].Content != monday {
 		t.Errorf("local: %+v", left)
 	}
@@ -294,14 +294,14 @@ func TestForgetTellsOfAFactThatWasReplaced(t *testing.T) {
 			t.Fatalf("%+v", got)
 		}
 		r.settle()
-		if err := r.m.Forget(kpath); !errors.Is(err, ErrReplaced) {
+		if err := r.m.Forget(WithEveryMemory(context.Background()), kpath); !errors.Is(err, ErrReplaced) {
 			t.Fatalf("several %v: %v", several, err)
 		}
 		if doc := r.st.doc(kpath); !strings.Contains(doc, "Monday") {
 			t.Errorf("doc = %q", doc)
 		}
 		// Asked again, it is meant.
-		if err := r.m.Forget(kpath); err != nil {
+		if err := r.m.Forget(WithEveryMemory(context.Background()), kpath); err != nil {
 			t.Error(err)
 		}
 	}

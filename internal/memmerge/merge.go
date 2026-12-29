@@ -75,7 +75,7 @@ type replacer interface {
 
 // memoryOps is what a merge changes memory through.
 type memoryOps interface {
-	Forget(handle string) error
+	Forget(ctx context.Context, handle string) error
 	Write(e memory.MemoryEntry) error
 }
 
@@ -360,7 +360,7 @@ func (mg *Merger) applyOne(c cluster) (deleted int, slowest time.Duration) {
 	}
 	removed := make([]string, 0, len(c.ids))
 	for _, id := range c.ids {
-		if err := timed(func() error { return mg.ops.Forget(id) }); err != nil {
+		if err := timed(func() error { return mg.ops.Forget(memory.WithEveryMemory(context.Background()), id) }); err != nil {
 			mg.log.Warn("memory-merge: could not remove a merged entry",
 				zap.String("id", id), zap.Error(err))
 			continue
@@ -425,7 +425,7 @@ func (mg *Merger) applyWaiting(w replacer, c cluster, src memory.Source, timed f
 	var saved memory.Saved
 	var kept []error
 	if err := timed(func() (err error) {
-		saved, kept, err = w.SaveInPlaceOf(context.Background(), mg.canonical(c, src, c.ids), c.ids...)
+		saved, kept, err = w.SaveInPlaceOf(memory.WithEveryMemory(context.Background()), mg.canonical(c, src, c.ids), c.ids...)
 		return err
 	}); err != nil {
 		mg.log.Warn("memory-merge: the consolidated fact could not be written; the originals stay",

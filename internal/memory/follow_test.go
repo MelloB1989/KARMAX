@@ -47,12 +47,14 @@ func TestACopyFollowsItsNote(t *testing.T) {
 		change func(p people, id string) error
 		again  bool // the new text is listed
 	}{
-		"forgotten": {func(p people, id string) error { return p.Global().Forget(id) }, false},
+		"forgotten": {func(p people, id string) error { return p.Global().Forget(WithEveryMemory(context.Background()), id) }, false},
 		"corrected": {func(p people, id string) error {
-			_, err := p.Global().Correct(ctx, id, "Merlin deploys on Monday.")
+			_, err := p.Global().Correct(WithEveryMemory(ctx), id, "Merlin deploys on Monday.")
 			return err
 		}, true},
-		"rewritten": {func(p people, id string) error { return p.Global().Update(ctx, id, "Merlin deploys on Monday.") }, true},
+		"rewritten": {func(p people, id string) error {
+			return p.Global().Update(WithEveryMemory(ctx), id, "Merlin deploys on Monday.")
+		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := somePeople(t)
@@ -173,7 +175,7 @@ func TestACopyFollowsItsNoteInGitLoom(t *testing.T) {
 	if got := p.propose(&wordJudge{}, 0, false); len(got.Lines) != 1 || got.Lines[0].ID != l.ID || !got.Lines[0].Older {
 		t.Errorf("with a fact more: %+v", got)
 	}
-	if err := g.Forget(l.ID); err != nil { // it only waits to be sent
+	if err := g.Forget(WithEveryMemory(context.Background()), l.ID); err != nil { // it only waits to be sent
 		t.Fatal(err)
 	}
 	if s := p.state(l.ID); s != store.CopyTaken {
@@ -244,7 +246,7 @@ func TestACorrectionDoesNotHideADirectChat(t *testing.T) {
 				t.Fatal(id, err)
 			}
 			for range 2 { // corrected twice, it is made from three
-				if _, err := g.Correct(x.by, id, "Merlin deploys on Monday."); err != nil {
+				if _, err := g.Correct(WithEveryMemory(x.by), id, "Merlin deploys on Monday."); err != nil {
 					t.Fatal(err)
 				}
 			}

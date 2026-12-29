@@ -131,7 +131,7 @@ func TestAFactLeavesADocumentThatIsTooLong(t *testing.T) {
 	r := newOutRig(t)
 	r.st.files[kpath] = "Kestrel history. " + strings.Repeat("x", 2000) + "\n\n## Kestrel moved\n\n" + kestrel
 	r.tooLong(1000)
-	if err := r.m.Forget(kpath + "#kestrel-moved"); err != nil {
+	if err := r.m.Forget(WithEveryMemory(context.Background()), kpath+"#kestrel-moved"); err != nil {
 		t.Fatal(err)
 	}
 	for range 60 {
@@ -151,7 +151,7 @@ func TestACorrectionInADocumentThatIsTooLong(t *testing.T) {
 	r := newOutRig(t)
 	r.st.files[kpath] = "Kestrel history. " + strings.Repeat("x", 2000) + "\n\n## Kestrel moved\n\n" + kestrel
 	r.tooLong(1000)
-	if _, err := r.m.Correct(context.Background(), kpath+"#kestrel-moved", monday); err != nil {
+	if _, err := r.m.Correct(WithEveryMemory(context.Background()), kpath+"#kestrel-moved", monday); err != nil {
 		t.Fatal(err)
 	}
 	for range 90 {
@@ -177,7 +177,7 @@ func TestARefusedWriteIsStillRead(t *testing.T) {
 		return 0
 	}
 	got := r.save("kestrel", kestrel)
-	if _, err := r.m.Correct(context.Background(), got.ID, monday); err != nil {
+	if _, err := r.m.Correct(WithEveryMemory(context.Background()), got.ID, monday); err != nil {
 		t.Fatal(err)
 	}
 	r.minutes(120)
@@ -298,7 +298,7 @@ func TestAnOutageIsToldOnce(t *testing.T) {
 func TestWhatIsForgottenCannotBeLoaded(t *testing.T) {
 	r := newOutRig(t)
 	id := r.save("kestrel", kestrel).ID
-	if err := r.m.Forget(id); err != nil {
+	if err := r.m.Forget(WithEveryMemory(context.Background()), id); err != nil {
 		t.Fatal(err)
 	}
 	if e, _ := r.m.Load(context.Background(), id); e != nil {
@@ -326,7 +326,7 @@ func TestShown(t *testing.T) {
 	is("no such note", noteID+"nope", false)
 	r.settle()
 	is("queued once and stored since", id, true)
-	if err := r.m.Forget(id); err != nil {
+	if err := r.m.Forget(WithEveryMemory(context.Background()), id); err != nil {
 		t.Fatal(err)
 	}
 	is("queued to go", id, false)
@@ -348,7 +348,7 @@ func TestShownOnTheLocalStore(t *testing.T) {
 	if !m.Shown(context.Background(), got.ID) || m.Shown(context.Background(), "nope") {
 		t.Error("shown says the wrong thing")
 	}
-	if err := m.Forget(got.ID); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), got.ID); err != nil {
 		t.Fatal(err)
 	}
 	if m.Shown(context.Background(), got.ID) {

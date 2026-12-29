@@ -98,7 +98,7 @@ func TestBenchPackParts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := rec.Update(ctx, placed.Item.ID, work.Actor{Kind: work.Operator}, work.Change{WaitingFor: &waits, Summary: &summary}); err != nil {
+			if _, err := rec.Update(memory.WithEveryMemory(ctx), placed.Item.ID, work.Actor{Kind: work.Operator}, work.Change{WaitingFor: &waits, Summary: &summary}); err != nil {
 				t.Fatal(err)
 			}
 			itemOf[fact.ID], tags = placed.Item.ID, append(tags, "work:"+placed.Item.ID)

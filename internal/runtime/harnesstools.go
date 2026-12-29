@@ -155,6 +155,9 @@ func (t *harnessListTool) Execute(ctx context.Context, _ map[string]any) (tools.
 
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
+		if !rt.maySeeSession(ctx, r.Key) {
+			continue
+		}
 		out = append(out, map[string]any{
 			"key": r.Key, "kind": r.Kind, "model": r.Model,
 			"state": r.State, "live": live[r.Key], "turns": r.Turns,

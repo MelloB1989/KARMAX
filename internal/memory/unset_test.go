@@ -172,10 +172,10 @@ func unsetRun(t *testing.T, remote bool, out *strings.Builder) {
 		return
 	}
 	depot := PathFor(note("", "context", "depot", day(1, 9), Source{}), nil)
-	fmt.Fprintf(out, "update %v\n", m.Update(ctx, depot, "The depot opens at eight."))
-	replaced, err := m.Correct(ctx, depot, "The depot opens at seven.")
+	fmt.Fprintf(out, "update %v\n", m.Update(WithEveryMemory(ctx), depot, "The depot opens at eight."))
+	replaced, err := m.Correct(WithEveryMemory(ctx), depot, "The depot opens at seven.")
 	fmt.Fprintf(out, "correct %v %v\n", replaced, err)
-	gone, err := m.ForgetFact(ctx, depot)
+	gone, err := m.ForgetFact(WithEveryMemory(ctx), depot)
 	fmt.Fprintf(out, "forget %v %v\n", gone, err)
 	h, err := m.FactsFrom(ctx, PathFor(pinned, nil), func(s Source) bool { return s.Person == "ram" })
 	fmt.Fprintf(out, "from ram %q %v\n", h, err)

@@ -51,8 +51,8 @@ func told(t *testing.T, f *memory.ManagerFactory, m *memory.Manager, src memory.
 	return out
 }
 
-// With the rule off, as it is unless switched on, the extractor sees what it
-// always saw. What it makes of a private fact stays private.
+// The operator's own chat is shown what is private. What the extractor makes of
+// a private fact stays private.
 func TestWhatIsMadeOfAPrivateFactStaysPrivate(t *testing.T) {
 	src := memory.ChatSource("whatsapp", "", "c1", "", "", time.Now())
 	for name, o := range map[string]op{
@@ -60,13 +60,14 @@ func TestWhatIsMadeOfAPrivateFactStaysPrivate(t *testing.T) {
 		"said once more": {Op: "add", Fact: "Priya is paid 90k and joins on Monday.", Subject: "priya"},
 	} {
 		f, m, s := realMemory(t)
+		s.operators["c1"] = true
 		keep(t, m, paid, memory.Internal("me"))
 		shown := s.recall(context.Background(), Chat{ID: "c1"}, []string{"Priya"}, src)
 		if len(shown) != 1 {
 			t.Fatalf("%s: shown %+v", name, shown)
 		}
 		var res Result
-		s.apply(context.Background(), []op{o}, shown, src, &res)
+		s.apply(s.rightsOf(context.Background(), Chat{ID: "c1"}, src), []op{o}, shown, src, &res)
 		if res.Added+res.Updated != 1 {
 			t.Fatalf("%s: %+v", name, res)
 		}
@@ -89,7 +90,7 @@ func TestWhatAChatSaidIsStillTheChats(t *testing.T) {
 		}
 	}
 	var res Result
-	s.apply(context.Background(), []op{
+	s.apply(s.rightsOf(context.Background(), Chat{ID: "c1"}, src), []op{
 		{Op: "add", Fact: "Priya wants the desk by the window.", Subject: "priya"},
 		{Op: "update", Memory: n, Fact: "Priya arrives by bus.", Subject: "priya"},
 	}, shown, src, &res)
@@ -132,7 +133,7 @@ func TestAnUpdateSurvivesAReconcilerThatMadeItInPlace(t *testing.T) {
 	keep(t, m, "Priya joins on Friday.", src)
 	shown := s.recall(context.Background(), Chat{ID: "c1"}, []string{"Priya"}, src)
 	var res Result
-	s.apply(context.Background(), []op{{Op: "update", Memory: 1, Fact: "Priya joins on Monday.", Subject: "priya"}}, shown, src, &res)
+	s.apply(s.rightsOf(context.Background(), Chat{ID: "c1"}, src), []op{{Op: "update", Memory: 1, Fact: "Priya joins on Monday.", Subject: "priya"}}, shown, src, &res)
 	if got := told(t, f, m, src); got != "Priya joins on Monday.\n" {
 		t.Errorf("%+v; memory holds %q", res, got)
 	}
@@ -164,13 +165,13 @@ func TestAGroupsExtractionIsShownNoDirectNote(t *testing.T) {
 		group bool
 		shown int
 	}{
-		"a direct chat's, to a group":       {direct, true, 1},
-		"the app's, to a group":             {memory.Internal("app"), true, 1},
-		"not recorded, to a group":          {memory.Source{Audience: memory.AudienceOperator}, true, 1},
-		"the group's own":                   {group, true, 2},
-		"another group's, to a group":       {other, true, 1},
-		"for all of its company":            {forAll, true, 2},
-		"a direct chat's, to a direct chat": {direct, false, 2},
+		"a direct chat's, to a group":   {direct, true, 1},
+		"the app's, to a group":         {memory.Internal("app"), true, 1},
+		"not recorded, to a group":      {memory.Source{Audience: memory.AudienceOperator}, true, 1},
+		"the group's own":               {group, true, 2},
+		"another group's, to a group":   {other, true, 1},
+		"for all of its company":        {forAll, true, 2},
+		"a direct chat's, to that chat": {direct, false, 1}, // and not the group's
 	} {
 		_, m, s := realMemory(t)
 		keep(t, m, paid, x.from)

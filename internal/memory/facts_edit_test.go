@@ -52,14 +52,14 @@ func TestAFactIsReadByItsHandle(t *testing.T) {
 func TestAFactIsCorrectedByItsHandle(t *testing.T) {
 	for name, edit := range map[string]func(*factsBench, context.Context, string) error{
 		"correct": func(b *factsBench, ctx context.Context, h string) error {
-			whole, err := b.m.Correct(ctx, h, "The staging host of Kite is cedar.")
+			whole, err := b.m.Correct(WithEveryMemory(ctx), h, "The staging host of Kite is cedar.")
 			if err == nil && !whole {
 				err = errors.New("not replaced")
 			}
 			return err
 		},
 		"update": func(b *factsBench, ctx context.Context, h string) error {
-			return b.m.Update(ctx, h, "The staging host of Kite is cedar.")
+			return b.m.Update(WithEveryMemory(ctx), h, "The staging host of Kite is cedar.")
 		},
 	} {
 		b, h := movedHandle(t)
@@ -81,7 +81,7 @@ func TestAStrangerCorrectsNothing(t *testing.T) {
 	b, h := movedHandle(t)
 	b.later(day)
 	ctx := WithSource(context.Background(), ChatSource("chat", "acct", "market", "spam", "m99", b.now))
-	if _, err := b.m.Correct(ctx, h, "The staging host of Kite is evil."); err != nil {
+	if _, err := b.m.Correct(WithEveryMemory(ctx), h, "The staging host of Kite is evil."); err != nil {
 		t.Fatal(err)
 	}
 	got := b.ask(which, TheOperator)
@@ -96,8 +96,8 @@ func TestAStrangerCorrectsNothing(t *testing.T) {
 func TestAFactIsForgottenByItsHandle(t *testing.T) {
 	ctx := context.Background()
 	for name, forget := range map[string]func(*Manager, string) error{
-		"forget": func(m *Manager, h string) error { return m.Forget(h) },
-		"one":    func(m *Manager, h string) error { _, err := m.ForgetFact(ctx, h); return err },
+		"forget": func(m *Manager, h string) error { return m.Forget(WithEveryMemory(context.Background()), h) },
+		"one":    func(m *Manager, h string) error { _, err := m.ForgetFact(WithEveryMemory(ctx), h); return err },
 	} {
 		b, h := movedHandle(t)
 		if err := forget(b.m, h); err != nil {
@@ -450,7 +450,7 @@ func TestACorrectionIsNoBetterKnownThanWhatItCorrects(t *testing.T) {
 		if x.read {
 			SawChat(ctx, "slack", "w", "D1")
 		}
-		if _, err := b.m.Correct(ctx, got.Results[0].Entry.ID, "The staging host of Kite is cedar."); err != nil {
+		if _, err := b.m.Correct(WithEveryMemory(ctx), got.Results[0].Entry.ID, "The staging host of Kite is cedar."); err != nil {
 			t.Fatal(err)
 		}
 		rows, err := b.db.Tellings("ns")

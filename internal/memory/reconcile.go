@@ -481,6 +481,9 @@ func (m *Manager) factsFrom(ctx context.Context, handle string, from func(Source
 // ReplaceFact puts entry in the place of the fact was in the memory at a
 // handle, whose other facts stay. ErrNotStored when it does not say was.
 func (m *Manager) ReplaceFact(ctx context.Context, handle, was string, entry MemoryEntry) (Saved, error) {
+	if err := m.takesAway(ctx, handle); err != nil {
+		return Saved{}, err
+	}
 	if err := m.checkText(&entry); err != nil {
 		return Saved{}, err
 	}

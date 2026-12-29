@@ -47,7 +47,7 @@ func TestIngestReplaces(t *testing.T) {
 			if oldID == "" {
 				t.Fatal("the old memory was not filed")
 			}
-			res := ingest(t, tool, connectorkit.WithActor(context.Background(), "priya"), c.content, map[string]any{"replaces": c.id(oldID)})
+			res := ingest(t, tool, connectorkit.WithActor(memory.WithEveryMemory(context.Background()), "priya"), c.content, map[string]any{"replaces": c.id(oldID)})
 			if res.IsError != c.refused {
 				t.Fatalf("error %v, want %v: %v %v", res.IsError, c.refused, res.Output, res.Error)
 			}

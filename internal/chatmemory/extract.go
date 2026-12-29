@@ -119,8 +119,23 @@ func (s *Syncer) extract(ctx context.Context, chat Chat, ms []Message, lines []s
 		s.log.Warn(s.cfg.Name+": unreadable extraction; batch skipped", zapChat(chat), zapErr(err))
 		return nil
 	}
-	s.apply(ctx, ops, shown, src, res)
+	s.apply(s.rightsOf(ctx, chat, src), ops, shown, src, res)
 	return nil
+}
+
+// rightsOf is ctx for what a chat's batch changes in memory: the sync acts as
+// the chat it reads, whose people wrote what the model was given.
+func (s *Syncer) rightsOf(ctx context.Context, chat Chat, src memory.Source) context.Context {
+	if s.operatorsOwn(chat) {
+		return memory.WithEveryMemory(ctx)
+	}
+	return memory.WithTurnOf(ctx, src)
+}
+
+// operatorsOwn reports the operator's direct chat with themselves or with
+// KARMAX: the other end of it is one of their own accounts.
+func (s *Syncer) operatorsOwn(chat Chat) bool {
+	return !chat.IsGroup && !chat.MaybeDirect && (s.operators[bare(chat.ID)] || s.cfg.IsOperator != nil && s.cfg.IsOperator(chat.ID))
 }
 
 // writer is who wrote a batch, as far as every note from it can say so: the
@@ -147,8 +162,8 @@ func (s *Syncer) writer(chat Chat, ms []Message) (peer string, operator bool) {
 
 // recall is what memory holds that a batch may bear on: its chat's name and
 // what was said, one handle per memory. It asks as the chat, which is who may
-// be told what comes of it. A group's is shown only what it said
-// itself, or what is for all of its company.
+// be told what comes of it. Any but the operator's own is shown only what it
+// said itself, or what is for all of its company.
 func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memory.Source) []memory.SearchResult {
 	q := strings.TrimSpace(chat.Name + " " + strings.Join(lines, " "))
 	if len(q) > 1500 {
@@ -157,10 +172,11 @@ func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memo
 	seen := map[string]bool{}
 	var out []memory.SearchResult
 	left := false
-	// A group's is held to the rule although scopes are not on: said again in
-	// other words, what another chat said would pass for the group's own.
+	// Such a chat is held to the rule although scopes are not on: said again in
+	// other words, what another chat said would pass for its own.
+	held := !s.operatorsOwn(chat)
 	who := src.Asker()
-	who.Strict = who.Strict || chat.IsGroup
+	who.Strict = who.Strict || held
 	for k, last := recallK, -1; ; k = min(4*k, recallMost) {
 		// By the words themselves once some were left out: the local store looks
 		// for an exact text as one phrase.
@@ -169,7 +185,7 @@ func (s *Syncer) recall(ctx context.Context, chat Chat, lines []string, src memo
 			s.log.Warn(s.cfg.Name+": recall failed; extracting without it", zapChat(chat), zapErr(err))
 			return out
 		}
-		left = left || chat.IsGroup && len(got.Withheld) > 0
+		left = left || held && len(got.Withheld) > 0
 		for _, h := range got.Results {
 			if memory.IsHowto(h.Entry) {
 				continue // what is said in a chat never changes or forgets one

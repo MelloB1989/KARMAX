@@ -98,7 +98,7 @@ func TestR14AMergeDuringAMove(t *testing.T) {
 			if both {
 				from = append(from, pageOmar)
 			}
-			_, kept, err := r.m.SaveInPlaceOf(ctx, e, from...)
+			_, kept, err := r.m.SaveInPlaceOf(WithEveryMemory(ctx), e, from...)
 			if err := errors.Join(append(kept, err)...); err != nil {
 				t.Logf("both=%v: kept: %v", both, err)
 			}

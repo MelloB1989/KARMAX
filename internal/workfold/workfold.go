@@ -442,7 +442,7 @@ func (m ManagerMemory) Save(ctx context.Context, e memory.MemoryEntry) (memory.S
 }
 
 func (m ManagerMemory) Replace(ctx context.Context, handle, was string, e memory.MemoryEntry) (memory.Saved, error) {
-	return m.M.ReplaceFact(ctx, handle, was, e)
+	return m.M.ReplaceFact(memory.WithEveryMemory(ctx), handle, was, e)
 }
 
 func (m ManagerMemory) Said(ctx context.Context, handle, item string) (string, error) {

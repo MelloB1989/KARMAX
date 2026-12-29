@@ -181,7 +181,7 @@ func killedAt(t *testing.T, how string, k int) (killed bool) {
 		f.answer(fmt.Sprintf("facts/values/value%d.md", i), fmt.Sprintf("Value %d is this.", i), "standing-new", nil)
 	}
 	f.answer("incidents/ends.md", "This one ends.", "ends", &later)
-	if err := r.m.Forget("facts/context/gone.md"); err != nil {
+	if err := r.m.Forget(WithEveryMemory(context.Background()), "facts/context/gone.md"); err != nil {
 		t.Fatal(err)
 	}
 	half := splitFacts(r.st.doc("facts/context/half.md"))

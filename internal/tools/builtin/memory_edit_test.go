@@ -79,7 +79,7 @@ func TestForgetRefusesADocumentOfManyFacts(t *testing.T) {
 	})
 	tool := &MemoryForgetTool{MemoryMgr: m, AgentID: "nexus"}
 
-	res, err := tool.Execute(context.Background(), map[string]any{"id": "facts/projects/contoso.md"})
+	res, err := tool.Execute(memory.WithEveryMemory(context.Background()), map[string]any{"id": "facts/projects/contoso.md"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestForgetRefusesADocumentOfManyFacts(t *testing.T) {
 func TestCorrectReplacesAFact(t *testing.T) {
 	_, sc, db := ingestTool(t)
 	mgr := sc.Global()
-	ctx := context.Background()
+	ctx := memory.WithEveryMemory(context.Background())
 	if err := mgr.Write(memory.MemoryEntry{Content: "Omar Haddad works at Contoso.", Category: "relationship", Tags: []string{"omar"}}); err != nil {
 		t.Fatal(err)
 	}

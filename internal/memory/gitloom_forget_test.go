@@ -36,7 +36,7 @@ func TestForgettingASectionHasTheStoreCutIt(t *testing.T) {
 	t.Cleanup(srv.Close)
 	m, _ := managerWithGitLoom(t, srv.URL)
 
-	if err := m.Forget(callSection); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), callSection); err != nil {
 		t.Fatalf("Forget: %v", err)
 	}
 	got := st.final("facts/context/chat.md")
@@ -58,7 +58,7 @@ func TestForgettingASectionThatIsNotThereIsAnError(t *testing.T) {
 	t.Cleanup(srv.Close)
 	m, _ := managerWithGitLoom(t, srv.URL)
 
-	err := m.Forget("facts/context/chat.md#2026-10-08-quinn-s-call-with-omar-at-19-47-ist")
+	err := m.Forget(WithEveryMemory(context.Background()), "facts/context/chat.md#2026-10-08-quinn-s-call-with-omar-at-19-47-ist")
 	if !errors.Is(err, ErrNotStored) {
 		t.Fatalf("Forget of an unknown section = %v, want ErrNotStored", err)
 	}
@@ -73,7 +73,7 @@ func TestForgettingADocumentThatIsNotThereIsAnError(t *testing.T) {
 	t.Cleanup(srv.Close)
 	m, _ := managerWithGitLoom(t, srv.URL)
 
-	if err := m.Forget("facts/people/nobody.md"); !errors.Is(err, ErrNotStored) {
+	if err := m.Forget(WithEveryMemory(context.Background()), "facts/people/nobody.md"); !errors.Is(err, ErrNotStored) {
 		t.Fatalf("Forget of an unknown document = %v, want ErrNotStored", err)
 	}
 }
@@ -103,7 +103,7 @@ func TestAWriteAfterAForgetDoesNotBringTheSectionBack(t *testing.T) {
 		t.Fatalf("no section for the second fact:\n%s", doc)
 	}
 
-	if err := m.Forget("facts/projects/subject.md#" + slug); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), "facts/projects/subject.md#"+slug); err != nil {
 		t.Fatalf("Forget: %v", err)
 	}
 	if err := m.Write(MemoryEntry{Content: "charlie is third", Category: "project", Tags: []string{"subject"}}); err != nil {
@@ -128,7 +128,7 @@ func TestCorrectingASectionReplacesJustThatFact(t *testing.T) {
 	t.Cleanup(srv.Close)
 	m, _ := managerWithGitLoom(t, srv.URL)
 
-	replaced, err := m.Correct(context.Background(), callSection, "Quinn's call with Omar moved to Saturday 2026-10-10.")
+	replaced, err := m.Correct(WithEveryMemory(context.Background()), callSection, "Quinn's call with Omar moved to Saturday 2026-10-10.")
 	if err != nil {
 		t.Fatalf("Correct: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestForgetFactOfNothingIsNotStored(t *testing.T) {
 	t.Cleanup(srv.Close)
 	m, _ := managerWithGitLoom(t, srv.URL)
 
-	removed, err := m.ForgetFact(context.Background(), "facts/people/nobody.md")
+	removed, err := m.ForgetFact(WithEveryMemory(context.Background()), "facts/people/nobody.md")
 	if removed || !errors.Is(err, ErrNotStored) {
 		t.Fatalf("ForgetFact of nothing = %v, %v; want ErrNotStored", removed, err)
 	}
@@ -236,7 +236,7 @@ func TestAForgetIsNotUndoneByAStaleRead(t *testing.T) {
 			slug = serverSlug(strings.TrimPrefix(l, "## "))
 		}
 	}
-	if err := m.Forget("facts/projects/subject.md#" + slug); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), "facts/projects/subject.md#"+slug); err != nil {
 		t.Fatalf("Forget section: %v", err)
 	}
 	write("charlie is third", "subject")
@@ -248,7 +248,7 @@ func TestAForgetIsNotUndoneByAStaleRead(t *testing.T) {
 	write("delta is alone", "other")
 	st.final("facts/projects/other.md")
 	settle()
-	if err := m.Forget("facts/projects/other.md"); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), "facts/projects/other.md"); err != nil {
 		t.Fatalf("Forget document: %v", err)
 	}
 	write("echo is new", "other")

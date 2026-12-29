@@ -34,7 +34,7 @@ func TestAnAnswerInPassingLeavesAHowtoAlone(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"answer":"yes","new_content":"by hand now","resolution":"`+resolution+`"}`))
 		r.SetPathValue("id", id)
 		w := httptest.NewRecorder()
-		if srv.handleAnswerReview(w, r); w.Code != http.StatusOK {
+		if srv.handleAnswerReview(w, operatorsOwn(r)); w.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", resolution, w.Code, w.Body)
 		}
 	}
@@ -47,8 +47,13 @@ func TestAnAnswerInPassingLeavesAHowtoAlone(t *testing.T) {
 		t.Errorf("forgotten on the operator's word: %v", writes)
 	}
 	w := httptest.NewRecorder()
-	srv.handleCleanupAnswer(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"memory_id":"skills/howto/a.md","answer":"by hand now"}`)))
+	srv.handleCleanupAnswer(w, operatorsOwn(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"memory_id":"skills/howto/a.md","answer":"by hand now"}`))))
 	if w.Code != http.StatusConflict || len(writes) != 1 {
 		t.Errorf("a cleanup answer: %d, writes %v", w.Code, writes)
 	}
+}
+
+// operatorsOwn is r with the operator's own token, as auth hands it on.
+func operatorsOwn(r *http.Request) *http.Request {
+	return r.WithContext(memory.WithEveryMemory(r.Context()))
 }

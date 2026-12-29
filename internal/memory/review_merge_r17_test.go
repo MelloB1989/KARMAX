@@ -14,7 +14,7 @@ import (
 // before the last write would: everything queued, the state still "begun".
 func r17Cut(t *testing.T, r *outRig) {
 	t.Helper()
-	if _, err := r.m.MergeNow(context.Background(), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
 		t.Fatal(err)
 	}
 	rows, _ := r.db.MergeUndos("test-ns", "run-1")
@@ -33,11 +33,11 @@ func r17Cut(t *testing.T, r *outRig) {
 func TestR17ForgottenAfterACutMerge(t *testing.T) {
 	r := mergeRig(t)
 	r17Cut(t, r)
-	if ok, err := r.m.ForgetFact(context.Background(), PathFor(mergedEntry(mergeNew), nil)); err != nil || !ok {
+	if ok, err := r.m.ForgetFact(WithEveryMemory(context.Background()), PathFor(mergedEntry(mergeNew), nil)); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	r.settle()
-	n, err := r.m.FinishMerges(context.Background())
+	n, err := r.m.FinishMerges(WithEveryMemory(context.Background()))
 	r.settle()
 	if r.says(mergeOne)+r.says(mergeTwo) != 0 {
 		t.Errorf("FinishMerges (%d, %v) brought back what the operator forgot: %q", n, err, r.mergeDocs())
@@ -50,7 +50,7 @@ func TestR17CorrectedAfterACutMerge(t *testing.T) {
 	path := PathFor(mergedEntry(mergeNew), nil)
 	r.st.set(func() { r.st.files[path] = "The heron checklist moved to the wiki" })
 	r.restart(true)
-	_, _ = r.m.FinishMerges(context.Background())
+	_, _ = r.m.FinishMerges(WithEveryMemory(context.Background()))
 	r.settle()
 	if r.says(mergeOne)+r.says(mergeTwo) != 0 {
 		t.Errorf("the old words stand beside the correction: %q", r.mergeDocs())
@@ -59,12 +59,12 @@ func TestR17CorrectedAfterACutMerge(t *testing.T) {
 
 func TestR17ForgottenThenUndone(t *testing.T) {
 	r := mergeRig(t)
-	if _, err := r.m.MergeNow(context.Background(), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
-	_, _ = r.m.ForgetFact(context.Background(), PathFor(mergedEntry(mergeNew), nil))
-	u, err := r.m.UndoMerges(context.Background(), "run-1") // the removal still waits
+	_, _ = r.m.ForgetFact(WithEveryMemory(context.Background()), PathFor(mergedEntry(mergeNew), nil))
+	u, err := r.m.UndoMerges(WithEveryMemory(context.Background()), "run-1") // the removal still waits
 	r.settle()
 	t.Log(u, err)
 	if r.says(mergeOne)+r.says(mergeTwo) != 0 {
@@ -83,7 +83,7 @@ func TestR17LinksAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.m.MergeNow(context.Background(), "run-1", notes, mergedEntry(mergeNew)); err != nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", notes, mergedEntry(mergeNew)); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -93,7 +93,7 @@ func TestR17LinksAreKept(t *testing.T) {
 		}
 		r.st.related = map[string][]string{}
 	})
-	if _, err := r.m.UndoMerges(context.Background(), "run-1"); err != nil {
+	if _, err := r.m.UndoMerges(WithEveryMemory(context.Background()), "run-1"); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -107,7 +107,7 @@ func TestR17LinksAreKept(t *testing.T) {
 // A fact that outdated the merged one still does after the undo.
 func TestR17MarkOnTheMergedNote(t *testing.T) {
 	r := mergeRig(t)
-	if _, err := r.m.MergeNow(context.Background(), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -116,7 +116,7 @@ func TestR17MarkOnTheMergedNote(t *testing.T) {
 		Old: store.MarkSide{Doc: docKey("test-ns", path), Fact: factHash(mergeNew)}, New: store.MarkSide{Doc: "x", Fact: "y"}}}}); err != nil {
 		t.Fatal(err)
 	}
-	u, err := r.m.UndoMerges(context.Background(), "run-1")
+	u, err := r.m.UndoMerges(WithEveryMemory(context.Background()), "run-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestR17MarkOnTheMergedNote(t *testing.T) {
 // Somebody else said the merged words since: their telling stays after an undo.
 func TestR17SaidByAnotherSince(t *testing.T) {
 	r := mergeRig(t)
-	if _, err := r.m.MergeNow(context.Background(), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", mergeNotes(t, r), mergedEntry(mergeNew)); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -137,7 +137,7 @@ func TestR17SaidByAnotherSince(t *testing.T) {
 	if err := r.db.AddMemorySources(sourceRows("test-ns", path, mergeNew, src, r.clock.now())); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.m.UndoMerges(context.Background(), "run-1"); err != nil {
+	if _, err := r.m.UndoMerges(WithEveryMemory(context.Background()), "run-1"); err != nil {
 		t.Fatal(err)
 	}
 	r.settle()
@@ -175,12 +175,12 @@ func TestR17MakeForOld(t *testing.T) {
 	if os.Getenv("R17_KIND") == "undo" {
 		text = "Note: " + mergeOne + ", " + mergeTwo
 	}
-	if _, err := r.m.MergeNow(context.Background(), "run-1", notes, mergedEntry(text)); err != nil {
+	if _, err := r.m.MergeNow(WithEveryMemory(context.Background()), "run-1", notes, mergedEntry(text)); err != nil {
 		t.Fatal(err)
 	}
 	if os.Getenv("R17_KIND") == "undo" {
 		r.settle()
-		if _, err := r.m.UndoMerges(context.Background(), "run-1"); err != nil {
+		if _, err := r.m.UndoMerges(WithEveryMemory(context.Background()), "run-1"); err != nil {
 			t.Fatal(err)
 		}
 	}

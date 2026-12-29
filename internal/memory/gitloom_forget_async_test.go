@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -41,7 +42,7 @@ func TestAForgetDoesNotWaitForTheStoreToApplyIt(t *testing.T) {
 	m := slowForgetManager(t, st)
 
 	began := time.Now()
-	if err := m.Forget(callSection); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), callSection); err != nil {
 		t.Fatalf("Forget: %v", err)
 	}
 	if took := time.Since(began); took > 500*time.Millisecond {
@@ -58,19 +59,19 @@ func TestForgettingWhatIsAlreadyForgottenIsNotStored(t *testing.T) {
 	st := &slowStore{files: map[string]string{"facts/context/chat.md": chatDoc}, delay: time.Second}
 	m := slowForgetManager(t, st)
 
-	if err := m.Forget(callSection); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), callSection); err != nil {
 		t.Fatalf("Forget: %v", err)
 	}
-	if err := m.Forget(callSection); !errors.Is(err, ErrNotStored) {
+	if err := m.Forget(WithEveryMemory(context.Background()), callSection); !errors.Is(err, ErrNotStored) {
 		t.Errorf("forgetting the same section again = %v, want ErrNotStored", err)
 	}
-	if removed, err := m.ForgetFact(t.Context(), callSection); removed || !errors.Is(err, ErrNotStored) {
+	if removed, err := m.ForgetFact(WithEveryMemory(t.Context()), callSection); removed || !errors.Is(err, ErrNotStored) {
 		t.Errorf("ForgetFact of the same section again = %v, %v; want ErrNotStored", removed, err)
 	}
-	if err := m.Forget("facts/context/chat.md"); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), "facts/context/chat.md"); err != nil {
 		t.Fatalf("Forget document: %v", err)
 	}
-	if err := m.Forget("facts/context/chat.md"); !errors.Is(err, ErrNotStored) {
+	if err := m.Forget(WithEveryMemory(context.Background()), "facts/context/chat.md"); !errors.Is(err, ErrNotStored) {
 		t.Errorf("forgetting the same document again = %v, want ErrNotStored", err)
 	}
 	if got := st.final("facts/context/chat.md"); got != "" {
@@ -88,7 +89,7 @@ func TestAWriteStraightAfterAForgetDoesNotBringItBack(t *testing.T) {
 	writeFact(t, m, "alpha is first", "subject")
 	writeFact(t, m, "bravo met Quinn at 19:47 IST", "subject")
 	doc := st.final(path)
-	if err := m.Forget(sectionHandle(t, path, doc, "bravo")); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), sectionHandle(t, path, doc, "bravo")); err != nil {
 		t.Fatal(err)
 	}
 	writeFact(t, m, "charlie is third", "subject")
@@ -119,10 +120,10 @@ func TestWhatWasForgottenIsNotRecalled(t *testing.T) {
 	st.final(other)
 	settle()
 
-	if err := m.Forget(sectionHandle(t, path, doc, "bravo")); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), sectionHandle(t, path, doc, "bravo")); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Forget(other); err != nil {
+	if err := m.Forget(WithEveryMemory(context.Background()), other); err != nil {
 		t.Fatal(err)
 	}
 	recalled := func(when string) {

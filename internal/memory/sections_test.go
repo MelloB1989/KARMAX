@@ -27,7 +27,7 @@ func TestASectionHandleTakesOneSection(t *testing.T) {
 				r.st.files[oldPath] = "Lead.\n\n## " + c.a + "\n\nAsha is in Pune.\n\n## " + c.b + "\n\nBo is in Goa."
 			})
 			h := oldPath + "#" + serverSlug(c.a)
-			if ok, err := r.m.ForgetFact(context.Background(), h); !ok || err != nil {
+			if ok, err := r.m.ForgetFact(WithEveryMemory(context.Background()), h); !ok || err != nil {
 				t.Fatalf("%s outbox=%v: %v %v", c.name, outbox, ok, err)
 			}
 			if outbox {
@@ -58,7 +58,7 @@ func TestEqualSectionsGoTogether(t *testing.T) {
 	r.st.set(func() {
 		r.st.files[oldPath] = "Lead.\n\n## Desk\n\nIt opens at nine.\n\n## Desk\n\nIt opens at nine.\n\n## Other\n\nSomething else."
 	})
-	if ok, err := r.m.ForgetFact(context.Background(), oldPath+"#desk"); !ok || err != nil {
+	if ok, err := r.m.ForgetFact(WithEveryMemory(context.Background()), oldPath+"#desk"); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	r.settle()
@@ -96,7 +96,7 @@ func TestAForgottenSectionIsNotShownByItsHandle(t *testing.T) {
 		r.st.set(func() {
 			r.st.files[oldPath] = "## Desk\n\nIt opens at nine.\n\n## Desk\n\nIt opens at ten."
 		})
-		r.m.ForgetFact(context.Background(), oldPath+"#desk")
+		r.m.ForgetFact(WithEveryMemory(context.Background()), oldPath+"#desk")
 		g := r.m.remote
 		got, ok := g.asKnownBut(oldPath+"#desk", "Desk", "It opens at nine.", g.now().Add(-1), false)
 		if ok && strings.Contains(got, "nine") {

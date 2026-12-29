@@ -28,7 +28,7 @@ type slowOps struct {
 	wrote  []string
 }
 
-func (o *slowOps) Forget(id string) error {
+func (o *slowOps) Forget(_ context.Context, id string) error {
 	time.Sleep(o.delay)
 	o.mu.Lock()
 	o.forgot = append(o.forgot, id)
