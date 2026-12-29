@@ -435,3 +435,53 @@ func TestAReopenedTaskIsToldTheNewBase(t *testing.T) {
 		t.Errorf("follow-up = %q, want commit %s", last, head)
 	}
 }
+
+// Tasks held because their repo's source is away spend none of a pass's dispatches: the project after theirs starts.
+func TestHeldTasksLeaveThePassToOtherProjects(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{ledger.PlanReady, ledger.PlanParked} {
+		r := newFreshRig(t)
+		f := r.f
+		f.SetLeadDesk(&fakeDesk{})
+		root := filepath.Dir(filepath.Dir(r.canon))
+		api := filepath.Join(root, "sources", "api.git")
+		gitIn(t, root, "clone", "--quiet", "--bare", r.source, api)
+		gitIn(t, root, "clone", "--quiet", api, filepath.Join(root, "code", "api"))
+		r.set(away)
+		for id, tasks := range map[string]int{"api": 1, "a-shop": maxDispatches} { // a-shop's turn is first
+			repo := strings.TrimPrefix(id, "a-")
+			pl := ledger.Plan{Milestones: []ledger.Milestone{{Project: id, ID: "m1"}}}
+			for i := range tasks {
+				pl.Tasks = append(pl.Tasks, ledger.PlanTask{Project: id, ID: "t" + string(rune('1'+i)), Milestone: "m1", Title: "work"})
+			}
+			if err := errors.Join(f.db.PutProject(ledger.Project{ID: id, Repo: repo, Base: "main", State: ledger.ProjectActive}), f.db.ImportPlan(id, pl, t0)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		held, err := f.db.PlanTasks("a-shop", "")
+		if err != nil || len(held) != maxDispatches {
+			t.Fatal(held, err)
+		}
+		if state == ledger.PlanParked { // each with an archived session to go on in
+			for _, h := range held {
+				sid, arch := "sid-"+h.ID, "agent-01/"+h.ID
+				dir := filepath.Join(f.archiveRoot(), arch)
+				if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"agent":"agent-01"}`), 0o600),
+					f.db.EndSession(ledger.Session{ID: sid, Agent: "agent-01", ArchiveID: arch, Ended: t0}),
+					f.db.UpdatePlanTask("a-shop", h.ID, ledger.PlanTaskUpdate{State: ptr(state), Session: &sid}, t0)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		f.tickPlans(context.Background(), t0)
+		if ts, err := f.db.PlanTasks("api", ""); err != nil || ts[0].State != ledger.PlanWorking {
+			t.Errorf("%s: the other project's task: %+v %v, want it working", state, ts, err)
+		}
+		held, _ = f.db.PlanTasks("a-shop", "")
+		for _, h := range held {
+			if h.Task != "" || h.Tries != 0 || h.State != state && (state == ledger.PlanParked || h.State != ledger.PlanReady) {
+				t.Errorf("%s: a held task is %+v", state, h)
+			}
+		}
+	}
+}

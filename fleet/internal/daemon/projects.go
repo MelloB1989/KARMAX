@@ -496,6 +496,7 @@ func (f *Fleet) advanceWith(ctx context.Context, project string, now time.Time, 
 		case ledger.PlanParked:
 			if len(v.waits(t.ID, "")) == 0 && t.Tries < maxTries && f.take(room) {
 				if err := f.resume(ctx, *p, t, now); err != nil {
+					giveBack(room, err)
 					var nf *NoFreeAgent
 					if !errors.As(err, &nf) {
 						f.unstartable(ctx, *p, t, err, now)
@@ -519,6 +520,7 @@ func (f *Fleet) advanceWith(ctx context.Context, project string, now time.Time, 
 				break
 			}
 			err := f.dispatch(ctx, *p, t, "", now)
+			giveBack(room, err)
 			var nf *NoFreeAgent
 			if errors.As(err, &nf) {
 				break // the rest wait for a free slot too
@@ -535,6 +537,15 @@ func (f *Fleet) advanceWith(ctx context.Context, project string, now time.Time, 
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// giveBack returns what take spent on a task that is held because its repo's source is away: the projects after it have
+// the pass's dispatches.
+func giveBack(room *int, err error) {
+	var held *NotFresh
+	if room != nil && errors.As(err, &held) {
+		*room++
+	}
+}
 
 // take spends one of a pass's dispatches; nil room is no cap. None are left once shutdown begins.
 func (f *Fleet) take(room *int) bool {
@@ -1049,8 +1060,8 @@ func (f *Fleet) resume(ctx context.Context, p ledger.Project, t *ledger.PlanTask
 			}
 		}
 		if archiveID, err := f.db.SessionArchive(t.Session); err == nil && archiveID != "" {
-			if ok := f.resumeSession(ctx, p, t, archiveID, now); ok {
-				return nil
+			if ok, err := f.resumeSession(ctx, p, t, archiveID, now); ok || err != nil {
+				return err
 			}
 		}
 	}
@@ -1058,12 +1069,12 @@ func (f *Fleet) resume(ctx context.Context, p ledger.Project, t *ledger.PlanTask
 }
 
 // resumeSession restores a parked session on an idle slot and gives it a new task for the plan task; false when the session
-// cannot be resumed and the task should start fresh. The slot is reserved under runMu, the session restored outside it.
-func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.PlanTask, archiveID string, now time.Time) bool {
+// cannot be resumed and the task should start fresh, an error when its repo's source is away. The slot is reserved under runMu, the session restored outside it.
+func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.PlanTask, archiveID string, now time.Time) (bool, error) {
 	m, err := archive.Load(f.archiveRoot(), archiveID)
 	if err != nil {
 		f.Log("project %s: resume %s: archive %s: %v", p.ID, t.ID, archiveID, err)
-		return false
+		return false, nil
 	}
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
 	defer cancel()
@@ -1071,8 +1082,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	was := *t
 	id := TaskID(p.ID+" "+t.ID, now)
 	if _, err := f.freshen(dctx, repo, p.ID, cmp.Or(f.fresh.hold, FreshHold)); err != nil { // before a slot is held for it
-		f.Log("project %s: resume %s: %v", p.ID, t.ID, err)
-		return true
+		return false, err
 	}
 	// The pick passes over a slot whose sibling holds another skill of one of these names, as Run's does.
 	admin := f.OperatorAssigner(from)
@@ -1084,22 +1094,22 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	if err != nil {
 		f.Log("project %s: resume %s: skills: %v", p.ID, t.ID, err)
 		if f.unstartable(ctx, p, t, err, now) {
-			return true
+			return true, nil
 		}
 		if !f.casPlan(t, ledger.PlanTaskUpdate{Tries: ptr(t.Tries + 1), Note: ptr("resume: skills: " + err.Error())}, now) {
 			f.Log("project %s: resume %s: the plan task moved before its try was counted", p.ID, t.ID)
 		}
-		return true
+		return true, nil
 	}
 	f.runMu.Lock()
 	agent := f.pickFor(m.Agent, repo, from, want, now)
 	if agent == "" {
 		f.runMu.Unlock()
-		return true // nobody is free: try again next tick, session and all
+		return true, nil // nobody is free: try again next tick, session and all
 	}
 	if !f.casPlan(t, ledger.PlanTaskUpdate{State: ptr(ledger.PlanWorking), Task: &id, Session: ptr("")}, now) {
 		f.runMu.Unlock()
-		return true
+		return true, nil
 	}
 	err = f.assign(agent, id, from, now)
 	if err == nil {
@@ -1121,7 +1131,7 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	if err != nil {
 		f.Log("project %s: resume %s on %s: %v", p.ID, t.ID, agent, err)
 		f.unreserve(t, was, agent, id, false, false, now)
-		return true
+		return true, nil
 	}
 	if f.Sandbox(agent) {
 		names = t.Skills
@@ -1134,23 +1144,23 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 		// Counted, so a resume whose skills never go in stops after maxTries instead of trying every tick.
 		f.Log("project %s: resume %s: skills on %s: %v", p.ID, t.ID, agent, err)
 		f.unreserve(t, was, agent, id, false, true, now)
-		return true
+		return true, nil
 	}
 	if identity.Base(agent) != identity.Base(m.Agent) && !f.hasDirs(dctx, agent, m) {
 		f.Log("project %s: resume %s: %s lacks the session's working directories; starting it fresh", p.ID, t.ID, agent)
 		f.unreserve(t, was, agent, id, false, false, now)
-		return false
+		return false, nil
 	}
 	note, err := f.handout(dctx, agent, repo, p.ID, id, from, now) // fresh.go: the repo and its host's mirror are current before it carries on
 	if err != nil {
 		f.Log("project %s: resume %s on %s: %v", p.ID, t.ID, agent, err)
 		f.unreserve(t, was, agent, id, false, false, now)
-		return true
+		return true, nil
 	}
 	if err := f.restore(dctx, archiveID, agent, id, now); err != nil {
 		f.Log("project %s: restore %s on %s: %v", p.ID, archiveID, agent, err)
 		f.unreserve(t, was, agent, id, false, false, now)
-		return false
+		return false, nil
 	}
 	f.planTaskStarted(p, t, agent, id)
 	f.startedByRule(ctx, p, t, now)
@@ -1166,10 +1176,10 @@ func (f *Fleet) resumeSession(ctx context.Context, p ledger.Project, t *ledger.P
 	if err != nil {
 		f.Log("project %s: resume note to %s: %v", p.ID, agent, err)
 		f.unreserve(t, was, agent, id, true, true, now)
-		return true
+		return true, nil
 	}
 	f.event(agent, "fleet.resume", "", map[string]string{"project": p.ID, "item": t.ID, "task": id, "archive": archiveID})
-	return true
+	return true, nil
 }
 
 // unreserve rolls a resume back: the plan task parked again as it was, and the task it reserved closed. A session already
