@@ -149,8 +149,7 @@ h1 + .k-lead, .k-display + .k-lead { margin-top: var(--k-space-3); }
   font-size: min(calc(64px * var(--k-t)), 19vw); line-height: 1; font-weight: 500; letter-spacing: -.05em;
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
-.k-number small { font-size: .42em; letter-spacing: -.02em; color: var(--k-muted); margin: 0 .34em 0 .3em; }
-.k-number small:first-child { margin: 0 .12em 0 0; }
+.k-number small { font-size: .42em; letter-spacing: -.02em; color: var(--k-muted); margin: 0 .34em 0 .22em; }
 .k-number + .k-note { margin-top: var(--k-space-3); }
 header > .k-number { margin-top: var(--k-space-9); }
 .k-up, .k-down, .k-same { font-variant-numeric: tabular-nums; font-weight: 500; }
