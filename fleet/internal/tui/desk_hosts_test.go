@@ -117,6 +117,11 @@ func newHostsRig(t *testing.T, w, h int) *hostsRig {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	r.a = newApp(ctx, Options{Client: r.h.cl["box-a"], Version: "v0.3.0", NoAnim: true, Now: clock, DeskOnly: true, Hosts: r.h})
+	t.Cleanup(func() { // its terminals stop with the test, so none redials into the next
+		if d := r.desk(); d != nil && d.mgr != nil {
+			d.mgr.close()
+		}
+	})
 	r.a.Init()
 	r.send(tea.WindowSizeMsg{Width: w, Height: h})
 	if r.desk().list == nil {
