@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -162,6 +163,7 @@ func (c *Client) Open(ctx context.Context, o Options) (*Chat, error) {
 		return nil, ErrEnded
 	}
 	if o.Dir != "" {
+		renew(o.Dir, h.id, time.Now())
 		sweep(o.Dir, h.id, time.Now())
 	}
 	return h, nil
@@ -257,7 +259,7 @@ func (h *Chat) Stop(ctx context.Context) (bool, error) {
 	return r.Stopped, h.c.call(ctx, "POST", h.path("/stop"), struct{}{}, &r)
 }
 
-// End ends the chat and destroys its devpod. Its backups here stay.
+// End ends the chat; its owner's devpod is destroyed with their last one. Its backups here stay.
 func (c *Client) End(ctx context.Context, chat string) error {
 	if !chatID.MatchString(chat) {
 		return fmt.Errorf("%.100q is no id of a chat", chat)
@@ -265,21 +267,35 @@ func (c *Client) End(ctx context.Context, chat string) error {
 	return c.call(ctx, "DELETE", pathChats+"/"+chat, nil, nil)
 }
 
-// Destroy is for an admin and somebody else's chat: its devpod goes, and the
-// chat and its backups stay the owner's.
-func (c *Client) Destroy(ctx context.Context, chat string) error {
-	if !chatID.MatchString(chat) {
-		return fmt.Errorf("%.100q is no id of a chat", chat)
+// login is what a person's login may be made of, as a part of a path.
+var login = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._%+@-]{0,253}$`)
+
+// Destroy is for an admin: the devpod of a person goes, by their login, with
+// what is in it of all of their chats. The chats and their backups stay the person's.
+func (c *Client) Destroy(ctx context.Context, owner string) error {
+	if !login.MatchString(owner) {
+		return fmt.Errorf("%.100q is no login", owner)
 	}
-	return c.call(ctx, "DELETE", PathList+"/"+chat, nil, nil)
+	return c.call(ctx, "DELETE", PathList+"/"+url.PathEscape(owner), nil, nil)
 }
 
-// Wipe takes everything that was handed over out of the devpod now, and forgets each yes.
-func (h *Chat) Wipe(ctx context.Context) error {
+// Access is what may be asked for, and what the person's devpod was given: all
+// of their chats share it.
+func (h *Chat) Access(ctx context.Context) (a Access, err error) {
+	return a, h.c.call(ctx, "GET", h.path(PathAccess), nil, &a)
+}
+
+// Wipe takes everything that was handed over out of the devpod now, and forgets
+// each yes. how is Wiped once the devpod has confirmed it. Anything else is an
+// order that it has not confirmed: it cannot be reached at the moment, and
+// wipes as soon as it can be, or by itself within WipeAfter.
+func (h *Chat) Wipe(ctx context.Context) (how string, err error) {
 	h.mu.Lock()
 	clear(h.yes)
 	h.mu.Unlock()
-	return h.c.call(ctx, "DELETE", h.path(PathAccess), nil, nil)
+	var r struct{ How string }
+	err = h.c.call(ctx, "DELETE", h.path(PathAccess), nil, &r)
+	return r.How, err
 }
 
 // tell gives an event to the caller of Stream, one at a time.

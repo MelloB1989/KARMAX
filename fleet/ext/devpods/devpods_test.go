@@ -511,3 +511,44 @@ func TestSweep(t *testing.T) {
 		t.Error("an empty folder stays")
 	}
 }
+
+// Who opens a chat keeps its backup for another 30 days.
+func TestOpenRenewsItsBackup(t *testing.T) {
+	t.Parallel()
+	s := newStandIn(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, theChat, backupFile)
+	if !BackupUntil(dir, theChat).IsZero() || !BackupUntil(dir, "../x").IsZero() {
+		t.Error("a backup that is not there")
+	}
+	old := time.Now().Add(-29 * 24 * time.Hour)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, []byte("x"), 0o600), os.Chtimes(file, old, old)); err != nil {
+		t.Fatal(err)
+	}
+	if left := time.Until(BackupUntil(dir, theChat)); left < 23*time.Hour || left > 25*time.Hour {
+		t.Errorf("%v left", left)
+	}
+	if _, err := (&Client{Base: s.URL}).Open(t.Context(), Options{Chat: theChat, Dir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if left := time.Until(BackupUntil(dir, theChat)); left < 29*24*time.Hour {
+		t.Errorf("%v left after it was opened", left)
+	}
+}
+
+func TestWipe(t *testing.T) {
+	t.Parallel()
+	s := newStandIn(t)
+	p := s.person(Options{})
+	p.Chat.mu.Lock()
+	p.Chat.yes[thing{AWS, "prod"}] = time.Now().Add(time.Hour)
+	p.Chat.mu.Unlock()
+	if how, err := p.Wipe(t.Context()); how != Wiped || err != nil {
+		t.Errorf("%q, %v", how, err)
+	}
+	p.Chat.mu.Lock()
+	defer p.Chat.mu.Unlock()
+	if len(p.Chat.yes) != 0 {
+		t.Error("a yes stays after the wipe")
+	}
+}
