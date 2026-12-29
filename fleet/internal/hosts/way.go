@@ -459,8 +459,8 @@ func stateOf(err error) (State, string) {
 	if errors.As(err, &ue) {
 		err = ue.Err
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return StateOff, "it did not answer in time"
+	if why := notThere(err); why != "" {
+		return StateOff, why
 	}
 	return StateOff, said(err.Error())
 }
@@ -499,6 +499,9 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 	}
 	fail := func(err error) (Status, error) {
 		s, why := stateOf(err)
+		if notThere(err) != "" {
+			err = errors.New(why)
+		}
 		return Status{Host: r.Host, State: s, Why: why}, err
 	}
 	if f, err := b.read(); err != nil {
