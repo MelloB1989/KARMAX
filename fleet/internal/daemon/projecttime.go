@@ -348,12 +348,20 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 		r := at(item, "")
 		stuck := notGiven(item, tasks)
 		pt, now := plan[item], len(stuck) > 0 && stuck[len(stuck)-1].to.IsZero()
+		failed, times := couldNotGive(pt, tasks), max(maxTries, pt.Undelivered, pt.Tries)
 		if now {
 			last := &stuck[len(stuck)-1]
 			last.to = whole.to
-			if pt.Undelivered == 0 && pt.Tries == 0 && lastReady[item].After(last.from) { // it began anew: dispatched by hand, or back in the plan
+			if !failed && pt.Undelivered == 0 && pt.Tries == 0 && lastReady[item].After(last.from) { // it began anew: dispatched by hand, or back in the plan
 				last.to, now = lastReady[item], false
 			}
+		}
+		if !now && failed && stillReady[item] { // fewer times than that
+			from := lastReady[item]
+			if last := lastRun(item, tasks); last != nil && last.Outcome != "done" && !last.Closed.IsZero() {
+				from = last.Closed
+			}
+			stuck, now, times = append(stuck, stretch{from, whole.to}), true, max(1, pt.Undelivered, pt.Tries)
 		}
 		var waited, not []stretch
 		for _, s := range joined(ready[item], whole) {
@@ -368,8 +376,14 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 		for _, s := range not {
 			open := now && stillReady[item] && s.to.Equal(whole.to)
 			what := fmt.Sprintf("failed %d times", maxTries)
+			if open && times < maxTries {
+				what = "failed"
+			}
 			if now && pt.Note != "" {
-				what = fmt.Sprintf("failed %d times: %s", max(maxTries, pt.Undelivered, pt.Tries), clip(oneLine(pt.Note), 300))
+				if what != "failed" {
+					what = fmt.Sprintf("failed %d times", times)
+				}
+				what += ": " + clip(oneLine(pt.Note), 300)
 			}
 			wait(fleetapi.TimeNotGiven, item, "", what, s, open)
 		}
