@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -687,8 +688,13 @@ func TestAHostOnAnotherTailnetHasItsTerminalsCut(t *testing.T) {
 	}
 	r.h.set("box-a", func(x *hostbook.HostDesk) { x.State = hostbook.StateNeedsSwitch })
 	r.a.Update(hostsMsg{})
-	if !waitFor(5*time.Second, func() bool { return !live() }) {
-		t.Fatal("still connected")
+	d.mgr.mu.Lock()
+	terms := maps.Clone(d.mgr.terms)
+	d.mgr.mu.Unlock()
+	for name, x := range terms { // every one: none may still be ending when the next test starts
+		if !waitFor(5*time.Second, func() bool { st, _, _ := x.status(); return st != termLive && st != termConnecting }) {
+			t.Fatalf("%s is still connected", name)
+		}
 	}
 	if r.desk() != d || d.mode != typeMode || r.a.c.Hosts.here != "box-a" {
 		t.Fatal("the desk was left")
