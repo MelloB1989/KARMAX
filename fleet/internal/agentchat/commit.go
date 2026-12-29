@@ -46,5 +46,9 @@ func (c Commit) file(repo string) string {
 		repo, cmp.Or(c.Branch, "default"), c.short(), c.At.UTC().Format(minutes), c.fetched())
 }
 
-// isCommitFile says that a repo has a file of its own where fleetd's goes: it is left out.
-func isCommitFile(name string) bool { return strings.EqualFold(name, commitFile) }
+// isCommitFile says that a repo has a file or a folder of its own where fleetd's
+// file goes: it is left out.
+func isCommitFile(name string) bool {
+	first, _, _ := strings.Cut(name, "/")
+	return strings.EqualFold(first, commitFile)
+}

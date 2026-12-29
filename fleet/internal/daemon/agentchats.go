@@ -77,7 +77,7 @@ func (f *Fleet) chatSource(ctx context.Context, repo string) (dir string, at age
 		still = func() error { return r.still(f.cfg.Code, repo) }
 		at, err = headOf(ctx, r.dir, "refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main")
 		if err == nil {
-			at.Fetched = fetchedInCode(r.dir, at.SHA)
+			at.Fetched = fetchedInCode(r.dir, at)
 		}
 		return r.dir, at, still, done, err
 	}
@@ -92,19 +92,25 @@ func (f *Fleet) chatSource(ctx context.Context, repo string) (dir string, at age
 	return dir, at, still, done, err
 }
 
-// fetchedInCode is when git last fetched, if it fetched this very commit then;
-// else the zero time: another branch's fetch says nothing of this one.
-func fetchedInCode(dir, sha string) time.Time {
+// fetchedInCode is when git last fetched, if it fetched this very commit of this
+// very branch then; else the zero time: another branch's fetch says nothing of
+// this one, also when both are at the same commit.
+func fetchedInCode(dir string, at agentchat.Commit) time.Time {
 	name := filepath.Join(dir, ".git", "FETCH_HEAD")
 	fi, err := os.Lstat(name)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 4<<20 {
 		return time.Time{}
 	}
 	b, err := os.ReadFile(name)
-	if err != nil || !strings.Contains("\n"+string(b), "\n"+sha+"\t") {
+	if err != nil {
 		return time.Time{}
 	}
-	return fi.ModTime()
+	for l := range strings.Lines(string(b)) { // <commit> TAB [not-for-merge] TAB branch '<name>' of <source>
+		if p := strings.SplitN(l, "\t", 3); len(p) == 3 && p[0] == at.SHA && strings.HasPrefix(p[2], "branch '"+at.Branch+"' of ") {
+			return fi.ModTime()
+		}
+	}
+	return time.Time{}
 }
 
 // headOf is the commit of the first of refs that is there.

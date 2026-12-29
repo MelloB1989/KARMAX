@@ -54,7 +54,7 @@ func TestARepoDoesNotNameItsOwnCommit(t *testing.T) {
 	t.Parallel()
 	r := newRepos(t)
 	r.Archive = func(_ context.Context, _ string, w io.Writer) (Commit, error) {
-		for _, n := range []string{commitFile, "./" + commitFile, strings.ToUpper(commitFile)} {
+		for _, n := range []string{commitFile, "./" + commitFile, strings.ToUpper(commitFile), commitFile + "/config", strings.ToUpper(commitFile) + "/a/b"} {
 			if err := oneFile(w, n, "commit: made-up"); err != nil {
 				return Commit{}, err
 			}

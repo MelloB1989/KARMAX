@@ -51,14 +51,21 @@ func TestAChatsCheckoutIsTheFetchedBranch(t *testing.T) {
 	if at.SHA != one || at.Branch != "main" || !at.Fetched.IsZero() {
 		t.Errorf("%+v, want %s of main, fetched at an unknown time", at, one)
 	}
-	// The time of a fetch counts only if it brought this commit.
+	// The time of a fetch counts only if it brought this commit of this branch.
 	then := time.Now().Add(-time.Hour).Truncate(time.Second)
-	for sha, want := range map[string]time.Time{one: then, head("HEAD"): {}} {
+	const of = " of https://example.com/web\n"
+	for line, want := range map[string]time.Time{
+		one + "\t\tbranch 'main'" + of:                                                          then,
+		one + "\tnot-for-merge\tbranch 'main'" + of:                                             then,
+		head("HEAD") + "\t\tbranch 'main'" + of:                                                 {},
+		one + "\t\tbranch 'feature'" + of:                                                       {},
+		head("HEAD") + "\t\tbranch 'main'" + of + one + "\tnot-for-merge\tbranch 'main-2'" + of: {},
+	} {
 		name := filepath.Join(dir, ".git", "FETCH_HEAD")
-		os.WriteFile(name, []byte(sha+"\t\tbranch 'main' of https://example.com/web\n"), 0o644)
+		os.WriteFile(name, []byte(line), 0o644)
 		os.Chtimes(name, then, then)
 		if at, err := f.chatArchive(t.Context(), "web", io.Discard); err != nil || !at.Fetched.Equal(want) {
-			t.Errorf("fetched %v, want %v (%v)", at.Fetched, want, err)
+			t.Errorf("%q: fetched %v, want %v (%v)", line, at.Fetched, want, err)
 		}
 	}
 	// The branch is what the source calls it.
