@@ -997,3 +997,25 @@ func TestAgentBriefOnAKeptHostLeavesMemoryAndToolsOut(t *testing.T) {
 		t.Error("an open host's brief lost memory or the accounts")
 	}
 }
+
+// An agent on a host with karmax: false gets no KARMAX_API_URL; the orchestrator on that host keeps it.
+func TestAKeptHostsAgentsGetNoKarmaxURL(t *testing.T) {
+	c := cfg(t)
+	h := c.Hosts["kali"]
+	h.Karmax = new(bool)
+	c.Hosts["kali"] = h
+	dir := filepath.Join(t.TempDir(), "render")
+	if err := Render(c, env, dir); err != nil {
+		t.Fatal(err)
+	}
+	kali := loadCompose(t, filepath.Join(dir, "compose.kali.yaml"))
+	if u, ok := kali.Services["agent-01"].Environment["KARMAX_API_URL"]; ok {
+		t.Errorf("agent-01 on a kept host has KARMAX_API_URL %q", u)
+	}
+	if kali.Services["karmax-brain"].Environment["KARMAX_API_URL"] == "" {
+		t.Error("the orchestrator lost KARMAX_API_URL")
+	}
+	if e := readEnv(t, filepath.Join(dir, "agents/agent-01.env")); e["KARMAX_API_URL"] != "" {
+		t.Errorf("agent-01.env has KARMAX_API_URL %q", e["KARMAX_API_URL"])
+	}
+}

@@ -434,6 +434,9 @@ func Compose(c *config.Config, host, dir string) ([]byte, error) {
 			continue
 		}
 		env := common(name)
+		if !c.KarmaxOn(host) {
+			delete(env, "KARMAX_API_URL") // hosts.<name>.karmax: false: its agents get no way to KARMAX
+		}
 		env["FLEET_AGENT"] = name
 		env["FLEET_SLOTS"] = strconv.Itoa(max(a.Slots, 1)) // agent-run runs one session per slot
 		env["FLEET_CLAUDE_MD"] = base64.StdEncoding.EncodeToString([]byte(b))
