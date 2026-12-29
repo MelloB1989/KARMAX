@@ -38,7 +38,13 @@ const maxSlow = 2
 const (
 	wayOut = iota
 	wayBack
+	wayFirst
+	ways
 )
+
+// maxMore is how many refs beside the first ones a round pushes to a mirror; the rest wait for the next round, so that
+// thousands of branches do not keep the host from a brief's.
+const maxMore = 200
 
 // round is one turn at the host for every repo asked for before it starts.
 type round struct {
@@ -52,6 +58,56 @@ type round struct {
 // SyncOut is Out of repos in one round; see share.
 func (s *Syncer) SyncOut(ctx context.Context, limit time.Duration, repos []string) (map[string]Outcome, error) {
 	return s.share(ctx, wayOut, limit, repos)
+}
+
+// SyncFirst is SyncOut of only what a brief needs: the base, the branches Named gives, and fleetd's own refs.
+func (s *Syncer) SyncFirst(ctx context.Context, limit time.Duration, repos []string) (map[string]Outcome, error) {
+	return s.share(ctx, wayFirst, limit, repos)
+}
+
+// First is Out of only what SyncFirst pushes.
+func (s *Syncer) First(ctx context.Context, repo string) (Result, error) {
+	return s.one(ctx, repo, s.firstAll)
+}
+
+// firstAll is outAll for SyncFirst; the caller holds the lock.
+func (s *Syncer) firstAll(ctx context.Context, limit time.Duration, repos []string) map[string]Outcome {
+	s.onlyFirst = true
+	defer func() { s.onlyFirst = false }()
+	return s.outAll(ctx, limit, repos)
+}
+
+// turn is what of a mirror's updates this round pushes, the first ones first. The others go by name from where the last
+// round ended, so that names the mirror refuses do not keep the rest from it.
+func (s *Syncer) turn(repo, base string, ups []Update) []Update {
+	first := map[string]bool{heads + base: true}
+	if s.Named != nil {
+		for _, b := range s.Named(repo) {
+			first[heads+b] = true
+		}
+	}
+	var now, more []Update
+	for _, u := range ups {
+		if first[u.Ref] || isFleetRef(u.Ref) {
+			now = append(now, u)
+		} else {
+			more = append(more, u)
+		}
+	}
+	if s.onlyFirst {
+		return now
+	}
+	if len(more) <= maxMore {
+		return append(now, more...)
+	}
+	slices.SortFunc(more, func(a, b Update) int { return strings.Compare(a.Ref, b.Ref) })
+	at := max(0, slices.IndexFunc(more, func(u Update) bool { return u.Ref > s.ended[repo] }))
+	more = append(more[at:len(more):len(more)], more[:at]...)[:maxMore]
+	if s.ended == nil {
+		s.ended = map[string]string{}
+	}
+	s.ended[repo] = more[maxMore-1].Ref
+	return append(now, more...)
 }
 
 // SyncBack is Back of repos in one round; see share.
@@ -111,8 +167,11 @@ func (s *Syncer) run(ctx context.Context, way int, r *round) {
 	}
 	slices.Sort(repos)
 	all := s.outAll
-	if way == wayBack {
+	switch way {
+	case wayBack:
 		all = s.backAll
+	case wayFirst:
+		all = s.firstAll
 	}
 	r.res = all(ctx, r.limit, repos)
 	for repo, n := range r.asked {

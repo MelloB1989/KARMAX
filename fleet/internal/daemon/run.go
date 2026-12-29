@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -20,6 +19,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/identity"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
+	"github.com/MelloB1989/karmax/fleet/internal/safegit"
 )
 
 // ErrBadInput is a run the caller got wrong: no brief, a bad repo, an unknown
@@ -334,6 +334,10 @@ type RunRequest struct {
 	Project string
 	// Kind is what the fleet's rules know the work as (rules.go).
 	Kind string
+	// Branch is an existing branch of Repo the work goes on with, fetched as the base is (fresh.go).
+	Branch string
+	// resumed is work that was begun before: it goes out from the base when Branch is gone.
+	resumed bool
 	// Milestone and Item are the plan task a dispatch runs, filed with Project in place.
 	Milestone, Item string
 
@@ -420,6 +424,9 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 			return RunReply{}, err
 		}
 	}
+	if in.Branch != "" && (in.Repo == "" || safegit.CheckBranch(in.Branch) != nil) {
+		return RunReply{}, fmt.Errorf("%w: branch %q: want a branch's name, and the repo it is in", ErrBadInput, in.Branch)
+	}
 	if strings.Contains(in.Repo, "..") || strings.HasPrefix(in.Repo, "/") {
 		return RunReply{}, fmt.Errorf("%w: repo %q: want a name relative to the code directory", ErrBadInput, in.Repo)
 	}
@@ -452,7 +459,7 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	defer done()
 	in.waiting = w
 	if in.From != fleetdAgent && (in.Agent == "" || !f.Sandbox(in.Agent)) { // fresh.go: no agent is held while a source does not answer
-		if _, err := f.freshen(ctx, in.Repo, in.Project, cmp.Or(f.fresh.hold, FreshHold)); err != nil {
+		if _, _, err := f.freshStart(ctx, in.Repo, in.Project, in.Branch); err != nil && !(in.resumed && errors.Is(err, errNoBranch)) {
 			if f.isCancelled(w) {
 				err = errCancelled
 			}
@@ -687,6 +694,9 @@ func (f *Fleet) place(in RunRequest, want []taskSkill, now time.Time) (RunReply,
 	if err := f.db.SetTaskRepo(rep.Task, in.Repo); err != nil {
 		return RunReply{}, err
 	}
+	if err := f.db.SetTaskStart(rep.Task, in.Branch); err != nil {
+		return RunReply{}, err
+	}
 	if err := f.db.SetTaskModel(rep.Task, in.Model); err != nil {
 		return RunReply{}, err
 	}
@@ -728,8 +738,8 @@ func (f *Fleet) deliver(ctx context.Context, in RunRequest, rep RunReply, giver 
 		text += " Files sent with it are in " + Inbox(rep.Task) + "."
 	}
 	text = own(oneLine(text)+" ") + in.Brief
-	note, err := f.handout(ctx, rep.Agent, in.Repo, in.Project, rep.Task, in.From, now) // fresh.go: the repo and the host's mirror are current before the brief
-	if t, e := f.db.Task(rep.Task); e == nil && t.Outcome == "cancelled" {              // meanwhile
+	note, err := f.handout(ctx, rep.Agent, in.Repo, in.Project, rep.Task, in.From, !in.resumed, now) // fresh.go: the repo and the host's mirror are current before the brief
+	if t, e := f.db.Task(rep.Task); e == nil && t.Outcome == "cancelled" {                           // meanwhile
 		return RunReply{}, errCancelled
 	}
 	if err == nil && note != "" {

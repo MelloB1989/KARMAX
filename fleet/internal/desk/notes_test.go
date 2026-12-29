@@ -241,15 +241,43 @@ func TestALeadsTurnsAreKept(t *testing.T) {
 			}
 		}
 	}
-	got, err := m.LeadTurns("lead-shop")
-	var evs []string
-	for _, x := range got {
-		evs = append(evs, x.Event)
+	events := func(from int64) (string, int64) {
+		t.Helper()
+		got, next, err := m.LeadTurns("lead-shop", from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var evs []string
+		for _, x := range got {
+			if time.Since(x.At) > time.Minute {
+				t.Errorf("at %v", x.At)
+			}
+			evs = append(evs, x.Event)
+		}
+		return strings.Join(evs, " "), next
 	}
-	if err != nil || strings.Join(evs, " ") != "prompt stop tool stop" || time.Since(got[0].At) > time.Minute {
-		t.Errorf("%v %v", got, err)
+	evs, next := events(0)
+	if evs != "prompt stop tool stop" {
+		t.Errorf("%q", evs)
 	}
-	if got, err := m.LeadTurns("api"); err != nil || len(got) != 0 {
+	// Only what is new is read again, and the session's end ends its turn.
+	c := exec.Command("sh", script, "prompt")
+	c.Env = append(os.Environ(), "FLEET_DESK_SESSION=lead-shop", "FLEET_DESK_NOTES="+m.Notes)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	m.forgetNote("lead-shop")
+	m.forgetNote("api")
+	if evs, next = events(next); evs != "prompt stop" {
+		t.Errorf("then %q", evs)
+	}
+	if evs, _ = events(next); evs != "" {
+		t.Errorf("and again %q", evs)
+	}
+	if evs, _ = events(next + 1000); evs != "prompt stop tool stop prompt stop" {
+		t.Errorf("of a shorter file %q", evs)
+	}
+	if got, _, err := m.LeadTurns("api", 0); err != nil || len(got) != 0 {
 		t.Errorf("of a session that is no lead: %v %v", got, err)
 	}
 }

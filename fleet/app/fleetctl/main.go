@@ -97,7 +97,7 @@ Roster and records (fleetd):
                                       each a last time, then removes it
 
 Work (fleetd):
-  run <brief…|-> [--repo R] [--project P] [--kind K] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
+  run <brief…|-> [--repo R] [--branch B] [--project P] [--kind K] [--agent A] [--model M] [--skill S]… [--task ID] [--from NAME] [--queue 30m] [--attach P]… [--wait] [--timeout 2h] [--json] [--brief-file F]
                                       pick a free agent, record the task, deliver the brief; prints the
                                       task id and agent. Brief "-" reads stdin. --wait then waits for the
                                       report (exit 0; 3 down/cooling/disabled; 4 timeout); no free agent: exit 5.

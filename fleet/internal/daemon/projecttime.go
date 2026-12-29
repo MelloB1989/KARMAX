@@ -17,7 +17,7 @@ const longestWaits = 5
 
 // turnsDesk is a desk that keeps when its leads' turns began and ended (*desk.Manager).
 type turnsDesk interface {
-	LeadTurns(name string) ([]fleetapi.DeskTurn, error)
+	LeadTurns(name string, from int64) (turns []fleetapi.DeskTurn, next int64, _ error)
 }
 
 // SetExtraSpans sets what gives the extensions' times of a project, and the names of those that did not (exthost.Hosts).
@@ -33,7 +33,10 @@ func (f *Fleet) keepLeadTurns(p ledger.Project) {
 	if !ok || p.Lead == "" {
 		return
 	}
-	noted, err := d.LeadTurns(p.Lead)
+	f.proj.turnsMu.Lock()
+	defer f.proj.turnsMu.Unlock()
+	key := p.ID + " " + p.Lead
+	noted, next, err := d.LeadTurns(p.Lead, f.proj.turnsRead[key]) // only what is new since the last look
 	var ts []ledger.LeadTurn
 	for _, t := range noted {
 		if !t.At.Before(p.Created.Truncate(time.Second)) { // else an earlier project's of this name
@@ -42,6 +45,12 @@ func (f *Fleet) keepLeadTurns(p ledger.Project) {
 	}
 	if err == nil && len(ts) > 0 {
 		err = f.db.AddLeadTurns(p.ID, ts)
+	}
+	if err == nil {
+		if f.proj.turnsRead == nil {
+			f.proj.turnsRead = map[string]int64{}
+		}
+		f.proj.turnsRead[key] = next
 	}
 	f.logErr("the turns of lead "+p.Lead, err)
 }
@@ -105,21 +114,35 @@ type taskWait struct {
 }
 
 // taskWaits is when a task's agent waited: from a question, or a report that all is done, until the next message to it or
-// of it. reworks counts the messages that sent it back to work after such a report.
+// of it. reworks counts the messages that sent it back to work after such a report, but not one that came with a new run
+// of the task, which is counted as such. A task may have changed its agent: whoever wrote on it as an agent was one.
 func (f *Fleet) taskWaits(t ledger.ProjectTask, lead string, runs []stretch) (out []taskWait, reworks int, _ error) {
 	ms, err := f.db.TaskThread(t.ID)
 	if err != nil || t.Assigner == fleetdAgent { // a review waits for nobody
 		return nil, 0, err
 	}
+	worker := func(name string) bool {
+		_, ok := f.cfg.Worker(name)
+		return ok && name != t.Assigner
+	}
+	agents := map[string]bool{t.Agent: true}
+	for _, m := range ms {
+		if worker(m.From) && !worker(m.To) {
+			agents[m.From] = true
+		}
+	}
 	var w *taskWait
 	for _, m := range ms {
-		mine := m.From == t.Agent
-		if !mine && (m.To != t.Agent || m.From == fleetdAgent) {
+		mine := agents[m.From]
+		if !mine && (!agents[m.To] || m.From == fleetdAgent) {
 			continue
 		}
 		if w != nil {
 			w.to, w.open = m.At, false
-			if !mine && w.what == ledger.KindReport {
+			sameRun := slices.ContainsFunc(runs, func(r stretch) bool {
+				return !w.from.Before(r.from) && w.from.Before(r.to) && !m.At.After(r.to)
+			})
+			if !mine && w.what == ledger.KindReport && sameRun {
 				reworks++
 			}
 			w = nil
@@ -216,6 +239,8 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 		case ledger.SpanQueued:
 			parts[fleetapi.TimeQueued] = append(parts[fleetapi.TimeQueued], l)
 			wait(fleetapi.TimeQueued, "", "", "job "+s.Ref, l, open)
+		case ledger.SpanClosed:
+			parts[fleetapi.TimeClosed] = append(parts[fleetapi.TimeClosed], l)
 		case ledger.SpanRunning:
 			parts[fleetapi.TimeRunning] = append(parts[fleetapi.TimeRunning], l)
 		}
@@ -315,12 +340,16 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 			}
 		}
 	}
+	if seconds(joined(parts[fleetapi.TimeClosed], whole)) > 0 {
+		kinds = append(kinds, fleetapi.TimeClosed)
+	}
+	noTurns := len(turns) == 0 // the lead may have worked at any time
 	var all []stretch
 	for _, k := range kinds {
 		if k != fleetapi.TimeReady { // a task that waits for an agent is no work
 			all = append(all, parts[k]...)
 		}
-		out.Parts = append(out.Parts, fleetapi.TimePart{Kind: k, Seconds: seconds(joined(parts[k], whole)), Unknown: k == fleetapi.TimeLead && len(turns) == 0})
+		out.Parts = append(out.Parts, fleetapi.TimePart{Kind: k, Seconds: seconds(joined(parts[k], whole)), Unknown: k == fleetapi.TimeLead && noTurns})
 	}
 	known := whole
 	if since.After(whole.from) {
@@ -332,7 +361,18 @@ func (f *Fleet) ProjectTime(ctx context.Context, id string, now time.Time) (*fle
 		}
 		out.Parts = append(out.Parts, fleetapi.TimePart{Kind: fleetapi.TimeNotRecorded, Seconds: seconds(without(all, stretch{whole.from, known.from}))})
 	}
-	out.Parts = append(out.Parts, fleetapi.TimePart{Kind: fleetapi.TimeNobody, Seconds: seconds(without(all, known))})
+	nobody := fleetapi.TimePart{Kind: fleetapi.TimeNobody, Unknown: noTurns}
+	if !noTurns {
+		nobody.Seconds = seconds(without(all, known))
+	}
+	out.Parts = append(out.Parts, nobody)
+	if kept := now.Add(-f.cfg.Thresholds.RelayText); kept.After(whole.from) {
+		if kept.After(whole.to) {
+			kept = whole.to
+		}
+		kept = kept.UTC()
+		out.AnswersFrom = &kept
+	}
 
 	slices.SortStableFunc(out.Waits, func(a, b fleetapi.TimeWait) int { return cmp.Compare(b.Seconds, a.Seconds) })
 	out.Waits = out.Waits[:min(len(out.Waits), longestWaits)]

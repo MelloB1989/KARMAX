@@ -18,7 +18,9 @@ type timedDesk struct {
 	turns []fleetapi.DeskTurn
 }
 
-func (d timedDesk) LeadTurns(string) ([]fleetapi.DeskTurn, error) { return d.turns, nil }
+func (d timedDesk) LeadTurns(_ string, from int64) ([]fleetapi.DeskTurn, int64, error) {
+	return d.turns[min(int(from), len(d.turns)):], int64(len(d.turns)), nil
+}
 
 func minute(n int) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
 
@@ -45,6 +47,14 @@ func timeOf(t *testing.T, f *Fleet, now time.Time) (*fleetapi.ProjectTime, map[s
 		}
 	}
 	return pt, parts
+}
+
+// leadWorked has the lead at work from one minute to another.
+func leadWorked(t *testing.T, f *Fleet, from, to int) {
+	t.Helper()
+	if err := f.db.AddLeadTurns("wordcount", []ledger.LeadTurn{{At: minute(from), Event: "prompt"}, {At: minute(to), Event: "stop"}}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The project begins at 0. T1 is given at 0, asks at 10, is answered at 40, reports done at 60, is sent back at 90,
@@ -133,8 +143,105 @@ func TestTimeFromBeforeItWasKeptIsNotRecorded(t *testing.T) {
 	if _, err := rawLedger(t, f).Exec(`UPDATE time_recorded SET since=?`, minute(30).Unix()); err != nil {
 		t.Fatal(err)
 	}
+	if pt, parts := timeOf(t, f, minute(50)); parts["not_recorded"] != 20 || !pt.Parts[len(pt.Parts)-1].Unknown {
+		t.Errorf("nobody worked, though the lead's work is unknown: %+v", pt.Parts)
+	}
+	leadWorked(t, f, 0, 5)
 	pt, parts := timeOf(t, f, minute(50))
 	if parts["not_recorded"] != 20 || parts["nobody"] != 20 || pt.RecordedFrom == nil {
 		t.Fatalf("%v, recorded from %v", parts, pt.RecordedFrom)
+	}
+}
+
+const allDone = "branch: x @ 1234567, pushed\ndid: a — b\ntests: `go test` → ok\nundone: none\nseen, not touched: none\nneeds: none\ndone"
+
+func taskTime(t *testing.T, pt *fleetapi.ProjectTime, task string) fleetapi.TimeTask {
+	t.Helper()
+	for _, k := range pt.Tasks {
+		if k.Task == task {
+			return k
+		}
+	}
+	t.Fatalf("no %s in %+v", task, pt.Tasks)
+	return fleetapi.TimeTask{}
+}
+
+func TestWaitsStayWhenATaskChangesItsAgent(t *testing.T) {
+	t.Parallel()
+	f, _, _, p := wakeFleet(t)
+	writes(t, f, p.Lead, ledger.KindQuestion, "which?", minute(10))
+	if _, err := f.Answer(t.Context(), "T1", p.Lead, "the first", minute(40)); err != nil {
+		t.Fatal(err)
+	}
+	f.Settle()
+	if err := f.db.OpenTask("T1", "agent-05", p.Lead, minute(60)); err != nil {
+		t.Fatal(err)
+	}
+	pt, _ := timeOf(t, f, minute(100))
+	if k := taskTime(t, pt, "T1"); k.Waited != 30*60 || k.Worked != 70*60 {
+		t.Errorf("%+v", k)
+	}
+}
+
+func TestAFollowUpThatOpensATaskAgainIsOneRework(t *testing.T) {
+	t.Parallel()
+	f, _, _, p := wakeFleet(t)
+	writes(t, f, p.Lead, "", allDone, minute(20))
+	if err := f.db.CloseTask("T1", minute(30), "done", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	raw := rawLedger(t, f)
+	if _, err := raw.Exec(`UPDATE tasks SET auto_closed=1 WHERE id='T1'`); err != nil { // by fleetd itself
+		t.Fatal(err)
+	}
+	if ok, err := f.db.ReopenReported("T1", "agent-03"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, err := raw.Exec(`UPDATE work_spans SET began=? WHERE ref='T1' AND ended IS NULL`, minute(50).Unix()); err != nil { // the trigger's clock is the real one
+		t.Fatal(err)
+	}
+	if err := f.db.AddRelay(ledger.Relay{From: p.Lead, To: "agent-03", Task: "T1", Text: "one more thing", At: minute(50), Delivered: true}); err != nil {
+		t.Fatal(err)
+	}
+	pt, _ := timeOf(t, f, minute(60))
+	if k := taskTime(t, pt, "T1"); k.Reworks != 1 || k.Waited != 10*60 || k.Worked != 30*60 {
+		t.Errorf("%+v", k)
+	}
+}
+
+func TestWaitsWhoseMessagesAreDeletedArePartial(t *testing.T) {
+	t.Parallel()
+	f, _, _, _ := wakeFleet(t)
+	keep := f.cfg.Thresholds.RelayText
+	if keep <= 0 {
+		t.Fatalf("messages are kept for %s", keep)
+	}
+	if pt, _ := timeOf(t, f, t0.Add(keep)); pt.AnswersFrom != nil {
+		t.Errorf("partial before %v though all messages are there", pt.AnswersFrom)
+	}
+	if pt, _ := timeOf(t, f, t0.Add(keep+time.Hour)); pt.AnswersFrom == nil || !pt.AnswersFrom.Equal(t0.Add(time.Hour)) {
+		t.Errorf("answers from %v", pt.AnswersFrom)
+	}
+}
+
+func TestTheTimeAProjectWasClosedIsNotIdle(t *testing.T) {
+	t.Parallel()
+	f, _, _, _ := wakeFleet(t)
+	raw := rawLedger(t, f)
+	if _, err := raw.Exec(`UPDATE time_recorded SET since=?`, t0.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	leadWorked(t, f, 0, 5)
+	if err := f.db.CloseTask("T1", minute(10), "done", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE projects SET state='closed', closed_at=?1, updated=?1 WHERE id='wordcount'`, minute(20).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.db.ReopenProject("wordcount", minute(90)); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, parts := timeOf(t, f, minute(100)); parts["closed"] != 70 || parts["nobody"] != 20 {
+		t.Errorf("%v", parts)
 	}
 }

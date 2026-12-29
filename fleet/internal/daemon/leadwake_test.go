@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -462,5 +464,128 @@ func TestWhatMayHaveArrivedIsToldThreeTimesAtMostAndSaysSo(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("%d alerts: %q", n, out.alerts)
+	}
+}
+
+func TestWhatIsNewDoesNotWaitForWhatMayHaveArrived(t *testing.T) {
+	t.Parallel()
+	f, d, _, p := wakeFleet(t)
+	f.holdAfter = 300 * time.Millisecond
+	f.SetLeadDesk(slowDesk{d})
+	writes(t, f, p.Lead, "", "finished", t0)
+	wakes(f, t0.Add(time.Minute))
+	f.SetLeadDesk(d)
+	writes(t, f, p.Lead, ledger.KindQuestion, "which?", t0.Add(70*time.Second))
+	wakes(f, t0.Add(91*time.Second))
+	l := d.toldLead()
+	if len(l) != 2 || !strings.Contains(l[1], "which?") || strings.Contains(l[1], "finished") || strings.Contains(l[1], "you may have it already") {
+		t.Fatalf("told %q", l)
+	}
+	g, err := New(f.cfg, f.db, f.box, f.push, f.notify) // the pause outlasts a restart
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.SetLeadDesk(d)
+	wakes(g, t0.Add(2*time.Minute))
+	if l := d.toldLead(); len(l) != 2 {
+		t.Fatalf("told %q", l)
+	}
+	wakes(g, t0.Add(4*time.Minute))
+	if l := d.toldLead(); len(l) != 3 || !strings.Contains(l[2], "finished") || strings.Contains(l[2], "which?") {
+		t.Fatalf("told %q", l)
+	}
+}
+
+// deafPhone takes no alert while it is off.
+type deafPhone struct {
+	outbox
+	off atomic.Bool
+}
+
+func (o *deafPhone) Notify(ctx context.Context, text string) error {
+	if o.off.Load() {
+		return errors.New("no network")
+	}
+	return o.outbox.Notify(ctx, text)
+}
+
+func TestWhatWasGivenUpIsKeptUntilTheOperatorIsTold(t *testing.T) {
+	t.Parallel()
+	f, d, _, p := wakeFleet(t)
+	phone := &deafPhone{}
+	phone.off.Store(true)
+	f.notify = phone
+	f.SetLeadDesk(pickyDesk{d, []string{"Word from"}})
+	writes(t, f, p.Lead, ledger.KindQuestion, "which?", t0)
+	alerts := func() (n int) {
+		phone.mu.Lock()
+		defer phone.mu.Unlock()
+		for _, a := range phone.alerts {
+			if strings.Contains(a, "question of agent-03 on task T1") {
+				n++
+			}
+		}
+		return n
+	}
+	wakes(f, t0.Add(time.Minute))
+	f.SetLeadDesk(d)
+	wakes(f, t0.Add(10*time.Minute)) // still off
+	if ms, err := f.db.UntoldLeads(); err != nil || len(ms) != 1 || len(d.toldLead()) != 0 {
+		t.Fatalf("kept %v %v, told %q", ms, err, d.toldLead())
+	}
+	phone.off.Store(false)
+	g, err := New(f.cfg, f.db, f.box, f.push, phone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.SetLeadDesk(d)
+	wakes(g, t0.Add(20*time.Minute))
+	wakes(g, t0.Add(40*time.Minute))
+	if ms, err := g.db.UntoldLeads(); err != nil || len(ms) != 0 || alerts() != 1 || len(d.toldLead()) != 0 {
+		t.Errorf("left %v %v, %d alerts, told %q", ms, err, alerts(), d.toldLead())
+	}
+}
+
+func TestTheAlertOfALeadThatIsAwayIsTriedUntilItIsOut(t *testing.T) {
+	t.Parallel()
+	f, d, _, p := wakeFleet(t)
+	phone := &deafPhone{}
+	phone.off.Store(true)
+	f.notify = phone
+	d.mu.Lock()
+	d.refuse = 1 << 20
+	d.mu.Unlock()
+	writes(t, f, p.Lead, "", "finished", t0)
+	wakes(f, t0.Add(16*time.Minute))
+	phone.off.Store(false)
+	wakes(f, t0.Add(18*time.Minute))
+	wakes(f, t0.Add(20*time.Minute))
+	phone.mu.Lock()
+	defer phone.mu.Unlock()
+	if len(phone.alerts) != 1 || !strings.Contains(phone.alerts[0], "has not had word from its agents") {
+		t.Errorf("alerts %q", phone.alerts)
+	}
+}
+
+// hangingNotify is `karmax notify` when it does not come back: it ends only with its context.
+type hangingNotify struct{}
+
+func (hangingNotify) Notify(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() }
+
+// An alert that hangs is given up after its limit, and tried again: it does not hold up its project's words.
+func TestAnAlertThatHangsIsGivenUp(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	if f.alertWait != 30*time.Second {
+		t.Errorf("the limit is %s", f.alertWait)
+	}
+	f.notify, f.alertWait = hangingNotify{}, 10*time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if f.alertOut(ctx, "lead-shop", "its lead has had no word") {
+		t.Error("an alert that did not go out counts as sent")
+	}
+	if ctx.Err() != nil {
+		t.Error("it hung until its caller's own end")
 	}
 }

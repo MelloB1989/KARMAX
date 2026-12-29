@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -98,4 +99,18 @@ func TestWorkSpansOfAnOlderLedgerAreFilledFromItsRows(t *testing.T) {
 	}
 	defer db.Close()
 	same(t, spansOf(t, db, "p"), "task T1 00:01 00:05", "task T2 00:06 -")
+}
+
+// Without the index each task of a project's time reads every message there is.
+func TestATasksMessagesAreFoundByAnIndex(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var a, b, c int
+	var plan string
+	if err := db.sql.QueryRow(`EXPLAIN QUERY PLAN SELECT id FROM relays WHERE task='T1' AND id > 0 ORDER BY id`).Scan(&a, &b, &c, &plan); err != nil || !strings.Contains(plan, "relays_task") {
+		t.Errorf("%q %v", plan, err)
+	}
 }

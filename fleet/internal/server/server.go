@@ -665,9 +665,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	}, fullOnly...)
 	route("POST /v1/run", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct {
-			Brief, Repo, Agent, From, Task, Queue, Model, Project, Kind string
-			Attach                                                      bool
-			Skills                                                      []string
+			Brief, Repo, Agent, From, Task, Queue, Model, Project, Kind, Branch string
+			Attach                                                              bool
+			Skills                                                              []string
 		}
 		if err := body(r, &in); err != nil {
 			return nil, err
@@ -697,8 +697,8 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			}
 		}
 		asLead(r, &in.From)
-		if scopeOf(r) != full && (in.Project != "" || in.Kind != "" || len(in.Skills) > 0) {
-			return nil, forbidden{fmt.Errorf("a task's skills and a project's library are the operator's side's to give")}
+		if scopeOf(r) != full && (in.Project != "" || in.Kind != "" || in.Branch != "" || len(in.Skills) > 0) {
+			return nil, forbidden{fmt.Errorf("a task's branch, skills and a project's library are the operator's side's to give")}
 		}
 		if err := leadProject(r, in.Project); err != nil {
 			return nil, err
@@ -734,7 +734,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		defer cancel()
 		rep, err := ops.Run(ctx, daemon.RunRequest{Brief: in.Brief, Repo: in.Repo, Agent: in.Agent, From: in.From,
 			Task: in.Task, Model: in.Model, Queue: queue, Limit: limit, Attach: in.Attach,
-			Among: among, Still: still, AdminWork: adminScope(r), Skills: in.Skills, Project: in.Project, Kind: in.Kind}, time.Now())
+			Among: among, Still: still, AdminWork: adminScope(r), Skills: in.Skills, Project: in.Project, Kind: in.Kind, Branch: in.Branch}, time.Now())
 		return rep, newSight(r, ops).refusal(err)
 	}, and(fullOnly, guest)...)
 	route("GET /v1/pick", func(w http.ResponseWriter, r *http.Request) (any, error) {

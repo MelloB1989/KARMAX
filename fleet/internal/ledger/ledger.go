@@ -132,6 +132,7 @@ func migrate(db *sql.DB) error {
 		{"relays", "delivered_at", "INTEGER"},
 		{"tasks", "admin_work", "INTEGER"},
 		{"lead_mail", "maybe", "INTEGER"},
+		{"lead_mail", "again", "INTEGER"},
 		{"tasks", "given", "TEXT"},
 		{"tasks", "auto_closed", "INTEGER"},
 		{"tasks", "ended_grants", "TEXT"},
@@ -147,6 +148,8 @@ func migrate(db *sql.DB) error {
 		{"tasks", "kind", "TEXT"},
 		{"tasks", "base", "TEXT"},
 		{"tasks", "base_commit", "TEXT"},
+		{"tasks", "start_branch", "TEXT"},
+		{"plan_tasks", "branch", "TEXT"},
 		{"plan_tasks", "kind", "TEXT"},
 		{"relays", "project", "TEXT"},
 		{"relays", "to_task", "TEXT"},
@@ -212,6 +215,9 @@ func migrate(db *sql.DB) error {
 				}
 			}
 		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS relays_task ON relays(task, id)`); err != nil { // of a column added above
+		return err
 	}
 	return moveShippedCommit(db)
 }
@@ -774,6 +780,36 @@ func (db *DB) SetTaskBase(id, base, commit string) error {
 func (db *DB) TaskBase(id string) (base, commit string, err error) {
 	err = db.sql.QueryRow(`SELECT COALESCE(base,''), COALESCE(base_commit,'') FROM tasks WHERE id=?`, id).Scan(&base, &commit)
 	return base, commit, err
+}
+
+// SetTaskStart records the existing branch a task is to go on with, "" for none.
+func (db *DB) SetTaskStart(id, branch string) error {
+	_, err := db.sql.Exec(`UPDATE tasks SET start_branch=? WHERE id=?`, branch, id)
+	return err
+}
+
+// TaskStart is what SetTaskStart recorded, "" for none.
+func (db *DB) TaskStart(id string) (branch string, err error) {
+	err = db.sql.QueryRow(`SELECT COALESCE(start_branch,'') FROM tasks WHERE id=?`, id).Scan(&branch)
+	return branch, err
+}
+
+// StartBranches are the branches SetTaskStart recorded for repo's open tasks.
+func (db *DB) StartBranches(repo string) ([]string, error) {
+	rows, err := db.sql.Query(`SELECT DISTINCT start_branch FROM tasks WHERE repo=? AND closed IS NULL AND COALESCE(start_branch,'')<>''`, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var b string
+		if err := rows.Scan(&b); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
 
 // SetTaskModel records the model a task asked for.
