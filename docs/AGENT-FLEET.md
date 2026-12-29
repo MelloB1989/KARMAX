@@ -1675,6 +1675,7 @@ gives `skills`, up to five `core` lines and `checks`.
   minutes, and the task goes on by itself once a run gets through. `fleetctl
   project dispatch` runs it at once. If the lead gave the work out by another way meanwhile, `fleetctl project task
   <project> <plan-task> --by <task>` says so: the plan task takes that task as its own, and is not run again.
+  A hand-out that failed before fleetd counted them is not repeated by itself: it waits for one of these two commands.
 - **On the report** fleetd compares the rules with the real diff. A report
   that lacks something fails in the agent's `tell` with the reasons. After
   three times, or when it was queued while fleetd was away, it is delivered

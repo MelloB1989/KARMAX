@@ -199,7 +199,8 @@ func TestDevpodsAgree(t *testing.T) {
 	ask := func(line string, access ...devpods.Offered) (string, error) {
 		out := &podScreen{}
 		term := &podTerm{in: bufio.NewReader(strings.NewReader(line)), out: out, dir: dir, opt: devpods.Options{Access: access}}
-		return out.String(), func() error { err := term.agree(); return err }()
+		err := term.agree()
+		return out.String(), err
 	}
 	gh, dev := devpods.Offered{Kind: devpods.GitHub}, devpods.Offered{Kind: devpods.AWS, Name: "dev"}
 	if _, err := ask(""); err != nil {
@@ -210,10 +211,10 @@ func TestDevpodsAgree(t *testing.T) {
 			t.Errorf("%q was a yes", no)
 		}
 	}
-	if _, err := ask("y\n", gh); err != nil {
-		t.Error(err)
+	if text, err := ask("y\n", gh); err != nil || strings.Count(text, "\n") != 4 || !strings.Contains(text, "ask this machine for: github.") {
+		t.Errorf("%v:\n%s", err, text)
 	}
-	if _, err := ask("", gh); err != nil {
+	if text, err := ask("", gh); err != nil || text != "" {
 		t.Errorf("asked twice: %v", err)
 	}
 	if _, err := ask("", gh, dev); err == nil {
@@ -241,5 +242,39 @@ func TestDevpodsLsAndEnd(t *testing.T) {
 	}
 	if len(f.reqs) != 2 {
 		t.Errorf("requests: %q", f.reqs)
+	}
+}
+
+// The whole command, from its flags to leaving, as a person has it.
+func TestDevpodsCommand(t *testing.T) {
+	f := &podFleet{state: devpods.State{State: devpods.None}, out: make(chan string, 9)}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	defer srv.CloseClientConnections()
+	home := t.TempDir()
+	for k, v := range map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_STATE_HOME": home, "FLEETD_URL": srv.URL, "FLEET_TOKEN": "made-up",
+		"FLEET_NAME": "", "FLEET_AGENT": "", "FLEET_AGENT_KEY": "", "FLEET_SESSION": "", "CLAUDE_CODE_SESSION_ID": "", "FLEET_CONFIG": home + "/none.yaml"} {
+		t.Setenv(k, v)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = old; r.Close() }()
+	over := make(chan error, 1)
+	go func() {
+		over <- run("devpods", []string{"open", "--repo", "example/shop", "--no-github", "--no-aws"})
+	}()
+	fmt.Fprintln(w, "hello")
+	waitText(t, f.had, `PUT /access {"access":[]}`)
+	fmt.Fprintln(w, "/quit")
+	if err := <-over; err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if had := f.had(); !strings.Contains(had, `example/shop`) || !strings.Contains(had, "hello") {
+		t.Errorf("requests: %s", had)
 	}
 }

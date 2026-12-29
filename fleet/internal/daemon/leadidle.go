@@ -252,6 +252,10 @@ func (f *Fleet) waitsForLead(p ledger.Project, now time.Time) (out []leadItem, g
 	if err != nil {
 		return nil, nil, err
 	}
+	runs, err := f.db.ProjectTasks(p.ID)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, pt := range plan {
 		if pt.Task != "" {
 			given = append(given, "ready:"+pt.ID)
@@ -268,9 +272,9 @@ func (f *Fleet) waitsForLead(p ledger.Project, now time.Time) (out []leadItem, g
 			if err := reported(t); err != nil {
 				return nil, nil, err
 			}
-		case pt.State == ledger.PlanReady && pt.Task == "" && (!f.cfg.Projects.Dispatch() || pt.Tries >= maxTries): // else fleetd gives it
+		case pt.State == ledger.PlanReady && pt.Task == "" && (!f.cfg.Projects.Dispatch() || pt.Tries >= maxTries || heldBack(pt, runs)): // else fleetd gives it
 			text, how := fmt.Sprintf("plan task %s is ready and given to nobody, and an agent is free", pt.ID), fmt.Sprintf("give it: fleetctl project dispatch %s %s", p.ID, pt.ID)
-			if pt.Undelivered > 0 { // the lead may have given the work out by another way
+			if couldNotGive(pt, runs) { // the lead may have given the work out by another way
 				text = fmt.Sprintf("plan task %s could not be handed out (%s)", pt.ID, clip(oneLine(firstNonEmpty(pt.Note, "no reason noted")), 300))
 				how = fmt.Sprintf("Is its work done or running as another task? Then: fleetctl project task %s %s --by <task>. Else: fleetctl project dispatch %s %s", p.ID, pt.ID, p.ID, pt.ID)
 			}
