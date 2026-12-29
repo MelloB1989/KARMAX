@@ -110,7 +110,9 @@ func URLIsHere(base string, self tailnet.Peer, lookup bool) bool {
 	if ip, err := netip.ParseAddr(h); err == nil {
 		return LocalIP(ip) || self.Has(h)
 	}
-	if self.Has(h) || strings.EqualFold(h, "localhost") {
+	dns := strings.ToLower(self.DNSName)
+	short, _, _ := strings.Cut(dns, ".")
+	if n := strings.TrimSuffix(strings.ToLower(h), "."); n == "localhost" || n != "" && (n == dns || n == short) {
 		return true
 	}
 	if !lookup {

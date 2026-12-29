@@ -67,13 +67,24 @@ func TestStatusReadsTheTailnetAndItsPeers(t *testing.T) {
 	if ip, _ := s.Peers[2].IPv4(); ip != netip.MustParseAddr("100.64.0.4") {
 		t.Fatalf("runner-1's IPv4 %v", ip)
 	}
-	for _, host := range []string{"100.64.0.3", "build-1", "build-1.tail1234.ts.net", "BUILD-1.tail1234.ts.net."} {
-		if p, ok := s.Find(host); !ok || p.Name() != "build-1" {
-			t.Errorf("Find(%q) = %v %v", host, p.Name(), ok)
+	for _, host := range []string{"100.64.0.3", "build-1", "build-1.", "build-1.tail1234.ts.net", "BUILD-1.tail1234.ts.net."} {
+		if p, ok := s.Device(host); !ok || p.Name() != "build-1" {
+			t.Errorf("Device(%q) = %v %v", host, p.Name(), ok)
 		}
 	}
-	if _, ok := s.Find("100.64.0.9"); ok {
-		t.Error("found a stranger")
+	s.Self.HostName = "build-1"
+	s.Peers = append(s.Peers, Peer{HostName: "build-1", DNSName: "build-1-1.tail1234.ts.net"}, Peer{HostName: "x", DNSName: "build-1.tail9.ts.net"})
+	if p, ok := s.Device("build-1"); !ok || p.ID != "nTEST1CNTRL" || len(s.Alike("Build-1")) != 2 {
+		t.Errorf("Device(build-1) = %+v %v, alike %+v", p, ok, s.Alike("Build-1"))
+	}
+	if p, ok := s.Device("LAPTOP"); !ok || p.DNSName != s.Self.DNSName {
+		t.Errorf("Device(LAPTOP) = %+v %v", p, ok)
+	}
+	s.Peers = append(s.Peers, Peer{DNSName: "build-1.tail1234.ts.net"})
+	for _, host := range []string{"100.64.0.9", "x", "", "build-1", "ci-1.example.com"} {
+		if p, ok := s.Device(host); ok {
+			t.Errorf("Device(%q) = %+v", host, p)
+		}
 	}
 }
 

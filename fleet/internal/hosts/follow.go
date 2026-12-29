@@ -83,6 +83,11 @@ func (f *Follower) Poll(ctx context.Context) {
 		return
 	}
 	nf, err := FleetFor(st, f.say, false)
+	if err == nil {
+		if why := Lost(st, nf); why != "" {
+			NoteToken(why) // before the lock: the TUI's own note takes it
+		}
+	}
 	next := *cur
 	next.Tailnet, next.Looked = st.Tailnet, false
 	f.mu.Lock()

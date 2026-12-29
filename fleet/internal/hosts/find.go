@@ -111,10 +111,7 @@ func peerAt(st *tailnet.Status, u string) (tailnet.Peer, bool) {
 	if err != nil {
 		return tailnet.Peer{}, false
 	}
-	if st.Self.Has(pu.Hostname()) {
-		return st.Self, true
-	}
-	return st.Find(pu.Hostname())
+	return st.Device(pu.Hostname())
 }
 
 // HostOf is the name of the peer u is on, else u's host.
@@ -123,7 +120,7 @@ func HostOf(st *tailnet.Status, u string) string {
 	if err != nil {
 		return u
 	}
-	if p, ok := st.Find(pu.Hostname()); ok {
+	if p, ok := st.Device(pu.Hostname()); ok {
 		return p.Name()
 	}
 	return pu.Hostname()
@@ -222,7 +219,7 @@ func DiscoverFleet(st *tailnet.Status, say io.Writer, prev Fleet, ask bool) (Fle
 	for _, f := range discover(context.Background(), st) {
 		switch {
 		case f.url == prev.URL:
-		case st.Trusted(f.peer) || prev.Host != "" && f.peer.Name() == prev.Host:
+		case st.Trusted(f.peer) || prev.Device != "" && f.peer.ID == prev.Device:
 			trusted = append(trusted, f)
 		default:
 			other = append(other, f)
@@ -297,11 +294,11 @@ var Confirm = func(q string) (yes, asked bool) {
 // PathTo is how traffic flows to the peer base is on (or, by name, host).
 func PathTo(st *tailnet.Status, base, host string) string {
 	if u, err := url.Parse(base); err == nil {
-		if p, ok := st.Find(u.Hostname()); ok {
+		if p, ok := st.Device(u.Hostname()); ok {
 			return p.Path()
 		}
 	}
-	if p, ok := st.Find(host); ok && host != "" {
+	if p, ok := st.Device(host); ok {
 		return p.Path()
 	}
 	return ""

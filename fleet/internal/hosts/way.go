@@ -131,9 +131,9 @@ func (b *Book) itself(h *record, token bool) (netip.Addr, error) {
 	p, ok := peerAt(st, h.URL)
 	switch {
 	case !ok && h.Device != "":
-		return none, &heldBack{StateOff, "its device is not on the tailnet any more"}
+		return none, &heldBack{StateOff, Lost(st, h.fleet())}
 	case !ok && token:
-		return none, &heldBack{StateDenied, fmt.Sprintf("Tailscale knows no device at %s, so its token is not sent there; save it by its name or address on the tailnet: %s hosts add <address>", h.URL, Program)}
+		return none, &heldBack{StateDenied, Lost(st, h.fleet())}
 	case !ok:
 		return none, nil
 	}
@@ -478,7 +478,7 @@ func (b *Book) Check(ctx context.Context, id string) Status {
 	st := c.probe(ctx)
 	st.Host = h.Host
 	if st.State == StateUp {
-		st.Seen = time.Now()
+		st.Seen, st.Why = time.Now(), b.lost(h)
 		b.touch(id, st.Seen)
 	}
 	return st
@@ -525,6 +525,9 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 		if r.Tailnet != "" && r.Tailnet != ts.Tailnet {
 			return fail(&heldBack{StateNeedsSwitch, fmt.Sprintf("Tailscale is on tailnet %s now, not %s", ts.Tailnet, r.Tailnet)})
 		}
+		if err := Several(ts, r.URL); err != nil {
+			return fail(err)
+		}
 		fl = FleetAt(ts, r.URL)
 		fl.Named = true
 		r.Tailnet, r.Machine, r.Device = ts.Tailnet, fl.Host, fl.Device
@@ -554,6 +557,7 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 		return st, errors.New(st.Why)
 	}
 	r.Seen = time.Now()
+	instead := ""
 	err = b.edit(func(f *bookFile) error {
 		o := f.same(r)
 		if h.Name != "" {
@@ -566,12 +570,19 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 			}
 		}
 		if r.Reach == ReachTailnet {
-			had := f.Defaults[r.Tailnet]
+			had := ""
+			if d := f.defaultOf(r.Tailnet); d != nil {
+				had = d.ID
+			}
 			if o, err = b.put(f, fl); err != nil {
 				return err
 			}
-			if had != "" && f.byID(had) != nil { // it is added, not chosen
-				f.Defaults[r.Tailnet] = had
+			if d := f.byID(had); d != nil && d != o { // it is added, not chosen
+				if b.lost(d) == "" || fl.Device == "" {
+					f.Defaults[r.Tailnet] = had
+				} else {
+					instead = fmt.Sprintf("commands on tailnet %s use %s from now on, for Tailscale knows no device at %s; that host is still saved, as %s, and its token stays with it", r.Tailnet, r.URL, d.URL, d.Name)
+				}
 			}
 		} else {
 			if o == nil {
@@ -594,6 +605,9 @@ func (b *Book) Add(ctx context.Context, h Host) (Status, error) {
 			}
 		}
 		st.Host = o.Host
+		if st.Why = b.lost(o); st.Why == "" {
+			st.Why = instead
+		}
 		return nil
 	})
 	return st, err
