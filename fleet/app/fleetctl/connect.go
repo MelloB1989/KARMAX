@@ -46,7 +46,7 @@ func connectCmd(args []string) error {
 	on := ""
 	if st, err := hosts.CurrentTailnet(true); err == nil {
 		on = st.Tailnet
-		if err := hosts.SaveFleet(hosts.Fleet{Tailnet: st.Tailnet, URL: u, Host: hosts.HostOf(st, u), Reached: time.Now()}); err != nil {
+		if err := hosts.SaveFleet(hosts.FleetAt(st, u)); err != nil {
 			return err
 		}
 		hosts.SaveLast(st.Tailnet)

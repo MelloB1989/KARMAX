@@ -2,6 +2,7 @@ package hosts
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -41,7 +42,7 @@ const (
 // LANRoute is the LAN as last found.
 type LANRoute struct {
 	mu      sync.Mutex
-	Of      string // the tailnet whose fleet's it is
+	Of      string // the host whose it is: its ID, else its tailnet
 	Base    string // https://addr, "" for none
 	Token   string
 	Expires time.Time
@@ -63,10 +64,13 @@ type bulkTarget struct {
 	hc                 *http.Client
 }
 
-// on makes l the LAN of tailnet's fleet, forgetting another's; the caller holds mu.
-func (l *LANRoute) on(tailnet string) {
-	if l.Of != tailnet {
-		l.Of, l.Base, l.Token, l.HC, l.Looked, l.looking = tailnet, "", "", nil, time.Time{}, nil
+// key tells c's host from every other.
+func (c *Conn) key() string { return cmp.Or(c.id, c.Tailnet) }
+
+// on makes l the LAN of the host with key, forgetting another's; the caller holds mu.
+func (l *LANRoute) on(key string) {
+	if l.Of != key {
+		l.Of, l.Base, l.Token, l.HC, l.Looked, l.looking = key, "", "", nil, time.Time{}, nil
 	}
 }
 
@@ -83,7 +87,7 @@ func (a *API) Bulk(ctx context.Context) bulkTarget {
 	}
 	l := &LANState
 	l.mu.Lock()
-	l.on(a.C.Tailnet)
+	l.on(a.C.key())
 	if l.Base != "" && time.Now().Before(l.Expires.Add(-time.Minute)) {
 		t := bulkTarget{Base: l.Base, Token: l.Token, route: fleetapi.RouteLAN, hc: l.HC}
 		l.mu.Unlock()
@@ -119,7 +123,7 @@ func (a *API) bulkKnown(api bulkTarget) bulkTarget {
 	l := &LANState
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.Of == a.C.Tailnet && l.Base != "" {
+	if l.Of == a.C.key() && l.Base != "" {
 		return bulkTarget{Base: l.Base, Token: l.Token, route: fleetapi.RouteLAN, hc: l.HC}
 	}
 	return api

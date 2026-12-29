@@ -22,7 +22,7 @@ func (c *Conn) TailnetFleet() error {
 	st, err := CurrentTailnet(false)
 	if err != nil {
 		if f, ok := LastFleet(); ok {
-			c.Base, c.Tailnet, c.Host, c.Reached = f.URL, f.Tailnet, f.Host, f.Reached
+			c.use(f)
 			return nil
 		}
 		c.Base = SavedServer()
@@ -30,7 +30,7 @@ func (c *Conn) TailnetFleet() error {
 			return fmt.Errorf("no fleetd to talk to: run fleetctl connect http://<fleetd host>:7878 (it is on your tailnet), or set FLEETD_URL")
 		}
 		if f, ok := FleetWithURL(c.Base); ok {
-			c.Tailnet, c.Host = f.Tailnet, f.Host
+			c.Tailnet, c.Host, c.id = f.Tailnet, f.Host, f.ID
 		}
 		return nil
 	}
@@ -40,8 +40,13 @@ func (c *Conn) TailnetFleet() error {
 	}
 	_ = MigrateSingleFiles()
 	SaveLast(f.Tailnet)
-	c.Base, c.Tailnet, c.Host, c.Reached = f.URL, f.Tailnet, f.Host, f.Reached
+	c.use(f)
 	return nil
+}
+
+// use points c at f.
+func (c *Conn) use(f Fleet) {
+	c.Base, c.Tailnet, c.Host, c.Reached, c.id = f.URL, f.Tailnet, f.Host, f.Reached, f.ID
 }
 
 // moved: the tailnet's saved fleetd did not answer at all, so look for it
@@ -60,7 +65,7 @@ func (c *Conn) moved(err error) bool {
 	if derr != nil {
 		return false
 	}
-	c.Base, c.Host, c.Reached = f.URL, f.Host, f.Reached
+	c.use(f)
 	return true
 }
 
@@ -118,6 +123,7 @@ type Conn struct {
 	// here, when set, says before each request why this may not be the host
 	// that Base was saved for.
 	here func(ctx context.Context, token bool) error
+	id   string // its host in the book; "" when it is not known to be one
 }
 
 func (c *Conn) Do(method, path string, in, out any) error {
@@ -211,12 +217,22 @@ func (c *Conn) FleetOperatorToken() (string, error) {
 	}
 	tok := ""
 	if c.Tailnet != "" {
-		p, perr := FleetFile(c.Tailnet, TokenFile)
+		b, perr := Open("")
 		if perr != nil {
 			return "", perr
 		}
-		if tok, perr = ReadOperatorToken(p); perr != nil {
+		f, perr := b.read()
+		if perr != nil {
 			return "", perr
+		}
+		if h := f.at(c.Tailnet, c.Base); h != nil { // the host at c's address, not its tailnet's other ones
+			if tok, perr = b.token(h); perr != nil {
+				return "", perr
+			}
+		}
+		if n := f.on(c.Tailnet); env != "" && strings.EqualFold(names, c.Tailnet) && n > 1 {
+			NoteToken(fmt.Sprintf("%s is not sent: %d hosts are saved on tailnet %s, and it does not say which it is for", OperatorTokenEnv, n, c.Tailnet))
+			env = ""
 		}
 	}
 	if err != nil {

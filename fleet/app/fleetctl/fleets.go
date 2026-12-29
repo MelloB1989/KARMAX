@@ -84,26 +84,16 @@ func fleetsCmd(args []string) error {
 		if len(args) != 2 {
 			return errors.New(use)
 		}
-		dir, err := hosts.FleetDir(args[1])
-		if err != nil {
-			return err
-		}
 		if l, ok := hosts.LastFleet(); ok && l.Tailnet == args[1] {
 			hosts.SaveLast("")
 		}
-		defer hosts.LockFleets()()
-		all := hosts.LoadFleets()
-		for i, f := range all {
-			if f.Tailnet == args[1] {
-				if err := os.RemoveAll(dir); err != nil { // its token must not outlive it
-					return err
-				}
-				if err := hosts.SaveFleets(append(all[:i:i], all[i+1:]...)); err != nil {
-					return err
-				}
-				fmt.Printf("forgot the fleet on %s (%s), its operator token and TUI choices\n", f.Tailnet, f.URL)
-				return nil
-			}
+		f, ok, err := hosts.ForgetFleet(args[1])
+		if err != nil {
+			return err
+		}
+		if ok {
+			fmt.Printf("forgot the fleet on %s (%s), its operator token and TUI choices\n", f.Tailnet, f.URL)
+			return nil
 		}
 		return fmt.Errorf("no fleet saved for tailnet %q: fleetctl fleets lists them", args[1])
 	}
@@ -117,9 +107,9 @@ func fleetsCmd(args []string) error {
 	}
 	var rows []fleetRow
 	st, _ := hosts.CurrentTailnet(true)
-	for _, f := range hosts.LoadFleets() {
+	for _, f := range hosts.AllFleets() {
 		r := fleetRow{Fleet: f}
-		r.Dir, _ = hosts.FleetDir(f.Tailnet)
+		r.Dir, _ = hosts.HostDir(f.ID)
 		if st != nil && st.Tailnet == f.Tailnet {
 			r.Current, r.Path = true, hosts.PathTo(st, f.URL, f.Host)
 		}

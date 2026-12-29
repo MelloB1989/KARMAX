@@ -4,9 +4,9 @@
 package hosts
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -51,30 +51,49 @@ type Fleet struct {
 	Reached time.Time `json:"reached,omitzero"`
 	Label   string    `json:"label,omitempty"`   // fleets name's
 	Profile string    `json:"profile,omitempty"` // the Tailscale account it was last seen on
+
+	ID      string `json:"-"` // of its host in the book
+	Device  string `json:"-"` // Tailscale's ID of the device that answered, "" when not known
+	Trusted bool   `json:"-"` // that device is this person's own, or tagged
 }
 
-// fleetsFile keeps the saved fleets, one per tailnet, beside ServerFile.
-func fleetsFile() (string, error) {
-	p, err := ServerFile()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(p), "fleets.json"), nil
+func (h *record) fleet() Fleet {
+	return Fleet{Tailnet: h.Tailnet, URL: h.URL, Host: h.Machine, Reached: h.Seen, Label: h.Label, Profile: h.Profile, ID: h.ID, Device: h.Device}
 }
 
-// LoadFleets is every saved fleet; none when there is no file.
+// LoadFleets is the host that each tailnet's commands use; none when nothing is saved.
 func LoadFleets() []Fleet {
-	p, err := fleetsFile()
+	b, err := Open("")
 	if err != nil {
 		return nil
 	}
-	b, err := os.ReadFile(p)
+	f, err := b.read()
 	if err != nil {
 		return nil
 	}
-	var f struct{ Fleets []Fleet }
-	_ = json.Unmarshal(b, &f)
-	return f.Fleets
+	var out []Fleet
+	for i := range f.Hosts {
+		if h := &f.Hosts[i]; h.Reach == ReachTailnet && f.defaultOf(h.Tailnet) == h {
+			out = append(out, h.fleet())
+		}
+	}
+	return out
+}
+
+// AllFleets is every host saved on a tailnet, also several on one.
+func AllFleets() []Fleet {
+	b, err := Open("")
+	if err != nil {
+		return nil
+	}
+	f, _ := b.read()
+	var out []Fleet
+	for i := range f.Hosts {
+		if h := &f.Hosts[i]; h.Reach == ReachTailnet {
+			out = append(out, h.fleet())
+		}
+	}
+	return out
 }
 
 // FleetOn is the fleet saved for tailnet.
@@ -87,48 +106,27 @@ func FleetOn(tailnet string) (Fleet, bool) {
 	return Fleet{}, false
 }
 
-// SaveFleets writes fleets whole, through a rename so a reader never sees half.
-func SaveFleets(fleets []Fleet) error {
-	p, err := fleetsFile()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(struct {
-		Fleets []Fleet `json:"fleets"`
-	}{fleets}, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(p), ".fleets-*")
-	if err != nil {
-		return err
-	}
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return os.Rename(tmp.Name(), p)
-}
-
 var savingFleets sync.Mutex
 
 // LockFleets is held from a read of fleetctl's own files to the write of what
 // they became, against this process and any other; what it returns ends it.
 func LockFleets() (unlock func()) {
-	savingFleets.Lock()
 	dir, err := ConfigDir()
-	if err == nil {
-		err = os.MkdirAll(dir, 0o755)
-	}
 	if err != nil {
+		savingFleets.Lock()
+		return savingFleets.Unlock
+	}
+	return lockDir(dir)
+}
+
+func lockDir(dir string) (unlock func()) {
+	savingFleets.Lock()
+	return lockFileIn(dir)
+}
+
+// lockFileIn takes dir's lock file; the caller holds savingFleets, which the end of it releases.
+func lockFileIn(dir string) (unlock func()) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return savingFleets.Unlock
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "fleets.lock"), os.O_CREATE|os.O_RDWR, 0o600)
@@ -142,24 +140,70 @@ func LockFleets() (unlock func()) {
 	}
 }
 
-// SaveFleet saves f as its tailnet's fleet, in place of any other, whose
-// label and account it keeps when it has none.
+// SaveFleet saves f and makes it its tailnet's default host. Another host
+// saved on that tailnet stays, with its own token.
 func SaveFleet(f Fleet) error {
 	defer LockFleets()()
-	all := LoadFleets()
-	for i := range all {
-		if all[i].Tailnet == f.Tailnet {
-			if f.Label == "" {
-				f.Label = all[i].Label
+	return SaveFleets([]Fleet{f})
+}
+
+// SaveFleets is SaveFleet for each of fleets; the caller holds LockFleets.
+func SaveFleets(fleets []Fleet) error {
+	b, err := Open("")
+	if err != nil {
+		return err
+	}
+	return b.editLocked(func(f *bookFile) error {
+		for _, fl := range fleets {
+			if _, err := b.put(f, fl); err != nil {
+				return err
 			}
-			if f.Profile == "" {
-				f.Profile = all[i].Profile
+		}
+		return nil
+	})
+}
+
+// put is fl in f as its tailnet's default: the host with its device, at
+// whatever address, else the one at its address, else a new one.
+func (b *Book) put(f *bookFile, fl Fleet) (*record, error) {
+	was := f.defaultOf(fl.Tailnet)
+	h := f.withDevice(fl.Tailnet, fl.Device)
+	if h == nil {
+		h = f.at(fl.Tailnet, fl.URL)
+		if h != nil && h.Device != "" && fl.Device != "" && !fl.Trusted {
+			// Another's device has the address now. It is another host, and gets no token.
+			if err := b.drop(f, h); err != nil {
+				return nil, err
 			}
-			all[i] = f
-			return SaveFleets(all)
+			h, was = nil, f.defaultOf(fl.Tailnet)
 		}
 	}
-	return SaveFleets(append(all, f))
+	if was != nil && was != h {
+		fl.Profile = cmp.Or(fl.Profile, was.Profile) // the tailnet's
+		if fl.Label == "" && was.Machine == fl.Host {
+			fl.Label, was.Label = was.Label, ""
+		}
+	}
+	if h == nil {
+		h = f.add(fl)
+	} else {
+		h.URL, h.Machine = fl.URL, fl.Host
+		h.Label, h.Profile, h.Device = cmp.Or(fl.Label, h.Label), cmp.Or(fl.Profile, h.Profile), cmp.Or(fl.Device, h.Device)
+		if !fl.Reached.IsZero() {
+			h.Seen = fl.Reached
+		}
+	}
+	f.Defaults[fl.Tailnet] = h.ID
+	return h, nil
+}
+
+func (f *bookFile) withDevice(tailnet, device string) *record {
+	for i := range f.Hosts {
+		if h := &f.Hosts[i]; device != "" && h.Device == device && h.Tailnet == tailnet && h.Reach == ReachTailnet {
+			return h
+		}
+	}
+	return nil
 }
 
 // TouchFleet records that tailnet's fleet answered at t.
@@ -167,17 +211,40 @@ func TouchFleet(tailnet string, t time.Time) {
 	_ = EditFleet(tailnet, func(f *Fleet) { f.Reached = t })
 }
 
-// EditFleet changes tailnet's saved fleet, when there is one.
+// EditFleet changes the host that tailnet's commands use, when there is one:
+// its name, account and the time it answered.
 func EditFleet(tailnet string, edit func(f *Fleet)) error {
-	defer LockFleets()()
-	all := LoadFleets()
-	for i := range all {
-		if all[i].Tailnet == tailnet {
-			edit(&all[i])
-			return SaveFleets(all)
-		}
+	b, err := Open("")
+	if err != nil {
+		return err
 	}
-	return nil
+	return b.edit(func(f *bookFile) error {
+		h := f.defaultOf(tailnet)
+		if h == nil {
+			return nil
+		}
+		fl := h.fleet()
+		edit(&fl)
+		if fl.Label != h.Label && fl.Label != "" {
+			h.Name = f.freeName(fl.Label, h.ID)
+		}
+		h.Label, h.Profile, h.Seen = fl.Label, fl.Profile, fl.Reached
+		return nil
+	})
+}
+
+// ForgetFleet removes the host that tailnet's commands use, with its token
+// and its state, and is what it was.
+func ForgetFleet(tailnet string) (Fleet, bool, error) {
+	b, err := Open("")
+	if err != nil {
+		return Fleet{}, false, err
+	}
+	fl, ok := FleetOn(tailnet)
+	if !ok {
+		return Fleet{}, false, nil
+	}
+	return fl, true, b.Remove(fl.ID)
 }
 
 // A fleet's own files, under FleetDir; the first two are also the single ones' names.
@@ -215,11 +282,28 @@ func FleetKey(tailnet string) string {
 	return s + "-" + hex.EncodeToString(sum[:4])
 }
 
-// FleetDir is where tailnet's fleet keeps its own files.
+// HostDir is where the host id keeps its own files.
+func HostDir(id string) (string, error) {
+	b, err := Open("")
+	if err != nil {
+		return "", err
+	}
+	p, err := b.StateFile(id, TokenFile)
+	return filepath.Dir(p), err
+}
+
+// FleetDir is where the host that tailnet's commands use keeps its own files.
 func FleetDir(tailnet string) (string, error) {
 	dir, err := ConfigDir()
 	if err != nil {
 		return "", err
+	}
+	if b, err := Open(""); err == nil {
+		if f, err := b.read(); err == nil {
+			if h := f.defaultOf(tailnet); h != nil {
+				return b.folder(h), nil
+			}
+		}
 	}
 	return filepath.Join(dir, "fleets", FleetKey(tailnet)), nil
 }

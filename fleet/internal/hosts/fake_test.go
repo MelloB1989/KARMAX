@@ -20,6 +20,9 @@ const (
 
 // No test asks the real tailscaled, runs the real tailscale or reads this machine's own files.
 func TestMain(m *testing.M) {
+	if os.Getenv("HOSTS_TEST_OPEN") != "" { // TestHelperOpen, in the folder its parent made
+		os.Exit(m.Run())
+	}
 	dir, err := os.MkdirTemp("", "hosts-tests")
 	if err != nil {
 		panic(err)

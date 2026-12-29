@@ -92,7 +92,7 @@ func (f *Follower) Poll(ctx context.Context) {
 	}
 	f.looked, f.paused = time.Now(), false
 	if err != nil {
-		next.Base = "" // the old fleet's is not this tailnet's
+		next.Base, next.id = "", "" // the old fleet's is not this tailnet's
 		if f.none == nil || f.c.Tailnet != st.Tailnet {
 			f.notice = fmt.Sprintf("now on tailnet %s, which has no fleetd for this device", st.Tailnet)
 			f.c, f.none = &next, err
@@ -100,7 +100,7 @@ func (f *Follower) Poll(ctx context.Context) {
 		}
 		return
 	}
-	next.Base, next.Host, next.Reached = nf.URL, nf.Host, nf.Reached
+	next.use(nf)
 	f.c, f.none, f.host, f.path = &next, nil, nf.Host, PathTo(st, nf.URL, nf.Host)
 	if !same || none != nil {
 		f.notice = fmt.Sprintf("now on tailnet %s: fleetd %s", st.Tailnet, nf.Host)

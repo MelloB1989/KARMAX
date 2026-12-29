@@ -89,11 +89,32 @@ func migrateServer(st *tailnet.Status) (Fleet, bool) {
 	if _, err := ProbeWhoami(ctx, u); err != nil {
 		return Fleet{}, false
 	}
-	f := Fleet{Tailnet: st.Tailnet, URL: u, Host: HostOf(st, u), Reached: time.Now()}
+	f := FleetAt(st, u)
 	if err := SaveFleet(f); err != nil {
 		return Fleet{}, false
 	}
 	return f, true
+}
+
+// FleetAt is the fleetd at u, that answered now, as a fleet to save.
+func FleetAt(st *tailnet.Status, u string) Fleet {
+	f := Fleet{Tailnet: st.Tailnet, URL: u, Host: HostOf(st, u), Reached: time.Now()}
+	if p, ok := peerAt(st, u); ok {
+		f.Device, f.Trusted = p.ID, st.Trusted(p)
+	}
+	return f
+}
+
+// peerAt is the device that u names, by its tailnet name or address.
+func peerAt(st *tailnet.Status, u string) (tailnet.Peer, bool) {
+	pu, err := url.Parse(u)
+	if err != nil {
+		return tailnet.Peer{}, false
+	}
+	if st.Self.Has(pu.Hostname()) {
+		return st.Self, true
+	}
+	return st.Find(pu.Hostname())
 }
 
 // HostOf is the name of the peer u is on, else u's host.
@@ -251,7 +272,7 @@ func DiscoverFleet(st *tailnet.Status, say io.Writer, prev Fleet, ask bool) (Fle
 			return Fleet{}, refuse
 		}
 	}
-	f := Fleet{Tailnet: st.Tailnet, URL: fs[0].url, Host: fs[0].peer.Name(), Reached: time.Now()}
+	f := Fleet{Tailnet: st.Tailnet, URL: fs[0].url, Host: fs[0].peer.Name(), Reached: time.Now(), Device: fs[0].peer.ID, Trusted: st.Trusted(fs[0].peer)}
 	if err := SaveFleet(f); err != nil {
 		return Fleet{}, err
 	}
