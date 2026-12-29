@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -69,7 +70,7 @@ func TestTheSweepClearsAFewFoldersAtATimeAndNamesAStuckOneOnceADay(t *testing.T)
 	at := func(d time.Duration, tried, named int) {
 		t.Helper()
 		now = t0.Add(d)
-		f.sweepBuildHosts(context.Background(), map[string][]sched.Container{"build-1": nil})
+		f.sweepBuildHosts(map[string][]sched.Container{"build-1": nil})
 		f.sched.wg.Wait()
 		if n := fake.did("cleanup "); n != tried || len(logs) != named {
 			t.Fatalf("after %s: %d tried, want %d; %d named, want %d: %q", d, n, tried, len(logs), named, logs)
@@ -95,4 +96,54 @@ func TestTheSweepClearsAFewFoldersAtATimeAndNamesAStuckOneOnceADay(t *testing.T)
 	at(27*time.Hour, 8, 2)
 	delete(f.sched.live, "j-ending")
 	at(29*time.Hour, 9, 2)
+}
+
+// hungList is fakeHosts whose list of job files does not come while hang is set.
+type hungList struct {
+	*fakeHosts
+	hang  bool
+	lists int
+}
+
+func (h *hungList) JobFiles(ctx context.Context, _ sched.Host, _ sched.Config) ([]string, error) {
+	h.lists++
+	if h.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return nil, nil
+}
+
+func TestAListOfJobFilesThatHangsDoesNotHoldTheTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, fake, _ := jobFleet(t, nil)
+		hosts := &hungList{fakeHosts: fake}
+		f.sched.hosts = hosts
+		f.sched.clock = time.Now
+		f.schedInit()
+		// sweep sweeps after d, checks that it did not wait, and how many lists were begun so far.
+		sweep := func(d time.Duration, lists int) {
+			t.Helper()
+			time.Sleep(d)
+			start := time.Now()
+			f.sweepBuildHosts(map[string][]sched.Container{"build-1": nil})
+			if held := time.Since(start); held != 0 {
+				t.Errorf("the tick was held for %s", held)
+			}
+			synctest.Wait()
+			if hosts.lists != lists {
+				t.Errorf("%d lists begun, want %d", hosts.lists, lists)
+			}
+		}
+		sweep(0, 1)
+		hosts.hang = true
+		sweep(sweepEvery, 2)
+		sweep(time.Minute, 2)               // the list still hangs
+		sweep(time.Minute+5*time.Second, 2) // it failed 5 seconds ago
+		sweep(sweepPause-10*time.Second, 2) // just before the pause ends
+		hosts.hang = false
+		sweep(10*time.Second, 3)
+		sweep(sweepPause, 3) // a good list is good for an hour
+		f.sched.wg.Wait()
+	})
 }

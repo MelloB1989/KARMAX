@@ -86,7 +86,7 @@ type schedState struct {
 	probing map[string]bool      // build hosts with a probe out
 	failing map[string]time.Time // since when each build host has failed its probes
 	swept   map[string]time.Time // when each build host is next swept of leftovers
-	clears  map[string]bool      // build hosts with leftovers being removed
+	clears  map[string]bool      // build hosts whose leftovers are being listed or removed
 	stuck   map[string]time.Time // host/job: when the sweep last failed to remove its files
 	named   map[string]time.Time // host/job: when the log last said that its files stay
 	prev    sched.Episodes
@@ -640,7 +640,7 @@ func (f *Fleet) tickJobs(ctx context.Context, now time.Time) {
 
 	observed := f.observeBuildHosts(ctx, now)
 	f.tickTempHosts(now)
-	f.sweepBuildHosts(ctx, observed)
+	f.sweepBuildHosts(observed)
 	// Read after the probes, so a job queued while they ran is placed this tick.
 	jobs, err := f.db.Jobs(ledger.JobQuery{States: openJobStates, Limit: 1000})
 	if err != nil {
@@ -788,76 +788,89 @@ wait:
 }
 
 // sweepBuildHosts removes the job dirs and env files of jobs no longer open: what a crash or a failed cleanup left
-// behind. It takes at most sweepMax of a host at a time, beside the tick, and looks again after sweepPause when there
-// are more, else after sweepEvery. One that cannot be removed is tried again a day later.
-func (f *Fleet) sweepBuildHosts(ctx context.Context, observed map[string][]sched.Container) {
+// behind. It lists and removes them beside the tick, which waits for no host. It takes at most sweepMax of a host at a
+// time, and looks again after sweepPause when there are more or the list failed, else after sweepEvery. One that cannot
+// be removed is tried again a day later.
+func (f *Fleet) sweepBuildHosts(observed map[string][]sched.Container) {
 	s := &f.sched
 	for _, name := range f.buildHostNames() {
-		now := s.clock()
-		s.mu.Lock()
-		wait := s.clears[name] || now.Before(s.swept[name])
-		s.mu.Unlock()
-		if _, reached := observed[name]; !reached || wait {
+		if _, reached := observed[name]; !reached {
 			continue
 		}
 		h, sc, ok := f.buildHost(name)
 		if !ok {
 			continue
 		}
-		c, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		ids, err := s.hosts.JobFiles(c, h, sc)
-		cancel()
-		if err != nil {
-			if ctx.Err() != nil {
-				continue
-			}
-			if n := f.hostError(name, err); s.noteHost(s.sweep, name, n) {
-				f.Log("build host %s: list job files: %s", name, n.text)
-			}
-			continue
-		}
-		s.noteHost(s.sweep, name, hostNote{})
-		var old []string
-		for _, id := range ids {
-			// Only what this fleetd left here: the machine may be another fleetd's too.
-			if j, err := f.db.GetJob(id); err != nil || !j.Done() || j.Host != name {
-				continue
-			}
-			s.mu.Lock()
-			_, live := s.live[id] // its runner still cleans up
-			tried, failed := s.stuck[name+"/"+id]
-			s.mu.Unlock()
-			if !live && (!failed || now.Sub(tried) >= stuckAgain) {
-				old = append(old, id)
-			}
-		}
-		next := sweepEvery
-		if len(old) > sweepMax {
-			old, next = old[:sweepMax], sweepPause
-		}
+		now := s.clock()
 		s.mu.Lock()
-		s.swept[name] = now.Add(next)
-		s.clears[name] = len(old) > 0
+		wait := s.clears[name] || now.Before(s.swept[name])
+		if !wait {
+			s.clears[name] = true
+		}
 		s.mu.Unlock()
-		if len(old) == 0 {
+		if wait {
 			continue
 		}
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			f.clearJobs(h, sc, old)
+			defer func() {
+				s.mu.Lock()
+				delete(s.clears, name)
+				s.mu.Unlock()
+			}()
+			f.clearJobs(h, sc, f.leftJobs(h, sc))
 		}()
 	}
+}
+
+// leftJobs lists the ended jobs that left files on h and are to be removed now, and notes when to look again.
+func (f *Fleet) leftJobs(h sched.Host, sc sched.Config) []string {
+	s := &f.sched
+	c, cancel := context.WithTimeout(s.halt, 2*time.Minute)
+	ids, err := s.hosts.JobFiles(c, h, sc)
+	cancel()
+	if s.halted() {
+		return nil // cut short by fleetd's own stop
+	}
+	now := s.clock()
+	if err != nil {
+		if n := f.hostError(h.Name, err); s.noteHost(s.sweep, h.Name, n) {
+			f.Log("build host %s: list job files: %s", h.Name, n.text)
+		}
+		s.mu.Lock()
+		s.swept[h.Name] = now.Add(sweepPause)
+		s.mu.Unlock()
+		return nil
+	}
+	s.noteHost(s.sweep, h.Name, hostNote{})
+	var old []string
+	for _, id := range ids {
+		// Only what this fleetd left here: the machine may be another fleetd's too.
+		if j, err := f.db.GetJob(id); err != nil || !j.Done() || j.Host != h.Name {
+			continue
+		}
+		s.mu.Lock()
+		_, live := s.live[id] // its runner still cleans up
+		tried, failed := s.stuck[h.Name+"/"+id]
+		s.mu.Unlock()
+		if !live && (!failed || now.Sub(tried) >= stuckAgain) {
+			old = append(old, id)
+		}
+	}
+	next := sweepEvery
+	if len(old) > sweepMax {
+		old, next = old[:sweepMax], sweepPause
+	}
+	s.mu.Lock()
+	s.swept[h.Name] = now.Add(next)
+	s.mu.Unlock()
+	return old
 }
 
 // clearJobs removes what the ended jobs ids left on h, one after another.
 func (f *Fleet) clearJobs(h sched.Host, sc sched.Config, ids []string) {
 	s := &f.sched
-	defer func() {
-		s.mu.Lock()
-		delete(s.clears, h.Name)
-		s.mu.Unlock()
-	}()
 	for _, id := range ids {
 		if s.halted() {
 			return
