@@ -496,4 +496,7 @@ func TestTheQuestionOfAnAgentThatIsNoLongerThereReachesItsGiver(t *testing.T) {
 	if n := saying(texts(t, f, "cc-1"), nobodyElse); n != 1 {
 		t.Fatalf("its giver was told %d times", n)
 	}
+	if l := mustLone(t, f); len(l) != 1 || l[0].Carried.IsZero() {
+		t.Fatalf("the word to go on is still tried: %+v", l)
+	}
 }
