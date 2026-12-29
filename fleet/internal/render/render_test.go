@@ -965,3 +965,35 @@ func TestRenderStampsTheFleetctlThatRendered(t *testing.T) {
 		t.Error("a changed brief template keeps the stamp")
 	}
 }
+
+// On a host whose fleet.yaml says karmax: false the brief leaves the operator's accounts and memory out; the rest
+// of the rules stay, and an agent on another host keeps them.
+func TestAgentBriefOnAKeptHostLeavesMemoryAndToolsOut(t *testing.T) {
+	c := cfg(t)
+	h := c.Hosts["pc2"]
+	h.Karmax = new(bool)
+	c.Hosts["pc2"] = h
+	b, err := Brief(c, "agent-04")
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := section(b, "## What you have, and the rules")
+	for _, gone := range []string{"### The operator's accounts", "fleetctl karmax", "### Memory", "fleetctl memory", "fleet-memory", "Like the integrations above"} {
+		if strings.Contains(b, gone) {
+			t.Errorf("a kept host's brief has %q", gone)
+		}
+	}
+	for _, want := range []string{"### Files", "### Secrets", "Secrets are for the operator's tasks only.", "### Public repos", "`fleet-agent` skill"} {
+		if !strings.Contains(have, want) {
+			t.Errorf("a kept host's brief lacks %q", want)
+		}
+	}
+	if strings.Contains(have, "\n\n\n") {
+		t.Errorf("a kept host's brief has a gap where the parts were:\n%s", have)
+	}
+	h.Karmax = nil
+	c.Hosts["pc2"] = h
+	if b, _ := Brief(c, "agent-04"); !strings.Contains(b, "### Memory") || !strings.Contains(b, "### The operator's accounts") {
+		t.Error("an open host's brief lost memory or the accounts")
+	}
+}

@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
 )
@@ -94,5 +96,64 @@ func TestOperatorSideAssignersAreTheOperatorAndTheirSessions(t *testing.T) {
 		if got := f.OperatorAssigner(assigner); got != want {
 			t.Errorf("OperatorAssigner(%q) = %v, want %v", assigner, got, want)
 		}
+	}
+}
+
+// hosts.<name>.karmax: false keeps the operator's memory and KARMAX's tools from every agent on that host, slots too,
+// whoever gave its task; agents elsewhere, and callers that are no agent, keep them. An agent moved to another host
+// follows its new host's rule.
+func TestAHostWithKarmaxOffKeepsMemoryAndToolsFromItsAgents(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	f.Memory = &recaller{}
+	g := &gateFake{}
+	f.Karmax, f.cfg.Karmax.Gateway = g, ptr(true)
+	off := f.cfg.Hosts["pc2"]
+	off.Karmax = ptr(false)
+	f.cfg.Hosts["pc2"] = off
+	a := f.cfg.Agents["agent-05"]
+	a.Slots = 2
+	f.cfg.Agents["agent-05"] = a
+	ctx, now := context.Background(), time.Now()
+	_ = f.Assign(ctx, "agent-05", "T5", "operator", "", t0)
+	for _, who := range []string{"agent-05", "agent-05:2"} {
+		if _, err := f.Recall(ctx, who, "ram", 5); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "hosts.pc2.karmax is false") {
+			t.Errorf("%s recall: %v", who, err)
+		}
+		if _, err := f.Suggest(ctx, who, who, "a fact", "", now); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s suggest: %v", who, err)
+		}
+		if _, err := f.KarmaxTools(ctx, who); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s tools: %v", who, err)
+		}
+		if _, err := f.KarmaxCall(ctx, Requester{Name: who, Agent: who, Task: "T5"}, "google.mail.read", nil, "", 0, now); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s call: %v", who, err)
+		}
+	}
+	if len(g.ran) != 0 {
+		t.Fatalf("KARMAX ran %v for a kept agent", g.ran)
+	}
+	if f.briefNotes(ctx, "T5", "the brief") != "" {
+		t.Error("memory's notes went beside a kept agent's brief")
+	}
+	// The operator, a desk session or another device (no agent), and an agent on another host keep them.
+	for _, who := range []string{"", "agent-03"} {
+		if _, err := f.Recall(ctx, who, "ram", 5); err != nil {
+			t.Errorf("%q recall: %v", who, err)
+		}
+		if _, err := f.KarmaxCall(ctx, Requester{Name: cmp.Or(who, "operator"), Agent: who}, "google.mail.read", nil, "", 0, now); err != nil {
+			t.Errorf("%q call: %v", who, err)
+		}
+	}
+	// agent-05 moved to kali: its new host's rule.
+	a.Host = "kali"
+	f.cfg.Agents["agent-05"] = a
+	if _, err := f.Recall(ctx, "agent-05", "ram", 5); err != nil {
+		t.Errorf("moved off the host: %v", err)
+	}
+	a.Host = "pc2"
+	f.cfg.Agents["agent-05"] = a
+	if _, err := f.Recall(ctx, "agent-05", "ram", 5); !errors.Is(err, ErrRefused) {
+		t.Errorf("moved onto the host: %v", err)
 	}
 }

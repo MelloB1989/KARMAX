@@ -102,11 +102,12 @@ func (f *Fleet) hostKept(agent string) error {
 	if agent == "" {
 		return nil
 	}
-	w, ok := f.cfg.Worker(agent)
-	if !ok || f.cfg.KarmaxOn(w.Host) {
+	name, _ := config.SplitWorker(agent) // any slot of it, one fleet.yaml does not list too
+	a, ok := f.cfg.Agents[name]
+	if !ok || f.cfg.KarmaxOn(a.Host) {
 		return nil
 	}
-	return fmt.Errorf("%w: %s runs on %s, where fleet.yaml's hosts.%s.karmax is false: the operator's memory and KARMAX's tools are not for its agents", ErrRefused, agent, w.Host, w.Host)
+	return fmt.Errorf("%w: %s runs on %s, where fleet.yaml's hosts.%s.karmax is false: the operator's memory and KARMAX's tools are not for its agents", ErrRefused, agent, a.Host, a.Host)
 }
 
 // HostKept is hostKept for the API: memory's other routes ask it before their own checks.

@@ -170,3 +170,29 @@ func TestTheGitloomKeyNeverLeavesFleetd(t *testing.T) {
 		t.Fatalf("gitloom saw %q", seen)
 	}
 }
+
+// An agent on a host whose fleet.yaml says karmax: false gets neither memory nor KARMAX's tools, on the operator's
+// task or a member's, and the host's rule is asked before anything else; the operator's own calls go on.
+func TestAnAgentOnAKeptHostGetsNoMemoryNorTools(t *testing.T) {
+	t.Parallel()
+	for _, kept := range []string{"agent-02", "agent-03"} { // T1, the operator's; T-ram, a member's
+		f, h := setup(t)
+		f.kept = kept
+		for _, r := range []struct{ method, path, body string }{
+			{"GET", "/v1/memory/recall?q=ram", ""},
+			{"POST", "/v1/memory/suggest", `{"text":"a fact"}`},
+			{"GET", "/v1/karmax/tools", ""},
+			{"POST", "/v1/karmax/call", `{"tool":"whatsapp.read","args":{}}`},
+		} {
+			if rec := agentDo(t, h, r.method, r.path, kept, r.body); rec.Code != 403 || !strings.Contains(rec.Body.String(), daemon.ErrRefused.Error()) {
+				t.Errorf("%s %s as %s: %d %s", r.method, r.path, kept, rec.Code, rec.Body)
+			}
+			if rec := do(t, h, r.method, r.path, "full", r.body); rec.Code != 200 {
+				t.Errorf("%s %s as the operator: %d %s", r.method, r.path, rec.Code, rec.Body)
+			}
+		}
+		if n := strings.Count(strings.Join(f.calls, "|"), "agent-0"); n != 0 {
+			t.Errorf("a kept agent's call reached the fleet: %q", f.calls)
+		}
+	}
+}
