@@ -289,10 +289,9 @@ func (b *Book) touch(id string, at time.Time) {
 	})
 }
 
-const (
-	checkWait = 10 * time.Second // for each question of a check
-	maxSmall  = 1 << 20          // whoami, the routes, healthz
-)
+var checkWait = 10 * time.Second // for each question of a check
+
+const maxSmall = 1 << 20 // of whoami, the routes and healthz
 
 // get asks for a JSON answer of at most limit bytes.
 func (c *Conn) get(ctx context.Context, path string, limit int64, sound func([]byte) error, out any) error {

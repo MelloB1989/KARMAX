@@ -213,3 +213,24 @@ func TestAProxyElsewhereNeverCarriesAToken(t *testing.T) {
 		}
 	}
 }
+
+// Whoever has a host's client cannot use it for another address.
+func TestAClientServesOneAddress(t *testing.T) {
+	a, other := newBox(t, nil), newBox(t, nil)
+	c := (&Conn{Base: a.URL, Token: tokA}).HTTP()
+	for _, u := range []string{other.URL + "/v1/x", strings.Replace(a.URL, "http://", "https://", 1), strings.Replace(a.URL, "127.0.0.1", "localhost", 1)} {
+		if resp, err := c.Get(u); err == nil {
+			resp.Body.Close()
+			t.Errorf("%s was asked", u)
+		}
+	}
+	req, _ := http.NewRequest("GET", a.URL+"/v1/x", nil)
+	req.Host = "box-b.example.ts.net"
+	if resp, err := c.Do(req); err == nil {
+		resp.Body.Close()
+		t.Error("another host's name was sent")
+	}
+	if a.requests()+other.requests() != 0 {
+		t.Fatalf("%d and %d requests", a.requests(), other.requests())
+	}
+}
