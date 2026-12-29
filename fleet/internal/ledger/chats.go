@@ -25,11 +25,46 @@ CREATE TABLE IF NOT EXISTS agent_chat_asks (
 CREATE TABLE IF NOT EXISTS agent_chat_calls (
   chat TEXT NOT NULL, id TEXT NOT NULL, message INTEGER NOT NULL, call TEXT NOT NULL,
   PRIMARY KEY (chat, id));
+CREATE TABLE IF NOT EXISTS agent_chat_reads (
+  chat TEXT NOT NULL, login TEXT NOT NULL, upto INTEGER NOT NULL,
+  PRIMARY KEY (chat, login));
 CREATE INDEX IF NOT EXISTS agent_chat_messages_chat ON agent_chat_messages(chat, id);
 `
 
 // ErrNoChat is a chat the ledger has never heard of.
 var ErrNoChat = errors.New("no such chat")
+
+// readUpto never goes back.
+const readUpto = `INSERT INTO agent_chat_reads(chat, login, upto) VALUES(?,lower(?),?)
+  ON CONFLICT(chat, login) DO UPDATE SET upto=max(upto, excluded.upto)`
+
+// ChatRead notes that a login has read a chat up to a message.
+func (db *DB) ChatRead(chat, login string, upto int64) error {
+	_, err := db.sql.Exec(readUpto, chat, login, upto)
+	return err
+}
+
+// ChatUnread is how many answers each chat has after what a login has read of
+// it: of those chats alone where that is known.
+func (db *DB) ChatUnread(login string) (map[string]int, error) {
+	rows, err := db.sql.Query(`SELECT r.chat, COUNT(m.id) FROM agent_chat_reads r
+  LEFT JOIN agent_chat_messages m ON m.chat=r.chat AND m.id>r.upto AND m.role='assistant'
+  WHERE r.login=lower(?) GROUP BY r.chat`, login)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var chat string
+		var n int
+		if err := rows.Scan(&chat, &n); err != nil {
+			return nil, err
+		}
+		out[chat] = n
+	}
+	return out, rows.Err()
+}
 
 // ErrNoCall is a call of a tool that is not kept.
 var ErrNoCall = errors.New("no such call, or it is not kept any more")
@@ -52,6 +87,22 @@ type ChatMore struct {
 	// Calls are filed with what went in and out, and read without.
 	Calls []fleetapi.ToolCallWhole `json:"-"`
 	Did   []fleetapi.ToolCall      `json:"calls,omitempty"`
+	// Asks is the question that the message has, Said its words without it.
+	Asks *fleetapi.ChatQuestion `json:"asks,omitempty"`
+	Said string                 `json:"said,omitempty"`
+	Over *ChatOver              `json:"over,omitempty"` // of Asks
+	// Answers is the question that this message answers. Ends has it filed with the one that asks.
+	Answers string    `json:"answers,omitempty"`
+	Ends    *ChatOver `json:"-"`
+}
+
+// ChatOver is what became of a question that a message asks.
+type ChatOver struct {
+	ID       string      `json:"id"`
+	Message  int64       `json:"message"` // that asks it
+	Answered bool        `json:"answered,omitempty"`
+	By       *who.Person `json:"by,omitempty"`
+	Answer   string      `json:"answer,omitempty"`
 }
 
 // ChatStopped is who stopped an answer, and when.
@@ -105,6 +156,12 @@ func (db *DB) ChatAsked(login, scope, id string) (*ChatAsk, error) {
 	return &a, err
 }
 
+// NoteAsk files what came of a request that has no chat of this ledger's.
+func (db *DB) NoteAsk(a ChatAsk) error {
+	_, err := db.sql.Exec(`INSERT OR IGNORE INTO agent_chat_asks(login, scope, id, sum, chat, message) VALUES(lower(?),?,?,?,?,?)`, a.Login, a.Scope, a.ID, a.Sum, a.Chat, a.Message)
+	return err
+}
+
 // AddChat files a new chat, with its first message and its request's id if
 // there are any, and answers its number.
 func (db *DB) AddChat(id, owner string, state func(msg int64) any, add *ChatMessage, ask *ChatAsk) (n int64, err error) {
@@ -153,6 +210,20 @@ func (db *DB) fileChat(id string, owner *string, state func(msg int64) any, add 
 		}
 		if err := fileCalls(tx, id, msg, add.More.Calls); err != nil {
 			return 0, err
+		}
+		if o := add.More.Ends; o != nil {
+			b, err := json.Marshal(o)
+			if err != nil {
+				return 0, err
+			}
+			if _, err := tx.Exec(`UPDATE agent_chat_messages SET more=json_set(more, '$.over', json(?)) WHERE chat=? AND id=? AND more<>''`, string(b), id, o.Message); err != nil {
+				return 0, err
+			}
+		}
+		if add.Role == fleetapi.TurnUser && add.By != nil && add.By.Login != "" { // who writes has read what is there
+			if _, err := tx.Exec(readUpto, id, add.By.Login, msg); err != nil {
+				return 0, err
+			}
 		}
 	}
 	b, err := json.Marshal(state(msg))
@@ -218,7 +289,7 @@ func (db *DB) ClearChat(id string, state any) error {
 	if _, err := tx.Exec(`UPDATE agent_chats SET state=? WHERE id=?`, string(b), id); err != nil {
 		return err
 	}
-	for _, t := range []string{"agent_chat_messages", "agent_chat_calls"} {
+	for _, t := range []string{"agent_chat_messages", "agent_chat_calls", "agent_chat_reads"} {
 		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE chat=?`, id); err != nil {
 			return err
 		}

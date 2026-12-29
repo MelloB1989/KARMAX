@@ -120,10 +120,14 @@ not be delivered the session still runs, and `warning` says why.
 curl -d '{"title":"Fix the build","dir":"/srv/projects/app","model":"opus","text":"Why does the build fail?"}' $F/v1/chat/sessions
 ```
 
+**The list** is in the order the sessions were started; `?order=newest` has the last spoken in first. `state` says in one word what a session is
+about: `working` (what waits for an agent too), `asking`, `waiting` (for the person), `sleeping` or `ended`; `last` is its last line.
+
 **Answer** what a session asks with Claude Code's AskUserQuestion. A question is
 `{"id":"…","questions":[{"header":"…","text":"…","multi":false,"options":[{"label":"…","about":"…"}]}]}`; the answer has
 one entry for each of its questions, in their order: the labels chosen, or `text` for one's own words (at most 2000
 bytes; line breaks become spaces), and for a `multi` one both. The open question is `question` in **One session**.
+For a dialog of one question `choice`, a label, or `text` may stand in place of `answers`.
 
 ```sh
 curl -d '{"question":"toolu_0123","answers":[{"choices":["Blue"]},{"choices":["Cheese","Basil"],"text":"and nuts"}]}' \
@@ -156,6 +160,9 @@ curl -X POST $F/v1/chat/sessions/chat-0123456789abcdef/stop
   comes behind it. With no words of its own its text is `(Stopped.)`: show the mark, and not that text.
 - A message that Claude Code itself holds already (typed at its terminal while it worked) is what it does next.
 - A client that does not know `stopped` shows such a message as any other.
+
+**Once.** With an `id` of the client's own (`[a-z0-9-]`, 8 to 64) a start here is made once, also over a restart of fleetd: sent again with the
+same body it answers with the session that is there. 409: the id was used for another request, or that session has ended.
 
 **A session of the desk.** It takes `desk.create`. `GET /v1/chat/folders` has the folders you may choose by name (those of
 the entry's `dirs`, and what is right below them), each with the `models` that may be named there (and in `may`, once Claude Code has said them, their labels and efforts;
@@ -458,6 +465,42 @@ curl -d '{"profile":"helpdesk","subject":"order:17","text":"Where is it?","id":"
 curl -X PATCH -d '{"subject":"order:17"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567
 ```
 
+**Several chats.** A chat without a subject counts as one subject too, so with `per_subject: 1` a start without one goes on in the chat
+that is there. `"new": true` starts one of its own beside it, up to the group's `open` (429 beyond it). Without `title` a chat is called by
+the first words of its first message, at most 60 characters. Whoever may write there renames it, one line of at most 200 bytes:
+
+```sh
+curl -d '{"profile":"helpdesk","new":true,"text":"Where are prices rounded?","id":"3f0c9a52-new1"}' $F/v1/chat/sessions
+# {"id":"agent-…","title":"Where are prices rounded?",…,"state":"working","message":"42"}
+curl -X PATCH -d '{"title":"Prices"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567
+```
+
+`message` is the id of the first message, good for `/stream?after=`.
+
+**Read.** `unread` in the list is how many answers came after what you have read. A client says so with the id of the last message it
+showed; it never goes back, and who writes has read what is there. It is missing in a chat you never read or wrote in.
+
+```sh
+curl -d '{"upto":"43"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567/read
+# {"ok":true}
+```
+
+**Questions.** An agent asks with choices by the tool `mcp__fleet__ask`, which every profile has: a `question` (at most 1000 characters),
+maybe a `header` (30) and `multi`, and 2 to 6 `choices`, each with a `label` (80), maybe `about` (200), and one of them maybe `suggested` with
+`why` (160). It asks once in a turn and then ends it; the answer is the person's next message. All that it writes in that turn, before and
+after the call, stands above the question, up to 64 KB, so it does not matter where the call stands.
+
+- The chat's `status` is `asking` until it is answered. The question comes as the event `question`, again at the start of each stream, and as
+  `question` in **One session**, in the form of **Answer** above. An option may have `"suggested": true` and `"why": "…"`: show it, and choose
+  nothing by yourself for it.
+- Answer with `POST …/answer`, `{"question":"q-43-0","choice":"Blue"}` or `{"question":"q-43-0","text":"neither"}`; `answers` as above for a `multi`
+  one. The first answer counts: another is a 409 that says who answered what. A plain message is an answer too.
+- In all clients it is over with the event `{"id":"q-43-0","answered":true,"by":{…},"answer":"Blue"}`, or `"closed": true` when the chat ended.
+- In `/messages` the agent's message has `question`, with `answered`, `by` and `answer` or `closed`, and `said`, its words without the question. Its
+  `text` has the question and the choices in plain words, for a client that knows none of this. The answer is a message with
+  `answers`, the question's id.
+- A question that comes when the person has written on already is `closed`: what they wrote is answered next.
+
 **Model and effort.** Where the group has `models` for it, the chat's `settings.may` lists what its owner can switch to, and this does, from the next answer on:
 
 ```sh
@@ -474,6 +517,7 @@ One of the two may be left out; a new model keeps the effort if it has it. 400 s
 | `paused` | a message waits for something else; `why` says what: the agent's account is held back for its quota, the agent is not up, the login has had its answers of the day, or Claude's servers are busy |
 | `starting`, `working` | the agent is at the answer; `why` is there when its account is held back or it is not up |
 | `idle` | nothing waits |
+| `asking` | the agent asked with choices, and nobody answered yet |
 | `asleep` | quiet for the profile's `idle` time, in a profile that keeps chats ([FLEET-ACCESS.md](FLEET-ACCESS.md)): no agent has it, and it does not count as open. A new message wakes it, on any agent, with all that was said and done |
 | `ended` | over: by `DELETE`, or after the profile's `idle` time, or its `keep` time where it keeps chats. Its messages stay readable to its owner |
 
@@ -707,3 +751,11 @@ as the newer ones are decided, and the operator has them in their own app.
 **Notifications:** a new one is told once to each person who may decide it, as an `approval` with the link
 `/approvals/{id}` (see [Notifications](FLEET-ACCESS.md#notifications)). For one of the assistant's the text is only "The
 assistant waits for an approval", with nothing of what it is about.
+
+## Older clients
+
+Fields and events are only added, and a client must pass over those it does not know. One made before these sees a stopped answer
+as any other, a question as text that a plain message answers, and tools as before. These it passes over: `stopped`, `call`, `calls`, `question`, `said`
+and `answers` of a message; `ended` beside `messages`; `state`, `unread` and `message` of a session; `stop` in `can`; `call` in the event `tool`;
+`suggested` and `why` of an option. A start without `new` and a list without `order` are as they were. `asking` as the status of an
+agent's chat is new there, and known from sessions here.

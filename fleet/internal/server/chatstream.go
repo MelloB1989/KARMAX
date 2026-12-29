@@ -252,6 +252,7 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 		return streamed{}, nil
 	}
 	thinks := false // as last told
+	asked := ""     // the question that was told of, and is open
 	look := time.NewTicker(streamLook)
 	defer look.Stop()
 	for {
@@ -285,6 +286,20 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 		is, there := m.Get(x.ID)
 		if !there { // it was removed
 			return streamed{}, nil
+		}
+		if asked != "" && (is.Asking == nil || is.Asking.ID != asked || !is.Ended.IsZero()) {
+			over := fleetapi.ChatQuestionOver{ID: asked, Closed: true}
+			if o := is.Asked; o != nil && o.ID == asked && o.Answered {
+				over = fleetapi.ChatQuestionOver{ID: asked, Answered: true, By: chatBy(o.By), Answer: o.Answer}
+			}
+			if asked = ""; e.send(fleetapi.EventQuestion, "", over) != nil {
+				return streamed{}, nil
+			}
+		}
+		if q := openQuestion(is); q != nil && q.ID != asked {
+			if asked = q.ID; e.send(fleetapi.EventQuestion, "", q) != nil {
+				return streamed{}, nil
+			}
 		}
 		if e.is(fleetapi.ChatStatus{Status: status, Since: is.StatusSince(status), Why: why, Place: place}) != nil {
 			return streamed{}, nil
@@ -718,6 +733,14 @@ func agentMessage(x agentchat.Chat, y ledger.ChatMessage) fleetapi.ChatMessage {
 	if x.Waiting(y) {
 		msg.State = fleetapi.ChatWaiting
 	}
-	msg.Stopped, msg.Calls = stoppedOf(y.More.Stopped), y.More.Did
+	msg.Stopped, msg.Calls, msg.Answers = stoppedOf(y.More.Stopped), y.More.Did, y.More.Answers
+	if q := y.More.Asks; q != nil {
+		msg.Said, msg.Question = y.More.Said, &fleetapi.ChatAsked{ChatQuestion: *q}
+		if o := y.More.Over; o != nil {
+			msg.Question.Answered, msg.Question.Closed, msg.Question.By, msg.Question.Answer = o.Answered, !o.Answered, chatBy(o.By), o.Answer
+		} else {
+			msg.Question.Closed = !x.Ended.IsZero()
+		}
+	}
 	return msg
 }

@@ -372,7 +372,11 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		undone, err := queue.undone(c.login)
-		return fleetapi.ChatList{Sessions: ac.sessions(r.Context(), d, c, chatSeen(c, l.Sessions)...), Undone: undone}, err
+		if err != nil {
+			return nil, err
+		}
+		out := fleetapi.ChatList{Sessions: ac.sessions(r.Context(), d, c, chatSeen(c, l.Sessions)...), Undone: undone}
+		return out, listOrder(r, out.Sessions)
 	})
 	handle("GET "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatView)
@@ -398,91 +402,90 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := chatBody(w, r, &in); err != nil {
 			return nil, err
 		}
-		if in.ID != "" { // it would be done twice: only a message to a session here has one
-			return nil, badRequest{errors.New("id is for chats with a fleet agent (profile): a session here takes none")}
-		}
-		if err := chatText(in.Text); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(in.Dir) == "" && in.Folder == "" {
-			return nil, badRequest{errors.New("dir is required, the folder Claude Code starts in; or profile, for a chat with a fleet agent")}
-		}
-		if (in.Name != "" || in.Folder != "") && (c.admin || c.given(allow.DeskCreate)) { // to anybody else it says nothing
-			return deskStart(r, d, in, files)
-		}
-		command := chatCommand
-		if in.Model != "" {
-			if !chatModel.MatchString(in.Model) {
-				return nil, badRequest{fmt.Errorf("model %q: want a model's name or alias: letters, digits, . _ and -", in.Model)}
+		return startOnce(r, d, files, c, in, func(r *http.Request, id string) (any, error) {
+			if err := chatText(in.Text); err != nil {
+				return nil, err
 			}
-			command += " --model " + in.Model
-		}
-		// The body took its time: who may do what is read again, here and right before the start and the message.
-		if c, err = chatNow(r); err != nil {
-			return nil, err
-		}
-		dir, user, by, err := c.start(in.Dir)
-		if err != nil {
-			return nil, err
-		}
-		with, err := files.take(r, attach.At{}, in.Files)
-		if err != nil {
-			return nil, err
-		}
-		still := func() error {
-			now, err := chatNow(r)
+			if strings.TrimSpace(in.Dir) == "" && in.Folder == "" {
+				return nil, badRequest{errors.New("dir is required, the folder Claude Code starts in; or profile, for a chat with a fleet agent")}
+			}
+			if (in.Name != "" || in.Folder != "") && (c.admin || c.given(allow.DeskCreate)) { // to anybody else it says nothing
+				return deskStart(r, d, in, files)
+			}
+			command := chatCommand
+			if in.Model != "" {
+				if !chatModel.MatchString(in.Model) {
+					return nil, badRequest{fmt.Errorf("model %q: want a model's name or alias: letters, digits, . _ and -", in.Model)}
+				}
+				command += " --model " + in.Model
+			}
+			// The body took its time: who may do what is read again, here and right before the start and the message.
+			if c, err = chatNow(r); err != nil {
+				return nil, err
+			}
+			dir, user, by, err := c.start(in.Dir)
 			if err != nil {
+				return nil, err
+			}
+			with, err := files.take(r, attach.At{}, in.Files)
+			if err != nil {
+				return nil, err
+			}
+			still := func() error {
+				now, err := chatNow(r)
+				if err != nil {
+					return err
+				}
+				d, u, _, err := now.start(in.Dir)
+				if err == nil && (d != dir || u != user || now.admin != c.admin) {
+					err = conflict{errors.New("dir, or what your groups say of it, changed meanwhile: try again")}
+				}
 				return err
 			}
-			d, u, _, err := now.start(in.Dir)
-			if err == nil && (d != dir || u != user || now.admin != c.admin) {
-				err = conflict{errors.New("dir, or what your groups say of it, changed meanwhile: try again")}
-			}
-			return err
-		}
-		s, err := func() (fleetapi.DeskSession, error) {
-			turn, _ := creating.LoadOrStore(strings.ToLower(c.login), make(chan struct{}, 1))
-			select {
-			case turn.(chan struct{}) <- struct{}{}:
-				defer func() { <-turn.(chan struct{}) }()
-			case <-r.Context().Done():
-				return fleetapi.DeskSession{}, because(r.Context(), r.Context().Err())
-			}
-			if !c.admin {
-				l, err := d.Changes(r.Context(), "", 0)
-				if err != nil {
-					return fleetapi.DeskSession{}, err
+			s, err := func() (fleetapi.DeskSession, error) {
+				turn, _ := creating.LoadOrStore(strings.ToLower(c.login), make(chan struct{}, 1))
+				select {
+				case turn.(chan struct{}) <- struct{}{}:
+					defer func() { <-turn.(chan struct{}) }()
+				case <-r.Context().Done():
+					return fleetapi.DeskSession{}, because(r.Context(), r.Context().Err())
 				}
-				open := 0
-				for _, s := range l.Sessions {
-					if strings.EqualFold(s.Owner, c.login) {
-						open++
+				if !c.admin {
+					l, err := d.Changes(r.Context(), "", 0)
+					if err != nil {
+						return fleetapi.DeskSession{}, err
+					}
+					open := 0
+					for _, s := range l.Sessions {
+						if strings.EqualFold(s.Owner, c.login) {
+							open++
+						}
+					}
+					if open >= fleetapi.ChatMaxOpen {
+						return fleetapi.DeskSession{}, tooMany{fmt.Errorf("%s has %d chat sessions, the most there may be: delete one first", c.login, open)}
 					}
 				}
-				if open >= fleetapi.ChatMaxOpen {
-					return fleetapi.DeskSession{}, tooMany{fmt.Errorf("%s has %d chat sessions, the most there may be: delete one first", c.login, open)}
+				// A name of its own, never used again, is the id: a folder's name would pass to the next session there.
+				return d.Create(context.WithoutCancel(r.Context()), fleetapi.DeskCreate{Name: "chat-" + id, Dir: dir, Command: command,
+					Label: in.Title, User: user, Owner: c.login, Device: callerOf(r).StableID, Groups: by, Ready: still})
+			}()
+			if err != nil {
+				return nil, err
+			}
+			chatLog("chat: %q started session %s", c.login, s.Name)
+			s.Owner = c.login
+			out := chatView(s)
+			out.Can = c.can(s)
+			if strings.TrimSpace(in.Text) != "" || len(with) > 0 {
+				if err := files.give(r, d, s, c.who, in.Text, with, still); err != nil {
+					chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
+					out.Warning = firstUnsaid(r, err)
+				} else {
+					out.Status, out.State = fleetapi.ChatWorking, fleetapi.ChatWorking
 				}
 			}
-			// A name of its own, never used again, is the id: a folder's name would pass to the next session there.
-			return d.Create(context.WithoutCancel(r.Context()), fleetapi.DeskCreate{Name: "chat-" + chatID(), Dir: dir, Command: command,
-				Label: in.Title, User: user, Owner: c.login, Device: callerOf(r).StableID, Groups: by, Ready: still})
-		}()
-		if err != nil {
-			return nil, err
-		}
-		chatLog("chat: %q started session %s", c.login, s.Name)
-		s.Owner = c.login
-		out := chatView(s)
-		out.Can = c.can(s)
-		if strings.TrimSpace(in.Text) != "" || len(with) > 0 {
-			if err := files.give(r, d, s, c.who, in.Text, with, still); err != nil {
-				chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
-				out.Warning = firstUnsaid(r, err)
-			} else {
-				out.Status = fleetapi.ChatWorking
-			}
-		}
-		return out, nil
+			return out, nil
+		})
 	})
 	handle("GET "+one+fleetapi.PathChatMessages, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		wait, err := intParam(r, "wait")
@@ -628,6 +631,7 @@ func chatView(s fleetapi.DeskSession) fleetapi.ChatSession {
 			out.Model = f[i+1]
 		}
 	}
+	out.State = fleetapi.StateOf(out.Status)
 	return out
 }
 

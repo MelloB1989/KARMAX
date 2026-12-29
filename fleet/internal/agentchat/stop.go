@@ -143,6 +143,13 @@ func (r *reader) said() string {
 		last = last[:max(0, r.had.safe(r.from+last)-len(r.from))]
 		last = last[:keys(r.keys).safe(last)]
 	}
+	return r.with(last)
+}
+
+// whole is all the words of a turn that ended by itself, in order.
+func (r *reader) whole() string { return r.with(r.text) }
+
+func (r *reader) with(last string) string {
 	all := r.gone
 	if strings.TrimSpace(last) != "" {
 		all = append(all[:len(all):len(all)], last)
