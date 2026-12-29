@@ -90,6 +90,8 @@ type schedState struct {
 	stuck   map[string]time.Time // host/job: when the sweep last failed to remove its files
 	named   map[string]time.Time // host/job: when the log last said that its files stay
 	prev    sched.Episodes
+	past    sched.Past        // what the last placement went by, and the hosts it kept
+	why     map[string]string // why each queued job waits, as of the last placement
 	misses  sched.Misses
 	sent    map[string]bool // alert keys already sent
 	wg      sync.WaitGroup
@@ -175,7 +177,7 @@ func (f *Fleet) buildHost(name string) (sched.Host, sched.Config, bool) {
 		return sched.Host{}, sched.Config{}, false
 	}
 	h := sched.Host{Name: name, Exec: bh.Exec, CPU: bh.Capacity.CPU, MemMB: gbToMB(bh.Capacity.MemGB),
-		DiskMB: gbToMB(bh.Capacity.DiskGB), Disabled: bh.Disabled}
+		DiskMB: gbToMB(bh.Capacity.DiskGB), MaxJobs: bh.Capacity.MaxJobs, Disabled: bh.Disabled}
 	if t, ok := f.temps.get(name); ok {
 		h.Until = t.until
 	}
@@ -202,7 +204,7 @@ func toSched(j ledger.Job) sched.Job {
 	if !j.Public {
 		labels = map[string]string{privateLabel: "yes"}
 	}
-	return sched.Job{ID: j.ID, Task: j.Task, Agent: j.Agent, Kind: j.Kind,
+	return sched.Job{ID: j.ID, Task: j.Task, Project: j.Project, Agent: j.Agent, Kind: j.Kind,
 		Ask:     sched.Ask{CPU: j.CPU, MemMB: gbToMB(j.MemGB), DiskMB: gbToMB(j.DiskGB), Timeout: j.Timeout, Labels: labels},
 		Cmd:     jobArgv(j.Cmd, j.Artifacts),
 		Secrets: secretNames(j.Secrets), Queued: j.Queued, Started: j.Started, Finished: j.Ended, Host: j.Host, State: st}
@@ -525,8 +527,15 @@ func (f *Fleet) JobBoard(q fleetapi.JobQuery) (*fleetapi.JobBoard, error) {
 	if err != nil {
 		f.Log("redact: %v", err)
 	}
+	s.mu.Lock()
+	why := s.why // never written to once it is there
+	s.mu.Unlock()
 	for _, j := range jobs {
-		board.Jobs = append(board.Jobs, apiJob(j, red))
+		a := apiJob(j, red)
+		if j.State == ledger.JobQueued {
+			a.Why = why[j.ID]
+		}
+		board.Jobs = append(board.Jobs, a)
 	}
 	return board, nil
 }
@@ -1209,11 +1218,22 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 		}
 	}
 	if len(queue) == 0 {
+		f.waits(sched.Past{}, nil)
 		return
 	}
 	sc := f.schedConfig()
 	hosts := f.placeHosts(now)
-	plan := sched.Place(sc, hosts, active, queue, now)
+	past := f.jobPast(queue)
+	f.setUsual(active, byID)
+	f.setUsual(queue, byID)
+	plan := sched.Place(sc, hosts, active, queue, past, now)
+	why := map[string]string{}
+	for _, u := range append(plan.Waiting, plan.NeverFits...) {
+		why[u.Job] = u.Reason
+	}
+	f.saveKeeps(past.Keeps, plan.Keeps)
+	past.Keeps = plan.Keeps
+	defer func() { f.waits(past, why) }()
 	placed := map[string]bool{}
 	for _, p := range plan.Placed {
 		if f.placeJob(byID[p.Job], p.Host, perHost, now) {
@@ -1253,7 +1273,7 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 		return
 	}
 	up := map[string]bool{}
-	for _, p := range sched.Place(sc, hosts, active, queue, now).Placed {
+	for _, p := range sched.Place(sc, hosts, active, queue, past, now).Placed {
 		if !asleep[p.Host] || dead[p.Host] { // one with jobs was asked to wake above, and takes more once it was looked at
 			continue
 		}
@@ -1270,14 +1290,70 @@ func (f *Fleet) placeJobs(ctx context.Context, jobs []ledger.Job, now time.Time)
 		}
 		if ok {
 			f.placeJob(byID[p.Job], p.Host, perHost, now)
+		} else {
+			why[p.Job] = "waits for " + p.Host + " to wake"
 		}
 	}
+}
+
+// jobPast is what placement needs to know of earlier rounds. It comes from the ledger, so a restart changes nothing.
+func (f *Fleet) jobPast(queue []sched.Job) sched.Past {
+	past := sched.Past{Served: map[string]time.Time{}}
+	for _, j := range queue {
+		if _, ok := past.Served[j.Project]; ok || j.Project == "" {
+			continue
+		}
+		at, err := f.db.LastJobStart(j.Project)
+		if err != nil {
+			f.Log("ledger: last job of %s: %v", j.Project, err)
+		}
+		past.Served[j.Project] = at
+	}
+	ks, err := f.db.JobKeeps()
+	if err != nil {
+		f.Log("ledger: kept build hosts: %v", err)
+	}
+	for _, k := range ks {
+		past.Keeps = append(past.Keeps, sched.Keep(k))
+	}
+	return past
+}
+
+// setUsual fills in how long each job usually takes.
+func (f *Fleet) setUsual(js []sched.Job, byID map[string]ledger.Job) {
+	for i := range js {
+		d, err := f.db.UsualJobTime(byID[js[i].ID])
+		if err != nil {
+			f.Log("ledger: usual time of job %s: %v", js[i].ID, err)
+		}
+		js[i].Usual = d
+	}
+}
+
+// saveKeeps writes the kept build hosts to the ledger when they changed.
+func (f *Fleet) saveKeeps(was, is []sched.Keep) {
+	if slices.EqualFunc(was, is, func(a, b sched.Keep) bool { return a.Job == b.Job && a.Host == b.Host && a.Since.Equal(b.Since) }) {
+		return
+	}
+	ks := make([]ledger.JobKeep, 0, len(is))
+	for _, k := range is {
+		ks = append(ks, ledger.JobKeep(k))
+	}
+	if err := f.db.SetJobKeeps(ks); err != nil {
+		f.Log("ledger: kept build hosts: %v", err)
+	}
+}
+
+// waits remembers what the last placement went by and why it left jobs in the queue.
+func (f *Fleet) waits(past sched.Past, why map[string]string) {
+	f.sched.mu.Lock()
+	f.sched.past, f.sched.why = past, why
+	f.sched.mu.Unlock()
 }
 
 // placeJob starts a queued job on host, unless the host is at capacity.max_jobs
 // or the job has moved on; it reports whether it did.
 func (f *Fleet) placeJob(j ledger.Job, host string, perHost map[string]int, now time.Time) bool {
-	// sched has no per-host job cap; a placement past capacity.max_jobs waits.
 	f.temps.mu.RLock() // a host that starts to drain waits for this placement, or this one sees it drain
 	defer f.temps.mu.RUnlock()
 	bh, ok := f.cfg.BuildHosts[host]
@@ -1355,7 +1431,7 @@ func (f *Fleet) capacityAlerts(ctx context.Context, jobs []ledger.Job, now time.
 	sc := f.schedConfig()
 	hosts := f.placeHosts(now)
 	s.mu.Lock()
-	alerts, next := sched.Pressure(sc, hosts, active, queue, now, s.prev)
+	alerts, next := sched.Pressure(sc, hosts, active, queue, s.past, now, s.prev)
 	s.prev = next
 	s.mu.Unlock()
 	var overloaded string
