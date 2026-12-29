@@ -85,6 +85,9 @@ func (m *Manager) ask(c Chat, args []string) string {
 	if err != nil {
 		return "Not asked: " + err.Error() + "."
 	}
+	if m.hasSecret(c.ID, q) { // it goes by the tool, and not by the look at the turn's answer
+		return "Not asked: it has a secret in it, or what looks like one. Ask without it."
+	}
 	told := "Not asked: this turn is over."
 	m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
 		if x.Turn.Ask != nil {
@@ -96,6 +99,24 @@ func (m *Manager) ask(c Chat, args []string) string {
 		return nil
 	})
 	return told
+}
+
+// hasSecret says that a question shows a secret that the chat was lent, one
+// that fleetd holds, or what looks like one; also when that cannot be told now.
+func (m *Manager) hasSecret(chat string, q *fleetapi.ChatQuestion) bool {
+	lent, mask := m.keysOf(chat), m.masker()
+	for _, p := range q.Questions {
+		all := []string{p.Header, p.Text}
+		for _, o := range p.Options {
+			all = append(all, o.Label, o.About, o.Why)
+		}
+		for _, s := range all {
+			if s != "" && (lent.in(s) || mask(s) != s) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func readAsk(s string) (*fleetapi.ChatQuestion, error) {

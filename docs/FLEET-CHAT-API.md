@@ -488,7 +488,8 @@ curl -d '{"upto":"43"}' $F/v1/chat/sessions/agent-0123456789abcdef01234567/read
 **Questions.** An agent asks with choices by the tool `mcp__fleet__ask`, which every profile has: a `question` (at most 1000 characters),
 maybe a `header` (30) and `multi`, and 2 to 6 `choices`, each with a `label` (80), maybe `about` (200), and one of them maybe `suggested` with
 `why` (160). It asks once in a turn and then ends it; the answer is the person's next message. All that it writes in that turn, before and
-after the call, stands above the question, up to 64 KB, so it does not matter where the call stands.
+after the call, stands above the question, up to 64 KB, so it does not matter where the call stands. A question with a secret in it, or what looks
+like one, is not asked: the agent is told so.
 
 - The chat's `status` is `asking` until it is answered. The question comes as the event `question`, again at the start of each stream, and as
   `question` in **One session**, in the form of **Answer** above. An option may have `"suggested": true` and `"why": "…"`: show it, and choose

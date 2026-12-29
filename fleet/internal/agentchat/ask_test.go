@@ -185,3 +185,31 @@ func TestTheCallOfAQuestion(t *testing.T) {
 		t.Errorf("%s %q %v", list, brief, err)
 	}
 }
+
+// A question goes out by the tool's call: a secret in any of its texts stops it there.
+func TestAQuestionShowsNoSecret(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.Mask = func() (func(string) string, error) {
+		return func(s string) string { return strings.ReplaceAll(s, "held-value", "(blank)") }, nil
+	}
+	id := r.open("ada", "one")
+	r.step(2)
+	c, _ := r.Get(id)
+	r.mu.Lock()
+	r.lent = map[string]lent{id: {turn: c.Turn.key(), keys: forms(`lent "quoted" words`)}}
+	r.mu.Unlock()
+	for _, secret := range []string{`lent \"quoted\" words`, "held-value"} {
+		for _, at := range []string{"Which blue?", "Colour", "Navy", "as the logo", "the shop has it"} {
+			if s := r.asksNow(id, strings.Replace(blue, at, secret, 1)); !strings.HasPrefix(s, "Not asked: it has a secret") {
+				t.Errorf("%s for %q: %s", secret, at, s)
+			}
+		}
+	}
+	if c, _ := r.Get(id); c.Turn.Ask != nil {
+		t.Errorf("it is asked: %+v", c.Turn.Ask)
+	}
+	if s := r.asksNow(id, blue); !strings.HasPrefix(s, "Asked.") {
+		t.Errorf("without one: %s", s)
+	}
+}
