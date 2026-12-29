@@ -17,6 +17,7 @@ import (
 const (
 	mostRecord = 200
 	mostOpen   = 20 // requests of one devpod at once
+	wipeWait   = 2 * time.Second
 )
 
 // Broker asks a chat's owner for access and passes the answer on. The values
@@ -43,7 +44,12 @@ type chat struct {
 	open    map[string]*ask
 	record  []devpods.Record // the oldest first
 	links   map[chan struct{}]bool
-	wipes   int
+	away    time.Time // since when no client is connected, zero while one is
+	// Wipes that were ordered, and those that the devpod has confirmed. The first
+	// is ordered for every chat: fleetd may have been restarted before the devpod
+	// had the last one.
+	wipes, wiped uint64
+	confirmed    chan struct{} // closed, and another made, when wiped rises
 }
 
 type client struct{ device string }
@@ -57,7 +63,7 @@ type ask struct {
 	reason string
 	values Values
 	until  time.Time
-	wipes  int // the chat's, when it was answered
+	wipes  uint64 // the chat's, when it was answered
 }
 
 // New makes a Broker. record is called for each request that is over and each
@@ -70,7 +76,8 @@ func New(now func() time.Time, record func(chat string, r devpods.Record)) *Brok
 func (b *Broker) chat(id string) *chat {
 	c := b.chats[id]
 	if c == nil {
-		c = &chat{clients: map[*client]bool{}, open: map[string]*ask{}, links: map[chan struct{}]bool{}}
+		c = &chat{clients: map[*client]bool{}, open: map[string]*ask{}, links: map[chan struct{}]bool{},
+			away: b.now(), wipes: 1, confirmed: make(chan struct{})}
 		b.chats[id] = c
 	}
 	return c
@@ -105,13 +112,14 @@ func (b *Broker) Connect(id, login, device string) (close func()) {
 	defer b.mu.Unlock()
 	c, cl := b.chat(id), &client{device}
 	c.clients[cl] = true
+	c.away = time.Time{}
 	c.changed()
 	return sync.OnceFunc(func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		delete(c.clients, cl)
-		if len(c.clients) == 0 {
-			c.offer = nil
+		if len(c.clients) == 0 && c.away.IsZero() {
+			c.offer, c.away = nil, b.now()
 		}
 		c.changed()
 	})
@@ -193,7 +201,7 @@ func (b *Broker) ask(ctx context.Context, id, kind, name string) (*ask, error) {
 	case owner == "" || len(c.clients) == 0:
 		reason = "the person's own program is not connected to this chat, so nobody can be asked"
 	case o == nil:
-		if _, ok := Kinds[kind]; !ok || name != "" && !nameRule.MatchString(name) {
+		if !CanBe(kind, name) {
 			reason = "there is no such access"
 		} else {
 			reason = notOffered(kind, name)
@@ -311,18 +319,57 @@ func (b *Broker) answer(id string, device *string, askID string, answer devpods.
 	return a, &until, nil
 }
 
-// Wipe takes back all that was handed over, also what is on its way.
-func (b *Broker) Wipe(id string) {
+// Wipe takes back all that was handed over, also what is on its way. It gives
+// devpods.Wiped when the devpod has confirmed it, and devpods.Ordered if it has
+// not within wipeWait: then the order is the first thing that the next Link says.
+func (b *Broker) Wipe(id string) (how string) {
 	owner := b.owner(id)
 	b.mu.Lock()
 	c := b.chat(id)
 	c.wipes++
+	mine := c.wipes
 	c.changed()
 	b.mu.Unlock()
-	b.keep(id, devpods.Record{Time: b.now(), Login: owner, How: devpods.Wiped})
+	b.keep(id, devpods.Record{Time: b.now(), Login: owner, How: devpods.Ordered})
+
+	late := time.NewTimer(wipeWait)
+	defer late.Stop()
+	for {
+		b.mu.Lock()
+		done, next, reachable := c.wiped >= mine, c.confirmed, len(c.links) > 0
+		b.mu.Unlock()
+		switch {
+		case done:
+			return devpods.Wiped
+		case !reachable:
+			return devpods.Ordered
+		}
+		select {
+		case <-next:
+		case <-late.C:
+			return devpods.Ordered
+		}
+	}
 }
 
-// End forgets a chat whose devpod is destroyed.
+// confirm takes the devpod's word that it has done the wipes up to n.
+func (b *Broker) confirm(id string, c *chat, n uint64) {
+	b.mu.Lock()
+	news := n > c.wiped && n <= c.wipes
+	asked := news && n > 1 // the first is nobody's order
+	if news {
+		c.wiped = n
+		close(c.confirmed)
+		c.confirmed = make(chan struct{})
+	}
+	b.mu.Unlock()
+	if asked {
+		b.keep(id, devpods.Record{Time: b.now(), Login: b.owner(id), How: devpods.Wiped})
+	}
+}
+
+// End forgets a chat that has ended. One whose devpod alone is gone keeps its
+// clients and its offer for the next devpod.
 func (b *Broker) End(id string) {
 	owner := b.owner(id)
 	b.mu.Lock()

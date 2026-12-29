@@ -55,7 +55,9 @@ type server struct {
 	last    uint64 // the last request's id
 	pipe    net.Conn
 	client  bool        // one is connected, as fleetd said last
-	absent  *time.Timer // runs when none is
+	gone    time.Time   // since when none is
+	absent  *time.Timer // runs then
+	wiped   uint64      // the last wipe that this pipe ordered
 	config  string
 }
 
@@ -74,7 +76,7 @@ type flight struct {
 }
 
 func newServer(dir, self string) *server {
-	s := &server{dir: dir, self: self, masks: newMasks(), held: map[key]*held{}, flights: map[key]*flight{}}
+	s := &server{dir: dir, self: self, masks: newMasks(), held: map[key]*held{}, flights: map[key]*flight{}, gone: time.Now()}
 	s.away()
 	return s
 }
@@ -150,6 +152,7 @@ func (s *server) ask(conn net.Conn, r *bufio.Reader, q request) {
 		s.mu.Lock()
 		s.forget(key{q.Kind, q.Name})
 		s.mu.Unlock()
+		_, _ = fmt.Fprintln(conn, "ok") // only now may the next command ask
 	case "login":
 		s.mu.Lock()
 		login := slices.Clone(s.login)
@@ -185,6 +188,9 @@ func (f frames) Write(p []byte) (int, error) {
 // get gives the reply to one command as a line, which the caller overwrites.
 func (s *server) get(conn net.Conn, k key) []byte {
 	refuse := func(why string) []byte { return access.ReplyLine(0, access.Reply{Refuse: why}) }
+	if !access.CanBe(k.kind, k.name) {
+		return refuse("there is no such access")
+	}
 	s.mu.Lock()
 	if h := s.held[k]; h != nil && time.Now().Before(h.Until) {
 		defer s.mu.Unlock()
@@ -297,7 +303,7 @@ func (s *server) attach(conn net.Conn, r io.Reader) {
 		_ = s.pipe.Close()
 		s.refuseAll(noFleet)
 	}
-	s.pipe = conn
+	s.pipe, s.wiped = conn, 0
 	s.mu.Unlock()
 
 	buf := make([]byte, access.MostLine)
@@ -325,24 +331,28 @@ func (s *server) attach(conn net.Conn, r io.Reader) {
 	defer s.mu.Unlock()
 	if s.pipe == conn {
 		s.pipe = nil
-		s.client = false
 		s.refuseAll(noFleet)
-		s.away()
+		s.left(time.Now())
 	}
 }
 
 // take does what a line of fleetd says. s.mu is held.
 func (s *server) take(d access.Down) {
 	if d.State != nil {
-		if d.State.Wipe {
+		if n := d.State.Wipe; n != 0 && n != s.wiped {
 			s.wipe()
+			s.wiped = n
+			s.send(access.Up{Wiped: n})
 		}
-		s.client = d.State.Client
-		if s.client && s.absent != nil {
-			s.absent.Stop()
-			s.absent = nil
+		if d.State.Client {
+			s.client = true
+			if s.absent != nil {
+				s.absent.Stop()
+				s.absent = nil
+			}
+		} else {
+			s.left(d.State.Away)
 		}
-		s.away()
 		if err := s.writeConfig(d.State.Offer); err != nil {
 			fmt.Fprintln(os.Stderr, "devpod-link:", err)
 		}
@@ -371,13 +381,17 @@ func (s *server) keep(k key, f *flight, reply access.Reply) {
 	case len(reply.Values) == 0 || !reply.Until.After(now):
 		f.refuse = "the answer had expired"
 	}
+	for _, v := range reply.Values {
+		if f.refuse == "" && !s.masks.add(v) {
+			f.refuse = "the answer could not be masked"
+		}
+	}
 	if f.refuse != "" {
 		reply.Values.Wipe()
 		return
 	}
 	f.reply = access.Reply{Values: access.Values{}, Until: reply.Until}
 	for name, v := range reply.Values {
-		s.masks.add(v)
 		f.reply.Values[name] = slices.Clone(v)
 	}
 	s.forget(k)
@@ -408,14 +422,37 @@ func (s *server) wipe() {
 	}
 }
 
-// away starts the time after which all is wiped, if no client is connected and
-// it does not run yet. It is serve's own: it needs neither fleetd nor the pipe.
+// left says that no client is connected since then. The line that says so may
+// have waited in the pipe. A clock that differs from fleetd's never makes the
+// time longer. s.mu is held.
+func (s *server) left(since time.Time) {
+	if now := time.Now(); since.IsZero() || since.After(now) {
+		since = now
+	}
+	if s.client || since.Before(s.gone) {
+		s.gone = since
+	}
+	s.client = false
+	s.away()
+}
+
+// away has all wiped when no client was connected for devpods.WipeAfter. The
+// timer is serve's own: it needs neither fleetd nor the pipe. s.mu is held.
 func (s *server) away() {
-	if s.client || s.absent != nil {
+	if s.client {
+		return
+	}
+	if s.absent != nil {
+		s.absent.Stop()
+		s.absent = nil
+	}
+	in := time.Until(s.gone.Add(devpods.WipeAfter))
+	if in <= 0 {
+		s.wipe()
 		return
 	}
 	var t *time.Timer
-	t = time.AfterFunc(devpods.WipeAfter, func() {
+	t = time.AfterFunc(in, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.absent == t {
@@ -483,7 +520,7 @@ func (s *server) setLogin(login []byte) error {
 	var parsed any
 	if json.Unmarshal(login, &parsed) == nil {
 		secrets = findSecrets("", parsed, nil)
-	} else if bare := strings.TrimSpace(string(login)); len(bare) >= 16 && !strings.ContainsAny(bare, " \t\r\n\"\\") {
+	} else if bare := strings.TrimSpace(string(login)); len(bare) >= least && !strings.ContainsAny(bare, " \t\r\n\"\\") {
 		secrets = []string{bare}
 	}
 	if len(secrets) == 0 {
@@ -512,7 +549,7 @@ func findSecrets(name string, v any, found []string) []string {
 			found = findSecrets(name, in, found)
 		}
 	case string:
-		if len(v) >= 40 || len(v) >= 16 && secretField.MatchString(name) {
+		if len(v) >= 40 || len(v) >= least && secretField.MatchString(name) {
 			found = append(found, v)
 		}
 	}

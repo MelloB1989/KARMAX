@@ -40,14 +40,29 @@ func (m *masks) sum(b []byte) [32]byte {
 	return [32]byte(h.Sum(nil))
 }
 
-// add makes a value of at least 16 bytes known: as it is, URL-encoded, and in
-// base64, there also as a part of something longer, as in the header of basic
-// authentication.
-func (m *masks) add(v []byte) {
+// least is the shortest value that can be masked: a shorter one would hide
+// ordinary words too. access.Broker takes none from the person either.
+const least = 16
+
+// add makes a value known: as it is, URL-encoded, in hex, and in base64, there
+// also as a part of something longer, as in the header of basic authentication.
+// It is false for a value that is too short.
+func (m *masks) add(v []byte) bool {
+	if len(v) < least {
+		return false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.addOne(v)
 	m.addEscaped(v)
+	for _, digits := range []string{"0123456789abcdef", "0123456789ABCDEF"} {
+		out := make([]byte, 0, 2*len(v))
+		for _, c := range v {
+			out = append(out, digits[c>>4], digits[c&15])
+		}
+		m.addOne(out)
+		clear(out)
+	}
 	for before := range 3 {
 		// The characters that depend on v alone, whatever stands around it.
 		in := make([]byte, before+len(v))
@@ -62,6 +77,7 @@ func (m *masks) add(v []byte) {
 		}
 		clear(in)
 	}
+	return true
 }
 
 func (m *masks) addEscaped(v []byte) {

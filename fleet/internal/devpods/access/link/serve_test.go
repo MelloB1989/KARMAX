@@ -241,6 +241,151 @@ func TestWipedOnOrder(t *testing.T) {
 	})
 }
 
+func TestAWipeWithoutAPipeIsNotLost(t *testing.T) {
+	ann(t, func(w *world, _ func()) {
+		w.hand("a", "ann", token)
+		w.unlink["a"]()
+		synctest.Wait()
+		if how := w.Wipe("a"); how != devpods.Ordered || w.Access("a").Record[0].How != devpods.Ordered {
+			w.t.Fatal("it says that it is done:", how)
+		}
+		w.link("a")
+		synctest.Wait()
+		if w.holds("a") != 0 {
+			w.t.Fatal("still held")
+		}
+		if r := w.Access("a").Record; r[0].How != devpods.Wiped || r[1].How != devpods.Ordered {
+			w.t.Fatalf("%+v", r[:2])
+		}
+		w.hand("a", "ann", token)
+		_ = w.Offer("a", "ann", github)
+		synctest.Wait()
+		if w.holds("a") != 1 {
+			w.t.Fatal("the same wipe came twice")
+		}
+		if how := w.Wipe("a"); how != devpods.Wiped || w.holds("a") != 0 {
+			w.t.Fatal("not wiped at once:", how)
+		}
+	})
+}
+
+// slow is a pipe on which a line takes its time.
+type slow struct {
+	io.WriteCloser
+	by atomic.Int64
+}
+
+func (s *slow) Write(p []byte) (int, error) {
+	time.Sleep(time.Duration(s.by.Load()))
+	return s.WriteCloser.Write(p)
+}
+
+// failing is a pipe on which nothing arrives after the first line.
+type failing struct {
+	io.WriteCloser
+	lines int
+}
+
+func (f *failing) Write(p []byte) (int, error) {
+	if f.lines++; f.lines > 1 {
+		return 0, io.ErrClosedPipe
+	}
+	return f.WriteCloser.Write(p)
+}
+
+func TestAWipeThatCouldNotBeWrittenIsNotLost(t *testing.T) {
+	ann(t, func(w *world, _ func()) {
+		w.hand("a", "ann", token)
+		w.unlink["a"]()
+		synctest.Wait()
+		fleet, pod := net.Pipe()
+		w.links.Go(func() { _ = w.Link(context.Background(), "a", &failing{WriteCloser: fleet}, fleet) })
+		w.links.Go(func() { defer pod.Close(); w.pods["a"].attach(pod, pod) })
+		synctest.Wait()
+		if how := w.Wipe("a"); how != devpods.Ordered || w.holds("a") != 1 {
+			w.t.Fatal(how)
+		}
+		w.link("a")
+		synctest.Wait()
+		if w.holds("a") != 0 {
+			w.t.Fatal("still held")
+		}
+	})
+}
+
+func TestAfterARestartOfFleetdAllIsWiped(t *testing.T) {
+	ann(t, func(w *world, _ func()) {
+		w.hand("a", "ann", token)
+		w.unlink["a"]()
+		synctest.Wait()
+		again := access.New(time.Now, nil)
+		again.Owner = w.Owner
+		w.Broker = again
+		w.link("a")
+		synctest.Wait()
+		if w.holds("a") != 0 || len(w.Access("a").Record) != 0 {
+			w.t.Fatal("still held, or on record as somebody's order")
+		}
+	})
+}
+
+func TestTheTimeCountsFromWhenTheClientLeft(t *testing.T) {
+	ann(t, func(w *world, leave func()) {
+		w.hand("a", "ann", token)
+		w.unlink["a"]()
+		synctest.Wait()
+		fleet, pod := net.Pipe()
+		late := &slow{WriteCloser: fleet}
+		w.links.Go(func() { _ = w.Link(context.Background(), "a", late, fleet) })
+		w.links.Go(func() { defer pod.Close(); w.pods["a"].attach(pod, pod) })
+		synctest.Wait()
+		late.by.Store(int64(30 * time.Minute)) // the line waits in the pipe
+		leave()
+		time.Sleep(30*time.Minute - time.Second)
+		if w.holds("a") != 1 {
+			w.t.Fatal("the test is wrong: the line has arrived")
+		}
+		time.Sleep(2 * time.Second)
+		fleet.Close()
+		synctest.Wait()
+		if w.holds("a") != 0 {
+			w.t.Fatal("still held after 30 minutes without a client")
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		s := newServer(t.TempDir(), "x")
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.client = true
+		s.left(time.Now().Add(time.Hour)) // fleetd's clock is ahead
+		if !s.gone.Equal(time.Now()) {
+			t.Fatal(s.gone)
+		}
+		s.absent.Stop()
+	})
+}
+
+func TestANameThatNoneHasIsNotSent(t *testing.T) {
+	ann(t, func(w *world, _ func()) {
+		open := w.get("a", "github", "")
+		id := (<-w.asked).ID
+		for _, name := range []string{strings.Repeat("<", 1500), "a b", strings.Repeat("x", 129)} {
+			if r := <-w.get("a", "aws", name); r.Refuse != "there is no such access" {
+				w.t.Fatal(r.Refuse)
+			}
+		}
+		if r := <-w.get("a", strings.Repeat("<", 1500), ""); r.Refuse != "there is no such access" {
+			w.t.Fatal(r.Refuse)
+		}
+		if err := w.Answer("a", "ann", id, answer(token)); err != nil {
+			w.t.Fatal("the link was cut:", err)
+		}
+		if r := <-open; r.Values == nil {
+			w.t.Fatal(r.Refuse)
+		}
+	})
+}
+
 func TestAskedOnce(t *testing.T) {
 	ann(t, func(w *world, _ func()) {
 		var all []chan access.Reply

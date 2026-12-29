@@ -45,6 +45,12 @@ var (
 	setRule  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
+// CanBe says that there may be such an access at all, offered or not.
+func CanBe(kind, name string) bool {
+	_, ok := Kinds[kind]
+	return ok && (name == "" || nameRule.MatchString(name))
+}
+
 func checkOffer(offer []devpods.Offered) error {
 	if len(offer) > mostOffered {
 		return fmt.Errorf("%w: more than %d are offered", ErrBad, mostOffered)

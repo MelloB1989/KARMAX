@@ -369,7 +369,7 @@ func TestTheRecord(t *testing.T) {
 		}
 		f.Wipe("a")
 		all := f.Access("a")
-		if len(all.Record) != 200 || all.Record[0].How != devpods.Wiped || all.Record[1].Device != "pc1" {
+		if len(all.Record) != 200 || all.Record[0].How != devpods.Ordered || all.Record[1].Device != "pc1" {
 			t.Fatalf("%d records, the newest %+v", len(all.Record), all.Record[0])
 		}
 		out, _ := json.Marshal([]any{all, f.kept, f.events})

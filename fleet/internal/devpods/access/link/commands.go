@@ -248,7 +248,10 @@ func (c command) git(op string) error {
 		if err != nil {
 			return err
 		}
-		return conn.Close()
+		defer conn.Close()
+		if said, err := io.ReadAll(conn); err != nil || string(said) != "ok\n" {
+			return errors.New("the devpod's own program did not drop the token")
+		}
 	}
 	return nil
 }
