@@ -414,6 +414,7 @@ func TestReapingAndTheStartSweepCleanUpEverything(t *testing.T) {
 	}
 	hosts.jobFiles = []string{"j-old", "j-of-another-fleet", live.ID}
 	f.tickJobs(context.Background(), t0.Add(time.Second))
+	eventually(t, "the sweep of j-old", func() bool { return hosts.did("cleanup j-old") > 0 })
 	for _, step := range []string{"kill c-ghost", "cleanup j-ghost", "cleanup j-old"} {
 		if hosts.did(step) != 1 {
 			t.Errorf("no %q in %v", step, hosts.calls)

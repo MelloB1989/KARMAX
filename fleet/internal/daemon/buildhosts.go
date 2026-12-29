@@ -206,10 +206,10 @@ func (f *Fleet) AddHost(ctx context.Context, r fleetapi.HostRequest, now time.Ti
 func (s *schedState) forgetHost(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, m := range []map[string]time.Time{s.seen, s.failing, s.away} {
+	for _, m := range []map[string]time.Time{s.seen, s.failing, s.away, s.swept} {
 		delete(m, name)
 	}
-	for _, m := range []map[string]bool{s.down, s.stopped, s.swept} {
+	for _, m := range []map[string]bool{s.down, s.stopped} {
 		delete(m, name)
 	}
 	for _, m := range []map[string]hostNote{s.probe, s.sweep} {
