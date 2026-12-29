@@ -3,6 +3,8 @@ package config
 import (
 	"cmp"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -24,6 +26,26 @@ type Requests struct {
 	Expire time.Duration `yaml:"expire"`
 	// Chat sends requests to people's chats too, through KARMAX (karmax.asks); off unless set.
 	Chat bool `yaml:"chat"`
+	// ChatTo are the logins (or emails) of the only people whose chats get requests; empty is everybody.
+	ChatTo []string `yaml:"chat_to"`
+	// ChatGroup is when what is asked of all operators comes to their chats: later (default), when it is urgent or
+	// nobody answered for next_after, and then to one after the other; never; or now, to all at once.
+	ChatGroup string `yaml:"chat_group"`
+}
+
+// Values of Requests.ChatGroup.
+const (
+	ChatGroupLater = "later"
+	ChatGroupNever = "never"
+	ChatGroupNow   = "now"
+)
+
+// InChat says requests may go to a person's chat.
+func (r Requests) InChat(login, email string) bool {
+	return len(r.ChatTo) == 0 || slices.ContainsFunc(r.ChatTo, func(s string) bool {
+		s = strings.TrimSpace(s)
+		return strings.EqualFold(s, login) || strings.EqualFold(s, email)
+	})
 }
 
 // MostExpire is the longest deadline: the inbox keeps an item for 30 days.
@@ -34,6 +56,7 @@ func (r Requests) Filled() Requests {
 	r.NextAfter, r.OperatorsAfter = cmp.Or(r.NextAfter, time.Hour), cmp.Or(r.OperatorsAfter, 4*time.Hour)
 	r.QuietFrom, r.QuietTo = cmp.Or(r.QuietFrom, "21:00"), cmp.Or(r.QuietTo, "08:00")
 	r.DigestAt, r.Expire = cmp.Or(r.DigestAt, "09:00"), cmp.Or(r.Expire, 14*24*time.Hour)
+	r.ChatGroup = cmp.Or(r.ChatGroup, ChatGroupLater)
 	return r
 }
 
@@ -49,6 +72,12 @@ func (r Requests) check() error {
 	}
 	if r.NextAfter < time.Minute || r.OperatorsAfter < r.NextAfter {
 		return fmt.Errorf("requests: next_after %s and operators_after %s: want at least 1m, and the operators not before the next contact", r.NextAfter, r.OperatorsAfter)
+	}
+	if !slices.Contains([]string{ChatGroupLater, ChatGroupNever, ChatGroupNow}, r.ChatGroup) {
+		return fmt.Errorf("requests.chat_group %q: want later, never or now", r.ChatGroup)
+	}
+	if slices.ContainsFunc(r.ChatTo, func(s string) bool { return strings.TrimSpace(s) == "" }) {
+		return fmt.Errorf("requests.chat_to: an entry is empty: want logins") // an empty name would leave everybody out
 	}
 	if r.Expire < time.Hour || r.Expire > MostExpire {
 		return fmt.Errorf("requests.expire %s: want 1h to %s", r.Expire, MostExpire)

@@ -643,6 +643,9 @@ type KarmaxAsks struct {
 	// CallbackListen is the listener that takes the callback, the one KARMAX reaches: api (listen, the default), relay
 	// or tailnet; every other refuses it.
 	CallbackListen string `yaml:"callback_listen"`
+	// Login is the fleet's login of the operator whose chats KARMAX asks in. With requests.chat_to they get project
+	// approvals there only when it names them.
+	Login string `yaml:"login"`
 }
 
 // Thresholds is everything the reconciler decides on.
