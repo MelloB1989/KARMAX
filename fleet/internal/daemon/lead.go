@@ -186,7 +186,7 @@ func (f *Fleet) briefLeadSoon(ctx context.Context, p ledger.Project, note string
 			return
 		}
 		if lost(err) { // it would go wrong the next time too, and may have arrived wrong
-			f.wentAstray(ctx, fleetdAgent, p.Lead, err)
+			f.wentAstray(ctx, fleetdAgent, p.Lead, "", err)
 			return
 		}
 		select {

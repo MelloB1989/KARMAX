@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/agent"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/reconcile"
 )
@@ -260,6 +262,11 @@ func TestWhatALeadNeedsOfTheFleetGoesToTheOrchestrator(t *testing.T) {
 	if len(out.alerts) != 0 {
 		t.Fatalf("a person was told: %q", out.alerts)
 	}
+	for _, from := range []string{p.Lead, "operator", "cc-1", "agent-01"} {
+		if _, err := f.AskOfFleet(t.Context(), from, "no-such-project", "x", t0); err == nil {
+			t.Errorf("%s: a project that does not exist is taken", from)
+		}
+	}
 	f.cfg.Orchestrator.Name = ""
 	if _, err := f.AskOfFleet(t.Context(), p.Lead, p.ID, "x", t0); err == nil {
 		t.Fatal("it was taken with nobody to take it")
@@ -341,5 +348,84 @@ func TestAHeldEscalationOutlivesTheAgentsNextWord(t *testing.T) {
 	}
 	if got := arrives(f, m, at); len(got) != 1 {
 		t.Fatalf("it reached the orchestrator %d times", len(got))
+	}
+}
+
+func TestAQuestionWithoutATaskToAnAgentThatIsAwayReachesTheOrchestrator(t *testing.T) {
+	t.Parallel()
+	f, boxes := newPool(t)
+	o := &outbox{}
+	f.notify = o
+	set(f, "agent-02", func(s *reconcile.State) { s.UnreachableSince = t0 })
+	_ = f.TellKind(t.Context(), "agent-01", "agent-02", "which port?", ledger.KindQuestion, t0)
+	for i := range 3 {
+		f.alertHeld(t.Context(), t0.Add(f.cfg.Thresholds.HeldAlertAfter+time.Duration(i+1)*time.Minute))
+	}
+	if n := toldOf(boxes["karmax"], "to agent-02 has been held"); n != 1 || len(o.alerts) != 0 {
+		t.Fatalf("the orchestrator has it %d times, and phones %q", n, o.alerts)
+	}
+}
+
+func toldOf(b *box, words string) (n int) {
+	for _, c := range b.snapshotCalls() {
+		if strings.Contains(c, words) {
+			n++
+		}
+	}
+	return n
+}
+
+// The note about a held message is held itself, for an orchestrator that is off: no phone rings for it later.
+func TestANoteHeldForTheOrchestratorRingsNoPhone(t *testing.T) {
+	t.Parallel()
+	f, boxes := newPool(t)
+	o := &outbox{}
+	f.notify = o
+	set(f, "agent-02", func(s *reconcile.State) { s.UnreachableSince = t0 })
+	boxes["karmax"].relayErr = errors.New("relay to karmax: not delivered: no session")
+	_ = f.TellKind(t.Context(), "agent-01", "agent-02", "it is done", ledger.KindReport, t0)
+	for i := range 5 {
+		f.alertHeld(t.Context(), t0.Add(time.Duration(i+1)*(f.cfg.Thresholds.HeldAlertAfter+time.Minute)))
+	}
+	if len(o.alerts) != 0 {
+		t.Fatalf("phones: %q", o.alerts)
+	}
+	if l, err := f.QuestionsAdrift(t0.Add(24 * time.Hour)); err != nil || len(l) != 1 {
+		t.Fatalf("adrift %+v %v, want the one note", l, err)
+	}
+}
+
+func TestAnAgentsMessageThatWentAstrayIsToldToTheOrchestrator(t *testing.T) {
+	t.Parallel()
+	f, boxes := newPool(t)
+	o := &outbox{}
+	f.notify = o
+	now := time.Now()
+	waiting := func() int {
+		t.Helper()
+		l, err := f.db.Pending("karmax", time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(l)
+	}
+	boxes["agent-02"].relayErr = agent.ErrWrongSession
+	_ = f.TellKind(t.Context(), "agent-01", "agent-02", "it is done", ledger.KindReport, now)
+	if n := waiting(); n != 1 {
+		t.Fatalf("%d notes wait for the orchestrator", n)
+	}
+	f.resend(t.Context(), "karmax", f.box("karmax"), now.Add(time.Minute))
+	if n := toldOf(boxes["karmax"], "went to another session"); n != 1 || len(o.alerts) != 0 {
+		t.Fatalf("the orchestrator has it %d times, and phones %q", n, o.alerts)
+	}
+	// One to the orchestrator itself goes astray, and then its note: that ends.
+	boxes["karmax"].relayErr = agent.ErrWrongSession
+	_ = f.TellKind(t.Context(), "agent-01", "karmax", "it is done", ledger.KindReport, now)
+	if n := waiting(); n != 1 {
+		t.Fatalf("%d notes wait for the orchestrator", n)
+	}
+	f.resend(t.Context(), "karmax", f.box("karmax"), now.Add(2*time.Minute))
+	if n := waiting(); n != 0 || len(o.alerts) != 0 {
+		t.Fatalf("%d wait, phones %q", n, o.alerts)
 	}
 }

@@ -41,6 +41,11 @@ func (f *Fleet) AskOfFleet(ctx context.Context, from, project, text string, now 
 	if err := asks(from); err != nil {
 		return "", err
 	}
+	if project != "" {
+		if _, err := f.db.Project(project); err != nil {
+			return "", notFoundProject(err)
+		}
+	}
 	if _, worker := f.cfg.Worker(from); !worker && !ledger.IsPerson(from) {
 		if err := f.db.AddAsker(from, now); err != nil { // the answer needs an inbox
 			return "", err
