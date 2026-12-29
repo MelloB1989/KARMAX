@@ -92,7 +92,7 @@ func TestTheQueueGoesOnBehindAJobThatNeedsNearlyAWholeHost(t *testing.T) {
 	for i := range 12 {
 		js = append(js, arrive(fmt.Sprintf("small-%02d", i), []string{"blog", "mail", "wiki"}[i%3], 3, 2*time.Minute, 6*time.Minute, 6*time.Minute))
 	}
-	started, kept := simulate(t, Config{}, twoHosts(), js, 2*time.Hour, nil)
+	started, kept := simulate(t, Config{StarveAfter: 10 * time.Minute}, twoHosts(), js, 2*time.Hour, nil)
 	if len(started) != len(js) {
 		t.Fatalf("started %d of %d: %v", len(started), len(js), started)
 	}
@@ -109,14 +109,14 @@ func TestTheQueueGoesOnBehindAJobThatNeedsNearlyAWholeHost(t *testing.T) {
 	}
 }
 
-// A stream of small jobs for an hour never holds a large one longer than 10 minutes and the longest running job, with
+// A stream of small jobs for two hours never holds a large one longer than an hour and the longest running job, with
 // their usual times known or not.
 func TestAStreamOfSmallJobsDoesNotStarveALargeOne(t *testing.T) {
 	const longest = 9 * time.Minute
 	for _, known := range []bool{true, false} {
 		t.Run(fmt.Sprintf("usual times known %v", known), func(t *testing.T) {
 			js := []arrival{arrive("big", "maps", 6, 5*time.Minute, 5*time.Minute, 0)}
-			for i := range 180 {
+			for i := range 360 {
 				takes := time.Duration(3+i%7) * time.Minute
 				a := arrive(fmt.Sprintf("s%03d", i), []string{"blog", "mail"}[i%2], 2, time.Duration(i)*20*time.Second, takes, 0)
 				if known {
@@ -124,10 +124,10 @@ func TestAStreamOfSmallJobsDoesNotStarveALargeOne(t *testing.T) {
 				}
 				js = append(js, a)
 			}
-			started, _ := simulate(t, Config{}, twoHosts(), js, 4*time.Hour, nil)
+			started, _ := simulate(t, Config{}, twoHosts(), js, 8*time.Hour, nil)
 			at, ok := started["big"]
-			if waited := at - 5*time.Minute; !ok || waited > 10*time.Minute+longest {
-				t.Errorf("the big job waited %s (%v), want at most %s", waited, ok, 10*time.Minute+longest)
+			if waited := at - 5*time.Minute; !ok || waited > time.Hour+longest {
+				t.Errorf("the big job waited %s (%v), want at most %s", waited, ok, time.Hour+longest)
 			}
 			if len(started) != len(js) {
 				t.Errorf("started %d of %d", len(started), len(js))
@@ -143,7 +143,7 @@ func TestAHostThatGoesAwayWhileKeptGivesWayToAnother(t *testing.T) {
 		arrive("big", "maps", 6, 0, 5*time.Minute, 5*time.Minute),
 	}
 	js[2].Queued = t0.Add(time.Second)
-	started, kept := simulate(t, Config{}, twoHosts(), js, time.Hour, func(h string, at time.Duration) bool {
+	started, kept := simulate(t, Config{StarveAfter: 10 * time.Minute}, twoHosts(), js, time.Hour, func(h string, at time.Duration) bool {
 		return h == "build-2" && at >= 15*time.Minute
 	})
 	ks := kept["big"]
@@ -177,7 +177,7 @@ func TestAKeptHostTakesOnlyWhatEndsInTime(t *testing.T) {
 			if c.edit != nil {
 				c.edit(&r)
 			}
-			p := Place(Config{}, hosts, []Job{r}, []Job{big, arrive("small", "blog", 2, 0, 0, c.usual).Job}, past, t0)
+			p := Place(Config{StarveAfter: 10 * time.Minute}, hosts, []Job{r}, []Job{big, arrive("small", "blog", 2, 0, 0, c.usual).Job}, past, t0)
 			if got := placed(p) == "small@build-1"; got != c.starts {
 				t.Errorf("placed %q, waiting %v", placed(p), p.Waiting)
 			}
