@@ -453,8 +453,9 @@ asha@example.com  -              tool/1.4.0  ok      2026-12-30 09:12 tool/insta
   it works as before, and its person is listed with `client` missing. The word is the client's own; no right depends on it.
 - fleetd keeps one row per login: the last request it let through, the client, and the last file fetched from a folder of `files:`.
   It writes at most once a minute for each, after the request. What is asked from fleetd's own machine does not count.
-  A person whose every visit came from a device shared from another tailnet is of no `domain`, as at the door: such a visit lists
-  them only where their `logins` or a device of theirs puts them. A write the ledger refuses is tried again a minute later.
+  A person is of no `domain` until a visit comes from a device of fleetd's own tailnet, as at the door: a visit from a device
+  shared from another tailnet, or a row an older fleetd wrote, lists them only where their `logins` or a device of theirs puts
+  them. A write the ledger refuses is tried again a minute later.
 - **Before you go back to a fleetd without this,** take `people.setup` out of every group in `customize.yaml`. The older fleetd does
   not know the right, so the whole file is wrong for it, and with no last good one no group has any right after its start.
   `fleetd -check`, run with the binary that is to be started, tells beforehand.
