@@ -198,7 +198,7 @@ func (r jobReader) get(ctx context.Context, path string, out any) error {
 		}
 		if since.IsZero() {
 			since = start
-			fmt.Fprintf(r.stderr, "fleetd is restarting, your job %s goes on\n", r.id)
+			fmt.Fprintf(r.stderr, "fleetd is restarting, your job %s goes on (a line may come twice or be missing here; the whole log: fleetctl job log %s)\n", r.id, r.id)
 		}
 		left := jobAwayFor - time.Since(since)
 		if left <= 0 {
@@ -225,7 +225,7 @@ func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writ
 	}
 	read := jobReader{c, id, stderr}
 	var off int64
-	logs, state := true, ""
+	logs, state, host := true, "", ""
 	for {
 		if ctx.Err() != nil {
 			return cancel()
@@ -258,6 +258,14 @@ func followJob(ctx context.Context, c *client, id string, stdout, stderr io.Writ
 			return cancel()
 		} else if err != nil {
 			return err
+		}
+		// host is where it was seen to run: it runs anew when that changes, also when its wait in between was not seen.
+		if host != "" && (j.State == "queued" || j.State == "starting" || j.State == "running" && j.Host != host) {
+			fmt.Fprintf(stderr, "job %s: its build host %s went away: it had begun and runs again from the start\n", id, host)
+			host, off = "", 0
+		}
+		if j.State == "running" {
+			host = j.Host
 		}
 		if j.State != state {
 			if j.Host != "" && state == "" || j.State == "running" {

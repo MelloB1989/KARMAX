@@ -275,3 +275,30 @@ func TestAJobIsSentOnlyOnce(t *testing.T) {
 		t.Errorf("a refusal: %v", err)
 	}
 }
+
+// A job whose build host went away while it ran: the agent is told that it runs from the start, and gets the new log whole.
+func TestAJobThatRunsAgainSaysSo(t *testing.T) {
+	jobs := []fleetapi.Job{{State: "starting", Host: "spot-1"}, {State: "running", Host: "spot-1"}, {State: "queued"}, {State: "running", Host: "spot-2"}, {State: "done", Host: "spot-2", ExitCode: new(int)}}
+	logs := []string{"", "", "old one\n", "", "new\n", "new\nend\n"}
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/log") {
+			log := logs[min(n, len(logs)-1)]
+			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+			json.NewEncoder(w).Encode(map[string]any{"text": log[min(after, len(log)):], "next": len(log)})
+			return
+		}
+		j := jobs[min(n, len(jobs)-1)]
+		j.ID = "j1"
+		n++
+		json.NewEncoder(w).Encode(j)
+	}))
+	defer srv.Close()
+	var out, errOut strings.Builder
+	if err := followJob(context.Background(), &client{base: srv.URL}, "j1", &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "old one\nnew\nend\n" || strings.Count(errOut.String(), "its build host spot-1 went away: it had begun and runs again from the start") != 1 {
+		t.Errorf("%q\n%s", out.String(), errOut.String())
+	}
+}

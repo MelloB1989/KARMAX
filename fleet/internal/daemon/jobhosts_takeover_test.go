@@ -2,14 +2,16 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/sched"
 )
 
-// What docker says decides whether a command is run again: only a clear no lets it.
 func TestWhatDockerSaysOfAJobLeftBehind(t *testing.T) {
 	t.Parallel()
 	f, _, _ := jobFleet(t, nil)
@@ -21,28 +23,6 @@ func TestWhatDockerSaysOfAJobLeftBehind(t *testing.T) {
 			t.Fatal(err)
 		}
 		return sched.Host{Name: "build-1", Exec: []string{p}}
-	}
-	const gone, none = "inspect) echo 'Error: No such object: x' >&2; exit 1 ;;", "run) echo ;;"
-	for name, c := range map[string]struct {
-		docker string
-		begun  bool
-		fails  bool
-	}{
-		"no container, no record":       {gone + none, false, false},
-		"no container, a record":        {gone + "run) echo 0 ;;", true, false},
-		"no container, record not read": {gone + "run) echo 'Cannot connect' >&2; exit 125 ;;", false, true},
-		"it runs":                       {"inspect) echo running 0 ;;", true, false},
-		"it has ended":                  {"inspect) echo exited 3 ;;", true, false},
-		"created, and removed":          {"inspect) echo created 0 ;; rm) [ $# = 2 ] || exit 9 ;;" + none, false, false},
-		"created, and started since":    {"inspect) echo created 0 ;; rm) echo 'cannot remove a running container' >&2; exit 1 ;;", false, true},
-		"docker does not answer":        {"inspect) echo 'Cannot connect' >&2; exit 1 ;;", false, true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if begun, err := d.Begun(ctx, docker(t, c.docker), f.schedConfig(), "j-1"); begun != c.begun || (err != nil) != c.fails {
-				t.Errorf("begun %v, %v", begun, err)
-			}
-		})
 	}
 	t.Run("the record", func(t *testing.T) {
 		t.Parallel()
@@ -65,4 +45,39 @@ func TestWhatDockerSaysOfAJobLeftBehind(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The ledger has the mark before docker is called, and docker is not called without it.
+func TestDockerGetsACommandOnlyAfterTheMark(t *testing.T) {
+	t.Parallel()
+	f, _, _ := jobFleet(t, nil)
+	d, ctx, calls := &dockerHosts{f}, context.Background(), filepath.Join(t.TempDir(), "calls")
+	p := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\necho \"$*\" >>"+calls+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Compute.StartTimeout = time.Minute
+	h, j := sched.Host{Name: "build-1", Exec: []string{p}}, sched.Job{ID: "j-1", Agent: "agent-03", Cmd: []string{"make"}, Ask: sched.Ask{CPU: 1, MemMB: 512, Timeout: time.Hour}}
+	asked := 0
+	mark := func(err error) func() error {
+		return func() error {
+			asked++
+			if b, _ := os.ReadFile(calls); strings.Contains(string(b), "make") {
+				t.Errorf("docker had it before the mark: %s", b)
+			}
+			return err
+		}
+	}
+	if err := d.Start(ctx, h, f.schedConfig(), j, "fleet-image", nil, nil, mark(errors.New("the disk is full"))); err == nil {
+		t.Error("started without the mark")
+	}
+	if b, err := os.ReadFile(calls); err == nil {
+		t.Errorf("docker was called: %s", b)
+	}
+	if err := d.Start(ctx, h, f.schedConfig(), j, "fleet-image", nil, nil, mark(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(calls); asked != 2 || !strings.Contains(string(b), "make") {
+		t.Errorf("%d marks, docker got %q", asked, b)
+	}
 }

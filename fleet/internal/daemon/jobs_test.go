@@ -80,7 +80,10 @@ func (h *fakeHosts) Ship(ctx context.Context, agent, dir string, host sched.Host
 	return shipped{Skipped: u.Skipped}, nil
 }
 
-func (h *fakeHosts) Start(_ context.Context, host sched.Host, sc sched.Config, j sched.Job, _ string, _ []sched.CacheMount, env []byte) error {
+func (h *fakeHosts) Start(_ context.Context, host sched.Host, sc sched.Config, j sched.Job, _ string, _ []sched.CacheMount, env []byte, handed func() error) error {
+	if err := handed(); err != nil {
+		return err
+	}
 	h.log("start " + j.ID + " " + strings.Join(j.Cmd, " "))
 	h.mu.Lock()
 	if h.env == nil {
@@ -193,13 +196,6 @@ func (h *fakeHosts) Stop(_ context.Context, host sched.Host, id string) (bool, e
 	return was == "running", nil
 }
 
-func (h *fakeHosts) Begun(_ context.Context, host sched.Host, _ sched.Config, id string) (bool, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	c := h.find(host.Name, id)
-	return c != nil && c.State != "created", nil
-}
-
 func (h *fakeHosts) Recorded(context.Context, sched.Host, sched.Config, string) (int, bool, error) {
 	return 0, false, nil
 }
@@ -237,7 +233,7 @@ func jobFleet(t *testing.T, edit func(*config.Config)) (*Fleet, *fakeHosts, *out
 	if err := os.WriteFile(filepath.Join(hosts.src, "main.go"), []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f.sched.hosts = hosts
+	f.sched.hosts, f.stopLook = hosts, time.Millisecond
 	f.sched.clock = func() time.Time { return t0 }
 	if err := f.Assign(context.Background(), "agent-03", "T1", "operator", "", t0); err != nil {
 		t.Fatal(err)
@@ -535,7 +531,7 @@ func TestASubmitIsRefusedPastItsLimits(t *testing.T) {
 	}
 }
 
-func TestAJobOfAnEarlierFleetdIsFollowedOrQueuedAgain(t *testing.T) {
+func TestAJobOfAnEarlierFleetdIsFollowedOrLost(t *testing.T) {
 	t.Parallel()
 	f, hosts, _ := jobFleet(t, nil)
 	running, starting, host := ledger.JobRunning, ledger.JobStarting, "build-1"
@@ -553,7 +549,7 @@ func TestAJobOfAnEarlierFleetdIsFollowedOrQueuedAgain(t *testing.T) {
 	if s := jobState(t, f, "j-run").State; s != ledger.JobDone {
 		t.Errorf("followed job: %s", s)
 	}
-	if s := jobState(t, f, "j-start").State; s != ledger.JobQueued {
-		t.Errorf("job that never started: %s", s)
+	if s := jobState(t, f, "j-start"); s.State != ledger.JobLost || !strings.Contains(s.Error, "may have run") {
+		t.Errorf("job that may have run: %+v", s)
 	}
 }
