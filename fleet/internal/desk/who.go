@@ -72,7 +72,7 @@ who_typed() {
 			own=$($lim tmux list-clients -t "=$s" -F '#{client_activity} #{client_pid}' 2>/dev/null | while read -r a c; do
 				[ $((now - a)) -le 2 ] || continue
 				e=$($lim ps eww -o command= -p "$c" 2>/dev/null) || continue # no answer in time names nobody
-				case "$e" in ""|*FLEET_TERM=*) ;; *) echo y; break ;; esac
+				case "$e" in (""|*FLEET_TERM=*) ;; (*) echo y; break ;; esac # bash 3.2 wants the ( inside $( )
 			done)
 			if [ -n "$own" ] && [ -r "$h" ]; then IFS= read -r by <"$h"; fi
 		fi

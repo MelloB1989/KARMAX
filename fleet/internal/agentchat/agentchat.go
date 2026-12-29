@@ -128,8 +128,10 @@ type Chat struct {
 	// Others wrote those messages that had no answer yet when they came: a
 	// turn reads only what they may read as well.
 	Others []written `json:"others,omitempty"`
-	Had    []string  `json:"had"`           // the repos that its session may have read; nil is not known
-	Gen    int       `json:"gen,omitempty"` // how often all of it was dropped, for a repo its owner may not read any more
+	// Owned: up to this message it was looked at who wrote them, for a devpod (pods.go).
+	Owned int64    `json:"owned,omitempty"`
+	Had   []string `json:"had"`           // the repos that its session may have read; nil is not known
+	Gen   int      `json:"gen,omitempty"` // how often all of it was dropped, for a repo its owner may not read any more
 
 	By       who.Person `json:"-"` // for Create: who writes the first message
 	Filed    int64      `json:"-"` // of Create's answer: the id of the first message
@@ -773,6 +775,10 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 		if x.hold(held, now) {
 			m.save(x)
 		}
+		if m.unowned(&x) {
+			m.ownersOnly(x, now)
+			continue
+		}
 		switch {
 		case !c.Ended.IsZero():
 			if len(c.Used) > 0 && !now.Before(m.cleanAt[c.ID]) {
@@ -803,7 +809,7 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			break
 		}
 		p, ok := conf.Profiles[c.Profile]
-		if !ok || !m.May(*c) || !c.begun() && m.spent(*c, now) != nil {
+		if !ok || m.unowned(c) || !m.May(*c) || !c.begun() && m.spent(*c, now) != nil {
 			continue
 		}
 		p, set := m.chosen(*c, p)
@@ -1045,6 +1051,7 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 		for _, x := range ms {
 			after = x.ID
 			switch {
+			case m.inPod(&c) && c.foreign(x): // its writer is told (ownersOnly)
 			case x.Role == fleetapi.TurnUser && x.ID > c.Answered && x.ID <= c.Turn.Upto:
 				news = append(news, signed(x))
 			case x.ID <= c.Turn.Upto:
