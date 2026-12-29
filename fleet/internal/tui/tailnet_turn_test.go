@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
@@ -179,5 +180,24 @@ func TestFLeavesAHostThatIsGone(t *testing.T) {
 	cmd()
 	if !slices.Equal(fl.asked, []string{"net-b"}) {
 		t.Fatalf("asked %q", fl.asked)
+	}
+}
+
+// What is typed must not wait in a connection for a host that is gone.
+func TestAHeldFleetsTerminalsAreCut(t *testing.T) {
+	fl := newFakeFleets(FleetChoice{Tailnet: "net-a", Current: true})
+	a, _ := switchApp(t, fl)
+	d, _ := a.desk()
+	d.Update(FrameMsg{}, &a.c)
+	d.View(&a.c, 160, 40)
+	tm := d.mgr.get("api", 80, 24)
+	d.mgr.connect(tm, false)
+	live := func() bool { st, _, _ := tm.status(); return st == termLive }
+	if !waitFor(5*time.Second, live) {
+		t.Fatal("never live")
+	}
+	turn(a, fl, "net-b")
+	if !waitFor(5*time.Second, func() bool { return !live() }) {
+		t.Fatal("still connected")
 	}
 }

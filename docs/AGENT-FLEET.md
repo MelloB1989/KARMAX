@@ -1627,6 +1627,11 @@ With several hosts saved (`fleetctl hosts`), `sessions ls`, `peek` and `tell` ar
 `fleetctl desk` opens the sessions alone. A host without agents shows the Sessions tab only. See
 [FLEETDESK.md](FLEETDESK.md). With one host, or on a machine with a `fleet.yaml` or `FLEETD_URL`, all is as above.
 
+With one host saved for each tailnet, the TUI goes along when this machine's tailnet changes, as long as only a list is
+on the screen; it says where it is, and no key acts until `⏎`. While a session, a form, a question or `F` is open it
+stays: it says once that the host is gone, sends nothing, and goes on by itself when the first tailnet is back. Only `F`
+leaves the host.
+
 "What it is working on" is Claude Code's own summary of the conversation (the
 pane's title); "needs" is the last thing its hooks said it waits for, and is
 blank while it is in a turn. A session is named by its name or by a label

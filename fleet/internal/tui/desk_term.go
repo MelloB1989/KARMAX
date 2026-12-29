@@ -420,6 +420,20 @@ func (m *termMgr) down(t *deskTerm, gen int, err error) {
 	}
 }
 
+// cut ends every connection: what is typed must not wait in one for a host
+// that is gone. Each is tried again as after any loss.
+func (m *termMgr) cut() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.terms {
+		t.mu.Lock()
+		if t.conn != nil {
+			t.cancel()
+		}
+		t.mu.Unlock()
+	}
+}
+
 // release lets t's connection go; its screen stays.
 func (m *termMgr) release(t *deskTerm) {
 	t.mu.Lock()

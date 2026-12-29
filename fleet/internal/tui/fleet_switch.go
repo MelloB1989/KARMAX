@@ -134,10 +134,13 @@ func (a *App) tailnetTurned() tea.Cmd {
 // stay keeps the fleet shown, and says once that its host is gone.
 func (a *App) stay(held string) tea.Cmd {
 	a.stayed = held
+	if d, _ := a.desk(); d != nil && d.mgr != nil {
+		d.mgr.cut()
+	}
 	if a.picker != nil {
 		a.openPicker(a.picker.err)
 	}
-	return toast("the host is gone: this machine is on tailnet "+oneLine(held)+" now · this stays until you leave it with F", true)
+	return toast("the host is gone: now on tailnet "+oneLine(held)+" · only F leaves it", true)
 }
 
 // fleetName is the followed fleet as the header has it.
