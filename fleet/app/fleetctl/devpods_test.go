@@ -28,6 +28,7 @@ type podFleet struct {
 	reqs   []string
 	state  devpods.State
 	noStop bool
+	record string      // of what the person's devpod was given
 	out    chan string // the stream
 }
 
@@ -60,6 +61,8 @@ func (f *podFleet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(session)
 	case "GET /messages":
 		io.WriteString(w, `{"messages":[{"id":"1","role":"user","text":"earlier"},{"id":"2","role":"assistant","text":"it was so"}],"cursor":"2"}`)
+	case "GET /access":
+		io.WriteString(w, `{"client":true,"offer":{"access":[]},"open":[],"record":[`+f.record+`]}`)
 	case "DELETE /access":
 		how := "wiped"
 		if noStop {
@@ -182,24 +185,26 @@ func TestDevpodsOpen(t *testing.T) {
 	waitText(t, out.String, "· aws prod: answered")
 
 	fmt.Fprintln(in, "/wipe")
-	waitText(t, out.String, "Wiped: ")
+	waitText(t, out.String, "Wiped for all of your chats: ")
 	term.sig <- os.Interrupt
 	waitText(t, out.String, "Stopped.")
 	term.sig <- os.Interrupt
 	if err := <-over; err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); !strings.Contains(got, "--resume "+podChat) || strings.Contains(got, "made-up") {
+	if got := out.String(); !strings.Contains(got, "--resume "+podChat) || !strings.Contains(got, "Your other chats go on") || strings.Contains(got, "made-up") || strings.Contains(got, "already in your devpod") {
 		t.Errorf("shown:\n%s", got)
 	}
 }
 
 func TestDevpodsResume(t *testing.T) {
-	f := &podFleet{state: devpods.State{State: devpods.Lost, Backup: "sum-2"}, noStop: true, out: make(chan string, 99)}
+	f := &podFleet{state: devpods.State{State: devpods.Lost, Backup: "sum-2"}, noStop: true, out: make(chan string, 99),
+		record: `{"how":"answered","kind":"github","until":"2099-01-02T03:04:05Z"},{"how":"answered","kind":"aws","name":"dev","until":"2099-01-02T03:04:05Z"}`}
 	term, out, in := podTerminal(t, f, devpods.Options{Chat: podChat})
 	over := make(chan error, 1)
 	go func() { over <- term.run("") }()
 	waitText(t, out.String, "> earlier\nit was so\n")
+	waitText(t, out.String, "uses your github, aws dev access, already in your devpod")
 	fmt.Fprintln(in, "go on")
 	waitText(t, out.String, "type /fresh")
 	if strings.Contains(f.had(), "POST /messages") {
@@ -210,7 +215,7 @@ func TestDevpodsResume(t *testing.T) {
 	term.sig <- os.Interrupt
 	waitText(t, out.String, "cannot stop an answer")
 	fmt.Fprintln(in, "/wipe")
-	waitText(t, out.String, "Ordered, not done yet")
+	waitText(t, out.String, "Ordered for all of your chats, not done yet")
 	fmt.Fprintln(in, "/quit")
 	if err := <-over; err != nil {
 		t.Fatal(err)
@@ -234,7 +239,7 @@ func TestDevpodsAgree(t *testing.T) {
 			t.Errorf("%q was a yes", no)
 		}
 	}
-	if text, err := ask("y\n", gh); err != nil || strings.Count(text, "\n") != 4 || !strings.Contains(text, "ask this machine for: github.") {
+	if text, err := ask("y\n", gh); err != nil || strings.Count(text, "\n") != 4 || !strings.Contains(text, "all of your chats share") || !strings.Contains(text, "ask this machine for: github.") {
 		t.Errorf("%v:\n%s", err, text)
 	}
 	if text, err := ask("", gh); err != nil || text != "" {
@@ -403,5 +408,27 @@ func TestDevpodsEndOfAnother(t *testing.T) {
 	}
 	if err := devpodsEnd(t.Context(), c, podChat); err != nil || strings.Contains(f.had(), "/v1/devpods/"+podChat) {
 		t.Errorf("%v: %s", err, f.had())
+	}
+}
+
+func TestDevpodsHeld(t *testing.T) {
+	now := time.Now()
+	later, before := now.Add(time.Hour), now.Add(-time.Minute)
+	had := func(kind, name string, until *time.Time) devpods.Record {
+		return devpods.Record{How: devpods.Answered, Kind: kind, Name: name, Until: until}
+	}
+	gh, dev := had("github", "", &later), had("aws", "dev", &later)
+	for _, c := range []struct {
+		want   string
+		record []devpods.Record
+	}{
+		{"", nil},
+		{"github, aws dev", []devpods.Record{gh, dev, gh}},
+		{"", []devpods.Record{had("github", "", &before), had("aws", "dev", nil), {How: devpods.Refused, Kind: "aws", Name: "prod", Until: &later}}},
+		{"github", []devpods.Record{gh, {How: devpods.Wiped}, dev}},
+	} {
+		if got := strings.Join(held(c.record, now), ", "); got != c.want {
+			t.Errorf("%q, not %q", got, c.want)
+		}
 	}
 }

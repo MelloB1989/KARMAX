@@ -275,6 +275,12 @@ func (c *Client) Destroy(ctx context.Context, chat string) error {
 	return c.call(ctx, "DELETE", PathList+"/"+chat, nil, nil)
 }
 
+// Access is what may be asked for, and what the person's devpod was given: all
+// of their chats share it.
+func (h *Chat) Access(ctx context.Context) (a Access, err error) {
+	return a, h.c.call(ctx, "GET", h.path(PathAccess), nil, &a)
+}
+
 // Wipe takes everything that was handed over out of the devpod now, and forgets
 // each yes. how is Wiped once the devpod has confirmed it. Anything else is an
 // order that it has not confirmed: it cannot be reached at the moment, and

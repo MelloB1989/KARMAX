@@ -62,7 +62,7 @@ func devpodsCmd(args []string) error {
 func devpodsEnd(ctx context.Context, c *devpods.Client, chat string) error {
 	err := c.End(ctx, chat)
 	if err == nil {
-		fmt.Println("ended; its devpod is destroyed")
+		fmt.Println("ended; its folder in your devpod goes, and your other chats go on. The devpod is destroyed with the last one")
 		return nil
 	}
 	var refused *devpods.StatusError
@@ -274,6 +274,20 @@ func shared(access []devpods.Offered) (names []string) {
 	return names
 }
 
+// held is what a devpod was given and still has, from its record, the newest first.
+func held(record []devpods.Record, now time.Time) (names []string) {
+	for _, r := range record {
+		if r.How == devpods.Wiped {
+			break
+		}
+		name := podText(strings.TrimSpace(r.Kind + " " + r.Name))
+		if r.How == devpods.Answered && r.Until != nil && r.Until.After(now) && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // agree asks, before the first use and when more is shared than was agreed to.
 func (t *podTerm) agree() error {
 	want := shared(t.opt.Access)
@@ -287,7 +301,7 @@ func (t *podTerm) agree() error {
 	}
 	fmt.Fprintf(t.out, `This chat may ask this machine for: %s.
 It gets a value when a command needs it, for an hour at the most; an AWS profile only after your yes here.
-The values are in the chat's own container, which is destroyed after the chat. What Claude runs there can use them.
+The values are in your own container, which all of your chats share and which goes with the last one. What Claude runs there can use them.
 --no-github, --no-aws and --aws PROFILE change what is shared. A backup of the chat is kept in %s.
 Share it? [y/N] `, podText(strings.Join(want, ", ")), t.opt.Dir)
 	s, err := t.in.ReadString('\n')
@@ -365,7 +379,12 @@ func (t *podTerm) run(repo string) error {
 			}
 		}
 	}
-	t.say("chat " + h.ID() + "; ctrl+c stops an answer, twice leaves; /wipe takes back what it was given")
+	t.say("chat " + h.ID() + "; ctrl+c stops an answer, twice leaves; /wipe takes back what your devpod was given, for all of your chats")
+	if a, err := h.Access(ctx); err == nil { // it only informs: the chat goes on without it
+		if has := held(a.Record, time.Now()); len(has) > 0 {
+			t.say("This chat uses your " + strings.Join(has, ", ") + " access, already in your devpod.")
+		}
+	}
 
 	if t.sig == nil {
 		t.sig = make(chan os.Signal, 2)
@@ -396,7 +415,7 @@ func (t *podTerm) run(repo string) error {
 
 	leave := func() error {
 		t.say("The chat goes on without you: fleetctl devpods open --resume " + h.ID() +
-			"\nWhat it got from this machine is wiped in 10 minutes. To destroy its devpod now: fleetctl devpods end " + h.ID())
+			"\nWhat your devpod got from this machine is wiped 10 minutes after the last of your chats is left. Your other chats go on. To end this one: fleetctl devpods end " + h.ID())
 		return nil
 	}
 	var last time.Time
@@ -511,9 +530,9 @@ func (t *podTerm) wipe(ctx context.Context) {
 	case err != nil:
 		t.say("Not wiped: " + err.Error())
 	case how == devpods.Wiped:
-		t.say("Wiped: the devpod has nothing from this machine any more. It may ask again.")
+		t.say("Wiped for all of your chats: your devpod has nothing from this machine any more. They may ask again.")
 	default:
-		t.say("Ordered, not done yet: the devpod cannot be reached. It is wiped as soon as it can be, at the latest at " +
+		t.say("Ordered for all of your chats, not done yet: your devpod cannot be reached. It is wiped as soon as it can be, at the latest at " +
 			time.Now().Add(devpods.WipeAfter).Format("15:04") + ".")
 	}
 }
