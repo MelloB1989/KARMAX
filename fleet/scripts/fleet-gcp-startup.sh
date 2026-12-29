@@ -15,7 +15,7 @@ report_to() { curl -fsS -X PUT --data "${2:0:1000}" -H 'Metadata-Flavor: Google'
 report() { report_to ready "$1"; }
 log() { echo "fleet-gcp-startup: $*"; }
 die() { log "$*" >&2; trap - ERR; report_to error "$*"; report failed; exit 1; }
-trap 'report failed' ERR
+trap 'report_to error "a command failed in line $LINENO of the startup script"; report failed' ERR
 report_to boot "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
 report provisioning
 report_to config "$(md fleet-config-id)"
@@ -78,7 +78,8 @@ devpod_disk() {
   printf '[Unit]\nRequiresMountsFor=%s\n' "$dir" >"$drop/10-fleet-disk.conf"
   systemctl daemon-reload
   install -d -o root -g root -m 0710 "$dir"
-  mountpoint -q "$dir" || mount "$dir"
+  # By its unit: with nofail nothing waits for it at boot, and a second mount beside that one fails.
+  systemctl start var-lib-docker.mount
 }
 
 # Docker Engine from Docker's own apt repo, plus the tools fleetd's ssh side uses.

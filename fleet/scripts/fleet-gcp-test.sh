@@ -125,7 +125,7 @@ for c in "up runner fleet-build-1 --ssh-key $t/key.pub" "down fleet-build-1 --ye
   fails_with ci-box "never touches it" $c --dry-run
 done
 # the startup script: sudo handling is checked for in its text (it only runs on a VM)
-for pat in google-sudoers gpasswd_add_cmd "sudo_final_check" "report_to error"; do
+for pat in google-sudoers gpasswd_add_cmd "sudo_final_check" "report_to error" "systemctl start var-lib-docker.mount"; do
   has startup "$(cat "$here/fleet-gcp-startup.sh")" "$pat"
 done
 
