@@ -161,6 +161,18 @@ func TestADelegationsResultSaysWhoIsWaiting(t *testing.T) {
 	}
 }
 
+// One that no request started is the operator's, and says so.
+func TestADelegationsResultNobodyAskedForIsTheOperators(t *testing.T) {
+	for _, status := range []string{"completed", "failed"} {
+		p := buildPromptFromEvent(bus.NewEvent(bus.EventDelegationDone, "nexus", map[string]any{
+			"tool": "claude_code.call", "status": status, "task": "Sum up the salaries", "output": "done", "error": "no",
+		}), nil)
+		if !strings.Contains(p, "for the operator and for nobody else") || strings.Contains(p, "who is waiting") {
+			t.Errorf("%s: the prompt does not say whose the result is:\n%s", status, p)
+		}
+	}
+}
+
 // With two requests in flight — the second waiting for the session behind
 // the first — what a turn's tools are working for is the one the session
 // took first; when it ends, the other.
@@ -172,8 +184,15 @@ func TestTheCurrentRequestIsTheOldestInFlight(t *testing.T) {
 	if got := a.CurrentRequest(); got != first {
 		t.Fatalf("current = %v, want the first", got)
 	}
-	if o := a.delegationOrigin(); o.RequestID != "ev-a" {
-		t.Errorf("a delegation started now serves %q, want ev-a", o.RequestID)
+	if o := a.delegationOrigin(t.Context()); o.RequestID != "" {
+		t.Errorf("a delegation of a caller with no request serves %q, want none", o.RequestID)
+	}
+	for name, ctx := range map[string]context.Context{
+		"its session": FromSession(t.Context(), WithRequest(t.Context(), second)), "the turn itself": WithRequest(t.Context(), second),
+	} {
+		if o := a.delegationOrigin(ctx); o.RequestID != "ask-b" {
+			t.Errorf("a delegation that %s starts serves %q, want ask-b", name, o.RequestID)
+		}
 	}
 	endFirst()
 	if got := a.CurrentRequest(); got != second {

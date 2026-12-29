@@ -168,7 +168,14 @@ type requestKey struct{}
 // WithRequest marks the call carrying ctx as working on req. A nil req marks
 // it as working on none, hiding any request an outer call carried.
 func WithRequest(ctx context.Context, req *Request) context.Context {
-	return context.WithValue(ctx, requestKey{}, req)
+	return context.WithValue(withCallersRequest(ctx, req), requestKey{}, req)
+}
+
+// withCallersRequest marks only the calls made with ctx as made for req: what
+// they start serves it. The turn itself is not one that a task takes over when
+// its time runs out, as WithRequest's is.
+func withCallersRequest(ctx context.Context, req *Request) context.Context {
+	return context.WithValue(ctx, callersRequestKey{}, req)
 }
 
 // RequestFrom is the request the call carrying ctx works on, or nil.
@@ -250,11 +257,42 @@ func (a *Agent) CurrentRequest() *Request {
 	return a.current[0]
 }
 
-// delegationOrigin is the request a delegation started now serves: the one
-// the agent's thinking is on.
-func (a *Agent) delegationOrigin() builtin.DelegationOrigin {
-	req := a.CurrentRequest()
+// callersRequestKey carries the request that the session making a call works on
+// (FromSession). It is not requestKey: a turn the called tool starts is not that
+// request's own.
+type callersRequestKey struct{}
+
+// CallersRequest is the request that the turn making a call with ctx works on, or
+// nil. The one the agent is on is no answer when ctx has none: it may be another
+// person's.
+func CallersRequest(ctx context.Context) *Request {
+	if req, known := ctx.Value(callersRequestKey{}).(*Request); known {
+		return req
+	}
+	return RequestFrom(ctx)
+}
+
+// taskOriginKey carries the request that a task's round goes on with.
+type taskOriginKey struct{}
+
+// WithTaskOrigin marks ctx as the round of the task that owns origin's request.
+// Only the delegations the round starts are that request's: a task it creates
+// is one of its own, so CallersRequest does not know of it.
+func WithTaskOrigin(ctx context.Context, origin builtin.DelegationOrigin) context.Context {
+	return context.WithValue(ctx, taskOriginKey{}, origin)
+}
+
+// delegationOrigin is the request a delegation started with ctx serves: that of
+// the turn that starts it, that of the task whose round starts it, or none (a
+// job). Its result goes to whoever made that request, so it is never guessed.
+func (a *Agent) delegationOrigin(ctx context.Context) builtin.DelegationOrigin {
+	req := CallersRequest(ctx)
 	if req == nil {
+		// A turn that the round's call started says for itself whose it is.
+		if _, turns := ctx.Value(callersRequestKey{}).(*Request); !turns {
+			origin, _ := ctx.Value(taskOriginKey{}).(builtin.DelegationOrigin)
+			return origin
+		}
 		return builtin.DelegationOrigin{}
 	}
 	return builtin.DelegationOrigin{RequestID: req.ID, ChannelID: req.ChannelID, Target: req.Target, Where: req.Where}
@@ -326,6 +364,10 @@ func unfinished(err error) bool { return errors.Is(err, ErrUnfinished) }
 // be read.
 const SentUnread = "perhaps something else: what was sent could not be read, so look before repeating a send"
 
+// MaybeSent begins what a task is told of a send that nothing shows to be of the
+// turn before it.
+const MaybeSent = "perhaps this, which went out meanwhile; nothing shows whether this turn or something else sent it: "
+
 // handOff passes a request whose turn cannot finish it to the task owner.
 // ok is false when there is no owner or it refused; the turn then fails as
 // it would have. said is what the task must know was sent besides.
@@ -346,7 +388,7 @@ func (a *Agent) handOff(ctx context.Context, req *Request, turnCtx string, calls
 	done, known := a.doneBy(in, req.Started, &turnFailure{calls: calls, err: cause})
 	done = append(said, done...)
 	for _, s := range a.maybeDone(in, req.Started) {
-		done = append(done, "perhaps this, which went out meanwhile; nothing shows whether this turn or something else sent it: "+s)
+		done = append(done, MaybeSent+s)
 	}
 	if !known {
 		done = append(done, SentUnread)

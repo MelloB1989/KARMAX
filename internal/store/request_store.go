@@ -2,6 +2,8 @@ package store
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -142,6 +144,28 @@ type Delivery struct {
 func (s *Store) CompleteTaskRound(id string, u TaskUpdate, owed []Delivery) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.completeTaskRound(id, u, owed)
+}
+
+// ReviseTask writes to a task what revise makes of it as it stands, and what is
+// owed with that, under one lock: nothing another writer adds in between is
+// lost. revise must not call the store.
+func (s *Store) ReviseTask(id string, revise func(Task) (TaskUpdate, []Delivery)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := scanTask(s.queryRow(`SELECT `+taskColumns+` FROM tasks WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("no task %s", id)
+	}
+	if err != nil {
+		return err
+	}
+	u, owed := revise(t)
+	return s.completeTaskRound(id, u, owed)
+}
+
+// completeTaskRound is CompleteTaskRound with s.mu held.
+func (s *Store) completeTaskRound(id string, u TaskUpdate, owed []Delivery) error {
 	if err := s.withProgress(id, &u); err != nil {
 		return err
 	}

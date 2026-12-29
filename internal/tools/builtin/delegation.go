@@ -78,13 +78,13 @@ func sessionOf(input map[string]any) string {
 }
 
 // journalDelegation writes the delegation's row before it starts.
-func (t *ClaudeCodeTool) journalDelegation(jobID string, input map[string]any, prompt string) {
+func (t *ClaudeCodeTool) journalDelegation(ctx context.Context, jobID string, input map[string]any, prompt string) {
 	if t.Store == nil {
 		return
 	}
 	var origin DelegationOrigin
 	if t.Origin != nil {
-		origin = t.Origin()
+		origin = t.Origin(ctx)
 	}
 	raw, _ := json.Marshal(input)
 	workdir, _ := input["working_dir"].(string)

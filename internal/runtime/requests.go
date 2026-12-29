@@ -120,17 +120,43 @@ func requestGoal(req *agent.Request) string {
 	return b.String()
 }
 
+// The words around the list of what the turn before a task had done, by which
+// handedOver finds it again in the task's progress.
+const (
+	handedOverStart = "Taken over from the turn that started it ("
+	handedOverList  = " That turn had already done:\n"
+	handedOverDoubt = "Do not say that a line with \"perhaps\" or \"may or may not\" was done unless you have checked it.\n"
+	handedOverEnd   = "Check what those left behind before redoing any of it."
+)
+
+// handedOver is that list, with its words, from the start of a task's
+// progress; empty when there is none.
+func handedOver(progress string) string {
+	if !strings.HasPrefix(progress, handedOverStart) {
+		return ""
+	}
+	list := strings.Index(progress, handedOverList)
+	if list < 0 {
+		return ""
+	}
+	end := strings.Index(progress[list:], "\n"+handedOverEnd)
+	if end < 0 {
+		return ""
+	}
+	return progress[:list+end+1+len(handedOverEnd)]
+}
+
 // handoffProgress is where the task starts from: why the turn stopped and
 // what it already did, so nothing is done twice.
 func handoffProgress(h agent.Handoff) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Taken over from the turn that started it (%s).", orDefault(h.Why, "it could not finish"))
+	fmt.Fprintf(&b, handedOverStart+"%s).", orDefault(h.Why, "it could not finish"))
 	if len(h.Done) > 0 {
-		b.WriteString(" That turn had already done:\n")
+		b.WriteString(handedOverList)
 		for _, d := range h.Done {
 			b.WriteString("- " + d + "\n")
 		}
-		b.WriteString("Check what those left behind before redoing any of it.")
+		b.WriteString(handedOverDoubt + handedOverEnd)
 	} else {
 		b.WriteString(" It had done nothing yet that KARMAX can see.")
 	}
@@ -165,18 +191,18 @@ func (rt *KarmaxRuntime) lateTaskResult(taskID string, t agent.HarnessTurn) {
 // appendTaskProgress adds to what a task's next round reads, leaving its
 // status, error and schedule as they are.
 func (rt *KarmaxRuntime) appendTaskProgress(taskID, note string) error {
-	task, found, err := rt.store.GetTask(taskID)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return fmt.Errorf("no task %s", taskID)
-	}
-	return rt.store.UpdateTask(taskID, store.TaskUpdate{
+	return rt.store.ReviseTask(taskID, func(task store.Task) (store.TaskUpdate, []store.Delivery) {
+		return withNote(task, note), nil
+	})
+}
+
+// withNote is the update that adds note to a task and changes nothing else.
+func withNote(task store.Task, note string) store.TaskUpdate {
+	return store.TaskUpdate{
 		// Neither a late turn nor a delegation says what it read.
 		Source:   memory.AddTold(task.Source, memory.WithSource(context.Background(), memory.Source{Unsure: true})),
 		Progress: strings.TrimSpace(task.Progress + note), KeepLastError: true, KeepNextActionAt: true,
-	})
+	}
 }
 
 // inFlight describes the requests tasks are working on for a chat ("" for
@@ -342,9 +368,31 @@ func (rt *KarmaxRuntime) resumeDelegationsBut(hold func(store.Task) bool) {
 	}
 }
 
+// taskOrigin is a context that says whose request a task goes on with, for the
+// delegations its round starts; nil for a task that no request made.
+func (rt *KarmaxRuntime) taskOrigin(taskID string) context.Context {
+	if rt.store == nil {
+		return nil
+	}
+	task, found, err := rt.store.GetTask(taskID)
+	if err != nil || !found || task.RequestID == "" {
+		return nil
+	}
+	origin := builtin.DelegationOrigin{RequestID: task.RequestID, ChannelID: task.ChannelID, Target: task.Target}
+	if req := rt.requestNamed(task.AgentID, task.RequestID); req != nil {
+		origin.Where = req.Where
+	}
+	return agent.WithTaskOrigin(context.Background(), origin)
+}
+
+// delegationNote starts what a task is told of a delegation that ended.
+const delegationNote = "## A delegation started for this request has "
+
 // delegationToTask gives a finished delegation's result to the task that
 // owns the request it was started for, instead of a turn that no longer
-// knows who asked — and wakes that task. False when no live task owns it.
+// knows who asked — and wakes that task. One that is over keeps the result, and
+// the operator is told: its requester was answered, or the work was called off,
+// so nobody waits for it. False when no task owns the request.
 func (rt *KarmaxRuntime) delegationToTask(evt bus.Event) bool {
 	if evt.Kind != bus.EventDelegationDone || rt.store == nil {
 		return false
@@ -354,31 +402,48 @@ func (rt *KarmaxRuntime) delegationToTask(evt bus.Event) bool {
 	if err != nil || !found {
 		return false
 	}
-	switch task.Status {
-	case store.TaskOpen, store.TaskWorking, store.TaskBlocked:
-	default:
-		return false
-	}
 	status, _ := evt.Payload["status"].(string)
 	out, _ := evt.Payload["output"].(string)
 	if status == "failed" {
 		out, _ = evt.Payload["error"].(string)
 	}
 	job, _ := evt.Payload["job_id"].(string)
-	note := fmt.Sprintf("\n\n## A delegation started for this request has %s (job %s)\n\n%s\n\n"+
+	note := fmt.Sprintf("\n\n"+delegationNote+"%s (job %s)\n\n%s\n\n"+
 		"Use what it produced rather than redoing it.", orDefault(status, "finished"), job, clip(strings.TrimSpace(out), 4000))
-	if err := rt.appendTaskProgress(task.ID, note); err != nil {
+	over := !taskLives(task.Status)
+	if err := rt.store.ReviseTask(task.ID, func(cur store.Task) (store.TaskUpdate, []store.Delivery) {
+		u := withNote(cur, note)
+		if over = !taskLives(cur.Status); !over {
+			now := time.Now()
+			u.NextActionAt, u.KeepNextActionAt = &now, false
+			if cur.Status == store.TaskBlocked { // perhaps it waited for just this
+				u.Status = store.TaskWorking
+			}
+		}
+		return u, nil
+	}); err != nil {
 		rt.log.Warn("could not give a task its delegation's result", zap.String("task", task.ID), zap.Error(err))
-		return false
+		if !over {
+			return false
+		}
 	}
-	if task.Status != store.TaskBlocked {
-		now := time.Now()
-		_ = rt.store.UpdateTask(task.ID, store.TaskUpdate{NextActionAt: &now, KeepLastError: true})
+	if over {
+		rt.notifyOnce("after-task:"+evt.ID, task.AgentID, "info", "A background job ended after its task: "+clip(task.Title, 120),
+			fmt.Sprintf("The task was over by then, so nobody else was told. The job has %s:\n\n%s",
+				orDefault(status, "finished"), clip(strings.TrimSpace(out), 1000)))
+		rt.log.Info("a delegation's result came after its task was over",
+			zap.String("task", task.ID), zap.String("job", job), zap.String("status", status))
+		return true
 	}
 	rt.log.Info("a delegation's result went to the task that owns its request",
 		zap.String("task", task.ID), zap.String("job", job), zap.String("status", status))
 	rt.kickTasks()
 	return true
+}
+
+// taskLives reports a status in which a task still has rounds to come.
+func taskLives(status string) bool {
+	return status == store.TaskOpen || status == store.TaskWorking || status == store.TaskBlocked
 }
 
 // delegationsFor describes the delegations still running for a request, so
@@ -462,6 +527,32 @@ func toolNames(calls []harness.ToolCall) []string {
 	return out
 }
 
+// maxSentListed is how many sends of a request its task is told of one by one, of
+// those shown to be its own and again of those that may be.
+const maxSentListed = 20
+
+// maxPostsListed is how many of the loops' and the daemon's own posts it is told of
+// after those.
+const maxPostsListed = 5
+
+// sentBefore is what the task that goes on with t's request is told was sent since
+// the request began.
+func (rt *KarmaxRuntime) sentBefore(t store.AgentTurn, began time.Time) []string {
+	own, perhaps, posts := agent.SentForRequest(rt.store, rt.log, t, began)
+	var done []string
+	list := func(sent []string, most int) {
+		if cut := len(sent) - most; cut > 0 {
+			done = append(done, fmt.Sprintf("%d earlier sends that are not listed here, only the newest %d are: look before repeating a send", cut, most))
+			sent = sent[cut:]
+		}
+		done = append(done, sent...)
+	}
+	list(own, maxSentListed)
+	list(perhaps, maxSentListed)
+	list(posts, maxPostsListed)
+	return done
+}
+
 // recoverRequest continues a request whose turn the daemon died during and
 // whose caller is gone with it (a workflow's ask, the app's chat): it can only
 // go on as a task.
@@ -471,20 +562,7 @@ func (rt *KarmaxRuntime) recoverRequest(t store.AgentTurn) bool {
 		rt.log.Warn("an interrupted request is unreadable", zap.String("request", t.EventID), zap.Error(err))
 		return false
 	}
-	var done []string
-	sent, err := store.ReadTwice(func() ([]store.StoredChannelMessage, error) {
-		return rt.store.ListOutboundSince(req.Started.Truncate(time.Second), 20)
-	})
-	for _, m := range sent {
-		if comms.IsAnswerProducer(m.SenderID) {
-			done = append(done, fmt.Sprintf("sent to %s: %q", m.ChannelID, clip(m.Content, 120)))
-		}
-	}
-	if err != nil {
-		rt.log.Warn("could not list what an interrupted request had sent", zap.String("request", req.ID), zap.Error(err))
-		done = append(done, agent.SentUnread)
-	}
-	res, err := rt.handOff(agent.Handoff{Request: req, Circle: req.Circle, Done: done,
+	res, err := rt.handOff(agent.Handoff{Request: req, Circle: req.Circle, Done: rt.sentBefore(t, req.Started),
 		Why: "KARMAX restarted while the turn was working on it"})
 	if err != nil {
 		rt.log.Error("could not continue an interrupted request as a task", zap.String("request", req.ID), zap.Error(err))

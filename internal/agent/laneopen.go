@@ -13,6 +13,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/comms"
 	"github.com/MelloB1989/karmax/internal/tools"
+	"github.com/MelloB1989/karmax/internal/tools/builtin"
 	"github.com/MelloB1989/karmax/pkg/karmahelper"
 	"go.uber.org/zap"
 )
@@ -159,8 +160,15 @@ type laneTurnKey struct{}
 
 // FromSession gives ctx, a call by a session an agent's turns run in, the turn
 // that session is on. turn is that turn's context. Without lanes it has none,
-// but for a workflow's question, whose sends the workflow must know of.
+// but for a workflow's question, whose sends the workflow must know of. The
+// request the turn works on goes with it, for the delegations the call starts.
 func FromSession(ctx, turn context.Context) context.Context {
+	if req, ok := turn.Value(callersRequestKey{}).(*Request); ok {
+		ctx = withCallersRequest(ctx, req)
+	}
+	if origin, ok := turn.Value(taskOriginKey{}).(builtin.DelegationOrigin); ok {
+		ctx = WithTaskOrigin(ctx, origin)
+	}
 	if id := comms.TurnOf(turn); strings.HasPrefix(id, WorkflowTurn) {
 		ctx = comms.WithTurn(ctx, id)
 	}

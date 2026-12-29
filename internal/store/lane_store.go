@@ -480,6 +480,23 @@ func (s *Store) OtherSendsTried(batchID string, since time.Time) ([]TurnSend, er
 	return out, rows.Err()
 }
 
+// EventsOfBatch is the events a lane turn took; none when there is no such turn.
+func (s *Store) EventsOfBatch(id string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var events string
+	err := s.queryRow(`SELECT event_ids FROM turn_batches WHERE id = ?`, id).Scan(&events)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	err = json.Unmarshal([]byte(events), &ids)
+	return ids, err
+}
+
 // BatchesOf is the lane turns an event was in.
 func (s *Store) BatchesOf(eventID string) ([]string, error) {
 	s.mu.RLock()
