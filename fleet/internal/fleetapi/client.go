@@ -2,9 +2,13 @@ package fleetapi
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 )
+
+// ErrFleetChanged is a call cut off by a change of fleet.
+var ErrFleetChanged = errors.New("the fleet changed: this answer was for the one before")
 
 // Client is everything the TUI asks of fleetd. fleetctl implements it over
 // HTTP with the routes its commands already use; Fake implements it for

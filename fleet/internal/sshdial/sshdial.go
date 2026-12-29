@@ -8,10 +8,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,16 +39,84 @@ func Client(host, addr string) *http.Client {
 
 // Cat reads a file on host.
 func Cat(ctx context.Context, host, path string) ([]byte, error) {
-	var out, errb bytes.Buffer
-	cmd := target.HardenCtx(exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", host, "cat", path))
+	to, err := destination(host)
+	if err != nil {
+		return nil, err
+	}
+	out, errb := capped{max: maxCat, fail: true}, capped{max: maxStderr}
+	cmd := target.HardenCtx(exec.CommandContext(ctx, "ssh", append(to, "cat", path)...))
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
+	err = cmd.Run()
+	if out.over {
+		return nil, fmt.Errorf("ssh %s cat %s: more than %d bytes", host, path, maxCat)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("ssh %s cat %s: %w: %s", host, path, err, strings.TrimSpace(errb.String()))
 	}
-	return out.Bytes(), nil
+	return out.b.Bytes(), nil
+}
+
+// What ssh may print: a file read with Cat, and its own messages.
+const (
+	maxCat    = 1 << 20
+	maxStderr = 16 << 10
+)
+
+// capped keeps the first max bytes written to it. The rest is dropped, or
+// with fail ends the writer.
+type capped struct {
+	b    bytes.Buffer
+	max  int
+	fail bool
+	over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	n := min(len(p), c.max-c.b.Len())
+	c.b.Write(p[:n])
+	if n < len(p) {
+		c.over = true
+		if c.fail {
+			return n, io.ErrShortWrite
+		}
+	}
+	return len(p), nil
+}
+
+func (c *capped) String() string { return c.b.String() }
+
+// destination is ssh's arguments for host, [user@]name[:port]. A bare IPv6
+// address has no port; [address]:port has one.
+func destination(host string) ([]string, error) {
+	if host == "" || strings.HasPrefix(host, "-") || strings.ContainsAny(host, " \t\r\n") {
+		return nil, fmt.Errorf("ssh: %q is not [user@]host[:port]", host)
+	}
+	args := []string{"-o", "BatchMode=yes"}
+	user, name, at := strings.Cut(host, "@")
+	if !at {
+		user, name = "", host
+	}
+	h, port, err := net.SplitHostPort(name)
+	if err != nil {
+		return append(args, host), nil
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 || h == "" || strings.HasPrefix(h, "-") {
+		return nil, fmt.Errorf("ssh: %q is not [user@]host[:port]", host)
+	}
+	if at {
+		h = user + "@" + h
+	}
+	return append(args, "-p", port, h), nil
 }
 
 func dial(ctx context.Context, host, addr string) (net.Conn, error) {
+	to, err := destination(host)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -57,9 +127,9 @@ func dial(ctx context.Context, host, addr string) (net.Conn, error) {
 		inW.Close()
 		return nil, err
 	}
-	var stderr bytes.Buffer
+	stderr := capped{max: maxStderr}
 	// Not CommandContext: ctx only bounds the dial; the connection outlives it.
-	cmd := target.Harden(exec.Command("ssh", "-o", "BatchMode=yes", host, "-W", addr))
+	cmd := target.Harden(exec.Command("ssh", append(to, "-W", addr)...))
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, &stderr
 	if err := cmd.Start(); err != nil {
 		inR.Close()
@@ -78,7 +148,7 @@ func dial(ctx context.Context, host, addr string) (net.Conn, error) {
 type conn struct {
 	cmd        *exec.Cmd
 	r, w       *os.File
-	stderr     *bytes.Buffer
+	stderr     *capped
 	host, addr string
 	exited     chan struct{}
 	waitErr    error
