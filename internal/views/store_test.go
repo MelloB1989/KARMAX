@@ -404,3 +404,60 @@ func TestIcons(t *testing.T) {
 		t.Errorf("there are %d icons, and they have to be 40 different ones", len(Icons))
 	}
 }
+
+// A caller marked with OnlyOwn makes a few views and changes those alone.
+func TestOnlyOwn(t *testing.T) {
+	s := openStore(t, t.TempDir())
+	save(t, s, draft("plan", "x"))
+	was, _ := s.Get("plan")
+	own := func(id, words string) Draft { d := draft(id, words); d.OnlyOwn = true; return d }
+	for _, d := range []Draft{own("plan", "y"), {ID: "plan", Restore: 1, OnlyOwn: true}} {
+		if _, err := s.Save(d, "grace"); err == nil || !strings.Contains(err.Error(), "last saved by somebody else") {
+			t.Errorf("another's view: %v", err)
+		}
+	}
+	if now, _ := s.Get("plan"); now != was {
+		t.Errorf("the view is now %+v", now)
+	}
+	for i := range MaxNarrow {
+		if _, err := s.Save(own(fmt.Sprint("v", i), "x"), fmt.Sprint("session ", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Save(own("more", "x"), "session 0"); err == nil || !strings.Contains(err.Error(), "have 10 views") {
+		t.Errorf("one more than its share: %v", err)
+	}
+	for _, d := range []Draft{own("v0", "again"), {ID: "v0", Restore: 1, OnlyOwn: true}} {
+		if _, err := s.Save(d, "session 0"); err != nil {
+			t.Errorf("its own view: %v", err)
+		}
+	}
+	// The share is of the places, so it is free again when another takes a view over.
+	save(t, s, draft("v0", "mine now"))
+	if _, err := s.Save(own("v0", "x"), "session 0"); err == nil {
+		t.Error("it changed a view that another saved last")
+	}
+	if _, err := s.Save(own("more", "x"), "session 0"); err != nil {
+		t.Error(err)
+	}
+	save(t, s, draft("others", "x"))
+}
+
+// The share holds over a restart.
+func TestTheShareIsKept(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	for i := range MaxNarrow {
+		d := draft(fmt.Sprint("v", i), "x")
+		d.OnlyOwn = true
+		if _, err := s.Save(d, "grace"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	d := draft("more", "x")
+	d.OnlyOwn = true
+	if _, err := openStore(t, dir).Save(d, "grace"); err == nil {
+		t.Error("one more than its share was saved after a restart")
+	}
+}

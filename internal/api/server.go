@@ -442,7 +442,8 @@ func isMemorySearch(r *http.Request) bool {
 var browserScopedTools = map[string]bool{
 	"browser": true,
 	// Every session may show the operator a page. The store checks it, and it
-	// reaches nobody else. Reading one back and removing one are not here.
+	// reaches nobody else. With this token it changes only what it saved
+	// (views.OnlyOwn). Reading one back and removing one are not here.
 	tools.CanonicalName("views.list"): true,
 	tools.CanonicalName("views.save"): true,
 }
@@ -2129,6 +2130,9 @@ func (s *Server) handleCallTool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx = views.WithCaller(ctx, callerName(ctx))
+	if scopeFromContext(ctx) == scopeBrowserOnly {
+		ctx = views.OnlyOwn(ctx)
+	}
 	res, err := executeAgentTool(ctx, ag, name, input)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})

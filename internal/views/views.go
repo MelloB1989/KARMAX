@@ -10,6 +10,7 @@ const (
 	MaxHTML     = 256 << 10
 	MaxCSS      = 64 << 10
 	MaxViews    = 50
+	MaxNarrow   = 10 // of them, for callers marked with OnlyOwn
 	MaxVersions = 10
 	maxTitle    = 60
 	maxNote     = 200
@@ -26,6 +27,9 @@ type View struct {
 	UpdatedBy string `json:"updated_by"`
 	Note      string `json:"note"`
 	Bytes     int    `json:"bytes"`
+	// Narrow says that it was saved by a caller marked with OnlyOwn, which has
+	// a small share of the places.
+	Narrow bool `json:"narrow,omitempty"`
 }
 
 // Page is one view with what it shows.

@@ -215,6 +215,9 @@ type Draft struct {
 	// Restore, when it is not 0, brings that version back as a new one, and
 	// nothing else is given but the id and a note.
 	Restore int
+	// OnlyOwn is for a caller that may make views, no more than MaxNarrow of
+	// them, and change those last saved under its own name.
+	OnlyOwn bool
 }
 
 func checkAbout(title, icon, note string) error {
@@ -268,8 +271,16 @@ func (s *Store) Save(d Draft, by string) (View, error) {
 	defer s.saving.Unlock()
 	s.mu.RLock()
 	old, exists := s.views[d.ID]
-	count := len(s.views)
+	count, narrow := len(s.views), 0
+	for _, v := range s.views {
+		if v.Narrow {
+			narrow++
+		}
+	}
 	s.mu.RUnlock()
+	if exists && d.OnlyOwn && old.UpdatedBy != by {
+		return View{}, fmt.Errorf("the view was not saved: %s was last saved by somebody else, and you may change only views you saved; take another id", d.ID)
+	}
 
 	if d.Restore != 0 {
 		if !exists {
@@ -295,13 +306,17 @@ func (s *Store) Save(d Draft, by string) (View, error) {
 		return View{}, fmt.Errorf("the view was not saved: there are %d views, and that is the most; remove one, or replace one by its id", count)
 	}
 
+	if d.OnlyOwn && !old.Narrow && narrow >= MaxNarrow {
+		return View{}, fmt.Errorf("the view was not saved: the sessions KARMAX started have %d views, and that is the most for them; replace one of yours by its id", narrow)
+	}
+
 	kept, last, err := s.versions(d.ID)
 	if err != nil {
 		return View{}, fmt.Errorf("the view was not saved: %w", err)
 	}
 	last = max(last, old.Version)
 	v := View{ID: d.ID, Title: d.Title, Icon: d.Icon, Version: last + 1, UpdatedAt: s.now().UTC().Truncate(time.Second),
-		UpdatedBy: by, Note: d.Note, Bytes: len(d.HTML) + len(d.CSS)}
+		UpdatedBy: by, Note: d.Note, Bytes: len(d.HTML) + len(d.CSS), Narrow: d.OnlyOwn}
 	if err := s.put(d.ID, file(d.ID, v.Version), Page{v, d.HTML, d.CSS}); err != nil {
 		return View{}, fmt.Errorf("the view was not saved, what was there before still is: %w", err)
 	}

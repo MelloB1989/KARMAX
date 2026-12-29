@@ -78,7 +78,7 @@ func (t *ViewsSaveTool) Manifest() tools.ToolManifest {
 	return tools.ToolManifest{
 		Name: "views.save", LogsOnly: []string{"id", "title"},
 		Description: "Show the operator a page of your own in the app on their phone: a plan, a table, a chart, a summary. " +
-			"Give id, title, icon and html, and css if the design system (classes k-…) is not enough. An id that exists is replaced; the last 10 versions are kept, " +
+			"Give id, title, icon and html, and css if the design system (classes k-…) is not enough. An id that exists is replaced (a session KARMAX started replaces only what it saved); the last 10 versions are kept, " +
 			"and restore brings one back. Only plain HTML, CSS and simple svg: no script, links, forms or anything loaded from elsewhere. " +
 			"A page with something else is refused with the line and the reason; mend it and save again. The skill karmax-views has the parts and what is allowed.",
 		Parameters: json.RawMessage(`{
@@ -102,7 +102,7 @@ func (t *ViewsSaveTool) Execute(ctx context.Context, input map[string]any) (tool
 	if t.Store == nil {
 		return tools.ErrorResult(errNoViews), nil
 	}
-	var d views.Draft
+	d := views.Draft{OnlyOwn: views.IsOnlyOwn(ctx)}
 	for name, to := range map[string]*string{"id": &d.ID, "title": &d.Title, "icon": &d.Icon, "html": &d.HTML, "css": &d.CSS, "note": &d.Note} {
 		switch v := input[name].(type) {
 		case nil:

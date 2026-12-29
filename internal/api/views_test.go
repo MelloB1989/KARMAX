@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -168,16 +169,20 @@ func TestWhoSavedAViewIsNotClaimed(t *testing.T) {
 	for _, field := range []string{"updated_by", "by", "caller", "session", "who"} {
 		claims[field] = "Ada"
 	}
+	i := 0
 	for cred, want := range map[string]string{
 		sessionTok: "a session KARMAX started", workerTok: "a working session", fullTok: "with the operator's key",
 	} {
+		i++ // a view of its own for each
+		claims["id"] = fmt.Sprint("day", i)
 		if w, out := do(t, srv, "POST", "/api/tools/views.save", cred, claims); w.Code != http.StatusOK || out["ok"] != true {
 			t.Fatalf("saving: %d %v", w.Code, out)
 		}
-		if p, err := store.Get("day"); err != nil || p.UpdatedBy != want {
+		if p, err := store.Get(fmt.Sprint("day", i)); err != nil || p.UpdatedBy != want {
 			t.Errorf("saved by %q, %v; want %q", p.UpdatedBy, err, want)
 		}
 	}
+	claims["id"] = "day"
 	if w, _ := do(t, srv, "POST", "/api/tools/views.save?as=Ada", fullTok, claims); w.Code != http.StatusOK {
 		t.Fatalf("saving with ?as=: %d", w.Code)
 	}
@@ -187,6 +192,39 @@ func TestWhoSavedAViewIsNotClaimed(t *testing.T) {
 	ctx := context.WithValue(context.WithValue(t.Context(), scopeCtxKey{}, scopeWorker), sessionCtxKey{}, apiSession{by: work.Actor{Session: "box-a-7"}})
 	if got := callerName(ctx); got != "session box-a-7" {
 		t.Errorf("a session its token proves is called %q", got)
+	}
+}
+
+// The narrow token makes a few views and changes only what was saved with it;
+// the others change every view.
+func TestTheNarrowTokenChangesOnlyItsOwnViews(t *testing.T) {
+	srv, store := newViewServer(t)
+	saves := func(cred string, in map[string]any) bool {
+		_, out := do(t, srv, "POST", "/api/tools/views.save", cred, in)
+		return out["ok"] == true
+	}
+	for id, cred := range map[string]string{"plan": fullTok, "table": workerTok} {
+		if !saves(cred, aView(id)) {
+			t.Fatalf("%s was not saved", id)
+		}
+		was, _ := store.Get(id)
+		if saves(sessionTok, aView(id)) || saves(sessionTok, map[string]any{"id": id, "restore": 1}) {
+			t.Errorf("the narrow token changed %s", id)
+		}
+		if now, _ := store.Get(id); now != was {
+			t.Errorf("%s is now %+v", id, now)
+		}
+	}
+	for i := range views.MaxNarrow {
+		if id := fmt.Sprint("mine", i); !saves(sessionTok, aView(id)) || !saves(sessionTok, aView(id)) {
+			t.Errorf("the narrow token could not save and change %s", id)
+		}
+	}
+	if saves(sessionTok, aView("more")) {
+		t.Error("the narrow token has more than its share")
+	}
+	if !saves(workerTok, aView("more")) || !saves(fullTok, aView("mine0")) || !saves(workerTok, aView("plan")) {
+		t.Error("the other tokens are held to the narrow one's limits")
 	}
 }
 
