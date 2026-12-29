@@ -81,7 +81,9 @@ type offBaseSender struct {
 func (l *offBaseSender) Send(ctx context.Context, key, kind, text string) (HarnessTurn, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	src, _ := json.Marshal(memory.SourceFrom(ctx))
+	from := memory.SourceFrom(ctx)
+	from.Unasked = false // newer than the base; it only dates what the turn rewords
+	src, _ := json.Marshal(from)
 	fmt.Fprintf(&l.out, "turn key=%q kind=%q lane=%v source=%s\n%s\n%s\n", key, kind, LateReplyFrom(ctx) != nil, src, TurnContextFrom(ctx), text)
 	if l.fail {
 		return HarnessTurn{}, errors.New("the session failed")

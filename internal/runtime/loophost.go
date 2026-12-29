@@ -816,11 +816,19 @@ func (rt *KarmaxRuntime) reservedLoop(name string) bool {
 	return true
 }
 
-// source is where a run's work comes from. Only a run nobody outside caused is
+// source is cameFrom, as the work of a loop: also one that a message started
+// tells nothing itself.
+func (k *loopKit) source() memory.Source {
+	s := k.cameFrom()
+	s.Unasked = true
+	return s
+}
+
+// cameFrom is where a run's work comes from. Only a run nobody outside caused is
 // the loop's own, which is the operator's; one that an event, a webhook, a
 // timer or a retry started is as that event says, and nobody's if it says
 // nothing.
-func (k *loopKit) source() memory.Source {
+func (k *loopKit) cameFrom() memory.Source {
 	if r, ok := k.waited(); ok {
 		return r.Source
 	}

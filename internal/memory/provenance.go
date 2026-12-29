@@ -322,7 +322,7 @@ func sourceRows(namespace, handle, text string, s Source, now time.Time) []store
 	if IsLoopLogPath(handle) {
 		return nil
 	}
-	s.Audience = s.audience()
+	s.Audience, s.Unasked = s.audience(), false
 	raw, _ := json.Marshal(s.Recorded())
 	doc := docKey(namespace, handle)
 	// A record is named by its audience, and an older one of the same name stays.

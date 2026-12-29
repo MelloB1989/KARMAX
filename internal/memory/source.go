@@ -97,8 +97,14 @@ type Source struct {
 	Typed bool `json:"typed,omitempty"`
 	// At is when the triggering message was sent, which is when what the agent
 	// learns from it happened.
-	At    time.Time `json:"at,omitzero"`
-	shape chatShape
+	At time.Time `json:"at,omitzero"`
+	// Dated is when somebody last told the fact or gave it other words, where
+	// that is not At: At also says which of two tellings is the newer.
+	Dated time.Time `json:"dated,omitzero"`
+	// Unasked says that a timer, a job or a loop does the work, whoever set it
+	// and wherever. What it rewords keeps its date. No record of a fact has it.
+	Unasked bool `json:"unasked,omitempty"`
+	shape   chatShape
 }
 
 // Known reports a source that says anything about where a fact came from.
@@ -237,8 +243,10 @@ func SenderUnverified(payload map[string]any) bool {
 // An event in no conversation is the operator's only. Operator, Boundary, Item
 // and Refs are otherwise for whoever placed the event.
 func SourceOf(evt bus.Event) Source {
+	unasked := evt.Kind == bus.EventTimerFired || evt.Kind == bus.EventScheduledJob
 	if s, ok := carried(evt); ok {
 		s.Typed = false // a payload may say anything; CarrySource wrote its chat
+		s.Unasked = s.Unasked || unasked
 		return s.Resumed()
 	}
 	str := func(k string) string { v, _ := evt.Payload[k].(string); return strings.TrimSpace(v) }
@@ -250,7 +258,7 @@ func SourceOf(evt bus.Event) Source {
 		}
 		return ""
 	}
-	s := Source{Channel: string(evt.Kind), At: evt.Timestamp}
+	s := Source{Channel: string(evt.Kind), At: evt.Timestamp, Unasked: unasked}
 	if v := first("channel_type", "source"); v != "" {
 		s.Channel = v
 	}
@@ -337,6 +345,10 @@ func Narrowest(of ...Source) Source {
 	out.Audience = out.audience()
 	for _, s := range of[1:] {
 		x, y := out.origin(), s.origin() // before what they differ in is dropped
+		dated := laterOf(out.Dated, s.Dated)
+		if !dated.IsZero() {
+			dated = laterOf(out.toldAt(), s.toldAt())
+		}
 		out.Apart = x == originDirect || y == originDirect
 		out.Unsure = out.Unsure || s.Unsure || x == originUnknown || y == originUnknown
 		out.Mixed = x == originKnown && y == originKnown
@@ -367,8 +379,21 @@ func Narrowest(of ...Source) Source {
 		out.InGroup, out.grouped = out.inGroup() && s.inGroup(), false
 		out.Direct = out.Direct && s.Direct
 		out.At = laterOf(out.At, s.At)
+		out.Dated, out.Unasked = dated, out.Unasked && s.Unasked
 	}
 	return out
+}
+
+// unasked reports work that nobody asks for now: see Unasked.
+func (s Source) unasked() bool { return s.Unasked || s.origin() == originScheduled }
+
+// toldAt is when somebody told a fact with this source, zero when that is not
+// known or nobody did.
+func (s Source) toldAt() time.Time {
+	if o := s.origin(); s.Dated.IsZero() && (o == originKnown || o == originDirect) {
+		return s.At
+	}
+	return s.Dated
 }
 
 // WithSource attaches the origin of the current work to ctx.

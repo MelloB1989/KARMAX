@@ -614,18 +614,22 @@ func (s *Server) asSessionNow(ctx context.Context, b sessiontoken.Bearer) contex
 			ctx = circle.With(ctx, c)
 		}
 	}
+	var turn context.Context
+	if s.sessionTurn != nil {
+		if turn = s.sessionTurn(b); turn != nil {
+			is.from.Unasked = memory.SourceFrom(turn).Unasked // its token may be from an earlier turn
+		}
+	}
 	ctx = context.WithValue(ctx, sessionCtxKey{}, is)
 	if s.sessionShown != nil {
 		if t := s.sessionShown(b); t != nil {
 			ctx = memory.InTurn(ctx, t)
 		}
 	}
-	if s.sessionTurn != nil {
-		if turn := s.sessionTurn(b); turn != nil {
-			ctx = agent.FromSession(ctx, turn)
-			if t := memory.TurnFrom(turn); t != nil {
-				ctx = memory.InTurn(ctx, t)
-			}
+	if turn != nil {
+		ctx = agent.FromSession(ctx, turn)
+		if t := memory.TurnFrom(turn); t != nil {
+			ctx = memory.InTurn(ctx, t)
 		}
 	}
 	if b.Session != "" && s.sessionNotes != nil && memory.TurnFrom(ctx) == nil {

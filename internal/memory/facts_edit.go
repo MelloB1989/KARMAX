@@ -107,7 +107,10 @@ func (m *Manager) correctFact(ctx context.Context, f *facts, handle, content str
 		s.Audience, s.Boundary = both.Audience, both.Boundary
 		s = s.AfterFact(old)
 	}
-	s.MessageID, s.At = "correction:"+uuid.New().String(), f.now()
+	s.MessageID, s.At, s.Dated = "correction:"+uuid.New().String(), f.now(), time.Time{}
+	if from.unasked() { // it is the newest all the same
+		s.Dated = firstTime(last.Source.toldAt(), last.At)
+	}
 	return m.Learn(ctx, Said{Source: s, narrowed: s.audience() != from.audience(), Claims: []Claim{{About: last.About, Handle: last.Handle, What: last.What, Value: content, Text: content, Kind: KindCorrected, of: last.Question}}})
 }
 

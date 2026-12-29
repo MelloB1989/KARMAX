@@ -7,6 +7,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"path"
 	"regexp"
@@ -44,10 +45,9 @@ var graphDatesWait = 2 * time.Second
 
 // graphDate is what a listing says of one document.
 type graphDate struct {
-	occurred, created, updated time.Time
-	day                        bool // occurred is a calendar day, held as noon UTC on it
-	merged                     bool
-	subject                    string
+	created, updated time.Time
+	merged           bool
+	subject          string
 }
 
 // graphDates is what the listings said so far. Everything the store wrote
@@ -58,8 +58,9 @@ type graphDates struct {
 	asked       map[string]bool // documents that no listing of their folder has
 	top, bottom time.Time
 	end         bool
-	gap         bool          // a walk broke off before it met the one before it
-	walking     chan struct{} // closed when the walk under way ends
+	further     map[string]time.Time // where the listing of a folder of more than listCap goes on
+	gap         bool                 // a walk broke off before it met the one before it
+	walking     chan struct{}        // closed when the walk under way ends
 }
 
 // walkDates looks up what is not held of these documents and what the store
@@ -72,7 +73,7 @@ func (m *Manager) walkDates(g *gitloomBackend, docs []string) <-chan struct{} {
 		return d.walking
 	}
 	if d.held == nil {
-		d.held, d.asked = map[string]graphDate{}, map[string]bool{}
+		d.held, d.asked, d.further = map[string]graphDate{}, map[string]bool{}, map[string]time.Time{}
 	}
 	done := make(chan struct{})
 	d.walking = done
@@ -138,13 +139,7 @@ func (d *graphDates) walk(ctx context.Context, g *gitloomBackend, docs []string)
 		if joined && (all || len(d.missing(docs)) == 0) {
 			break
 		}
-		// A second on, for the others of that second; then a second less at
-		// least, so that many of one second do not hold it there.
-		next := from.Add(time.Second)
-		if !until.IsZero() && !next.Before(until) {
-			next = until.Add(-time.Second)
-		}
-		until = next
+		until = before(from, until)
 	}
 	if !joined {
 		// More was written since than one walk reads. What it did not reach may
@@ -152,45 +147,67 @@ func (d *graphDates) walk(ctx context.Context, g *gitloomBackend, docs []string)
 		d.mu.Lock()
 		d.top, d.bottom, d.end, d.gap = newest, oldest, false, false
 		maps.DeleteFunc(d.held, func(_ string, h graphDate) bool { return h.updated.Before(oldest) })
+		clear(d.asked)
+		clear(d.further)
 		d.mu.Unlock()
 	}
 	return left, true
 }
 
-// walkFolders looks for the documents a walk did not reach, in their folders.
+// walkFolders looks for the documents a walk did not reach, in their folders. A
+// folder of more than one call lists is read back in time, over as many walks
+// as it takes. What is still not found then never is: the store lists no more
+// than listCap of one second. It is not asked for again.
 func (d *graphDates) walkFolders(ctx context.Context, g *gitloomBackend, docs []string, left int) {
-	full := map[string]bool{} // folders with more in them than one call lists
 	for most := graphFolders; left > 0; left-- {
-		var folders []string
-		for _, p := range d.missing(docs) {
-			if f := path.Dir(p); len(folders) < most && !full[f] && !slices.Contains(folders, f) {
+		missing := d.missing(docs)
+		if len(missing) == 0 {
+			return
+		}
+		folders := []string{path.Dir(missing[0])}
+		d.mu.Lock()
+		until := d.further[folders[0]]
+		for _, p := range missing {
+			f := path.Dir(p)
+			if until.IsZero() && len(folders) < most && d.further[f].IsZero() && !slices.Contains(folders, f) {
 				folders = append(folders, f)
 			}
 		}
-		if len(folders) == 0 {
-			return
-		}
-		o := g.listing(listCap, time.Time{})
+		d.mu.Unlock()
+		o := g.listing(listCap, until)
 		o.Paths = folders
 		page, err := d.list(ctx, g, o)
 		if err != nil {
 			return
 		}
-		if page.n >= listCap { // cut off: fewer at a time
-			if most = max(1, len(folders)/2); len(folders) == 1 {
-				full[folders[0]] = true
-			}
+		if page.n >= listCap && len(folders) > 1 { // cut off: fewer at a time
+			most = len(folders) / 2
 			continue
 		}
-		missing := d.missing(docs)
 		d.mu.Lock()
-		for _, p := range missing {
-			if slices.Contains(folders, path.Dir(p)) {
-				d.asked[p] = true
+		if page.n >= listCap && !page.oldest.IsZero() {
+			d.further[folders[0]] = before(page.oldest, until)
+		} else {
+			delete(d.further, folders[0])
+			for _, p := range missing {
+				if slices.Contains(folders, path.Dir(p)) {
+					d.asked[p] = true // of no account for those that are held now
+				}
 			}
 		}
 		d.mu.Unlock()
 	}
+}
+
+// before is where a listing goes on after a page that was asked for until a
+// time: a second on, for the others of that second; then a second less at
+// least, so that many of one second do not hold it there.
+func before(oldest, until time.Time) time.Time {
+	next := oldest.Add(time.Second)
+	if !until.IsZero() && !next.Before(until) {
+		next = until.Add(-time.Second)
+	}
+	return next
 }
 
 // missing are the documents that are neither held nor asked for in vain.
@@ -228,11 +245,8 @@ func (d *graphDates) list(ctx context.Context, g *gitloomBackend, o *gitloom.Rec
 				p.oldest = at
 			}
 		}
-		h := graphDate{occurred: e.OccurredAt, created: created, updated: at, day: e.OccurredPrecision == "day",
+		h := graphDate{created: created, updated: at,
 			merged: slices.Contains(e.Tags, mergedTag) || slices.Contains(e.UserTags, mergedTag), subject: subjectAt(e.Path, e.UserTags)}
-		if e.OccurredSource == "written" { // the store's own guess, from a write
-			h.occurred = time.Time{}
-		}
 		if _, _, folder := PersonOfPath(e.Path); folder {
 			h.created = time.Time{} // moving notes into a person's folder made the document
 		}
@@ -244,24 +258,17 @@ func (d *graphDates) list(ctx context.Context, g *gitloomBackend, o *gitloom.Rec
 	return p, nil
 }
 
-// at is the date a document has by the store, for one nobody is recorded to
-// have told. A merge may have written its own time over both.
+// at is the day a document was made, for one nobody is recorded to have told.
+// A merge may have made it anew. The store's occurred_at is no help: it can be
+// the day that the memory is about.
 func (h graphDate) at(now time.Time) time.Time {
-	if h.merged {
+	if h.merged || h.created.After(now) {
 		return time.Time{}
 	}
-	if h.day && h.occurred.After(now) {
-		h.occurred = h.occurred.Add(-12 * time.Hour) // today, before noon
-	}
-	for _, t := range []time.Time{h.occurred, h.created} {
-		if !t.IsZero() && !t.After(now) {
-			return t
-		}
-	}
-	return time.Time{}
+	return h.created
 }
 
-// toldAt is when somebody last told what each document says, by docKey, as far
+// toldAt is when somebody last told or corrected what each document says, by docKey, as far
 // as it is recorded. A merge or a move hands the records on with their dates.
 func (m *Manager) toldAt(docs []string, now time.Time) (map[string]time.Time, error) {
 	keys := make([]string, len(docs))
@@ -272,14 +279,50 @@ func (m *Manager) toldAt(docs []string, now time.Time) (map[string]time.Time, er
 	out := map[string]time.Time{}
 	for _, r := range rows {
 		var s Source
-		if json.Unmarshal([]byte(r.Source), &s) != nil || s.At.After(now) {
+		if json.Unmarshal([]byte(r.Source), &s) != nil {
 			continue
 		}
-		if o := s.origin(); o == originKnown || o == originDirect { // a chat, no loop
-			out[r.Doc] = laterOf(out[r.Doc], s.At)
+		if at := s.toldAt(); !at.After(now) {
+			out[r.Doc] = laterOf(out[r.Doc], at)
 		}
 	}
-	return out, err
+	return out, errors.Join(err, m.factsToldAt(docs, now, out))
+}
+
+// factsToldAt is toldAt for the documents of structured facts, which have no
+// record of their own: the rules hold where each is from.
+func (m *Manager) factsToldAt(docs []string, now time.Time, out map[string]time.Time) error {
+	f := m.rules()
+	if !f.on() || !slices.ContainsFunc(docs, IsFactPath) {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sp, err := f.space(m.namespace)
+	if err != nil {
+		return err
+	}
+	for _, doc := range docs {
+		var e MemoryEntry
+		d := sp.docs[doc]
+		q := sp.questions[d.Question]
+		if q == nil || json.Unmarshal([]byte(d.Entry), &e) != nil {
+			continue
+		}
+		// The document names the first telling of its value to its boundary.
+		for _, v := range q.values {
+			same := slices.DeleteFunc(slices.Clone(v.said), func(t telling) bool { return t.Source.Boundary != e.Source.Boundary })
+			if len(same) == 0 || same[0].Source.MessageID != e.Source.MessageID || !strings.Contains(e.Content, oneLine(same[0].Text)) {
+				continue
+			}
+			for _, t := range same {
+				if at := t.Source.toldAt(); !at.After(now) {
+					out[docKey(m.namespace, doc)] = laterOf(out[docKey(m.namespace, doc)], at)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // file gives the nodes their date and subject. held are the documents the tree

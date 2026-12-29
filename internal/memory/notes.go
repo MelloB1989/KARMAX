@@ -137,7 +137,7 @@ func (m *Manager) answersEnd(ctx context.Context, f *facts, entry MemoryEntry) e
 		return err
 	}
 	s := entry.Source
-	s.MessageID, s.At = s.MessageID+":ends:"+hash, at
+	s.MessageID, s.At, s.Dated = s.MessageID+":ends:"+hash, at, firstTime(s.toldAt(), f.now())
 	return m.Learn(ctx, Said{Source: s, Claims: claims})
 }
 
@@ -153,7 +153,7 @@ func (m *Manager) keepNote(ctx context.Context, n Notes, note work.Note, entry M
 	s.Boundary = kept.Boundary
 	m.recordSource(notesDoc, kept.Boundary, s)
 	if endsExactly() {
-		s.At = EventTime(entry)
+		s.At, s.Dated = EventTime(entry), firstTime(s.toldAt(), time.Now())
 		m.recordSource(kept.ID, kept.Text, s) // for sameNotes
 	}
 	return kept, nil
