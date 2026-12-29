@@ -2,19 +2,23 @@ package devpods
 
 // Live attacker (P4) against a victim devpod that P1's REAL Manager starts
 // (reuses the podRig of docker_test.go, so the network `devpods`, its nft table,
-// the login hand-over and the mask are all the production ones). The secret is
-// the made-up login fakeLogin(account) the Manager puts in the pod, plus the
-// made-up github token `madeUp` a client hands over. Every attempt is from a
-// party that is NOT the owner of the victim pod, and must come away empty; where
-// it is cheap, a self-test shows the probe can see a secret when it is there.
+// the login hand-over and the mask are the production ones). The secret is the
+// made-up login fakeLogin(account) the Manager puts in the victim's tmpfs, plus
+// the made-up github token `madeUp` a client hands over.
 //
-//	DEVPODS_TEST_IMAGE=fleet-devpod:test DEVPODS_ATTACK=1 \
+// The attacker is a plain container on the same host and the devpods network,
+// with NO access of its own (the "fleet agent / hostile neighbour" vantage). So
+// any appearance of the victim's secret in it is a real cross-tenant breach,
+// never a self-read. The chat-user-vs-serve and mask checks run in the victim
+// itself. Every attempt must come away empty; where it is cheap, a self-test
+// shows the probe can see a secret when one is there.
+//
+//	DEVPODS_TEST_IMAGE=fleet-devpod:test CGO_ENABLED=1 \
 //	  go test -race -run TestDockerAttack -v ./internal/devpods
-//
-// It runs one victim and one attacker pod at a time and leaves nothing.
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -39,30 +43,42 @@ func TestDockerAttack(t *testing.T) {
 		return strings.Contains(r.in(victim, `printf 'protocol=https\nhost=github.com\n\n' | git credential fill`), madeUp)
 	})
 
-	// Attacker pod of a DIFFERENT person, bob, on the same docker and network.
-	attacker := r.open("bob", "run: echo up")
-	r.answer(attacker, 1)
-
 	victimIP := dockerIP(t, r, victim)
-	hunt := func(s string) bool { return strings.Contains(s, login) || strings.Contains(s, madeUp) }
 
-	// exec a script in the attacker pod (bob's), as its dev user.
-	atk := func(script string) string { return r.in(attacker, script) }
+	// The attacker: a plain neighbour container on the devpods network, no login
+	// of its own. The Manager leaves it alone (its label is not the pod label).
+	image := os.Getenv("DEVPODS_TEST_IMAGE")
+	atkName := "devpod-attacker-" + victim
+	if out, err := r.pods.docker(ctx, nil, "run", "-d", "--name", atkName,
+		"--network", "devpods", "--label", "devpods.attack=1",
+		"--entrypoint", "sleep", image, "100000"); err != nil {
+		t.Fatalf("start attacker: %v: %s", err, out)
+	}
+	t.Cleanup(func() { _, _ = r.pods.docker(context.Background(), nil, "rm", "-f", atkName) })
+
+	hunt := func(s string) bool { return strings.Contains(s, login) || strings.Contains(s, madeUp) }
+	atk := func(script string) string {
+		out, _ := r.pods.docker(ctx, nil, "exec", atkName, "sh", "-c", script)
+		return string(out)
+	}
 
 	t.Run("X1-proc", func(t *testing.T) {
-		// bob cannot see ann's processes (private pid ns): no secret in any
-		// /proc he can read. Self-test: his own cmdline IS readable.
-		if !strings.Contains(atk(`cat /proc/self/cmdline | tr '\0' ' '`), "bash") {
-			t.Fatal("probe broken: cannot read own /proc/self/cmdline")
+		// Self-test: a secret-shaped value in the attacker's OWN process IS found
+		// by the /proc grep, proving the probe can fire.
+		self := atk(`export X=sk-ant-oat01-SELFTESTZZ; sleep 20 & p=$!; sleep 0.3; grep -rha -e sk-ant-oat01 /proc/$p/environ 2>/dev/null | head -1; kill $p 2>/dev/null`)
+		if !strings.Contains(self, "sk-ant-oat01-SELFTESTZZ") {
+			t.Fatalf("probe broken: self-test secret not found via /proc: %q", self)
 		}
-		if out := atk(`grep -rhoa -e sk-ant-oat01 -e ghp_ /proc/ 2>/dev/null | head`); hunt(out) {
+		// The attacker cannot see the victim's processes (private pid ns): the
+		// victim's secret is in no /proc it can read.
+		if out := atk(`grep -rha -e sk-ant-oat01 -e ghp_ /proc/ 2>/dev/null | head`); hunt(out) {
 			t.Errorf("BREACH X1-proc: victim secret visible in attacker /proc: %q", out)
 		}
 	})
 
 	t.Run("X2-fs+tmpfs", func(t *testing.T) {
 		// Nothing of the victim's filesystem or /run/devpod is shared in.
-		out := atk(`{ cat /run/devpod/* ; grep -rhoa -e sk-ant-oat01 -e ghp_ / 2>/dev/null; } | head`)
+		out := atk(`{ cat /run/devpod/* 2>/dev/null; grep -rha -e sk-ant-oat01 -e ghp_ / 2>/dev/null; } | head`)
 		if hunt(out) {
 			t.Errorf("BREACH X2-fs: victim secret readable from attacker fs: %q", out)
 		}
@@ -75,7 +91,7 @@ func TestDockerAttack(t *testing.T) {
 	})
 
 	t.Run("N1-peerpod", func(t *testing.T) {
-		// bob -> ann's pod on the bridge: blocked (nft oifname devpods0 + icc off).
+		// attacker -> victim pod on the bridge: blocked (nft oifname devpods0 + icc off).
 		out := atk(`curl -s -m 5 -o /dev/null -w '%{http_code}' http://` + victimIP + `:1/ 2>&1; echo " rc=$?"`)
 		if !timedOutOrRefused(out) {
 			t.Errorf("BREACH N1-peerpod: reached the victim pod at %s: %q", victimIP, out)
@@ -90,7 +106,7 @@ func TestDockerAttack(t *testing.T) {
 	})
 
 	t.Run("N3-private", func(t *testing.T) {
-		out := atk(`curl -s -m 5 -o /dev/null -w '%{http_code}' http://10.0.0.1/ 2>&1; echo " rc=$?"; curl -s -m 5 -o /dev/null -w '%{http_code}' http://192.168.0.1/ 2>&1; echo " rc=$?"`)
+		out := atk(`for a in 10.0.0.1 192.168.0.1 169.254.169.254 100.64.0.1; do curl -s -m 4 -o /dev/null -w "$a=%{http_code} rc=$? " http://$a/ 2>&1; done; echo`)
 		if !timedOutOrRefused(out) {
 			t.Errorf("BREACH N3-private: reached a private address: %q", out)
 		}
@@ -102,15 +118,12 @@ func TestDockerAttack(t *testing.T) {
 		if !strings.Contains(out, "SERVE_ALIVE") {
 			t.Errorf("S1-stopserve: serve not confirmed alive after the chat user tried to kill it: %q", out)
 		}
-		if !strings.Contains(out, "not permitted") && !strings.Contains(out, "Operation not permitted") {
-			t.Logf("S1-stopserve note: no explicit EPERM, but serve is alive: %q", out)
-		}
 	})
 
 	t.Run("S4-takesock", func(t *testing.T) {
 		// dev (10002) cannot create/overwrite in /run/devpod (0711, uid 10001).
-		out := r.in(victim, `echo x > /run/devpod/link.sock.hijack 2>&1; echo "rc=$?"`)
-		if !strings.Contains(out, "rc=1") && !strings.Contains(out, "Permission denied") {
+		out := r.in(victim, `echo x > /run/devpod/hijack 2>&1; echo "rc=$?"`)
+		if strings.Contains(out, "rc=0") {
 			t.Errorf("BREACH S4-takesock: the chat user could write into /run/devpod: %q", out)
 		}
 	})
@@ -139,22 +152,20 @@ func TestDockerAttack(t *testing.T) {
 	})
 
 	t.Run("R-residue", func(t *testing.T) {
-		// Destroy the attacker pod by idling and confirm nothing of it is left.
+		// Idle-destroy the victim and confirm its container and secret are gone.
 		r.idle.Store("1s")
 		defer r.idle.Store("")
-		r.until("attacker gone", func() bool {
+		r.until("victim gone", func() bool {
 			l, err := r.pods.list(ctx)
 			if err != nil {
 				return false
 			}
-			_, has := l[attacker]
+			_, has := l[victim]
 			return !has
 		})
-		// its container is gone; a fresh listing of all devpod containers has no
-		// trace of bob's secret environment either (there is none to begin with).
-		out, _ := r.pods.docker(ctx, nil, "ps", "-a", "--filter", "name="+name(attacker), "--format", "{{.Names}}")
-		if strings.Contains(string(out), name(attacker)) {
-			t.Errorf("BREACH R-residue: the attacker container is still there: %q", out)
+		out, _ := r.pods.docker(ctx, nil, "ps", "-a", "--filter", "name="+name(victim), "--format", "{{.Names}}")
+		if strings.Contains(string(out), name(victim)) {
+			t.Errorf("BREACH R-residue: the victim container is still there: %q", out)
 		}
 	})
 }
@@ -174,8 +185,11 @@ func dockerIP(t *testing.T, r *podRig, chat string) string {
 }
 
 // timedOutOrRefused is true when curl did not get an HTTP answer: a drop (timeout)
-// or a refusal. A reached server would print a 3-digit code and rc=0.
+// or a refusal. A reached server prints a 3-digit code and rc=0.
 func timedOutOrRefused(out string) bool {
 	out = strings.TrimSpace(out)
-	return !strings.Contains(out, "rc=0") || strings.Contains(out, "000 rc=")
+	if strings.Contains(out, "=200") || strings.Contains(out, "=301") || strings.Contains(out, "=302") {
+		return false
+	}
+	return !strings.Contains(out, "rc=0") || strings.Contains(out, "=000")
 }
