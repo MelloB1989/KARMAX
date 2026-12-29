@@ -310,7 +310,8 @@ func TestAProfileIsForItsPeopleAlone(t *testing.T) {
 		}
 		one := chats + "/" + id
 		for _, ask := range []string{"GET " + one, "PATCH " + one, "DELETE " + one, "GET " + one + "/messages", "POST " + one + "/messages", "GET " + one + "/stream",
-			"POST " + one + "/stop", "GET " + one + "/access", "PUT " + one + "/access", "DELETE " + one + "/access", "POST " + one + "/access/a0", "GET " + one + "/backup", "PUT " + one + "/backup"} {
+			"POST " + one + "/stop", "GET " + one + "/access", "PUT " + one + "/access", "DELETE " + one + "/access", "POST " + one + "/access/a0", "GET " + one + "/backup", "PUT " + one + "/backup",
+			"POST " + one + "/answer", "POST " + one + "/settings", "POST " + one + "/read", "GET " + one + "/tools/t1", "DELETE " + one + "/messages/1", "POST " + one + "/messages/1/out"} {
 			method, path, _ := strings.Cut(ask, " ")
 			if rec := m.do(ip, method, path, `{"text":"x"}`); rec.Code != 404 && rec.Code != 405 {
 				t.Errorf("%s %s: %d %s", ip, ask, rec.Code, rec.Body)
