@@ -261,7 +261,7 @@ func (h graphDate) at(now time.Time) time.Time {
 	return time.Time{}
 }
 
-// toldAt is when somebody last told what each document says, by docKey, as far
+// toldAt is when somebody last told or corrected what each document says, by docKey, as far
 // as it is recorded. A merge or a move hands the records on with their dates.
 func (m *Manager) toldAt(docs []string, now time.Time) (map[string]time.Time, error) {
 	keys := make([]string, len(docs))
@@ -272,11 +272,14 @@ func (m *Manager) toldAt(docs []string, now time.Time) (map[string]time.Time, er
 	out := map[string]time.Time{}
 	for _, r := range rows {
 		var s Source
-		if json.Unmarshal([]byte(r.Source), &s) != nil || s.At.After(now) {
+		if json.Unmarshal([]byte(r.Source), &s) != nil {
 			continue
 		}
-		if o := s.origin(); o == originKnown || o == originDirect { // a chat, no loop
+		if o := s.origin(); (o == originKnown || o == originDirect) && !s.At.After(now) { // a chat, no loop
 			out[r.Doc] = laterOf(out[r.Doc], s.At)
+		}
+		if !s.Corrected.After(now) {
+			out[r.Doc] = laterOf(out[r.Doc], s.Corrected)
 		}
 	}
 	return out, err

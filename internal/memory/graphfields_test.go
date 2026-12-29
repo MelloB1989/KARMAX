@@ -494,6 +494,66 @@ func TestAWalkThatCannotReachTheLastOneStartsAnew(t *testing.T) {
 	}
 }
 
+// A correction is a telling, and a loop that rewords a memory tells nothing.
+func TestACorrectedMemoryHasTheDateOfItsCorrection(t *testing.T) {
+	const handle, text = "facts/context/bees.md", "Ada keeps bees."
+	told := ChatSource("chat", "acc", "room", "ada", "1", may(3))
+	loop := WithSource(context.Background(), Internal("loop:tidy"))
+	page := WithSource(context.Background(), Correction())
+	for name, c := range map[string]struct {
+		ctx       context.Context
+		recorded  bool
+		corrected bool
+	}{
+		"on the review page":              {page, true, true},
+		"on the review page, no record":   {page, false, true},
+		"by a loop, in the chat's record": {loop, true, false},
+	} {
+		check := func(t *testing.T, began time.Time, at string) {
+			t.Helper()
+			got, _ := time.Parse(time.RFC3339, at)
+			if c.corrected && got.Before(began) || !c.corrected && !got.Equal(may(3)) {
+				t.Errorf("at %q", at)
+			}
+		}
+		t.Run(name+", local", func(t *testing.T) {
+			m := localManager(t)
+			row := store.StoredMemoryEntry{ID: "row", Namespace: "test-ns", Content: text, CreatedAt: may(3)}
+			if err := m.db.InsertMemoryEntry(row); err != nil {
+				t.Fatal(err)
+			}
+			if c.recorded {
+				m.recordSource("row", text, told)
+			}
+			began := time.Now().Truncate(time.Second)
+			for _, words := range []string{"Ada keeps goats.", text} { // and back to the first words
+				if _, err := m.Correct(WithEveryMemory(c.ctx), "row", words); err != nil {
+					t.Fatal(err)
+				}
+				check(t, began, m.As(TheOperator).Filed([]store.StoredMemoryEntry{row})[0].At)
+			}
+		})
+		t.Run(name+", GitLoom", func(t *testing.T) {
+			l := &datedLoom{docs: []loomDoc{{path: handle, summary: text, created: may(3), updated: may(3)}}}
+			m, _ := managerWithGitLoom(t, fakeGitLoom(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/v1/memories" {
+					return l.handle(w, r)
+				}
+				writeJSON(w, map[string]any{"path": handle, "content": text, "created_at": may(3).Unix(), "updated_at": may(3).Unix()})
+				return true
+			}).URL)
+			if c.recorded {
+				m.recordSource(handle, text, told)
+			}
+			began := time.Now().Truncate(time.Second)
+			if _, err := m.Correct(WithEveryMemory(c.ctx), handle, "Ada keeps goats."); err != nil {
+				t.Fatal(err)
+			}
+			check(t, began, nodesOf(t, m)[handle].At)
+		})
+	}
+}
+
 func TestLocalRowsAreDatedByTheirTelling(t *testing.T) {
 	m := localManager(t)
 	told := ChatSource("chat", "acc", "room", "ada", "1", may(3))

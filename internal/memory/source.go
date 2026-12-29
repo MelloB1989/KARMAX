@@ -97,8 +97,11 @@ type Source struct {
 	Typed bool `json:"typed,omitempty"`
 	// At is when the triggering message was sent, which is when what the agent
 	// learns from it happened.
-	At    time.Time `json:"at,omitzero"`
-	shape chatShape
+	At time.Time `json:"at,omitzero"`
+	// Corrected is when somebody last gave the fact other words. At stays that of
+	// the message it was first learned from.
+	Corrected time.Time `json:"corrected,omitzero"`
+	shape     chatShape
 }
 
 // Known reports a source that says anything about where a fact came from.
@@ -367,6 +370,7 @@ func Narrowest(of ...Source) Source {
 		out.InGroup, out.grouped = out.inGroup() && s.inGroup(), false
 		out.Direct = out.Direct && s.Direct
 		out.At = laterOf(out.At, s.At)
+		out.Corrected = laterOf(out.Corrected, s.Corrected)
 	}
 	return out
 }
