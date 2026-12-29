@@ -48,7 +48,7 @@ func TestTheStoresGraphKeepsItsShape(t *testing.T) {
 		case "/v1/tree":
 			_, _ = w.Write([]byte(`{"tree":{"path":"","children":[{"path":"facts/people/ada.md","summary":"Ada keeps bees."},{"path":"facts/projects/atlas.md"}]}}`))
 		case "/v1/retrieve":
-			_, _ = w.Write([]byte(`{"memories":[{"path":"facts/people/ada.md","occurred_at":1777627800,"updated_at":1777800000}]}`))
+			_, _ = w.Write([]byte(`{"memories":[{"path":"facts/people/ada.md","created_at":1777627800,"updated_at":1777800000}]}`))
 		}
 	}))
 	t.Cleanup(loom.Close)

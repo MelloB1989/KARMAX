@@ -44,10 +44,9 @@ var graphDatesWait = 2 * time.Second
 
 // graphDate is what a listing says of one document.
 type graphDate struct {
-	occurred, created, updated time.Time
-	day                        bool // occurred is a calendar day, held as noon UTC on it
-	merged                     bool
-	subject                    string
+	created, updated time.Time
+	merged           bool
+	subject          string
 }
 
 // graphDates is what the listings said so far. Everything the store wrote
@@ -228,11 +227,8 @@ func (d *graphDates) list(ctx context.Context, g *gitloomBackend, o *gitloom.Rec
 				p.oldest = at
 			}
 		}
-		h := graphDate{occurred: e.OccurredAt, created: created, updated: at, day: e.OccurredPrecision == "day",
+		h := graphDate{created: created, updated: at,
 			merged: slices.Contains(e.Tags, mergedTag) || slices.Contains(e.UserTags, mergedTag), subject: subjectAt(e.Path, e.UserTags)}
-		if e.OccurredSource == "written" { // the store's own guess, from a write
-			h.occurred = time.Time{}
-		}
 		if _, _, folder := PersonOfPath(e.Path); folder {
 			h.created = time.Time{} // moving notes into a person's folder made the document
 		}
@@ -244,21 +240,14 @@ func (d *graphDates) list(ctx context.Context, g *gitloomBackend, o *gitloom.Rec
 	return p, nil
 }
 
-// at is the date a document has by the store, for one nobody is recorded to
-// have told. A merge may have written its own time over both.
+// at is the day a document was made, for one nobody is recorded to have told.
+// A merge may have made it anew. The store's occurred_at is no help: it can be
+// the day that the memory is about.
 func (h graphDate) at(now time.Time) time.Time {
-	if h.merged {
+	if h.merged || h.created.After(now) {
 		return time.Time{}
 	}
-	if h.day && h.occurred.After(now) {
-		h.occurred = h.occurred.Add(-12 * time.Hour) // today, before noon
-	}
-	for _, t := range []time.Time{h.occurred, h.created} {
-		if !t.IsZero() && !t.After(now) {
-			return t
-		}
-	}
-	return time.Time{}
+	return h.created
 }
 
 // toldAt is when somebody last told or corrected what each document says, by docKey, as far

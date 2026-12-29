@@ -22,10 +22,10 @@ import (
 
 // loomDoc is a memory of the made-up store.
 type loomDoc struct {
-	path, title, summary               string
-	occurred, created, updated         time.Time
-	occurredSource, precision, content string
-	tags                               []string
+	path, title, summary       string
+	occurred, created, updated time.Time
+	content                    string
+	tags                       []string
 }
 
 // datedLoom is a store with a graph, a tree and a listing by update time.
@@ -87,8 +87,7 @@ func (l *datedLoom) handle(w http.ResponseWriter, r *http.Request) bool {
 				q.Get("paths") != "" && !slices.Contains(folders, path.Dir(d.path)) || len(out) == min(limit, listCap) {
 				continue
 			}
-			m := map[string]any{"path": d.path, "tier": "facts", "content": cmp.Or(d.content, d.summary), "user_tags": d.tags, "tags": append([]string{"guessed"}, d.tags...),
-				"occurred_source": d.occurredSource, "occurred_precision": d.precision}
+			m := map[string]any{"path": d.path, "tier": "facts", "content": cmp.Or(d.content, d.summary), "user_tags": d.tags, "tags": append([]string{"guessed"}, d.tags...)}
 			for k, t := range map[string]time.Time{"occurred_at": d.occurred, "created_at": d.created, "updated_at": d.updated} {
 				if !t.IsZero() {
 					m[k] = t.Unix()
@@ -149,12 +148,12 @@ func TestGraphDatesAreWhenAMemoryWasTold(t *testing.T) {
 	soon := time.Now().Add(48 * time.Hour).Truncate(time.Second)
 	tidied := may(28) // one run wrote all of them
 	l := &datedLoom{docs: []loomDoc{
-		{path: "facts/context/a.md", occurred: may(1), created: may(2), updated: tidied},
+		{path: "facts/context/a.md", occurred: time.Date(1990, 3, 1, 12, 0, 0, 0, time.UTC), created: may(2), updated: tidied},
 		{path: "facts/context/b.md", created: may(3), updated: tidied},
 		{path: "facts/context/c.md", updated: tidied},
 		{path: "facts/context/d.md", occurred: soon, created: may(4), updated: tidied},
 		{path: "facts/context/e.md", occurred: soon, created: soon, updated: tidied},
-		{path: "facts/context/f.md", occurred: tidied, occurredSource: "written", created: may(5), updated: tidied},
+		{path: "facts/context/f.md", occurred: may(5), updated: tidied},
 		{path: "facts/context/g.md", occurred: tidied, created: tidied, updated: tidied, tags: []string{"merged"}},
 		{path: "facts/context/h.md", occurred: tidied, created: tidied, updated: tidied, tags: []string{"merged"}},
 		{path: "facts/people/ada/facts.md", created: tidied, updated: tidied},
@@ -176,12 +175,12 @@ func TestGraphDatesAreWhenAMemoryWasTold(t *testing.T) {
 
 	nodes := nodesOf(t, m)
 	for name, want := range map[string]string{
-		"context/a": "2026-05-01T09:30:00Z", // not when it was tidied
+		"context/a": "2026-05-02T09:30:00Z", // not the day it is about, nor when it was tidied
 		"context/b": "2026-05-03T09:30:00Z", // none told: when it was made
 		"context/c": "",                     // only an update time, which tidying moves
 		"context/d": "2026-05-04T09:30:00Z", // about a day to come
 		"context/e": "",
-		"context/f": "2026-05-05T09:30:00Z", // the store's guess from a write
+		"context/f": "",                     // only the day it is about
 		"context/g": "",                     // a merge wrote it, and nobody is recorded
 		"context/h": "2026-05-09T09:30:00Z", // the newest telling recorded
 		"context/i": "2026-05-06T09:30:00Z", // a loop tells nothing
@@ -191,18 +190,6 @@ func TestGraphDatesAreWhenAMemoryWasTold(t *testing.T) {
 		if got := nodes["facts/"+name+".md"].At; got != want {
 			t.Errorf("%s: at %q, want %q", name, got, want)
 		}
-	}
-}
-
-func TestADayThatIsTodayIsNotInTheFuture(t *testing.T) {
-	now := time.Date(2026, 5, 4, 8, 0, 0, 0, time.UTC)
-	h := graphDate{occurred: noon(now), day: true, created: may(1)}
-	if got := h.at(now); !got.Equal(time.Date(2026, 5, 4, 0, 0, 0, 0, time.UTC)) {
-		t.Errorf("today before noon is %v", got)
-	}
-	h.occurred = noon(now.AddDate(0, 0, 1))
-	if got := h.at(now); !got.Equal(may(1)) {
-		t.Errorf("tomorrow is %v", got)
 	}
 }
 
@@ -272,7 +259,7 @@ func TestGraphSubjectComesFromTheCallersTags(t *testing.T) {
 }
 
 func TestTheGraphComesWithoutDates(t *testing.T) {
-	doc := loomDoc{path: "facts/people/ada.md", title: "Ada", summary: "Ada keeps bees.", occurred: may(1), updated: may(1)}
+	doc := loomDoc{path: "facts/people/ada.md", title: "Ada", summary: "Ada keeps bees.", created: may(1), updated: may(1)}
 	for name, slow := range map[string]bool{"it fails": false, "it is slow": true} {
 		t.Run(name, func(t *testing.T) {
 			release := make(chan struct{})
@@ -309,8 +296,8 @@ func TestTheGraphComesWithoutDates(t *testing.T) {
 
 func TestAForgottenMemoryIsToldNoMoreOf(t *testing.T) {
 	l := &datedLoom{docs: []loomDoc{
-		{path: "facts/people/ada.md", title: "Ada", summary: "Ada keeps bees.", occurred: may(1), updated: may(1)},
-		{path: "facts/people/grace.md", title: "Grace", summary: "Grace sails.", occurred: may(2), updated: may(2)},
+		{path: "facts/people/ada.md", title: "Ada", summary: "Ada keeps bees.", created: may(1), updated: may(1)},
+		{path: "facts/people/grace.md", title: "Grace", summary: "Grace sails.", created: may(2), updated: may(2)},
 	}}
 	m, _ := managerWithGitLoom(t, fakeGitLoom(t, func(w http.ResponseWriter, r *http.Request) bool {
 		if r.URL.Path == "/v1/memories" {
@@ -335,7 +322,7 @@ func TestAForgottenMemoryIsToldNoMoreOf(t *testing.T) {
 }
 
 func TestOthersSeeNothingOfTheRules(t *testing.T) {
-	l := &datedLoom{docs: []loomDoc{{path: PersonPath("ada", PartRules), occurred: may(1), updated: may(1)}, {path: PersonPath("ada", PartProfile), occurred: may(1), updated: may(1)}}}
+	l := &datedLoom{docs: []loomDoc{{path: PersonPath("ada", PartRules), created: may(1), updated: may(1)}, {path: PersonPath("ada", PartProfile), created: may(1), updated: may(1)}}}
 	m, _ := managerWithGitLoom(t, fakeGitLoom(t, l.handle).URL)
 	g, err := m.As(Asker{}).Graph(context.Background(), 1200)
 	if err != nil || len(g.Nodes) != 1 || g.Nodes[0].ID != PersonPath("ada", PartProfile) {
@@ -346,7 +333,7 @@ func TestOthersSeeNothingOfTheRules(t *testing.T) {
 func many(n int, at func(i int) time.Time) []loomDoc {
 	docs := make([]loomDoc, n)
 	for i := range docs {
-		docs[i] = loomDoc{path: fmt.Sprintf("facts/f%02d/n%d.md", i%60, i), title: "n", summary: "n", occurred: may(1), updated: at(i)}
+		docs[i] = loomDoc{path: fmt.Sprintf("facts/f%02d/n%d.md", i%60, i), title: "n", summary: "n", created: may(1), updated: at(i)}
 	}
 	return docs
 }
@@ -430,7 +417,7 @@ func TestAMemoryToldSinceGetsItsNewDate(t *testing.T) {
 	m, _ := managerWithGitLoom(t, fakeGitLoom(t, l.handle).URL)
 	nodesOf(t, m)
 	l.mu.Lock()
-	l.docs[650].occurred, l.docs[650].updated = may(27), may(27)
+	l.docs[650].created, l.docs[650].updated = may(27), may(27)
 	l.mu.Unlock()
 	if got := nodesOf(t, m)[docs[650].path].At; got != "2026-05-27T09:30:00Z" {
 		t.Errorf("at %q after it was told again", got)
@@ -447,7 +434,7 @@ func TestABrokenWalkLeavesNoGap(t *testing.T) {
 	nodesOf(t, m)
 	l.mu.Lock()
 	for i := range 600 { // all told again, more than two pages of them
-		l.docs[i].occurred, l.docs[i].updated = may(20), may(20).Add(-time.Duration(i)*time.Minute)
+		l.docs[i].created, l.docs[i].updated = may(20), may(20).Add(-time.Duration(i)*time.Minute)
 	}
 	broke := l.calls + 2
 	l.listing = func(call int, _ *http.Request) int {
@@ -476,7 +463,7 @@ func TestAWalkThatCannotReachTheLastOneStartsAnew(t *testing.T) {
 	nodesOf(t, m)
 	l.mu.Lock()
 	for i := range l.docs {
-		l.docs[i].occurred, l.docs[i].updated = may(20), may(20).Add(-time.Duration(i)*time.Minute)
+		l.docs[i].created, l.docs[i].updated = may(20), may(20).Add(-time.Duration(i)*time.Minute)
 	}
 	l.mu.Unlock()
 	for look := range 2 {
