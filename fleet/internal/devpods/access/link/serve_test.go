@@ -368,6 +368,48 @@ func TestTheTimeCountsFromWhenTheClientLeft(t *testing.T) {
 	})
 }
 
+func TestFleetdsClockMayDiffer(t *testing.T) {
+	for _, off := range []time.Duration{-time.Hour, -100 * time.Second, 100 * time.Second, time.Hour} {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t, map[string]string{"a": "ann"})
+			defer w.end()
+			w.unlink["a"]()
+			synctest.Wait()
+			clock := func() time.Time { return time.Now().Add(off) }
+			again := access.New(clock, nil)
+			again.Owner, again.Notify = w.Owner, w.Notify
+			w.Broker = again
+			w.link("a")
+			leave := w.Connect("a", "ann", "pc1")
+			_ = w.Offer("a", "ann", github)
+			synctest.Wait()
+
+			until := clock().Add(time.Minute)
+			got := w.get("a", "github", "")
+			if err := w.Answer("a", "ann", (<-w.asked).ID, devpods.Answer{Values: answer(token).Values, Expires: &until}); err != nil {
+				t.Fatal(err)
+			}
+			if r := <-got; !r.Until.Equal(time.Now().Add(time.Minute)) {
+				t.Fatalf("%v off: until %v, %s", off, time.Until(r.Until), r.Refuse)
+			}
+			time.Sleep(time.Minute + time.Second)
+			if w.holds("a") != 0 {
+				t.Fatal("held after it expired")
+			}
+			w.hand("a", "ann", token)
+			leave()
+			time.Sleep(10*time.Minute - time.Second)
+			if w.holds("a") != 1 {
+				t.Fatalf("%v off: wiped too early", off)
+			}
+			time.Sleep(2 * time.Second)
+			if w.holds("a") != 0 {
+				t.Fatalf("%v off: not wiped", off)
+			}
+		})
+	}
+}
+
 func TestADesertedDevpodEnds(t *testing.T) {
 	ann(t, func(w *world, _ func()) {
 		s := w.pods["a"]

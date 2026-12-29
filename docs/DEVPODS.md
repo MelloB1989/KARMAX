@@ -23,6 +23,37 @@ read it. So give such a profile to your own team alone. The login is masked in t
   since when the client is gone, so the 10 minutes are over at once when it is connected again.
 - To mask a value after it was wiped, the devpod keeps its first 8 characters, its length and a keyed sum, never the whole.
 
+# The image
+
+`packaging/fleet/devpod-image` builds it, with the versions that the agents' image has, and prints the line for `fleet.yaml`:
+
+```sh
+packaging/fleet/devpod-image --host user@the-devpods-machine     # without --host: with this machine's docker
+# devpods:
+#   image: fleet-devpod:<Claude Code's version>-<commit>
+```
+
+It is for reading and type-checking code: git, gh, aws, ripgrep, node with TypeScript, Go, Python, their language servers and
+Claude Code. It has no compiler for C, no docker, no browser, no database and nothing of the fleet's, and no key or token is
+in it. fleetd starts it so (`runArgs` in `fleet/internal/devpods/devpods.go`; its labels and the limit of the disk are left out here):
+
+```sh
+docker run -d --rm --init --name <name> --hostname devpod --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
+  --ipc private --cgroupns private --cpus <n> --cpu-shares <n> --memory <n>m --memory-swap <the same> --pids-limit <n> --ulimit core=0 \
+  --network <the devpods' own> --log-driver none --tmpfs /run/devpod:rw,nosuid,nodev,noexec,size=16m,mode=0711,uid=10001,gid=10001 \
+  --entrypoint devpod-link <image> serve
+```
+
+- `devpod-link serve` is the main process, as user 10001: it has the values in its memory alone. If it ends, the devpod ends; it
+  ends by itself when fleetd was away for 30 minutes.
+- The chat and all that it runs is user 10002, `dev`, in `/home/dev/work`. It cannot become root or 10001.
+- git and gh ask `devpod-link` for the token, and aws for its profiles, without any set-up in the chat.
+- `git clone` from GitHub gets the last commit alone, unless the command has a `--depth` or a `--filter` of its own.
+- For Claude Code: `--plugin-dir /opt/devpod/lsp` (language servers) and `--mcp-config /opt/devpod/mcp.json` (the tool
+  `mcp__fleet__ask`; it only says `asked`, and fleetd reads the question from the turn's stream).
+
+The tests of the image itself: `DEVPOD_IMAGE=<image> go test -run Image -v ./internal/devpods/access/link`, in `fleet/`.
+
 # The API (contract, version 3)
 
 Everything that is not here is as in [FLEET-CHAT-API.md](FLEET-CHAT-API.md): start, write, stream, end. The JSON types are the Go

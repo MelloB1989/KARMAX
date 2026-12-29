@@ -33,12 +33,14 @@ type Down struct {
 	Reply
 }
 
-// State is what the program knows of the chat. Away is since when no client is
-// connected. Wipe is the number of a wipe that is not confirmed yet: it is in
+// State is what the program knows of the chat. Now is fleetd's clock, by which
+// the program reads all other times: a devpod's machine may have another. Away
+// is since when no client is connected. Wipe is the number of a wipe that is not confirmed yet: it is in
 // every State until it is, and is done once on each pipe.
 type State struct {
 	Client bool              `json:"client"`
 	Offer  []devpods.Offered `json:"offer,omitempty"`
+	Now    time.Time         `json:"now"`
 	Away   time.Time         `json:"away,omitzero"`
 	Wipe   uint64            `json:"wipe,omitempty"`
 }
@@ -125,7 +127,7 @@ func (b *Broker) Link(ctx context.Context, id string, stdin io.WriteCloser, stdo
 			}
 			writing.Lock()
 			b.mu.Lock()
-			state := &State{Client: len(c.clients) > 0, Offer: slices.Clone(c.offer), Away: c.away}
+			state := &State{Client: len(c.clients) > 0, Offer: slices.Clone(c.offer), Now: b.now(), Away: c.away}
 			if c.wiped < c.wipes {
 				state.Wipe = c.wipes
 			}
