@@ -250,6 +250,11 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		return d.Paste(r.Context(), session, file, tarred, r.Body)
 	})
 	handleW("GET "+fleetapi.PathDeskFile, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		// Any file of fleetd's account is what a terminal reads too: the same gate. No client of the desk
+		// fetches a session's pictures or attachments here, so nothing is let through without it.
+		if err := mayTerminal(r, ops); err != nil {
+			return nil, err
+		}
 		f, fi, err := d.File(r.URL.Query().Get("path"))
 		if err != nil {
 			return nil, err

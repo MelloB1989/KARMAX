@@ -1603,7 +1603,7 @@ list, watch, type into or end one, and `desk.terminals` closes them all. See
   body, at most 512 MB; `kind=tar` a folder's tar, unpacked: directories and regular files only, each
   inside it) to `desk-paste/<day>/<random>/<F>` in fleetd's state directory, and answers its path: typed
   into Claude Code, an image's path becomes `[Image #N]`. Pastes are kept 7 days. `GET /v1/desk/file?path=P`
-  is a file the other way, as a download.
+  is a file the other way, as a download, for those whom the terminal gate lets in ([FLEET-DESK-TERMINALS.md](FLEET-DESK-TERMINALS.md#who-gets-in)).
 - **Ending.** `DELETE /v1/desk/<name>` kills the tmux session and forgets it; the rest close up the order.
 - **Listing.** `GET /v1/desk?lines=N`: the workspaces and the sessions in order, running or not, attached
   clients, each session's Claude Code status (`working`, `waiting` when it asks you something, `idle`,
