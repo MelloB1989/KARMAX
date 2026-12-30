@@ -1,0 +1,165 @@
+package link
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/ext/devpods"
+)
+
+var google = devpods.Offered{Kind: devpods.Google, Set: map[string]string{"drive": "read"}}
+
+func googleToken(v string, in time.Duration) devpods.Answer {
+	until := time.Now().Add(in)
+	return devpods.Answer{Values: map[string]string{"token": v}, Expires: &until}
+}
+
+func TestAccess(t *testing.T) {
+	w := program(t)
+	if err := w.Offer("a", "ann", []devpods.Offered{{Kind: "github"}, {Kind: "aws", Name: "prod", Ask: true}, google}); err != nil {
+		t.Fatal(err)
+	}
+	want := "github\naws prod (asks)\ngoogle drive:read\n"
+	var out string
+	for range 500 { // the state is on its way to the devpod
+		if _, out, _ = run("", "devpod-link", "access"); out == want {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if out != want {
+		t.Fatalf("%q", out)
+	}
+	if code, out, _ := run("", "devpod-link", "access", "--json"); code != 0 || out != `["github","aws prod (asks)","google drive:read"]`+"\n" {
+		t.Fatal(code, out)
+	}
+	select {
+	case a := <-w.asked:
+		t.Fatalf("the person was asked for %s", a.Kind)
+	default:
+	}
+
+	// Another chat's user is told nothing of what this one is offered.
+	here := func(chat string) {
+		if err := os.WriteFile(filepath.Join(w.pods["a"].dir, chatsDir, fmt.Sprint(os.Getuid())), []byte(chat), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	here("b")
+	if _, out, _ := run("", "devpod-link", "access"); out != "none\n" {
+		t.Fatalf("another chat: %q", out)
+	}
+	if code, out, _ := run("", "devpod-link", "access", "--json"); code != 0 || out != "[]\n" {
+		t.Fatal(code, out)
+	}
+	if code, out, _ := run("", "devpod-link", "get", "google"); code != 1 || strings.Contains(out, "token") {
+		t.Fatal("another chat has the token:", code, out)
+	}
+	here("a")
+	s := w.pods["a"]
+	s.mu.Lock()
+	s.client = false // as fleetd says when the last client has gone
+	s.mu.Unlock()
+	if _, out, _ := run("", "devpod-link", "access"); out != "none\n" {
+		t.Fatalf("no client: %q", out)
+	}
+	s.mu.Lock()
+	s.client = true
+	s.mu.Unlock()
+	if err := w.Offer("a", "ann", nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 500 {
+		if _, out, _ = run("", "devpod-link", "access"); out == "none\n" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if out != "none\n" {
+		t.Fatalf("nothing offered: %q", out)
+	}
+}
+
+func TestGws(t *testing.T) {
+	w := program(t)
+	if err := w.Offer("a", "ann", []devpods.Offered{google}); err != nil {
+		t.Fatal(err)
+	}
+	self, _ := os.Executable()
+	ours, real := t.TempDir(), t.TempDir()
+	if err := os.Symlink(self, filepath.Join(ours, "gws")); err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(real, "ran")
+	if err := os.WriteFile(filepath.Join(real, "gws"), []byte("#!/bin/sh\ntouch "+ran+"\necho \"$GOOGLE_WORKSPACE_CLI_TOKEN|$GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE$GOOGLE_WORKSPACE_CLI_CLIENT_ID$GOOGLE_WORKSPACE_CLI_CLIENT_SECRET$GOOGLE_WORKSPACE_CLI_LOG$GOOGLE_WORKSPACE_CLI_LOG_FILE|$*\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gws := func(args ...string) (string, error) {
+		cmd := exec.Command(filepath.Join(ours, "gws"), args...)
+		cmd.Env = append(os.Environ(), "PATH="+ours+":"+real+":/bin:/usr/bin", "DEVPOD_LINK_AS=gws", "GOOGLE_WORKSPACE_CLI_TOKEN=",
+			"GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/x", "GOOGLE_WORKSPACE_CLI_CLIENT_ID=x", "GOOGLE_WORKSPACE_CLI_CLIENT_SECRET=x",
+			"GOOGLE_WORKSPACE_CLI_LOG=gws=trace", "GOOGLE_WORKSPACE_CLI_LOG_FILE=/tmp")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	must := func(args ...string) string {
+		out, err := gws(args...)
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return out
+	}
+	if out := must("--version"); out != "||--version\n" {
+		t.Fatal(out)
+	}
+	if out := must("schema", "drive.files.list"); out != "||schema drive.files.list\n" {
+		t.Fatal(out)
+	}
+
+	if err := os.Remove(ran); err != nil {
+		t.Fatal(err)
+	}
+	out, err := gws("auth", "login")
+	if err == nil || !strings.Contains(out, "own computer") || strings.Count(strings.TrimSpace(out), "\n") != 0 {
+		t.Fatal(err, out)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("gws auth ran")
+	}
+
+	// A token with less than two minutes left is dropped and asked for anew.
+	const soon, fresh = "made-up-google-soon-0123456789", "made-up-google-fresh-0123456789"
+	go func() {
+		for _, a := range []devpods.Answer{googleToken(soon, 90*time.Second), googleToken(fresh, time.Hour)} {
+			if err := w.Answer("a", "ann", (<-w.asked).ID, a); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	if out := must("drive", "files", "list"); out != fresh+"||drive files list\n" {
+		t.Fatal(out)
+	}
+	if out := must("drive", "files", "list"); out != fresh+"||drive files list\n" {
+		t.Fatal("the held one is not used:", out)
+	}
+	if code, out, _ := run(fresh, "devpod-link", "mask"); code != maskedSome || out != Masked {
+		t.Fatal(code, out)
+	}
+
+	// One that Google revoked: drop it, and the next command asks.
+	if code, _, errs := run("", "devpod-link", "drop", "google"); code != 0 {
+		t.Fatal(errs)
+	}
+	w.reply(googleToken(soon+"x", time.Hour))
+	if out := must("drive", "files", "list"); out != soon+"x||drive files list\n" {
+		t.Fatal(out)
+	}
+	if code, _, _ := run("", "devpod-link", "drop", "nothing"); code != 1 {
+		t.Fatal("dropped a kind that there is not")
+	}
+}

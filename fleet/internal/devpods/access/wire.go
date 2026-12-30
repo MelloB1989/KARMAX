@@ -49,6 +49,9 @@ type State struct {
 	Now    time.Time         `json:"now"`
 	Away   time.Time         `json:"away,omitzero"`
 	Wipe   uint64            `json:"wipe,omitempty"`
+	// Each is which of Offer each chat is offered itself, by index: what
+	// `devpod-link access` tells that chat.
+	Each map[string][]int `json:"each,omitempty"`
 }
 
 // Reply has the values, or why there are none.
@@ -138,7 +141,8 @@ func (b *Broker) Link(ctx context.Context, owner string, stdin io.WriteCloser, s
 			}
 			writing.Lock()
 			b.mu.Lock()
-			state := &State{Client: p.away.IsZero(), Offer: p.offers(), Chats: slices.Sorted(maps.Keys(p.chats)), Now: b.now(), Away: p.away}
+			offer := p.offers()
+			state := &State{Client: p.away.IsZero(), Offer: offer, Chats: slices.Sorted(maps.Keys(p.chats)), Now: b.now(), Away: p.away, Each: p.each(offer)}
 			if p.wiped < p.wipes {
 				state.Wipe = p.wipes
 			}
@@ -213,4 +217,21 @@ func (b *Broker) Link(ctx context.Context, owner string, stdin io.WriteCloser, s
 		return fmt.Errorf("the pipe to the devpod: %w", err)
 	}
 	return ctx.Err()
+}
+
+// each says which of offer each chat of the person is offered itself. b.mu is held.
+func (p *person) each(offer []devpods.Offered) map[string][]int {
+	at := map[[2]string]int{}
+	for i, o := range offer {
+		at[[2]string{o.Kind, o.Name}] = i
+	}
+	each := map[string][]int{}
+	for id, c := range p.chats {
+		for _, o := range c.offer {
+			if i, ok := at[[2]string{o.Kind, o.Name}]; ok {
+				each[id] = append(each[id], i)
+			}
+		}
+	}
+	return each
 }

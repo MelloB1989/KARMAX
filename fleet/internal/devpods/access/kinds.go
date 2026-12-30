@@ -17,6 +17,8 @@ type Kind struct {
 	Named   bool     // there are several, told apart by name
 	Expires bool     // an answer must say when its values expire
 	Set     []string // what an offer may tell the devpod about it
+	SetTo   []string // the only values that Set's keys may have; nil: any
+	Shown   bool     // its settings say what it opens, and so are part of its name to the model
 }
 
 // Kinds is every kind there is.
@@ -28,6 +30,8 @@ var Kinds = map[string]Kind{
 		Expires: true,
 		Set:     []string{"region", "output"},
 	},
+	// A service more is one more key in Set, and its scope in the client.
+	devpods.Google: {Values: []string{"token"}, Expires: true, Set: []string{"drive"}, SetTo: []string{"read"}, Shown: true},
 }
 
 const (
@@ -69,7 +73,7 @@ func checkOffer(offer []devpods.Offered) error {
 		}
 		seen[[2]string{o.Kind, o.Name}] = true
 		for key, v := range o.Set {
-			if !slices.Contains(k.Set, key) || !setRule.MatchString(v) {
+			if !slices.Contains(k.Set, key) || !setRule.MatchString(v) || k.SetTo != nil && !slices.Contains(k.SetTo, v) {
 				return fmt.Errorf("%w: entry %d (%s) sets what cannot be set", ErrBad, i+1, o.Kind)
 			}
 		}

@@ -247,6 +247,8 @@ func TestWhatAnAnswerMayBe(t *testing.T) {
 		{"or less", "github", devpods.Answer{Values: values(token).Values, Expires: in(time.Minute)}, time.Minute},
 		{"never more", "aws", devpods.Answer{Values: aws, Expires: in(12 * time.Hour)}, time.Hour},
 		{"aws needs expires", "aws", devpods.Answer{Values: aws}, 0},
+		{"google needs expires", "google", values(token), 0},
+		{"google an hour at most", "google", devpods.Answer{Values: values(token).Values, Expires: in(2 * time.Hour)}, time.Hour},
 		{"expired", "aws", devpods.Answer{Values: aws, Expires: in(0)}, 0},
 		{"other values", "aws", devpods.Answer{Values: values(token).Values, Expires: in(time.Minute)}, 0},
 		{"one too many", "github", devpods.Answer{Values: map[string]string{"token": token, "more": token}}, 0},
@@ -278,10 +280,13 @@ func TestWhatAnOfferMayBe(t *testing.T) {
 		{{Kind: "aws", Name: "dev", Set: map[string]string{"region": "a\nb = c"}}},
 		{{Kind: "aws", Name: "dev", Set: map[string]string{"credential_process": "evil"}}},
 		{{Kind: "github"}, {Kind: "github"}},
+		{{Kind: "google", Name: "work"}},
+		{{Kind: "google", Set: map[string]string{"drive": "write"}}},
+		{{Kind: "google", Set: map[string]string{"gmail": "read"}}},
 	} {
 		is(t, checkOffer(bad), ErrBad)
 	}
-	if err := checkOffer([]devpods.Offered{{Kind: "github"}, {Kind: "aws", Name: "dev", Set: map[string]string{"region": "eu-west-1"}}, {Kind: "aws", Name: "prod", Ask: true}}); err != nil {
+	if err := checkOffer([]devpods.Offered{{Kind: "github"}, {Kind: "aws", Name: "dev", Set: map[string]string{"region": "eu-west-1"}}, {Kind: "aws", Name: "prod", Ask: true}, {Kind: "google", Set: map[string]string{"drive": "read"}}}); err != nil {
 		t.Fatal(err)
 	}
 }
