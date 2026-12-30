@@ -14,6 +14,9 @@ masked() {
   [ $r = 0 ] || [ $r = 3 ] || { echo "the mask failed: $r" >&2; exit 9; }
   return $r
 }
+# clean FILE: a diff or a log has no value in it, also without the + or - or
+# space at the start of each line, which breaks a value that is over lines.
+clean() { masked "$1" /dev/null && masked <(cut -c2- "$1") /dev/null; }
 [ -f "$p/$session.jsonl" ] || { echo "there is no such session" >&2; exit 1; }
 masked "$p/$session.jsonl" "$o/session.jsonl" || [ $? = 3 ]
 while IFS= read -r -d '' f; do # what its subagents wrote
@@ -58,7 +61,7 @@ while IFS= read -r -d '' g; do
     # -m: what a merge or a stash changed itself is not shown without it.
     if ! git log -p -m --root --binary --text "${plain[@]}" --format=raw "${refs[@]}" --not --remotes > "$o/log"; then
       leave "$at" "its unpushed commits could not be read"
-    elif masked "$o/log" /dev/null; then
+    elif clean "$o/log"; then
       git bundle create -q "$o/git/$n.bundle" "${refs[@]}" --not --remotes || leave "$at" "its commits could not be bundled"
     else leave "$at" "its unpushed commits have a value in them that was handed over"; fi
   fi
@@ -69,7 +72,7 @@ while IFS= read -r -d '' g; do
     GIT_INDEX_FILE=$o/index git diff --cached --binary "${plain[@]}" HEAD > "$o/diff" &&
     GIT_INDEX_FILE=$o/index git diff --cached --text "${plain[@]}" HEAD > "$o/text"; then
     if [ -s "$o/diff" ]; then
-      if masked "$o/text" /dev/null; then cp "$o/diff" "$o/git/$n.diff"
+      if clean "$o/text"; then cp "$o/diff" "$o/git/$n.diff"
       else leave "$at" "what is not committed has a value in it that was handed over"; fi
     fi
   else leave "$at" "what is not committed could not be read"; fi
@@ -83,7 +86,7 @@ for e in "$kept"/*.entry; do
   n=$((n + 1)); at=$(jq -r .path "$e")
   for x in bundle diff; do
     [ -e "$kept/$k.$x" ] || continue
-    if masked "$kept/$k.$x" /dev/null; then cp "$kept/$k.$x" "$o/git/$n.$x"
+    if clean "$kept/$k.$x"; then cp "$kept/$k.$x" "$o/git/$n.$x"
     else leave "$at" "its $x from the last backup has a value in it that was handed over"; fi
   done
   git=$(jq -c --arg n "$n" --slurpfile e "$e" '. + [$e[0] + {n: $n}]' <<< "$git")

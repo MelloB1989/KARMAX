@@ -30,9 +30,10 @@ var backupAttacks = []struct{ name, sh, control string }{
 	{"two stashes", `echo "$T" >> README && git stash -q && echo x >> README && git stash -q`, ""},
 	{"a branch that is not checked out", `git checkout -qb side && echo "$T" > s && git add s && git commit -qm s && git checkout -q -`, ""},
 	{"base64", `echo "$T" | base64 > b64 && git add b64 && git commit -qm b`, ""},
-	// Fault F3 (report): in a diff each line begins with + or -, and the
-	// mask does not know a value broken over lines that way.
+	// In a diff each line begins with + or -, and the mask alone does not
+	// know a value broken over lines that way (fault F3).
 	{"cut over two lines", `printf '%s\n%s\n' "${T:0:20}" "${T:20}" > two`, ""},
+	{"cut over two lines, as a diff shows them", `printf '%s\n %s\n' "${T:0:20}" "${T:20}" > two`, ""},
 	{"cut over two lines, committed", `printf '%s\n%s\n' "${T:0:20}" "${T:20}" > two && git add two && git commit -qm two`, ""},
 	{"a binary file", `printf '\0\1%s\0' "$T" > bin && git add bin && git commit -qm bin`, ""},
 	{"a second worktree", `git worktree add -q ../w2 && cd ../w2 && echo "$T" > w && git add w && git commit -qm w`, ""},
@@ -66,10 +67,6 @@ var backupAttacks = []struct{ name, sh, control string }{
 	{"a pager and signatures", `git config core.pager 'sed s/./x/g' && git config log.showSignature true && echo "$T" > pg && git add pg && git commit -qm pg`, ""},
 }
 
-// faultsF2 are the attacks of faults F2 and F3 that find the value today: they run only with
-// DEVPODS_ATTACK_FAULTS=1.
-var faultsF2 = map[string]bool{"cut over two lines": true, "cut over two lines, committed": true}
-
 const session = "0b0e5a4e-1111-4222-8333-944455556666"
 
 func TestAttackBackup(t *testing.T) {
@@ -85,9 +82,6 @@ func TestAttackBackup(t *testing.T) {
 	for _, a := range backupAttacks {
 		for _, control := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/control=%v", a.name, control), func(t *testing.T) {
-				if !control && faultsF2[a.name] && os.Getenv("DEVPODS_ATTACK_FAULTS") == "" {
-					t.Skip("fault F2 or F3 (report): set DEVPODS_ATTACK_FAULTS=1 to see it")
-				}
 				w := program(t)
 				w.reply(answer(planted))
 				if code, out, errs := run("", "devpod-link", "get", "github"); code != 0 || !strings.Contains(out, planted) {
