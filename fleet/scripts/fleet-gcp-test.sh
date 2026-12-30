@@ -57,6 +57,27 @@ has build "$out" "--boot-disk-size 500GB"
 has build "$out" "--source-ranges 192.0.2.7/32"
 has build "$out" "--zone asia-south1-b"
 
+out=$(fg up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --idle-stop 30m --types e2-highmem-4,n2d-highmem-4 2>&1)
+has devpods "$out" "--labels fleet-managed=true,fleet-role=devpods,fleet-types=e2-highmem-4_n2d-highmem-4,fleet-preferred=e2-highmem-4"
+has devpods "$out" "--no-service-account --no-scopes"
+has devpods "$out" "--metadata fleet-role=devpods,"
+has devpods "$out" "fleet-idle-stop=1800"
+lacks devpods "$out" "SPOT"
+lacks devpods "$out" "fleet-job-root"
+lacks devpods "$out" "fleet-devpods="
+# --devpods N: up refuses a disk too small for N, and the startup script gets N
+fails_with devpods-disk "--disk 150 is too small for 25 devpods: each may fill 5 GB, and the image, its build and the system need 45 GB more; give --disk 170 or more" \
+  up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 25 --disk 150
+has devpods-25 "$(fg up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 25 --disk 170 2>&1)" "fleet-devpods=25,"
+fails_with devpods-runner "--devpods N is for a devpods host" up runner runner-1 --dry-run --ssh-key "$t/key.pub" --devpods 25
+fails_with devpods-nan "--devpods N is for a devpods host, N from 1 to 999" up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 0
+has startup-devpods "$(cat "$here/fleet-gcp-startup.sh")" "die \"fleet-devpods is a number from 1 to 999"
+out=$(fg ssh-config devpods-1 --dry-run --role devpods --project example-proj 2>&1)
+has devpods-config "$out" "wake: [fleet-gcp, start, devpods-1, --zone, asia-south1-a, --project, example-proj, --wake]"
+has devpods-config "$out" 'host_key: "ssh-ed25519 AAAA<HOST_KEY>"'
+lacks devpods-config "$out" "build_hosts:"
+lacks devpods-config "$out" "agent-NN:"
+
 out=$(fg down build-1 --dry-run --yes 2>&1)
 has down "$out" "gcloud compute instances describe build-1"
 has down "$out" "gcloud compute instances delete build-1 --zone asia-south1-a --delete-disks all --quiet"
@@ -112,7 +133,7 @@ for c in "up runner fleet-build-1 --ssh-key $t/key.pub" "down fleet-build-1 --ye
   fails_with ci-box "never touches it" $c --dry-run
 done
 # the startup script: sudo handling is checked for in its text (it only runs on a VM)
-for pat in google-sudoers gpasswd_add_cmd "sudo_final_check" "report_to error"; do
+for pat in google-sudoers gpasswd_add_cmd "sudo_final_check" "report_to error" "systemctl start var-lib-docker.mount"; do
   has startup "$(cat "$here/fleet-gcp-startup.sh")" "$pat"
 done
 
@@ -123,6 +144,9 @@ cat >"$t/bin2/gcloud" <<'FAKE'
 #!/bin/sh
 echo "$*" >>"$FAKE_LOG"
 case "$*" in
+  *get-guest-attributes*fleet/stopped*) echo "${FAKE_STOPPED-}" ;;
+  *get-guest-attributes*fleet/at*) [ -z "${FAKE_DENIED-}" ] || { echo "ERROR: Required 'compute.instances.getGuestAttributes' permission" >&2; exit 1; }; echo "${FAKE_AT-}" ;;
+  *"instances describe"*lastStartTimestamp*) echo "${FAKE_SINCE-2026-01-02T03:04:05}" ;;
   *get-guest-attributes*fleet/config*) echo "${FAKE_CONFIG-cfg-1}" ;;
   *get-guest-attributes*fleet/note*) echo "${FAKE_NOTE-}" ;;
   *get-guest-attributes*hostkeys/*) printf 'ecdsa-sha2-nistp256\tAAAAE2ecdsa\nssh-ed25519\tAAAAC3fakehostkey\n' ;;
@@ -139,7 +163,7 @@ case "$*" in
     cur=$(cat "$FAKE_STATE/type" 2>/dev/null || echo "${FAKE_TYPE:-c2d-standard-8}")
     printf '%s|%s|%s|%s|%s|%s\n' "$st" "${FAKE_LABEL_TYPES-}" "${FAKE_LABEL_PREFERRED-}" "$cur" \
       "$(cat "$FAKE_STATE/prov" 2>/dev/null || echo SPOT)" "$(cat "$FAKE_STATE/ondemand" 2>/dev/null)" ;;
-  *"instances set-machine-type"*) echo "$*" | sed 's/.*--machine-type \([^ ]*\).*/\1/' >"$FAKE_STATE/type" ;;
+  *"instances set-machine-type"*) sleep "${FAKE_SLOW:-0}"; echo "$*" | sed 's/.*--machine-type \([^ ]*\).*/\1/' >"$FAKE_STATE/type" ;;
   *"instances set-scheduling"*) echo "$*" | sed 's/.*--provisioning-model \([A-Z]*\).*/\1/' >"$FAKE_STATE/prov" ;;
   *"instances update"*"--update-labels fleet-ondemand=true"*) echo true >"$FAKE_STATE/ondemand" ;;
   *"instances update"*"--remove-labels fleet-ondemand"*) : >"$FAKE_STATE/ondemand" ;;
@@ -153,6 +177,7 @@ case "$*" in
     esac ;;
   *"instances stop"*) echo TERMINATED >"$FAKE_STATE/status" ;;
   *"instances start"*)
+    sleep "${FAKE_SLOW:-0}"
     t=$(cat "$FAKE_STATE/type" 2>/dev/null || echo "${FAKE_TYPE:-c2d-standard-8}")
     if [ -n "${FAKE_FAIL_OTHER-}" ]; then echo "ERROR: (gcloud.compute.instances.start) $FAKE_FAIL_OTHER" >&2; exit 1; fi
     case ",${FAKE_GCLOUD_FAIL_TYPES-}," in *",$t,"*)
@@ -418,6 +443,43 @@ if command -v sshd >/dev/null && ssh-keygen -q -t ed25519 -N '' -f "$t/hostkey" 
   has sshd-T-after "$(sshd -T -f "$t/sshd_main" -h "$t/hostkey" 2>&1)" "clientaliveinterval 15"
 else echo "skip sshd -T (no sshd)"; fi
 
+# A devpods host's sshd takes fleetd's links that come at one moment: 60 ssh connections at once, as
+# after a restart of fleetd with 25 devpods (one connection for each docker command, none shared).
+# With sshd's default MaxStartups some are refused; with the startup script's none is.
+# shellcheck disable=SC2016
+has startup-sshd-starts "$(cat "$here/fleet-gcp-startup.sh")" '[ "$role" != devpods ] || echo "MaxStartups $devpods_starts" >>"$tmp"'
+starts=$(sed -n 's/^devpods_starts=\([0-9:]*\) .*/\1/p' "$here/fleet-gcp-startup.sh")
+# burst CONF: refused of 60 sessions begun at one moment on an sshd of this user's with CONF
+burst() {
+  local d=$t/burst i pid go n=60
+  rm -rf "$d" && mkdir "$d"
+  printf 'Port %s\nListenAddress 127.0.0.1\nHostKey %s\nPidFile %s\nAuthorizedKeysFile %s\nUsePAM no\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowUsers %s\n%s\n' \
+    "$port" "$t/hostkey" "$d/pid" "$t/userkey.pub" "$(id -un)" "$1" >"$d/conf"
+  "$(command -v sshd)" -f "$d/conf" -D -E "$d/log" &
+  pid=$!
+  for i in $(seq 50); do grep -q 'Server listening' "$d/log" 2>/dev/null && break; sleep 0.1; done
+  go=$d/go
+  for i in $(seq $n); do
+    (
+      while [ ! -e "$go" ]; do sleep 0.01; done
+      ssh -F none -p "$port" -i "$t/userkey" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -T 127.0.0.1 'sleep 2' </dev/null >/dev/null 2>&1 && touch "$d/ok.$i"
+    ) &
+  done
+  sleep 1 && touch "$go"
+  for i in $(seq 100); do [ "$(jobs -rp | grep -vcx "$pid")" = 0 ] && break; sleep 0.1; done
+  kill "$pid" 2>/dev/null; wait 2>/dev/null
+  n=$((n - $(find "$d" -name 'ok.*' | wc -l)))
+  echo "$n"
+}
+if command -v sshd >/dev/null && [ -n "$starts" ] && ssh-keygen -q -t ed25519 -N '' -f "$t/userkey" </dev/null >/dev/null; then
+  port=$((20000 + RANDOM % 20000))
+  n=$(burst '')
+  if [ "$n" -gt 0 ]; then echo "ok   sshd-burst: $n of 60 refused at sshd's defaults"; else echo "FAIL sshd-burst: none refused at sshd's defaults (no fault shown)"; fails=$((fails + 1)); fi
+  n=$(burst "MaxStartups $starts")
+  if [ "$n" = 0 ]; then echo "ok   sshd-burst: none of 60 refused with MaxStartups $starts"; else echo "FAIL sshd-burst: $n of 60 refused with MaxStartups $starts"; fails=$((fails + 1)); fi
+else echo "skip sshd burst (no sshd)"; fi
+
 # mirror_dirs: a new dir, a second run, and one an earlier version left open (0755, setgid), without
 # root: this user is the code user, a group of theirs the agents', and what needs root is a stub
 # shellcheck disable=SC1090
@@ -456,6 +518,7 @@ esac
 STUB
 printf '#!/bin/sh\nexit 0\n' >"$t/bin3/dpkg"
 printf '#!/bin/sh\nexit 0\n' >"$t/bin3/docker"
+printf '#!/bin/sh\nexit 0\n' >"$t/bin3/systemctl" # the idle stop comes first: never this machine's own
 printf '#!/bin/sh\nexit 1\n' >"$t/bin3/install"
 chmod +x "$t/bin3"/*
 for kv in fleet-role=runner fleet-uid=1001 fleet-gid=1002 fleet-user=oldlogin fleet-code=/home/op/code fleet-home=/home/op fleet-idle-stop=0; do
@@ -486,13 +549,290 @@ lacks startup-sudoers-narrow2 "$(cat "$here/fleet-gcp-startup.sh")" '(%s,%s) NOP
 # shellcheck disable=SC2016
 has startup-docker-group "$(cat "$here/fleet-gcp-startup.sh")" 'usermod -g "$user" -G docker'
 
+# A devpods host's functions, their paths moved under $t/pod and every command that touches the
+# machine a stub that logs to $pod/log.
+pod=$t/pod
+mkdir -p "$pod/bin" "$pod/etc" "$pod/lib" "$pod/bridge" "$pod/sbin" "$pod/run"
+# shellcheck disable=SC1090
+source <({ for f in dpkg_mend install_packages devpod_disk devpod_net devpod_close devpod_quota_check devpod_final_check; do
+    sed -n "/^$f() {/,/^}/p" "$here/fleet-gcp-startup.sh"
+  done
+  # the script it writes has a } of its own at the start of a line
+  sed -n '/^idle_stop_timer() {/,/^  systemctl enable --now fleet-idle-stop.timer/p' "$here/fleet-gcp-startup.sh"; echo '}'; } | sed "s#/var/lib/docker#$pod/lib/docker#g; s#/etc/fstab#$pod/etc/fstab#g; s#/etc/systemd/system#$pod/etc#g
+  s#/usr/local/sbin#$pod/sbin#g; s#/proc/sys/net/bridge#$pod/bridge#g; s#/run/fleet#$pod/run/fleet#g; s#/var/lib/dpkg#$pod/lib/dpkg#g; s#/var/lib/fleet-docker-install#$pod/lib/part#g; s#/etc/apt#$pod/etc/apt#g")
+cat >"$pod/bin/stub" <<'STUB'
+#!/bin/sh
+c=${0##*/}
+echo "$c $*" >>"$POD/log"
+[ "$c" != "${POD_FAIL_CMD-}" ] || exit 1
+case "$c $*" in *"${POD_FAIL:-no such command}"*) exit 1 ;; esac
+case "$c $*" in
+  "ip "*) echo "default via 192.0.2.1 dev ens4 proto dhcp" ;;
+  *tables-restore*) sed "s/^/$c: /" >>"$POD/log" ;;
+  *tables*" -C "*) [ -z "${POD_NO_JUMP-}" ] || exit 1 ;;
+  "systemctl show"*) echo "${POD_REQUIRES-fleet-devpod-net.service var-lib-docker.mount}" ;;
+  "findmnt "*) echo "xfs rw,relatime,${POD_QUOTA_OPT-prjquota}" ;;
+  "swapon "*) printf '%s' "${POD_SWAP-}" ;;
+  "curl "*" -o "*) : >"$POD/etc/apt/keyrings/docker.asc" ;;
+  "curl "*) printf '%s' "${POD_SA-}" ;;
+  "dpkg --audit") [ ! -e "$POD/half" ] || echo "docker-ce is half configured" ;;
+  "dpkg --configure"*) [ -z "${POD_LOCKED-}" ] || exit 2; rm -f "$POD/half" ;;
+  "dpkg --print-architecture") echo amd64 ;;
+  "apt-cache madison"*) printf ' docker-ce | 5:29.0.1-1 | repo\n docker-ce | 5:28.5.2-1 | repo\n' ;;
+  "apt-mark showhold") printf '%b' "${POD_HELD-docker-ce\ndocker-ce-cli\n}" ;;
+  "docker ps"*) printf '%b' "${POD_PS-}" ;;
+  "docker import"*) cat >/dev/null ;;
+  "docker inspect"*) echo "$POD/upper" ;;
+  "df "*"$POD/upper"*) printf '1B-blocks\n%s\n' "${POD_SIZE-5368709120}" ;;
+  "df "*) if [ -e "$POD/lib/docker.xfs.new" ]; then printf 'Avail\n19G\n'; else printf 'Avail\n90G\n'; fi ;;
+  "fallocate -l 6G"*) [ -n "${POD_UNHELD-}" ] || exit 1 ;;
+  "fallocate "*) : >"$3" ;;
+  "pgrep -x containerd-shim") [ -n "${POD_SHIM-}" ] || exit 1 ;;
+  "pgrep "*) exit 1 ;;
+esac
+exit 0
+STUB
+chmod +x "$pod/bin/stub"
+for c in ip iptables ip6tables iptables-restore ip6tables-restore modprobe systemctl findmnt swapon curl apt-mark apt-get \
+  docker df fallocate mkfs.xfs pgrep logger dpkg dpkg-query apt-cache; do ln -s stub "$pod/bin/$c"; done
+# shellcheck disable=SC2329,SC2034 # the functions under test call and read them
+pod_run() ( # pod_run FUNCTION: its output, then "done" if it came to its end; $pod/log has the commands
+  set -eEuo pipefail
+  export POD=$pod PATH="$pod/bin:$PATH"
+  : >"$pod/log"
+  md_url=http://192.0.2.1 user=fleet idle_stop=1800 role=${POD_ROLE:-devpods} docker_major=28 devpods=${POD_DEVPODS-}
+  die() { echo "die: $*"; exit 1; }
+  log() { echo "log: $*"; }
+  note() { log "$@"; }
+  install() { # without root's owner and group
+    local a=()
+    while [ $# -gt 0 ]; do case $1 in -o | -g) shift 2 ;; *) a+=("$1"); shift ;; esac; done
+    command install "${a[@]}"
+  }
+  "$1"
+  echo 'done'
+)
+
+# devpod_disk: a new host, a second start, and a restart between fallocate and mv
+: >"$pod/etc/fstab"
+out=$(pod_run devpod_disk 2>&1); has pod-disk-new "$out" "done"
+has pod-disk-new "$(cat "$pod/log")" "fallocate -l 70G $pod/lib/docker.xfs.new"
+has pod-disk-new "$(cat "$pod/etc/fstab")" "$pod/lib/docker.xfs $pod/lib/docker xfs loop,pquota,nofail 0 0"
+has pod-disk-new "$(cat "$pod/etc/docker.service.d/10-fleet-disk.conf")" "RequiresMountsFor=$pod/lib/docker"
+out=$(pod_run devpod_disk 2>&1); has pod-disk-again "$out" "done"
+lacks pod-disk-again "$(cat "$pod/log")" "mkfs.xfs"
+has pod-disk-again "lines: $(grep -c . "$pod/etc/fstab")" "lines: 1"
+mv "$pod/lib/docker.xfs" "$pod/lib/docker.xfs.new"
+out=$(pod_run devpod_disk 2>&1); has pod-disk-restart "$out" "done"
+has pod-disk-restart "$(cat "$pod/log")" "fallocate -l 70G"
+mv "$pod/lib/docker.xfs" "$pod/lib/kept"; mkdir "$pod/lib/docker/overlay2"
+has pod-disk-old-docker "$(pod_run devpod_disk 2>&1)" "die: docker has data in"
+rmdir "$pod/lib/docker/overlay2"; mv "$pod/lib/kept" "$pod/lib/docker.xfs"
+# at every start: docker's disk (90 GB here) is checked against the devpods the host is for
+has pod-disk-25 "$(POD_DEVPODS=25 pod_run devpod_disk 2>&1)" "docker's disk has 90 GB, and 25 devpods of 5 GB with the image and its build need 140 GB"
+has pod-disk-25 "$(POD_DEVPODS=25 pod_run devpod_disk 2>&1)" "done"
+lacks pod-disk-15 "$(POD_DEVPODS=15 pod_run devpod_disk 2>&1)" "docker's disk has"
+lacks pod-disk-none "$(pod_run devpod_disk 2>&1)" "docker's disk has"
+
+# devpod_net: the unit, the script it installs, and a second start that changes nothing
+POD_FAIL="is-active --quiet fleet-devpod-net"; export POD_FAIL
+out=$(pod_run devpod_net 2>&1); unset POD_FAIL
+has pod-net "$out" "done"
+has pod-net "$(cat "$pod/log")" "systemctl restart fleet-devpod-net"
+has pod-net-unit "$(cat "$pod/etc/fleet-devpod-net.service")" "RequiredBy=docker.service"
+has pod-net-unit "$(cat "$pod/etc/fleet-devpod-net.service")" "Before=docker.service"
+out=$(pod_run devpod_net 2>&1); has pod-net-again "$out" "done"
+lacks pod-net-again "$(cat "$pod/log")" "restart"
+# shellcheck disable=SC2329 # pod_run calls it
+pod_rules() { "$pod/sbin/fleet-devpod-net"; }
+out=$(POD_NO_JUMP=1 pod_run pod_rules 2>&1); log=$(cat "$pod/log")
+has pod-rules "$out" "done"
+for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16; do
+  has pod-rules "$log" "iptables-restore: -A FLEET-DEVPODS-RAW -d $net -j DROP"
+done
+has pod-rules "$log" "iptables-restore: -A FLEET-DEVPODS-RAW -i ens4 -j RETURN"
+has pod-rules "$log" "iptables-restore: -A FLEET-DEVPODS-BRIDGE -m physdev --physdev-is-bridged -j DROP"
+has pod-rules "$log" "ip6tables-restore: -A FLEET-DEVPODS-RAW -j DROP"
+has pod-rules "$log" "iptables -w -t raw -I PREROUTING 1 -j FLEET-DEVPODS-RAW"
+has pod-rules "$log" "iptables -w -t mangle -I FORWARD 1 -j FLEET-DEVPODS-BRIDGE"
+has pod-rules "$log" "iptables -w -t filter -I INPUT 1 -j FLEET-DEVPODS-IN"
+has pod-rules "$log" "ip6tables -w -t raw -I PREROUTING 1 -j FLEET-DEVPODS-RAW"
+has pod-rules "$(cat "$pod/bridge/bridge-nf-call-iptables" "$pod/bridge/bridge-nf-call-ip6tables" | paste -sd,)" "1,1"
+out=$(pod_run pod_rules 2>&1); log=$(cat "$pod/log")
+has pod-rules-again "$out" "done"
+lacks pod-rules-again "$log" " -I "
+lacks pod-rules-one-step "$log" " -F "
+lacks pod-rules-one-step "$log" "tables -w -t raw -A"
+for c in iptables-restore ip6tables-restore; do
+  lacks "pod-rules-fail $c" "$(POD_FAIL_CMD=$c pod_run pod_rules 2>&1)" "done"
+done
+
+# devpod_final_check: ok only when all of it holds, and the quota check leaves nothing behind
+mkdir "$pod/upper"
+out=$(pod_run devpod_final_check 2>&1); log=$(cat "$pod/log")
+has pod-check "$out" "done"
+has pod-check-quota "$log" "docker create --name fleet-quota-check --network none"
+has pod-check-quota "$log" "fallocate -l 6G $pod/upper/fill"
+has pod-check-quota "$(tail -n 4 <<<"$log")" "docker rmi fleet-quota-check"
+check_dies() { has "pod-check $1" "$(pod_run devpod_final_check 2>&1)" "die: $1"; }
+POD_SWAP=/swapfile check_dies "swap is on"
+POD_QUOTA_OPT=noquota check_dies "docker's data is not on xfs with project quotas"
+POD_FAIL="is-active --quiet fleet-devpod-net" check_dies "fleet-devpod-net is not active"
+POD_REQUIRES=var-lib-docker.mount check_dies "docker would start without the devpods' rules or disk"
+POD_FAIL="iptables -w -t raw -C PREROUTING" check_dies "the devpods' rules are not in use"
+POD_FAIL="-d 169.254.0.0/16" check_dies "the metadata server is not closed to devpods"
+POD_FAIL="mangle -C FORWARD" check_dies "devpods of one bridge are not closed to each other"
+POD_FAIL="--physdev-is-bridged" check_dies "devpods of one bridge are not closed to each other"
+POD_FAIL="-C INPUT" check_dies "this host is not closed to devpods"
+POD_FAIL_CMD=ip6tables check_dies "IPv6 is not closed to devpods"
+echo 0 >"$pod/bridge/bridge-nf-call-ip6tables"; check_dies "bridged traffic does not pass ip6tables"
+echo 1 >"$pod/bridge/bridge-nf-call-ip6tables"
+POD_FAIL="is-active --quiet docker" check_dies "docker does not run"
+POD_FAIL="docker create" check_dies "docker cannot make the container of the quota check"
+POD_SIZE=75161927680 check_dies "a container is not held to 5 GB"
+POD_SIZE='' check_dies "a container is not held to 5 GB"
+POD_UNHELD=1 check_dies "a container is not held to 5 GB"
+has pod-check-quota-clean "$(cat "$pod/log")" "docker rmi fleet-quota-check"
+POD_HELD='docker-ce-cli\n' check_dies "docker-ce is not held"
+POD_FAIL="is-enabled --quiet apt-daily-upgrade.timer" check_dies "automatic updates are off"
+POD_SA=default/ check_dies "this VM has a service account"
+
+# a failed check stops the containers, then docker, and only then reports; the head of the script as it is
+# shellcheck disable=SC1090,SC2030,SC2031,SC2317,SC2329,SC2034
+closed_by() ( # closed_by COMMAND: what runs when COMMAND ends the check
+  export POD=$pod PATH="$pod/bin:$PATH" POD_PS='c1\nc2\n'
+  : >"$pod/log"
+  set -eEuo pipefail
+  source <(grep -E "^(on_fail=|failed_line=|die\(\)|trap 'failed_line)" "$here/fleet-gcp-startup.sh")
+  log() { :; }
+  report_to() { echo "report $1 $2" >>"$pod/log"; }
+  report() { report_to ready "$1"; }
+  on_fail=devpod_close
+  "$@"
+)
+closed_by die "swap is on"; log=$(cat "$pod/log")
+has pod-close "$(paste -sd'|' <<<"$log")" "docker stop -t 10 c1 c2|systemctl stop docker.socket docker.service|report error swap is on|report ready failed"
+closed_by false; log=$(cat "$pod/log")
+has pod-close-err "$(paste -sd'|' <<<"$log")" "docker stop -t 10 c1 c2|systemctl stop docker.socket docker.service|report error a command failed in line"
+# shellcheck disable=SC2016
+has pod-close-main "$(cat "$here/fleet-gcp-startup.sh")" 'if [ "$role" = devpods ]; then on_fail=devpod_close; devpod_final_check; on_fail=:; fi'
+has pod-hold "$(sed -n '/^devpod_host() {/,/^}/p' "$here/fleet-gcp-startup.sh")" "apt-mark hold docker-ce docker-ce-cli"
+
+# the idle stop: 31 minutes after the last busy minute it stops the VM, unless something is busy now
+out=$(pod_run idle_stop_timer 2>&1); has pod-idle "$out" "done"
+# shellcheck disable=SC2329 # pod_run calls it
+idle_now() { echo $(($(date +%s) - 1860)) >"$pod/run/fleet-idle-stop.busy"; "$pod/sbin/fleet-idle-stop"; }
+idle_stops() { pod_run idle_now >/dev/null 2>&1; has "pod-idle $1" "$(cat "$pod/log")" "systemctl poweroff"; }
+idle_stays() { pod_run idle_now >/dev/null 2>&1; lacks "pod-idle $1" "$(cat "$pod/log")" "systemctl poweroff"; }
+idle_stops "nothing runs"
+POD_PS='c1\n' idle_stays "a container"
+POD_FAIL_CMD=docker idle_stays "docker runs and fails"
+POD_FAIL_CMD=docker POD_FAIL="is-active --quiet docker" POD_SHIM=1 idle_stays "docker is down, a container is not"
+POD_FAIL_CMD=docker POD_FAIL="is-active --quiet docker" idle_stops "docker is stopped"
+# docker fails: a devpods host waits 6 hours, then says why and stops; an answer in between starts them anew
+fails_since() { echo $(($(date +%s) - $1)) >"$pod/run/fleet-idle-stop.failing"; }
+fails_since 21000; POD_FAIL_CMD=docker idle_stays "docker fails for under 6 hours"
+fails_since 21700; POD_FAIL_CMD=docker idle_stops "docker fails for 6 hours"
+has pod-idle-says "$(cat "$pod/log")" "docker had not answered for 6 hours"
+fails_since 21700; POD_PS='c1\n' idle_stays "docker answers again"
+if [ -e "$pod/run/fleet-idle-stop.failing" ]; then echo "FAIL pod-idle: the 6 hours go on"; fails=$((fails + 1)); fi
+has pod-idle-limit "$(cat "$pod/sbin/fleet-idle-stop")" "timeout -k 5 30 docker ps -q"
+# any other host stops itself when docker fails, as it always did
+POD_ROLE=build pod_run idle_stop_timer >/dev/null 2>&1
+POD_FAIL_CMD=docker idle_stops "docker fails on a build host"
+POD_PS='c1\n' idle_stays "a container on a build host"
+
+# a restart in the middle of an install: dpkg is mended first, and docker's install done again until it is over
+mkdir -p "$pod/lib/dpkg/updates" "$pod/etc/apt/keyrings" "$pod/etc/apt/sources.list.d"
+out=$(pod_run dpkg_mend 2>&1); has pod-mend-whole "$out" "done"; lacks pod-mend-whole "$(cat "$pod/log")" "dpkg --configure"
+: >"$pod/half"; out=$(pod_run dpkg_mend 2>&1); has pod-mend "$out" "done"; has pod-mend "$(cat "$pod/log")" "dpkg --configure -a"
+: >"$pod/half"; out=$(POD_LOCKED=1 FLEET_MEND_POLL=0 pod_run dpkg_mend 2>&1); rm -f "$pod/half"
+has pod-mend-locked "$out" "going on"; has pod-mend-locked "$out" "done"
+out=$(pod_run install_packages 2>&1); has pod-install-there "$out" "done"; lacks pod-install-there "$(cat "$pod/log")" "apt-get install"
+: >"$pod/lib/part"; out=$(POD_FAIL="apt-get install" pod_run install_packages 2>&1); lacks pod-install-cut "$out" "done"
+[ -e "$pod/lib/part" ] || { echo "FAIL pod-install-cut: the next start would skip docker's install"; fails=$((fails + 1)); }
+out=$(pod_run install_packages 2>&1); has pod-install-again "$out" "done"
+has pod-install-again "$(cat "$pod/log")" "docker-ce=5:28.5.2-1"
+if [ -e "$pod/lib/part" ]; then echo "FAIL pod-install-again: never over"; fails=$((fails + 1)); fi
+has startup-order "$(grep -E '^(idle_stop_timer|dpkg_mend|install_packages|if .*devpod_disk)' "$here/fleet-gcp-startup.sh" | cut -d' ' -f1 | paste -sd' ')" "idle_stop_timer dpkg_mend if install_packages"
+
+# start of a devpods host waits for the ready of this start, and sets no metadata
+mkdir -p "$t/state-pod"
+pod_start() { FAKE_STATE=$t/state-pod FAKE_ROLE=devpods FAKE_TYPE=e2-highmem-4 FLEET_GCP_POLL=0 live start devpods-1 "$@"; }
+: >"$t/live.log"
+out=$(FAKE_STATUS=TERMINATED FAKE_AT=2026-01-02T03:04:25 FAKE_READY=ok pod_start && echo came-back)
+has pod-start "$out" "came-back"
+lacks pod-start "$(cat "$t/live.log")" "add-metadata"
+rm -f "$t/state-pod/status"
+has pod-start-stopped "$(FAKE_STATUS=TERMINATED FAKE_STOPPED="docker had not answered" FAKE_AT=2026-01-02T03:04:25 FAKE_READY=ok pod_start)" "devpods-1 stopped itself: docker had not answered"
+has pod-start "$(cat "$t/live.log")" "--query-path fleet/ready"
+rm -f "$t/state-pod/status"
+out=$(FAKE_STATUS=TERMINATED FAKE_AT=2026-01-02T03:04:25 pod_start && echo came-back)
+has pod-start-failed "$out" "the startup script failed"
+lacks pod-start-failed "$out" "came-back"
+: >"$t/live.log"; rm -f "$t/state-pod/status"
+out=$(FAKE_STATUS=RUNNING FAKE_AT=2026-01-02T03:04:05 FAKE_READY=ok pod_start && echo came-back)
+has pod-start-running "$out" "came-back"
+lacks pod-start-running "$(cat "$t/live.log")" "add-metadata"
+rm -f "$t/state-pod/status"
+for at in 2026-01-02T03:04:04 2026-01-01T23:59:59 ''; do
+  rm -f "$t/state-pod/status"
+  out=$(FAKE_STATUS=TERMINATED FAKE_AT=$at FAKE_READY=ok FLEET_GCP_WAIT=1 pod_start)
+  has "pod-start-stale '$at'" "$out" "not ready after 1s"
+done
+# a wake ends in time: still starting is no failure, a failed check is one
+rm -f "$t/state-pod/status"
+out=$(FAKE_STATUS=TERMINATED FAKE_AT='' FAKE_READY=ok FLEET_GCP_WAKE_WAIT=1 pod_start --wake && echo came-back)
+has pod-wake-slow "$out" "still starting"; has pod-wake-slow "$out" "came-back"
+rm -f "$t/state-pod/status"
+out=$(FAKE_STATUS=TERMINATED FAKE_AT=2026-01-02T03:04:25 pod_start --wake && echo came-back)
+has pod-wake-failed "$out" "the startup script failed"; lacks pod-wake-failed "$out" "came-back"
+rm -f "$t/state-pod/status"
+out=$(FAKE_STATUS=TERMINATED FAKE_AT=2026-01-02T03:04:25 FAKE_READY=ok pod_start --wake && echo came-back)
+has pod-wake-ready "$out" "came-back"; lacks pod-wake-ready "$out" "still starting"
+: >"$t/live.log"; rm -f "$t/state-pod/status"
+out=$(FAKE_STATUS=TERMINATED FAKE_DENIED=1 FAKE_READY=ok pod_start && echo came-back)
+has pod-start-denied "$out" "compute.instances.getGuestAttributes"
+lacks pod-start-denied "$out" "came-back"
+lacks pod-start-denied "$(cat "$t/live.log")" "instances start"
+: >"$t/live.log"
+FAKE_STATE=$t/state-pod FAKE_ROLE=build FAKE_STATUS=TERMINATED live start build-1 >/dev/null
+lacks start-build-no-wait "$(cat "$t/live.log")" "fleet/ready"
+
+# A stopped devpods host moves between its two types at a start, with --wake too: the preferred type
+# first each time, the other when it has no room, and back once it has.
+mkdir -p "$t/state-pod2"
+pod2() { FAKE_STATE=$t/state-pod2 FAKE_ROLE=devpods FAKE_LABEL_TYPES=n2d-highmem-8_e2-highmem-8 FAKE_LABEL_PREFERRED=n2d-highmem-8 \
+  FAKE_STATUS=TERMINATED FAKE_AT=${FAKE_AT-2026-01-02T03:04:25} FAKE_READY=ok FLEET_GCP_POLL=${FLEET_GCP_POLL-0} live start devpods-1 "$@"; }
+echo n2d-highmem-8 >"$t/state-pod2/type"
+for w in --wake ''; do
+  rm -f "$t/state-pod2/status"
+  out=$(FAKE_GCLOUD_FAIL_TYPES=n2d-highmem-8 pod2 $w && echo came-back)
+  has "pod-types-away${w}" "$out" "no capacity for n2d-highmem-8"; has "pod-types-away${w}" "$out" "devpods-1 started on e2-highmem-8"
+  has "pod-types-away${w}" "$out" "came-back"
+  rm -f "$t/state-pod2/status"
+  out=$(FAKE_GCLOUD_FAIL_TYPES=e2-highmem-8 pod2 $w && echo came-back)
+  has "pod-types-back${w}" "$out" "devpods-1 started on n2d-highmem-8"; has "pod-types-back${w}" "$out" "came-back"
+done
+# How long a wake takes when the first type has no room and the host never says it is ready: until
+# wake_secs from its own start, or the end of the start when that is later, then one poll and one
+# round of guest attributes. A start of 1 s for each gcloud start and set-machine-type stands in.
+for slow in 0 1; do
+  rm -f "$t/state-pod2/status"; echo n2d-highmem-8 >"$t/state-pod2/type"
+  began=$SECONDS
+  out=$(FAKE_SLOW=$slow FAKE_AT='' FLEET_GCP_POLL=1 FLEET_GCP_WAKE_WAIT=2 FAKE_GCLOUD_FAIL_TYPES=n2d-highmem-8 pod2 --wake && echo came-back)
+  took=$((SECONDS - began)) most=$((2 + 3 * slow + 1 + 1))
+  has "pod-wake-time-$slow" "$out" "still starting"; has "pod-wake-time-$slow" "$out" "came-back"
+  if [ "$took" -le "$most" ]; then echo "ok   pod-wake-time-$slow: ${took}s, at most ${most}s"; else echo "FAIL pod-wake-time-$slow: ${took}s, over ${most}s"; fails=$((fails + 1)); fi
+done
+
 # the startup script's idle-stop and docker pin are checked for in its text
 for pat in "pgrep -x 'buildctl|docker-buildx|buildkitd'" "/run/fleet-build.lock" "pgrep -f '^sshd: \$user@'" "docker_major=28" "docker-ce=\$ver" "apt-mark hold"; do
   has startup-busy "$(cat "$here/fleet-gcp-startup.sh")" "$pat"
 done
 
 fails_with name "NAME is a GCE instance name" up runner Bad_Name --dry-run
-fails_with role "fleet-gcp up runner|build NAME" up gpu x --dry-run
+fails_with role "fleet-gcp up runner|build|devpods NAME" up gpu x --dry-run
 fails_with nokey "--ssh-key is required" up runner runner-1 --dry-run
 fails_with privkey "not an ssh public key" up runner runner-1 --dry-run --ssh-key "$t/key"
 fails_with idle "at least 5m" up runner runner-1 --dry-run --ssh-key "$t/key.pub" --idle-stop 1m

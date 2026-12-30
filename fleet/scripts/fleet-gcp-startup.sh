@@ -5,7 +5,7 @@
 # fleet-mirror-dir, fleet-code, fleet-home, fleet-cache-dir, fleet-job-root, fleet-idle-stop,
 # fleet-ssh-key, fleet-config-id; the user and mirror keys default, fleet-user being the old name of
 # fleet-ssh-user); it reads no secrets and writes none. It reports
-# fleet/config=<fleet-config-id>, then fleet/ready=ok|failed, as guest attributes, which `fleet-gcp up`
+# fleet/at=<when this run began, UTC> and fleet/config=<fleet-config-id>, then fleet/ready=ok|failed, as guest attributes, which `fleet-gcp up`
 # waits for; on failure fleet/error holds the reason, and fleet/note anything left for a person.
 set -eEuo pipefail
 
@@ -14,11 +14,15 @@ md() { curl -fsS -H 'Metadata-Flavor: Google' "$md_url/instance/attributes/$1" 2
 report_to() { curl -fsS -X PUT --data "${2:0:1000}" -H 'Metadata-Flavor: Google' "$md_url/instance/guest-attributes/fleet/$1" >/dev/null 2>&1 || true; }
 report() { report_to ready "$1"; }
 log() { echo "fleet-gcp-startup: $*"; }
-die() { log "$*" >&2; trap - ERR; report_to error "$*"; report failed; exit 1; }
-trap 'report failed' ERR
+on_fail=: # what a failure does before it is reported: a devpods host's check sets it
+failed_line=''
+die() { log "$*" >&2; trap - ERR; "$on_fail"; report_to error "$*"; report failed; exit 1; }
+trap 'failed_line=$LINENO; "$on_fail"; report_to error "a command failed in line $failed_line of the startup script"; report failed' ERR
 report_to boot "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
 report provisioning
+report_to at "$(date -u +%Y-%m-%dT%H:%M:%S)" # after provisioning: who sees it does not see an older ready
 report_to config "$(md fleet-config-id)"
+report_to stopped "" # why the VM stopped itself last time: start has shown it
 notes=''
 note() { log "note: $*"; notes+="$*; "; }
 
@@ -36,8 +40,10 @@ cache_dir=$(md fleet-cache-dir)
 job_root=$(md fleet-job-root)
 idle_stop=$(md fleet-idle-stop)
 ssh_key=$(md fleet-ssh-key)
+devpods=$(md fleet-devpods) # how many devpods this host is for; none: not checked
 
-case $role in runner | build) ;; *) die "fleet-role is runner or build, not '$role'" ;; esac
+case $role in runner | build | devpods) ;; *) die "fleet-role is runner, build or devpods, not '$role'" ;; esac
+[[ $devpods =~ ^([1-9][0-9]{0,2})?$ ]] || die "fleet-devpods is a number from 1 to 999, not '$devpods'"
 [[ $uid =~ ^[0-9]+$ && $uid -ge 1000 ]] || die "fleet-uid must be a number of 1000 or more"
 [[ $gid =~ ^[0-9]+$ && $gid -ge 1000 ]] || die "fleet-gid must be a number of 1000 or more"
 for u in "$user" "$agent" "$git_user"; do
@@ -56,15 +62,58 @@ case $ssh_key in ssh-* | ecdsa-* | sk-*) ;; *) die "fleet-ssh-key is not an ssh 
 export DEBIAN_FRONTEND=noninteractive
 docker_major=28
 
+# A devpods host: docker's data on an xfs file with project quotas, the one way docker holds a
+# container to a size. The file takes the disk but 20 GB, at once, so neither side fills the other.
+# Docker does not start without the mount.
+devpod_disk() {
+  local img=/var/lib/docker.xfs dir=/var/lib/docker drop=/etc/systemd/system/docker.service.d gb
+  if [ ! -e "$img" ]; then
+    [ ! -d "$dir/overlay2" ] || die "docker has data in $dir already: a devpods host is made new"
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends xfsprogs
+    rm -f "$img.new" # first: one that a restart left takes the space counted next
+    gb=$(($(df --output=avail -BG /var/lib | tail -n 1 | tr -dc 0-9) - 20))
+    [ "$gb" -ge 20 ] || die "the disk is too small for a devpods host"
+    fallocate -l "${gb}G" "$img.new"
+    chmod 0600 "$img.new"
+    mkfs.xfs -q "$img.new"
+    mv "$img.new" "$img"
+  fi
+  grep -q "^$img " /etc/fstab || echo "$img $dir xfs loop,pquota,nofail 0 0" >>/etc/fstab
+  install -d -o root -g root -m 0755 "$drop"
+  printf '[Unit]\nRequiresMountsFor=%s\n' "$dir" >"$drop/10-fleet-disk.conf"
+  systemctl daemon-reload
+  install -d -o root -g root -m 0710 "$dir"
+  # By its unit: with nofail nothing waits for it at boot, and a second mount beside that one fails.
+  systemctl start var-lib-docker.mount
+  # At every start: the file was made once, as large as the disk was then, and does not grow with it.
+  gb=$(df --output=size -BG "$dir" | tail -n 1 | tr -dc 0-9)
+  [ -z "$devpods" ] || [ "${gb:-0}" -ge $((devpods * 5 + 15)) ] ||
+    note "docker's disk has ${gb} GB, and $devpods devpods of 5 GB with the image and its build need $((devpods * 5 + 15)) GB: a devpod that cannot write fails; a larger disk alone does not help, see fleet-gcp.md, A larger devpods host"
+}
+
+# What a restart in the middle of an install left half done is finished first: apt does nothing
+# before that. Updates that run at boot hold dpkg's lock, so it is tried for two minutes.
+dpkg_mend() {
+  local i
+  for ((i = 0; i < 12; i++)); do
+    [ -n "$(dpkg --audit 2>&1 || true)" ] || [ -n "$(ls -A /var/lib/dpkg/updates)" ] || return 0
+    ! dpkg --configure -a </dev/null || return 0
+    sleep "${FLEET_MEND_POLL:-10}"
+  done
+  log "dpkg --configure -a fails: going on, apt says what is wrong"
+}
+
 # Docker Engine from Docker's own apt repo, plus the tools fleetd's ssh side uses.
 install_packages() {
-  local missing=() have
+  local missing=() have part=/var/lib/fleet-docker-install # there while docker's install is not over
   for p in ca-certificates curl gnupg git rsync sudo tmux; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
   if [ ${#missing[@]} -gt 0 ]; then
     apt-get update -qq
     apt-get install -y -qq "${missing[@]}"
   fi
-  if ! command -v docker >/dev/null 2>&1; then
+  if [ -e "$part" ] || ! command -v docker >/dev/null 2>&1; then
+    : >"$part"
     install -m 0755 -d /etc/apt/keyrings
     curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
     chmod a+r /etc/apt/keyrings/docker.asc
@@ -80,6 +129,7 @@ install_packages() {
     [ -n "$ver" ] || die "no docker-ce $docker_major.x in Docker's apt repo"
     apt-get install -y -qq "docker-ce=$ver" "docker-ce-cli=$ver" containerd.io docker-buildx-plugin docker-compose-plugin
     apt-mark hold docker-ce docker-ce-cli >/dev/null
+    rm -f "$part"
   fi
   have=$(dpkg-query -W -f '${Version}' docker-ce 2>/dev/null || true)
   [ -z "$have" ] || [[ $have == 5:$docker_major.* ]] || note "docker-ce is ${have#5:}, not $docker_major.x: it was installed before the pin and is left as it is"
@@ -96,6 +146,12 @@ docker_daemon() {
 }
 JSON
 )
+  # A devpod may not reach the metadata server, which is also a GCE VM's resolver: public ones
+  # instead. Every container is held to 5 GB.
+  [ "$role" != devpods ] || want=${want/'"live-restore": true'/'"live-restore": true,
+  "dns": ["8.8.8.8", "1.1.1.1"],
+  "storage-driver": "overlay2",
+  "storage-opts": ["overlay2.size=5G"]'}
   install -m 0755 -d /etc/docker
   if [ "$(cat "$cur" 2>/dev/null || true)" != "$want" ]; then
     printf '%s\n' "$want" >"$cur"
@@ -234,6 +290,8 @@ sshd_include_first() {
   rm -f "$tmp"
 }
 
+devpods_starts=100:30:200 # sshd's MaxStartups on a devpods host; see sshd_config
+
 # Key-only ssh, for the ssh user only. The key lives in a root-owned file, not in a home: no
 # account may add a key that reaches the docker group. A client gone without closing (fleetd's
 # link master) is dropped within a minute, freeing the ports it forwarded.
@@ -257,6 +315,11 @@ GatewayPorts clientspecified
 ClientAliveInterval 15
 ClientAliveCountMax 4
 CONF
+  # A devpods host: every docker command of fleetd is an ssh connection of its own (docker's ssh
+  # link shares none), and after a restart of fleetd 25 devpods' links and their execs come at one
+  # moment, some 60. sshd's default MaxStartups 10:30:100 drops 30% of those past 10 while they
+  # sign in. MaxSessions counts within one connection, so it stays.
+  [ "$role" != devpods ] || echo "MaxStartups $devpods_starts" >>"$tmp"
   rm -f /etc/ssh/sshd_config.d/10-fleet.conf # its old name, which sorted after the image's drop-ins
   cp /etc/ssh/sshd_config "$tmp.main"
   sshd_include_first /etc/ssh/sshd_config
@@ -273,10 +336,16 @@ CONF
   rm -f "$tmp" "$tmp.main"
   got=$(sshd -T 2>&1 | grep -E '^clientalive(interval|countmax) ' | sort | tr '\n' ' ' || true)
   [ "$got" = "clientalivecountmax 4 clientaliveinterval 15 " ] || die "sshd does not use fleet's ClientAlive settings: ${got:-none}"
+  if [ "$role" = devpods ]; then
+    got=$(sshd -T 2>&1 | grep -E '^maxstartups ' || true)
+    [ "$got" = "maxstartups $devpods_starts" ] || die "sshd does not use fleet's MaxStartups: ${got:-none}"
+  fi
 }
 
 # Stops the VM (a guest shutdown leaves it TERMINATED, disks kept) once it has not been busy
 # for fleet-idle-stop seconds. Busy is any of: a running container (a buildx builder is one);
+# on a devpods host a docker that runs and does not answer, for 6 hours at most: then fleet/stopped
+# says so, which the next start shows, and the VM stops;
 # a build process (buildctl, docker-buildx, buildkitd); the lock /run/fleet-build.lock held
 # (flock it around a build); a session of the fleet user over ssh (a command, such as docker's
 # dial-stdio for a `docker build` or exec, or a shell; a bare link master or port forward is not
@@ -293,9 +362,25 @@ idle_stop_timer() {
 # installed by fleet-gcp-startup.sh
 stamp=/run/fleet-idle-stop.busy
 now=\$(date +%s)
+failing=/run/fleet-idle-stop.failing # since when docker does not answer
 [ -e "\$stamp" ] || echo "\$now" >"\$stamp"
+stop() {
+  logger -t fleet-idle-stop "\$1; stopping"
+  systemctl poweroff
+  exit 0
+}
 busy() {
-  [ -z "\$(docker ps -q 2>/dev/null)" ] || return 0
+  if ids=\$(timeout -k 5 30 docker ps -q 2>/dev/null); then
+    rm -f "\$failing"
+    [ -z "\$ids" ] || return 0
+  # Nobody knows what runs in a devpods host's docker that fails, unless it is stopped and no container outlived it.
+  elif [ $role = devpods ] && { systemctl is-active --quiet docker || pgrep -x containerd-shim >/dev/null; }; then
+    [ -e "\$failing" ] || echo "\$now" >"\$failing"
+    [ \$((now - \$(cat "\$failing"))) -ge 21600 ] || return 0
+    curl -fsS -m 10 -X PUT --data "\$(date -u +%Y-%m-%dT%H:%M:%SZ): docker had not answered for 6 hours" -H 'Metadata-Flavor: Google' \
+      $md_url/instance/guest-attributes/fleet/stopped >/dev/null 2>&1 || true
+    stop "docker has not answered for 6 hours"
+  else rm -f "\$failing"; fi
   ! pgrep -x 'buildctl|docker-buildx|buildkitd' >/dev/null || return 0
   [ ! -e /run/fleet-build.lock ] || flock -n /run/fleet-build.lock true || return 0
   ! pgrep -f '^sshd: $user@' >/dev/null || return 0
@@ -303,8 +388,7 @@ busy() {
 }
 if busy; then echo "\$now" >"\$stamp"; exit 0; fi
 [ \$((now - \$(cat "\$stamp"))) -ge $idle_stop ] || exit 0
-logger -t fleet-idle-stop "not busy for $idle_stop s; stopping"
-systemctl poweroff
+stop "not busy for $idle_stop s"
 SCRIPT
   chmod 0755 "$bin"
   cat >"$unit.service" <<UNIT
@@ -325,6 +409,160 @@ WantedBy=timers.target
 UNIT
   systemctl daemon-reload
   systemctl enable --now fleet-idle-stop.timer >/dev/null 2>&1
+}
+
+# A devpods host: what comes from a container (from any interface but lo and the VM's own) reaches
+# the internet and nothing else: not the metadata server, no private address, no other container,
+# nothing on this host. docker.service requires the unit, so no devpod runs without the rules.
+# IPv6 is closed to them altogether. What one bridge passes between its own ports is dropped whatever
+# its address (a broadcast, a neighbour's MAC), in mangle: docker puts its own accepts first in filter.
+devpod_net() {
+  local bin=/usr/local/sbin/fleet-devpod-net unit=/etc/systemd/system/fleet-devpod-net.service tmp
+  tmp=$(mktemp -d)
+  cat >"$tmp/bin" <<SCRIPT
+#!/bin/sh
+# installed by fleet-gcp-startup.sh; running it twice changes nothing
+set -eu
+nic=\$(ip -4 route show default | awk '{for (i = 1; i < NF; i++) if (\$i == "dev") {print \$(i + 1); exit}}')
+[ -n "\$nic" ]
+# Traffic between containers of one bridge passes these rules too.
+modprobe br_netfilter
+echo 1 >/proc/sys/net/bridge/bridge-nf-call-iptables
+echo 1 >/proc/sys/net/bridge/bridge-nf-call-ip6tables
+# Each table is loaded in one step: a chain that is in use is never empty or half full.
+iptables-restore -w --noflush <<RULES
+*raw
+:FLEET-DEVPODS-RAW - [0:0]
+-A FLEET-DEVPODS-RAW -i lo -j RETURN
+-A FLEET-DEVPODS-RAW -i \$nic -j RETURN
+-A FLEET-DEVPODS-RAW -m addrtype --dst-type LOCAL -j RETURN
+-A FLEET-DEVPODS-RAW -d 0.0.0.0/8 -j DROP
+-A FLEET-DEVPODS-RAW -d 10.0.0.0/8 -j DROP
+-A FLEET-DEVPODS-RAW -d 100.64.0.0/10 -j DROP
+-A FLEET-DEVPODS-RAW -d 169.254.0.0/16 -j DROP
+-A FLEET-DEVPODS-RAW -d 172.16.0.0/12 -j DROP
+-A FLEET-DEVPODS-RAW -d 192.168.0.0/16 -j DROP
+COMMIT
+*mangle
+:FLEET-DEVPODS-BRIDGE - [0:0]
+-A FLEET-DEVPODS-BRIDGE -m physdev --physdev-is-bridged -j DROP
+COMMIT
+*filter
+:FLEET-DEVPODS-IN - [0:0]
+-A FLEET-DEVPODS-IN -i lo -j RETURN
+-A FLEET-DEVPODS-IN -i \$nic -j RETURN
+-A FLEET-DEVPODS-IN -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A FLEET-DEVPODS-IN -j DROP
+COMMIT
+RULES
+ip6tables-restore -w --noflush <<RULES
+*raw
+:FLEET-DEVPODS-RAW - [0:0]
+-A FLEET-DEVPODS-RAW -i lo -j RETURN
+-A FLEET-DEVPODS-RAW -i \$nic -j RETURN
+-A FLEET-DEVPODS-RAW -j DROP
+COMMIT
+RULES
+jump() { "\$1" -w -t "\$2" -C "\$3" -j "\$4" 2>/dev/null || "\$1" -w -t "\$2" -I "\$3" 1 -j "\$4"; }
+jump iptables raw PREROUTING FLEET-DEVPODS-RAW
+jump iptables mangle FORWARD FLEET-DEVPODS-BRIDGE
+jump iptables filter INPUT FLEET-DEVPODS-IN
+jump ip6tables raw PREROUTING FLEET-DEVPODS-RAW
+SCRIPT
+  cat >"$tmp/unit" <<UNIT
+[Unit]
+Description=What this host's devpods may reach
+Wants=network-online.target
+After=network-online.target
+Before=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$bin
+[Install]
+RequiredBy=docker.service
+UNIT
+  # only when something changed: a restart of the unit restarts docker with it
+  if ! cmp -s "$tmp/bin" "$bin" || ! cmp -s "$tmp/unit" "$unit" || ! systemctl is-active --quiet fleet-devpod-net; then
+    install -m 0755 "$tmp/bin" "$bin"
+    install -m 0644 "$tmp/unit" "$unit"
+    systemctl daemon-reload
+    systemctl enable fleet-devpod-net >/dev/null 2>&1
+    systemctl restart fleet-devpod-net
+    systemctl start docker
+  fi
+  rm -rf "$tmp"
+}
+
+# A devpods host: Debian's security updates and Docker's containerd and runc by themselves
+# (docker-ce is held); a new kernel is used from the next start. No swap: what a devpod has in
+# memory never gets to the disk.
+devpod_host() {
+  # At every start, and before the updates may touch Docker's packages: a restart in the middle of
+  # the install leaves docker there and not held.
+  apt-mark hold docker-ce docker-ce-cli >/dev/null
+  dpkg -s unattended-upgrades >/dev/null 2>&1 || apt-get -o DPkg::Lock::Timeout=120 install -y -qq --no-install-recommends unattended-upgrades
+  cat >/etc/apt/apt.conf.d/52fleet <<'CONF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+Unattended-Upgrade::Origins-Pattern { "origin=Docker"; };
+CONF
+  systemctl enable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1
+  swapoff -a
+  sed -i -E '/^[^#]\S*\s+\S+\s+swap\s/d' /etc/fstab
+}
+
+# A devpods host that fails its check runs no devpod: the containers are stopped first, as they
+# would outlive docker (live-restore).
+devpod_close() {
+  local ids
+  ids=$(timeout 30 docker ps -q 2>/dev/null) || true
+  # shellcheck disable=SC2086 # one word an id
+  [ -z "$ids" ] || timeout 90 docker stop -t 10 $ids >/dev/null 2>&1 || true
+  systemctl stop docker.socket docker.service >/dev/null 2>&1 || true
+}
+
+# The 5 GB in force, not only asked for: a container that is made, never started, and filled from here.
+devpod_quota_check() {
+  local n=fleet-quota-check dir size filled=no
+  docker rm -f "$n" >/dev/null 2>&1 || true # one that a restart left
+  tar -cf - -T /dev/null | docker import - "$n" >/dev/null || die "docker cannot make the image of the quota check"
+  docker create --name "$n" --network none "$n" /none >/dev/null || die "docker cannot make the container of the quota check"
+  dir=$(docker inspect -f '{{.GraphDriver.Data.UpperDir}}' "$n")
+  [ -d "$dir" ] || die "the quota check's container has no directory"
+  # On a directory with a project quota in force, df shows the quota as the size.
+  size=$(df --output=size -B1 "$dir" | tail -n 1 | tr -dc 0-9)
+  if fallocate -l 6G "$dir/fill" 2>/dev/null; then filled=yes; fi
+  docker rm -f "$n" >/dev/null
+  docker rmi "$n" >/dev/null
+  [ "${size:-0}" -gt 0 ] && [ "$size" -le $((5 << 30)) ] && [ "$filled" = no ] || die "a container is not held to 5 GB"
+}
+
+# Fails the boot of a devpods host that is not closed: fleet/ready is ok only when all of it holds.
+devpod_final_check() {
+  local got p
+  [ -z "$(swapon --show --noheadings)" ] || die "swap is on"
+  [[ $(findmnt -no FSTYPE,OPTIONS /var/lib/docker) == xfs*prjquota* ]] || die "docker's data is not on xfs with project quotas"
+  systemctl is-active --quiet fleet-devpod-net || die "fleet-devpod-net is not active"
+  got=$(systemctl show -p Requires --value docker)
+  [[ $got == *fleet-devpod-net.service* && $got == *var-lib-docker.mount* ]] || die "docker would start without the devpods' rules or disk"
+  iptables -w -t raw -C PREROUTING -j FLEET-DEVPODS-RAW || die "the devpods' rules are not in use"
+  iptables -w -t raw -C FLEET-DEVPODS-RAW -d 169.254.0.0/16 -j DROP || die "the metadata server is not closed to devpods"
+  iptables -w -t mangle -C FORWARD -j FLEET-DEVPODS-BRIDGE || die "devpods of one bridge are not closed to each other"
+  iptables -w -t mangle -C FLEET-DEVPODS-BRIDGE -m physdev --physdev-is-bridged -j DROP || die "devpods of one bridge are not closed to each other"
+  iptables -w -C INPUT -j FLEET-DEVPODS-IN || die "this host is not closed to devpods"
+  ip6tables -w -t raw -C PREROUTING -j FLEET-DEVPODS-RAW || die "IPv6 is not closed to devpods"
+  ip6tables -w -t raw -C FLEET-DEVPODS-RAW -j DROP || die "IPv6 is not closed to devpods"
+  for p in iptables ip6tables; do
+    [ "$(cat "/proc/sys/net/bridge/bridge-nf-call-$p")" = 1 ] || die "bridged traffic does not pass $p"
+  done
+  systemctl is-active --quiet docker || die "docker does not run"
+  devpod_quota_check
+  got=$(apt-mark showhold)
+  for p in docker-ce docker-ce-cli; do grep -qx "$p" <<<"$got" || die "$p is not held"; done
+  systemctl is-enabled --quiet apt-daily-upgrade.timer || die "automatic updates are off"
+  got=$(curl -fsS -H 'Metadata-Flavor: Google' "$md_url/instance/service-accounts/" 2>/dev/null || true)
+  [ -z "$got" ] || die "this VM has a service account; a devpods host has none"
 }
 
 # Fails the boot unless the ssh user's only sudo is the sudoers line above, and the other two
@@ -350,8 +588,12 @@ sudo_final_check() {
   [ "$got" = "($git_user) NOPASSWD: ALL" ] || die "$user has sudo beyond ($git_user): ${got//$'\n'/; }"
 }
 
+idle_stop_timer # first: a VM whose setup fails below stops too
+dpkg_mend
+if [ "$role" = devpods ]; then devpod_disk; fi
 install_packages
 docker_daemon
+if [ "$role" = devpods ]; then devpod_net; devpod_host; fi
 guest_agent_config
 agent_user
 ssh_user
@@ -360,8 +602,8 @@ no_sudo_groups
 sudoers
 mirror_dirs
 sshd_config
-idle_stop_timer
 sudo_final_check
+if [ "$role" = devpods ]; then on_fail=devpod_close; devpod_final_check; on_fail=:; fi
 trap - ERR
 report_to note "${notes%; }"
 report ok

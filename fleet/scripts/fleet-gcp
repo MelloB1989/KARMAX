@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015 # A && B || die means die when either fails
-# fleet-gcp — GCE VMs for the fleet: a runner (agent containers) or a build host (job
-# containers), provisioned for fleetd to drive over ssh. Run by whoever holds gcloud auth.
+# fleet-gcp — GCE VMs for the fleet: a runner (agent containers), a build host (job
+# containers) or a devpods host (chats in containers of their own), provisioned for fleetd to drive over ssh. Run by whoever holds gcloud auth.
 #
-#   fleet-gcp up runner|build NAME [--type c2d-standard-8] [--zone asia-south1-a] [--disk 200]
+#   fleet-gcp up runner|build|devpods NAME [--type c2d-standard-8] [--zone asia-south1-a] [--disk 200]
 #                              [--types T1,T2,…] [--ondemand-fallback]
 #                              [--spot] [--idle-stop 30m] [--project P] [--network fleet-net]
 #                              [--ssh-from CIDR[,CIDR]] [--ssh-from-add CIDR[,CIDR]] [--ssh-key FILE] [--uid N] [--gid N]
 #                              [--ssh-user fleet] [--agent-user agent] [--code-user fleet-git]
 #                              [--mirror-dir /srv/fleet/mirror] [--code DIR] [--home DIR] [--ephemeral-ip]
-#                              [--identity FILE | --restart, for a running VM]
+#                              [--identity FILE | --restart, for a running VM] [--devpods N, a devpods host]
 #   fleet-gcp reconfigure NAME --identity FILE | --restart
 #   fleet-gcp hostkey NAME
 #   fleet-gcp down NAME [--yes]
 #   fleet-gcp ls
 #   fleet-gcp net-down [--network fleet-net] [--yes]
 #   fleet-gcp stop NAME
-#   fleet-gcp start NAME [--types T1,T2,…] [--ondemand-fallback]
+#   fleet-gcp start NAME [--wake] [--types T1,T2,…] [--ondemand-fallback]
 #   fleet-gcp ssh-config NAME [--identity FILE] [--role runner|build, for --dry-run]
 #
 # --ssh-from is IPv4 CIDRs only (find yours with `curl -4 ifconfig.me`) and is REQUIRED when `up`
@@ -57,7 +57,10 @@ type=${FLEET_GCP_TYPE:-c2d-standard-8} type_given=${FLEET_GCP_TYPE:+1} types='' 
 disk=200 spot=0 idle='' yes=0 ssh_from='' ssh_add='' ssh_key='' user=fleet identity=''
 agent_user=agent code_user=fleet-git mirror_dir=/srv/fleet/mirror restart=0
 uid='' gid='' code='' home='' want_role='' ephemeral=0
+devpods='' # how many devpods a devpods host is for: up checks --disk, the startup script docker's disk
 wait_secs=${FLEET_GCP_WAIT:-600}
+wake=0 # start --wake: fleetd ends its wake command after 2 minutes, and then asks docker itself
+wake_secs=${FLEET_GCP_WAKE_WAIT:-100} # from the command's own start
 
 conf=${FLEET_CONFIG:-$HOME/.karmax/fleet/fleet.yaml}
 conf_key() { [ -r "$conf" ] && awk -v k="$1" '$1==k":"{sub(/^[^:]*:[ \t]*/,""); sub(/[ \t]*#.*/,""); gsub(/["'\'']/,""); print; exit}' "$conf" || true; }
@@ -84,7 +87,7 @@ cmd=${1:-}; [ $# -gt 0 ] && shift || true
 role='' name='' vm_role=''
 case $cmd in
   up) role=${1:-}; [ $# -gt 0 ] && shift || true; name=${1:-}; [ $# -gt 0 ] && shift || true
-      case $role in runner | build) ;; *) use ;; esac ;;
+      case $role in runner | build | devpods) ;; *) use ;; esac ;;
   down | stop | start | ssh-config | hostkey | reconfigure) name=${1:-}; [ $# -gt 0 ] && shift || true ;;
   ls | net-down) ;;
   *) use ;;
@@ -102,6 +105,7 @@ while [ $# -gt 0 ]; do
     --disk) disk=${2:?}; shift 2 ;;
     --network) network=${2:?}; shift 2 ;;
     --spot) spot=1; shift ;;
+    --wake) wake=1; shift ;;
     --idle-stop) idle=${2:?}; shift 2 ;;
     --ssh-from) ssh_from=${2:?}; shift 2 ;;
     --ssh-from-add) ssh_add=${2:?}; shift 2 ;;
@@ -118,6 +122,7 @@ while [ $# -gt 0 ]; do
     --identity) identity=${2:?}; shift 2 ;;
     --role) want_role=${2:?}; shift 2 ;;
     --ephemeral-ip) ephemeral=1; shift ;;
+    --devpods) devpods=${2:?}; shift 2 ;;
     --yes) yes=1; shift ;;
     *) use ;;
   esac
@@ -174,12 +179,20 @@ merge_ranges() { printf '%s,%s\n' "$1" "$2" | tr ',' '\n' | awk 'NF && !seen[$0]
 
 guest_attr() { gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path "fleet/$1" --format 'value(value)' 2>/dev/null || true; }
 
-# wait_ready ID: until the startup script run for config ID reports fleet/ready ok; failed ends it.
+# wait_ready ID | --since TIME: until the startup script run for config ID, or one that began at TIME
+# or later, reports fleet/ready ok; failed ends it. For a wake "still starting" is no failure.
 # Each up or reconfigure sets a new fleet-config-id, so the ready of an earlier run never counts.
 wait_ready() {
-  local end=$((SECONDS + wait_secs)) st why n
+  local end=$((SECONDS + wait_secs)) st why n at mine poll=10
+  [ "$1" != --since ] || poll=3 # somebody waits for it
+  [ "$wake" = 0 ] || end=$wake_secs
   while :; do
-    if [ "$(guest_attr config)" = "$1" ]; then
+    mine=0
+    if [ "$1" = --since ]; then
+      at=$(guest_attr at)
+      [ -z "$at" ] || [[ $at < $2 ]] || mine=1
+    elif [ "$(guest_attr config)" = "$1" ]; then mine=1; fi
+    if [ "$mine" = 1 ]; then
       st=$(guest_attr ready)
       if [ "$st" = ok ]; then
         n=$(guest_attr note)
@@ -191,8 +204,9 @@ wait_ready() {
         die "the startup script failed: ${why:-no reason given}; see: gcloud compute instances get-serial-port-output $name --zone $zone"
       fi
     fi
-    [ $SECONDS -lt $end ] || die "not ready after ${wait_secs}s: gcloud compute instances get-serial-port-output $name --zone $zone"
-    sleep "${FLEET_GCP_POLL:-10}"
+    if [ "$wake" = 1 ] && [ $SECONDS -ge "$end" ]; then echo "fleet-gcp: $name is still starting: it runs, and has not said yet whether it is ready"; return 0; fi
+    [ $SECONDS -lt "$end" ] || die "not ready after ${wait_secs}s: gcloud compute instances get-serial-port-output $name --zone $zone"
+    sleep "${FLEET_GCP_POLL:-$poll}"
   done
 }
 
@@ -397,6 +411,14 @@ up)
   meta+=",fleet-mirror-dir=$mirror_dir,fleet-code=$code,fleet-home=$home,fleet-idle-stop=$idle_s"
   meta+=",enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE"
   [ "$role" != build ] || meta+=",fleet-cache-dir=/var/cache/fleet-deps,fleet-job-root=/var/tmp/fleet-jobs"
+  if [ -n "$devpods" ]; then
+    [ "$role" = devpods ] && [[ $devpods =~ ^[1-9][0-9]{0,2}$ ]] || die "--devpods N is for a devpods host, N from 1 to 999"
+    # Each devpod may fill 5 GB; the image, a build of it and the old image that devpods still run on
+    # take some 15 GB more, and the system and xfs itself 30 GB beside them (see fleet-gcp.md).
+    [ "$disk" -ge $((devpods * 5 + 45)) ] ||
+      die "--disk $disk is too small for $devpods devpods: each may fill 5 GB, and the image, its build and the system need 45 GB more; give --disk $((devpods * 5 + 45)) or more"
+    meta+=",fleet-devpods=$devpods"
+  fi
   meta+=",fleet-config-id=$config_id"
   files="startup-script=$startup,fleet-ssh-key=$ssh_key"
   if [ -n "$exists" ] && [ "$dry" = 0 ]; then
@@ -507,7 +529,24 @@ net-down)
   fi
   ;;
 stop) managed; g "${inst[@]}" stop "$name" --zone "$zone" "${proj[@]}" ;;
-start) managed; start_vm "$vm_role" ;;
+start)
+  managed
+  # A devpods host is ready when its check says so, not when it runs, and the VM keeps the ready of
+  # its last start: only one that began after this start counts. No metadata is set for it: whoever
+  # may do that is root on the VM, and the account that wakes it must not be.
+  if [ "$vm_role" = devpods ] && [ "$dry" = 0 ]; then
+    out=$(gcloud "${inst[@]}" get-guest-attributes "$name" --zone "$zone" "${proj[@]}" --query-path fleet/at 2>&1 >/dev/null) || true
+    ! grep -Eqi 'permission|forbidden|not authorized' <<<"$out" || die "this account may not read $name's guest attributes, so not see whether it is ready (compute.instances.getGuestAttributes); not started"
+    out=$(guest_attr stopped)
+    [ -z "$out" ] || echo "fleet-gcp: $name stopped itself: $out" >&2
+  fi
+  start_vm "$vm_role"
+  if [ "$vm_role" = devpods ] && [ "$dry" = 0 ]; then
+    since=$(gcloud "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(lastStartTimestamp.date(tz=UTC,format="%Y-%m-%dT%H:%M:%S"))')
+    [[ $since =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] || die "could not see when $name was started"
+    wait_ready --since "$since"
+  fi
+  ;;
 ls)
   g "${inst[@]}" list "${proj[@]}" --filter 'labels.fleet-managed=true' \
     --format 'table(name,labels.fleet-role:label=ROLE,zone.basename(),machineType.basename(),status,networkInterfaces[0].accessConfigs[0].natIP:label=EXTERNAL_IP)'
@@ -520,7 +559,15 @@ ssh-config)
   [ -n "$r" ] && [ -n "$ip" ] || die "$name has no role label or no external address (is it running?)"
   idf=${identity:-'~/.ssh/fleetd_ed25519'}
   hk=$(hostkey)
-  if [ "$r" = build ]; then
+  if [ "$r" = devpods ]; then
+    cat <<OUT
+# a devpods host takes no jobs and no agents: list it under neither build_hosts nor hosts
+name: $name
+ssh: $user@$ip
+host_key: "$hk"
+wake: [fleet-gcp, start, $name, --zone, $zone, --project, ${project:-<project>}, --wake]
+OUT
+  elif [ "$r" = build ]; then
     cat <<OUT
 # ~/.ssh/config of the user fleetd runs as
 Host $name
