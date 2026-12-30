@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/ext"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/lan"
 )
@@ -371,15 +372,83 @@ func TestLANSlowAnswersAreNotCut(t *testing.T) {
 	}
 }
 
+// Each route of fleetd that holds its answer, with and without the caller's
+// word; a write and a route that does not hold are not held.
 func TestLANHeldReads(t *testing.T) {
-	for u, want := range map[string]time.Duration{
-		"/v1/desk": 0, "/v1/desk?wait=30": 30 * time.Second, "/v1/notifications?wait=50s": 50 * time.Second,
-		"/v1/watch?since=4": 25 * time.Second, "/v1/watch?wait=40": 40 * time.Second, "/v1/approvals/7": 5 * time.Minute,
-		"/v1/approvals/7?wait=10s": 10 * time.Second, "/v1/screens?workers=a": 20 * time.Second, "/v1/desk?wait=99999": lanMostHeld,
-	} {
-		req, _ := http.NewRequest("GET", "http://box-a.example.ts.net:7878"+u, nil)
-		if got := held(req); got != want {
-			t.Errorf("%s: %v, want %v", u, got, want)
+	cases := map[string]struct {
+		route string
+		want  time.Duration
+	}{
+		"GET /v1/watch?since=4":                     {"GET /v1/watch", 25 * time.Second},
+		"GET /v1/screens?workers=a":                 {"GET /v1/screens", 20 * time.Second},
+		"GET /v1/wait?task=t1":                      {"GET /v1/wait", 30 * time.Minute},
+		"GET /v1/wait?task=t1&timeout=30m0s":        {"GET /v1/wait", 30 * time.Minute},
+		"GET /v1/wait?agent=a&timeout=90s":          {"GET /v1/wait", 90 * time.Second},
+		"GET /v1/wait?task=t1&timeout=2h":           {"GET /v1/wait", 30 * time.Minute},
+		"GET /v1/approvals/7":                       {"GET /v1/approvals/{id}", 5 * time.Minute},
+		"GET /v1/approvals/7?wait=20m":              {"GET /v1/approvals/{id}", 20 * time.Minute},
+		"GET /v1/approvals/board?wait=50s":          {"GET /v1/approvals/board", 50 * time.Second},
+		"GET /v1/approvals/board?wait=5m":           {"GET /v1/approvals/board", time.Minute},
+		"GET /v1/notifications?wait=50s":            {"GET /v1/notifications", 50 * time.Second},
+		"GET /v1/desk?wait=30":                      {"GET /v1/desk", 30 * time.Second},
+		"GET /v1/desk?wait=99999":                   {"GET /v1/desk", 50 * time.Second},
+		"GET /v1/chat/sessions/c1/messages?wait=40": {"GET /v1/chat/sessions/{id}/messages", 40 * time.Second},
+		"GET /v1/agents/a1/chat/messages?wait=50":   {"GET /v1/agents/{slot}/chat/messages", 50 * time.Second},
+		"GET /v1/x/notes/feed":                      {"GET /v1/x/...", 90 * time.Second},
+		"GET /v1/desk":                              {"", 0},
+		"GET /v1/approvals/board":                   {"", 0},
+		"GET /v1/approvals/7/detail":                {"", 0},
+		"GET /v1/chat/sessions/c1/stream":           {"", 0},
+		"GET /v1/status?wait=40":                    {"", 0},
+		"POST /v1/wait?timeout=30m":                 {"", 0},
+		"POST /v1/chat/sessions/c1/messages?wait=9": {"", 0},
+	}
+	tested := map[string]bool{}
+	for c, want := range cases {
+		method, u, _ := strings.Cut(c, " ")
+		req, _ := http.NewRequest(method, "http://box-a.example.ts.net:7878"+u, nil)
+		if got := held(req); got != want.want {
+			t.Errorf("%s: held %v, want %v", c, got, want.want)
+		}
+		if want.route != "" {
+			if !heldRoutes[want.route].match(req.URL.Path) {
+				t.Errorf("%s: not matched by %q", c, want.route)
+			}
+			tested[want.route] = true
+		}
+	}
+	for r := range heldRoutes {
+		if !tested[r] {
+			t.Errorf("%s has no case", r)
+		}
+	}
+	if ext.Prefix != "/v1/x/" {
+		t.Errorf("extensions are under %s now", ext.Prefix)
+	}
+}
+
+// GET /v1/wait holds for timeout= (30 min by default): it is not cut by the
+// read limit, sent again over Tailscale, or the address dropped.
+func TestLANWaitTimeoutIsHeld(t *testing.T) {
+	was := lanHeaders.get()
+	lanHeaders.set(300 * time.Millisecond)
+	t.Cleanup(func() { lanHeaders.set(was) })
+	var network atomic.Value
+	fixedNet(t, &network)
+	l := newLANBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/wait" {
+			time.Sleep(900 * time.Millisecond) // a task that ends within its timeout, scaled
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	})
+	lt := newLANTailnet(t, func() string { return l.keyID }, func() []string { return []string{l.addr} }, l)
+	c := lt.conn(t)
+	if err := c.Do("GET", fleetapi.PathDesk, nil, nil); err != nil || c.Way() != WayLAN {
+		t.Fatal(err, c.Way())
+	}
+	for _, u := range []string{"/v1/wait?task=t1&after=0&timeout=30m0s", "/v1/wait?task=t1&after=0"} {
+		if err := c.Do("GET", u, nil, nil); err != nil || lt.tsSaw("/v1/wait") != 0 || c.Way() != WayLAN {
+			t.Fatalf("%s: %v, over Tailscale %d, way %q", u, err, lt.tsSaw("/v1/wait"), c.Way())
 		}
 	}
 }

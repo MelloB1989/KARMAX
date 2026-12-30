@@ -56,10 +56,11 @@ var (
 	lanRenew = 10 * time.Minute
 	// lanIfaces is this machine's interface addresses (tests replace it).
 	lanIfaces = net.InterfaceAddrs
-	// lanHeaders is how long the host has to answer a request once it is sent
-	// (and a long poll its wait besides): then the address is dropped, a read
-	// goes over Tailscale, and a write that may have arrived fails.
-	lanHeaders = knob(10 * time.Second)
+	// lanHeaders is how long the host has to answer a read once it is sent
+	// (and a held answer its hold besides, heldRoutes): then the address is
+	// dropped and the read goes over Tailscale. A write keeps the caller's
+	// own timeout.
+	lanHeaders = knob(15 * time.Second)
 	// lanStall is how long one write to the local address may take.
 	lanStall = knob(15 * time.Second)
 	// lanKeepAlive is the TCP keep-alive of the local connections.
@@ -529,32 +530,84 @@ func overTailscale(resp *http.Response) bool {
 	return false
 }
 
-// held is how long the host may hold a read's answer by its meaning: a
-// long poll's wait= (seconds, or a duration such as 50s), or the hold of a
-// route that waits without one (fleetd's server: watch.go, gateway.go,
-// screens.go). At most lanMostHeld.
-func held(req *http.Request) time.Duration {
-	q := req.URL.Query().Get("wait")
-	var d time.Duration
-	if n, err := strconv.Atoi(q); err == nil && n > 0 {
-		d = time.Duration(n) * time.Second
-	} else if v, err := time.ParseDuration(q); err == nil && v > 0 {
-		d = v
-	}
-	p := req.URL.Path
-	switch {
-	case p == fleetapi.PathWatch:
-		d = max(d, 25*time.Second) // GET /v1/watch holds 25 s without wait=
-	case strings.HasPrefix(p, "/v1/approvals/") && q == "":
-		d = 5 * time.Minute // GET /v1/approvals/{id} waits 5 minutes for a decision without wait=
-	case p == fleetapi.PathScreens:
-		d = max(d, 20*time.Second) // GET /v1/screens answers within 20 s
-	}
-	return min(d, lanMostHeld)
+// heldRoute is a GET route of fleetd that holds its answer: how the caller
+// says how long (param, in seconds or as a duration), how long without it,
+// and the most the host holds it.
+type heldRoute struct {
+	match   func(path string) bool
+	param   string
+	seconds bool // param is a number of seconds, else a duration such as 50s
+	def     time.Duration
+	most    time.Duration
 }
 
-// lanMostHeld is the longest hold that held grants.
-const lanMostHeld = 10 * time.Minute
+// heldRoutes are all the GET routes of fleetd that hold the answer, from its
+// code (internal/server). A stream (chat or agent stream, a terminal, a file)
+// sends its headers at once, and so is not here.
+var heldRoutes = map[string]heldRoute{
+	// watch.go: a long poll, answered after watchWait (25 s) at most.
+	"GET /v1/watch": {match: is(fleetapi.PathWatch), def: 25 * time.Second, most: 25 * time.Second},
+	// screens.go: what has not landed by screensAnswer (20 s) is left out.
+	"GET /v1/screens": {match: is(fleetapi.PathScreens), def: 20 * time.Second, most: 20 * time.Second},
+	// server.go and members.go: a task's or agent's answer, for timeout= (30 min by default).
+	"GET /v1/wait": {match: is("/v1/wait"), param: "timeout", def: 30 * time.Minute, most: 30 * time.Minute},
+	// gateway.go: a decision on an approval, for wait= (5 min by default, 30 min at most).
+	"GET /v1/approvals/{id}": {match: approvalID, param: "wait", def: 5 * time.Minute, most: 30 * time.Minute},
+	// approvals.go and notifications.go: held until something changes, for wait=.
+	"GET " + fleetapi.PathApprovalBoard: {match: is(fleetapi.PathApprovalBoard), param: "wait", most: fleetapi.ApprovalsMaxWait},
+	"GET " + fleetapi.PathNotifications: {match: is(fleetapi.PathNotifications), param: "wait", most: fleetapi.ApprovalsMaxWait},
+	// desk.go: the desk's changes, for wait= seconds.
+	"GET " + fleetapi.PathDesk: {match: is(fleetapi.PathDesk), param: "wait", seconds: true, most: fleetapi.DeskMaxWait * time.Second},
+	// chat.go, agentchat.go and agentwatch.go: a chat's messages, for wait= seconds.
+	"GET " + fleetapi.PathChat + "/{id}" + fleetapi.PathChatMessages: {match: messagesOf(fleetapi.PathChat + "/"), param: "wait", seconds: true, most: fleetapi.ChatMaxWait * time.Second},
+	"GET " + fleetapi.PathAgentChat + fleetapi.PathChatMessages:      {match: messagesOf("/v1/agents/"), param: "wait", seconds: true, most: fleetapi.ChatMaxWait * time.Second},
+	// extensions.go: an extension's own route may take exthost's deadline (90 s).
+	"GET /v1/x/...": {match: func(p string) bool { return strings.HasPrefix(p, "/v1/x/") }, def: 90 * time.Second, most: 90 * time.Second},
+}
+
+func is(path string) func(string) bool { return func(p string) bool { return p == path } }
+
+// approvalID is /v1/approvals/{id}, not the board nor an approval's detail.
+func approvalID(p string) bool {
+	id, ok := strings.CutPrefix(p, fleetapi.PathApprovals)
+	_, err := strconv.ParseInt(id, 10, 64)
+	return ok && err == nil
+}
+
+// messagesOf is <prefix>…/messages.
+func messagesOf(prefix string) func(string) bool {
+	return func(p string) bool {
+		return strings.HasPrefix(p, prefix) && strings.HasSuffix(p, fleetapi.PathChatMessages)
+	}
+}
+
+// held is how long fleetd may hold the answer to req; a write is not timed.
+func held(req *http.Request) time.Duration {
+	if req.Method != http.MethodGet {
+		return 0
+	}
+	for _, h := range heldRoutes {
+		if !h.match(req.URL.Path) {
+			continue
+		}
+		d := h.def
+		if q := req.URL.Query().Get(h.param); h.param != "" && q != "" {
+			if h.seconds {
+				if n, err := strconv.Atoi(q); err == nil && n >= 0 {
+					d = time.Duration(n) * time.Second
+				}
+			} else if v, err := time.ParseDuration(q); err == nil && v >= 0 {
+				d = v
+			}
+		}
+		return min(d, h.most, lanMostHeld)
+	}
+	return 0
+}
+
+// lanMostHeld is the longest hold that held grants: the longest that fleetd
+// holds an answer (an approval, GET /v1/wait).
+const lanMostHeld = 30 * time.Minute
 
 // countedBody is a request's body that says how much of it was read, and
 // that the local way does not close: Tailscale may still send it.
