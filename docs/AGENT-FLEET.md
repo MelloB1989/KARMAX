@@ -1500,7 +1500,13 @@ desk:
   socket: fleet-desk     # its tmux server: tmux -L fleet-desk, never your default one
   question_alert: 5m     # a session's question open this long: one notification; 0 is never
   # enabled: false       # on by default
+  # terminals: false     # a login shell through the API: absent as before, false never, true also over the local network
 ```
+
+A session whose command is not plainly Claude Code is a **terminal** (a login shell of fleetd's account,
+or `bash`, or `claude; bash`): only an admin device and the operator's own account on the host open,
+list, watch, type into or end one, and `desk.terminals` closes them all. See
+[FLEET-DESK-TERMINALS.md](FLEET-DESK-TERMINALS.md).
 
 - **Launch.** A directory (`~` expanded, relative ones under home; it must exist), a name (from the
   directory's name when empty, made of letters, digits, `-` and `_`, and made unique with `-2`, `-3`…) and

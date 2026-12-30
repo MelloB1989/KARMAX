@@ -329,6 +329,13 @@ func answer(w http.ResponseWriter, v any, err error) {
 		if _, big := err.(tooLarge); big || errors.Is(err, filexfer.ErrTooLarge) {
 			code = http.StatusRequestEntityTooLarge
 		}
+		var ot overTailscale
+		if errors.As(err, &ot) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(fleetapi.Refusal{Error: err.Error(), Use: fleetapi.UseTailscale})
+			return
+		}
 		if rc, ok := err.(requestConflict); ok {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
@@ -1525,6 +1532,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	explainRoutes(route, ops)
 	boardRoute(route, ops)
 	approvalRoutes(route, long, ops)
+	lanRoutes(route, ops)
 	notifyRoutes(route, long, ops)
 	requestRoutes(route, ops)
 	extensionRoutes(route, ops, long)
@@ -1675,6 +1683,9 @@ type Caller struct {
 	Groups []Grant
 	// Person is who they are to a session they write to.
 	Person who.Person
+	// Via is the way the request came: "" over Tailscale, wayLAN over the
+	// local network by the device's own key (lan.go).
+	Via string
 	// Named is a request that called fleetd by its own address or name: a web
 	// page led to that address has another.
 	Named bool

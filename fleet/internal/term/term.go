@@ -499,4 +499,10 @@ type Event struct {
 	Phase   string            `json:"phase"`             // start | end
 	Seconds int64             `json:"seconds,omitempty"` // the session's length, at its end
 	How     string            `json:"how,omitempty"`     // at its end: exit, error, gone, released, idle
+	// Of a desk terminal (spec C1) also: the device (Tailscale's number, or
+	// "host"), the way (tailscale, lan, local) and when. Phase is then also
+	// open (the terminal was started) or close (it was ended).
+	Device string    `json:"device,omitempty"`
+	Way    string    `json:"way,omitempty"`
+	At     time.Time `json:"at,omitzero"`
 }

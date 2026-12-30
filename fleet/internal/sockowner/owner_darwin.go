@@ -1,4 +1,4 @@
-package hosts
+package sockowner
 
 import (
 	"net/netip"

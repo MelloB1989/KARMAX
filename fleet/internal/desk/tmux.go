@@ -305,7 +305,7 @@ func (m *Manager) paneArgv(r record, restart bool) []string {
 	case r.User != "":
 		// Never a shell of the desk's own user after it: that would undo the isolation.
 		hand, take := m.handMemory(r)
-		return []string{m.Shell, "-lc", hand + m.asUser(r, restart && m.comesBack(r), take) + "; exec " + m.userShell(r)}
+		return []string{m.Shell, "-lc", hand + m.asUser(r, restart && m.comesBack(r), take) + m.afterCommand(r, m.userShell(r))}
 	case cmd == runShell:
 		return []string{m.Shell, "-l"}
 	}
@@ -325,7 +325,7 @@ func (m *Manager) paneArgv(r record, restart bool) []string {
 		line = ex + "; " + line
 	}
 	line = m.memoryLine(r) + line
-	return []string{m.Shell, "-lc", line + "; exec " + shq(m.Shell) + " -l"}
+	return []string{m.Shell, "-lc", line + m.afterCommand(r, shq(m.Shell)+" -l")}
 }
 
 // asUser is a session's command as its own OS user: a login shell of that user's, with their HOME (so their own

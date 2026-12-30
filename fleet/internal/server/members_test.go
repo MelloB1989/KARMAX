@@ -331,6 +331,9 @@ PUT /v1/files/put
 GET /v1/files/put
 PUT /v1/files/untar
 GET /v1/files/lan
+GET /v1/lan
+PUT /v1/lan/key
+DELETE /v1/lan/key
 GET /v1/skills
 GET /v1/skills/{name}
 GET /v1/projects/{id}/skills

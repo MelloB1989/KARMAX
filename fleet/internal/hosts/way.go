@@ -42,6 +42,8 @@ type Status struct {
 	Why   string
 	Scope string
 	Has   map[string]bool
+	// Way is how it answered: WayLAN or WayTailnet; "" for a host off the tailnets, or not up.
+	Way string
 }
 
 // heldBack is a request that was not sent, and what that makes of its host.
@@ -276,6 +278,7 @@ func (b *Book) conn(h *record, t http.RoundTripper) (*Conn, error) {
 	c := &Conn{Base: h.URL, Host: h.Name, Tailnet: h.Tailnet, Reached: h.Seen, Looked: true,
 		id: h.ID, way: t, book: b, remote: h.Reach == ReachSSH, here: b.guard(*h)}
 	if h.Reach == ReachTailnet {
+		c.lan = b.lanFor(h)
 		return c, nil // Tailscale says who this is; the operator's token is for decisions, see AsOperator
 	}
 	tok, err := b.token(h)
@@ -352,7 +355,13 @@ func (b *Book) closeWay(id string) {
 	b.mu.Lock()
 	t := b.ways[id]
 	delete(b.ways, id)
+	p := b.lans[id]
+	delete(b.lans, id)
+	delete(b.lanAsked, id)
 	b.mu.Unlock()
+	if p != nil {
+		p.drop("")
+	}
 	if t != nil {
 		t.CloseIdleConnections()
 	}
@@ -494,6 +503,8 @@ func (b *Book) Check(ctx context.Context, id string) Status {
 	if st.State == StateUp {
 		st.Seen, st.Why = time.Now(), b.lost(h)
 		b.touch(id, st.Seen)
+		_ = b.lanContact(ctx, c, false) // the local way is a shortcut: Tailscale works without it
+		st.Way = c.Way()
 	}
 	return st
 }

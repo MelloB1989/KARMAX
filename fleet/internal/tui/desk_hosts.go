@@ -753,6 +753,14 @@ func (d *deskTab) hostField(th *Theme, w int) string {
 
 // ---- drawing ----
 
+// wayOf is the way a host on a tailnet answered, for its line: "local network" or "Tailscale".
+func wayOf(x hostbook.HostDesk) string {
+	if x.Way == "" {
+		return ""
+	}
+	return " · " + x.Way
+}
+
 // hostState is the right end of a host's line.
 func (d *deskTab) hostState(c *Ctx, x hostbook.HostDesk) (string, color.Color) {
 	th := c.Theme
@@ -760,7 +768,7 @@ func (d *deskTab) hostState(c *Ctx, x hostbook.HostDesk) (string, color.Color) {
 		if d.err != "" {
 			return "○ no answer", th.Alert
 		}
-		return "● here", th.Green
+		return "● here" + wayOf(x), th.Green
 	}
 	switch x.State {
 	case hostbook.StateUp:
@@ -775,7 +783,7 @@ func (d *deskTab) hostState(c *Ctx, x hostbook.HostDesk) (string, color.Color) {
 				}
 			}
 		}
-		return fmt.Sprintf("● %d up", n), th.Green
+		return fmt.Sprintf("● %d up", n) + wayOf(x), th.Green
 	case hostbook.StateDenied:
 		return "✕ denied", th.Alert
 	case hostbook.StateNeedsSwitch:
