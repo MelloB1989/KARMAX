@@ -1,4 +1,4 @@
-# Plays github.com, api.github.com, AWS and the model for image_test.go. The
+# Plays github.com, api.github.com, AWS, the model and Google's APIs for image_test.go. The
 # test puts CERT, a PEM file's text, before it.
 import base64, http.server, json, os, ssl, subprocess, sys
 
@@ -12,6 +12,20 @@ for n in "12":
     subprocess.run(git + ["-C", "one", "commit", "-qm", n], check=True)
 subprocess.run(git + ["clone", "-q", "--bare", "one", "private.git"], check=True)
 subprocess.run(git + ["-C", "private.git", "config", "uploadpack.allowFilter", "true"], check=True)
+
+
+# The least of Google Docs' discovery document that gws needs for documents.get.
+READ = "https://www.googleapis.com/auth/documents.readonly"
+DOCS = {
+    "kind": "discovery#restDescription", "discoveryVersion": "v1", "id": "docs:v1", "name": "docs", "version": "v1",
+    "title": "Google Docs API", "rootUrl": "https://docs.googleapis.com/", "servicePath": "", "baseUrl": "https://docs.googleapis.com/",
+    "batchPath": "batch", "protocol": "rest", "auth": {"oauth2": {"scopes": {READ: {"description": "read"}}}},
+    "schemas": {"Document": {"id": "Document", "type": "object", "properties": {"documentId": {"type": "string"}, "title": {"type": "string"}}}},
+    "resources": {"documents": {"methods": {"get": {
+        "id": "docs.documents.get", "path": "v1/documents/{documentId}", "flatPath": "v1/documents/{documentId}", "httpMethod": "GET",
+        "parameters": {"documentId": {"type": "string", "required": True, "location": "path"}}, "parameterOrder": ["documentId"],
+        "response": {"$ref": "Document"}, "scopes": [READ]}}}},
+}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -37,6 +51,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.partition("?")[0]
         host = self.headers["Host"]
+        if host == "www.googleapis.com" and path == "/discovery/v1/apis/docs/v1/rest":
+            return self.say(json.dumps(DOCS))
+        if host == "docs.googleapis.com":
+            how, _, what = self.headers.get("Authorization", "").partition(" ")
+            if how != "Bearer" or not what.startswith("ya29.madeUp") or "Revoked" in what:
+                return self.say(json.dumps({"error": {"code": 401, "message": "Request had invalid authentication credentials.", "status": "UNAUTHENTICATED"}}), 401)
+            if path == "/v1/documents/d1":
+                return self.say(json.dumps({"documentId": "d1", "title": "A made-up doc"}))
+            return self.say("{}", 404)
         if host == "github.com":
             if not self.token():
                 return self.say("no", 401, WWW_Authenticate='Basic realm="GitHub"')

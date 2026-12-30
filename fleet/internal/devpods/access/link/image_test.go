@@ -89,6 +89,7 @@ func newPod(t *testing.T, more ...string) *pod {
 	cert, both := certificate(t)
 	servers := exec.Command("docker", "run", "-i", "--rm", "--init", "--name", name+"-servers", "--network", name, "--user", first, "--memory", "512m",
 		"--network-alias", "github.com", "--network-alias", "api.github.com", "--network-alias", "aws.test", "--network-alias", "model.test",
+		"--network-alias", "www.googleapis.com", "--network-alias", "docs.googleapis.com",
 		"--entrypoint", "python3", image, "-")
 	quoted, _ := json.Marshal(both)
 	servers.Stdin = strings.NewReader("CERT = " + string(quoted) + "\n" + standin)
@@ -158,18 +159,38 @@ func newPod(t *testing.T, more ...string) *pod {
 	return p
 }
 
-func certificate(t *testing.T) (cert, both string) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+// certificate is a CA, which the commands in the devpod trust, and the servers'
+// certificate signed by it with their key: gws, as rustls does, takes no CA as
+// a server's certificate.
+func certificate(t *testing.T) (ca, both string) {
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	made := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "stand-in"},
-		DNSNames:  []string{"github.com", "api.github.com", "aws.test", "model.test"},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "stand-in CA"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, made, made, &key.PublicKey, key)
+	caDER, err := x509.CreateCertificate(rand.Reader, made, made, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "stand-in"},
+		DNSNames:  []string{"github.com", "api.github.com", "aws.test", "model.test", "www.googleapis.com", "docs.googleapis.com"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, server, parent, &key.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,8 +198,8 @@ func certificate(t *testing.T) (cert, both string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-	return cert, cert + string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}))
+	ca = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+	return ca, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})) + string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}))
 }
 
 // says runs a script in the chat and wants each part in what it says.
@@ -227,6 +248,33 @@ func TestImageGitGhAws(t *testing.T) {
 	}
 	// Nothing that was handed over is in a file.
 	p.says(1, "grep -rlE 'madeUpForTests|madeUpSession' /work/a /tmp /run/devpod/aws-config")
+}
+
+// gws finds Google's addresses at the stand-in, and trusts it by SSL_CERT_FILE.
+func TestImageGws(t *testing.T) {
+	p := newPod(t)
+	if err := p.Offer("a", "ann", []devpods.Offered{{Kind: "github"}, {Kind: "aws", Name: "dev"}, google}); err != nil {
+		t.Fatal(err)
+	}
+	p.says(0, "for i in $(seq 100); do devpod-link access | grep -qx 'google drive:read' && exit 0; sleep 0.05; done; exit 1")
+	p.says(0, "devpod-link access", "github\naws dev\ngoogle drive:read\n")
+	p.says(0, "devpod-link access --json", `["github","aws dev","google drive:read"]`)
+	p.says(0, "gws --version", "gws 0.22.5")
+	p.says(1, "gws auth login", "own computer")
+	p.notAsked()
+
+	const doc = `gws docs documents get --params '{"documentId":"d1"}'`
+	// A token that Google revoked within its hour: 401, and asked for anew after a drop.
+	p.reply(googleToken("ya29.madeUpForTestsRevoked0123456789", time.Hour))
+	p.says(1, doc, `"code": 401`)
+	p.says(0, "devpod-link drop google")
+	p.reply(googleToken("ya29.madeUpForTestsGood0123456789", time.Hour))
+	p.says(0, doc, "A made-up doc")
+	p.says(0, doc, "A made-up doc")
+	p.notAsked()
+	p.says(0, `test -n "$(ls $HOME/.config/gws/cache)"`) // where gws keeps the discovery document
+	// Nothing that was handed over is in a file, gws's cache among them.
+	p.says(1, "grep -rlE 'madeUpForTests' /work/a /tmp")
 }
 
 func TestImageExpiredRefusedWiped(t *testing.T) {

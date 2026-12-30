@@ -319,7 +319,7 @@ func (t *podTerm) agree() error {
 	fmt.Fprintf(t.out, `This chat may ask this machine for: %s.
 It gets a value when a command needs it, for an hour at the most; an AWS profile only after your yes here.
 The values are in your own container, which all of your chats share and which goes with the last one. What Claude runs there can use them.
---no-github, --no-aws and --aws PROFILE change what is shared. A backup of the chat is kept in %s.
+--no-github, --no-aws, --aws PROFILE and --google COMMAND change what is shared. A backup of the chat is kept in %s.
 Share it? [y/N] `, podText(strings.Join(want, ", ")), t.opt.Dir)
 	s, err := t.in.ReadString('\n')
 	if s = strings.ToLower(strings.TrimSpace(s)); s != "y" && s != "yes" {

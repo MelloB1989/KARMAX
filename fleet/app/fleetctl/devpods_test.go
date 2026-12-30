@@ -435,3 +435,55 @@ func TestDevpodsHeld(t *testing.T) {
 		}
 	}
 }
+
+func TestDevpodsGoogle(t *testing.T) {
+	f := &podFleet{state: devpods.State{State: devpods.None}, out: make(chan string, 9)}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	defer srv.CloseClientConnections()
+	home := t.TempDir()
+	for k, v := range map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_STATE_HOME": home, "FLEETD_URL": srv.URL, "FLEET_TOKEN": "made-up",
+		"FLEET_NAME": "", "FLEET_AGENT": "", "FLEET_AGENT_KEY": "", "FLEET_SESSION": "", "CLAUDE_CODE_SESSION_ID": "", "FLEET_CONFIG": home + "/none.yaml"} {
+		t.Setenv(k, v)
+	}
+	if err := run("devpods", []string{"open", "--google", " "}); err == nil || !strings.Contains(err.Error(), "--google") {
+		t.Errorf("an empty --google: %v", err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = old; r.Close() }()
+	over := make(chan error, 1)
+	go func() {
+		over <- run("devpods", []string{"open", "--repo", "example/shop", "--no-github", "--no-aws", "--google", "made-up-sign-in --json"})
+	}()
+	fmt.Fprintln(w, "y") // to share it
+	fmt.Fprintln(w, "hello")
+	waitText(t, f.had, `PUT /access {"access":[{"kind":"google","set":{"drive":"read"}}]}`)
+	fmt.Fprintln(w, "/quit")
+	if err := <-over; err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+
+	// The kind runs the command as it is, without a shell, and reads what it prints.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	bin := t.TempDir()
+	said := filepath.Join(bin, "said")
+	if err := os.WriteFile(filepath.Join(bin, "made-up-sign-in"), []byte("#!/bin/sh\necho \"$*\" > "+said+"\necho '{\"client_id\":\"x\"}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	_, err = googleKind([]string{"made-up-sign-in", "--json", "$HOME"})(t.Context(), devpods.Offered{Kind: devpods.Google})
+	if err == nil || !strings.Contains(err.Error(), "authorized_user") {
+		t.Errorf("%v", err)
+	}
+	if b, _ := os.ReadFile(said); string(b) != "--json $HOME\n" {
+		t.Errorf("the command was given %q", b)
+	}
+}
