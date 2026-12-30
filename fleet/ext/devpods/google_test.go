@@ -144,7 +144,7 @@ func TestGoogleServices(t *testing.T) {
 		t.Fatal(a.Opens, err)
 	}
 	madeUpGoogle(t, trades(t), grants(events))
-	if _, err := GoogleFrom(signIn)(t.Context(), calendar); err == nil || !strings.Contains(err.Error(), "opens none of calendar whole") {
+	if _, err := GoogleFrom(signIn)(t.Context(), calendar); err == nil || !strings.Contains(err.Error(), "all that is needed to read Google Calendar:") {
 		t.Error(err)
 	}
 	// What a client limits itself to.
@@ -159,7 +159,7 @@ func TestGoogleServices(t *testing.T) {
 		w.WriteHeader(400)
 		w.Write([]byte(`{"error":"invalid_scope","error_description":"made-up-secret-0123456789"}`))
 	}, grants(readDrive))
-	if _, err := GoogleFrom(signIn)(t.Context(), wide); err == nil || !strings.Contains(err.Error(), "does not hold all that this chat is offered") || leaks(err) {
+	if _, err := GoogleFrom(signIn)(t.Context(), wide); err == nil || !strings.Contains(err.Error(), "does not allow what this chat is offered") || leaks(err) {
 		t.Error(err)
 	}
 }
@@ -168,10 +168,10 @@ func TestGoogleRefuses(t *testing.T) {
 	for _, c := range []struct {
 		name, scope, want string
 	}{
-		{"more scopes", readDrive + " https://www.googleapis.com/auth/drive", "opens more than was asked for (https://www.googleapis.com/auth/drive)"},
-		{"gmail beside", "openid " + readDrive + " https://mail.google.com/", "opens more than was asked for (https://mail.google.com/)"},
-		{"no drive", "openid email profile", "opens none of drive whole"},
-		{"nothing", "", "opens none of drive whole"},
+		{"more scopes", readDrive + " https://www.googleapis.com/auth/drive", "more access than this chat is offered"},
+		{"gmail beside", "openid " + readDrive + " https://mail.google.com/", "more access than this chat is offered"},
+		{"no drive", "openid email profile", "all that is needed to read Google Drive:"},
+		{"nothing", "", "all that is needed to read Google Drive:"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			madeUpGoogle(t, trades(t), grants(c.scope))
@@ -277,7 +277,7 @@ func TestGoogleLogin(t *testing.T) {
 		``,
 	} {
 		_, err := GoogleFrom(func(context.Context) ([]byte, error) { given = []byte(file); return given, nil }, readDrive)(t.Context(), driveOffer)
-		if err == nil || !strings.Contains(err.Error(), "authorized_user") || leaks(err) {
+		if err == nil || !strings.Contains(err.Error(), "is not complete") || leaks(err) {
 			t.Errorf("%q: %v", file, err)
 		}
 	}

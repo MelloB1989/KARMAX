@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -82,8 +83,9 @@ type ask struct {
 	reason string
 	values Values
 	until  time.Time
-	own    bool   // the values are for this chat alone
-	wipes  uint64 // the person's, when it was answered
+	own    bool              // the values are for this chat alone
+	set    map[string]string // the offer's, when it was asked
+	wipes  uint64            // the person's, when it was answered
 }
 
 // New makes a Broker. record is called for each request that is over and each
@@ -155,13 +157,14 @@ func (p *person) changed(now time.Time) {
 
 // offers is what the chats of a person are offered, each thing once, in the
 // order of the chats' names. If one chat's offer says that a person must be
-// asked for it, all of them do. b.mu is held.
+// asked for it, all of them do. A kind that is never shared is there once for
+// each Set. b.mu is held.
 func (p *person) offers() []devpods.Offered {
 	var all []devpods.Offered
-	at := map[[2]string]int{}
+	at := map[[3]string]int{}
 	for _, id := range slices.Sorted(maps.Keys(p.chats)) {
 		for _, o := range p.chats[id].offer {
-			k := [2]string{o.Kind, o.Name}
+			k := entry(o)
 			if i, ok := at[k]; ok {
 				all[i].Ask = all[i].Ask || o.Ask
 			} else if len(all) < mostOfAll {
@@ -173,8 +176,21 @@ func (p *person) offers() []devpods.Offered {
 	return all
 }
 
+// entry tells the entries of State.Offer apart.
+func entry(o devpods.Offered) [3]string {
+	k := [3]string{o.Kind, o.Name}
+	if Kinds[o.Kind].Own {
+		set, _ := json.Marshal(o.Set) // its keys are sorted
+		k[2] = string(set)
+	}
+	return k
+}
+
 // alone says that a thing is given to one chat and not to the person's others. b.mu is held.
 func (p *person) alone(kind, name string) bool {
+	if Kinds[kind].Own {
+		return true
+	}
 	for _, c := range p.chats {
 		if o := c.offered(kind, name); o != nil && o.Ask {
 			return true
@@ -206,7 +222,8 @@ func (b *Broker) Connect(id, login, device string) (close func()) {
 }
 
 // Offer replaces what the devpod may ask for. It holds until the last client is
-// gone. An open request for what is not offered any more is refused.
+// gone. An open request for what is not offered any more, or with another Set, is
+// refused.
 func (b *Broker) Offer(id, login string, offer []devpods.Offered) error {
 	if !b.owns(id, login) {
 		return ErrNoClient
@@ -220,11 +237,18 @@ func (b *Broker) Offer(id, login string, offer []devpods.Offered) error {
 		b.mu.Unlock()
 		return ErrNoClient
 	}
-	c.offer = slices.Clone(offer)
+	c.offer = make([]devpods.Offered, len(offer)) // not nil, even when it is empty: see State.Each
+	for i, o := range offer {
+		o.Set = maps.Clone(o.Set)
+		c.offer[i] = o
+	}
 	var over []*ask
 	for _, a := range c.open {
-		if c.offered(a.Kind, a.Name) == nil {
-			a.reason = notOffered(a.Kind, a.Name)
+		if o := c.offered(a.Kind, a.Name); o == nil || !maps.Equal(o.Set, a.set) {
+			a.reason = "the person changed what they offer of " + a.Kind + " meanwhile: ask again"
+			if o == nil {
+				a.reason = notOffered(a.Kind, a.Name)
+			}
 			c.finish(a, devpods.Refused)
 			over = append(over, a)
 		}
@@ -244,6 +268,16 @@ func (c *chat) offered(kind, name string) *devpods.Offered {
 		}
 	}
 	return nil
+}
+
+// outdated says that a value of a kind that is never shared was made for another
+// offer than the chat has now. Without a client there is no offer to compare. b.mu is held.
+func (c *chat) outdated(a *ask) bool {
+	if !Kinds[a.Kind].Own || c.offer == nil {
+		return false
+	}
+	o := c.offered(a.Kind, a.Name)
+	return o == nil || !maps.Equal(o.Set, a.set)
 }
 
 func notOffered(kind, name string) string {
@@ -297,7 +331,7 @@ func (b *Broker) ask(ctx context.Context, id, kind, name string) (*ask, error) {
 		return nil, &Refusal{reason}
 	}
 	now := b.now()
-	a := &ask{done: make(chan struct{}), own: c.of.alone(kind, name), Ask: devpods.Ask{
+	a := &ask{done: make(chan struct{}), own: c.of.alone(kind, name), set: o.Set, Ask: devpods.Ask{
 		ID: newID(), Kind: kind, Name: name, Ask: o.Ask, Time: now, Until: now.Add(devpods.AskWait),
 	}}
 	c.open[a.ID] = a

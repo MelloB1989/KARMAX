@@ -481,7 +481,7 @@ func TestDevpodsGoogle(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	_, err = googleKind([]string{"made-up-sign-in", "--json", "$HOME"})(t.Context(), devpods.Offered{Kind: devpods.Google, Set: map[string]string{"drive": "read"}})
-	if err == nil || !strings.Contains(err.Error(), "authorized_user") {
+	if err == nil || !strings.Contains(err.Error(), "is not complete") {
 		t.Errorf("%v", err)
 	}
 	if b, _ := os.ReadFile(said); string(b) != "--json $HOME\n" {

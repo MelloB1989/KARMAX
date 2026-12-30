@@ -20,6 +20,7 @@ type Kind struct {
 	SetTo   []string // the only values that Set's keys may have; nil: any
 	SetSome bool     // every offer of it sets one key at least
 	Shown   bool     // its settings say what it opens, and so are part of its name to the model
+	Own     bool     // never shared: each chat asks for its own, by what it is offered itself
 }
 
 // Kinds is every kind there is.
@@ -32,7 +33,7 @@ var Kinds = map[string]Kind{
 		Set:     []string{"region", "output"},
 	},
 	// A service more is one more key in Set, and its scope in the client.
-	devpods.Google: {Values: []string{"token"}, Expires: true, Set: googleKeys(), SetTo: []string{"read"}, SetSome: true, Shown: true},
+	devpods.Google: {Values: []string{"token"}, Expires: true, Set: googleKeys(), SetTo: []string{"read"}, SetSome: true, Shown: true, Own: true},
 }
 
 const (

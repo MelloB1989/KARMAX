@@ -150,8 +150,9 @@ curl -d '{"refuse":"production is off in this chat"}' $S/access/3f9c…
 | `google` | none | `token`: an access token of Google's | required |
 
 A `google` offer's `set` says what the token opens: a key for each service that the person switched on, with the value `read`
-alone; any one of them alone will do. The scopes are the smallest that read, so that the token can send, write, delete or share
-nothing; `GoogleServices` in `fleet/ext/devpods` is the one table of them, and `GoogleScopes(set)` reads it:
+alone; any one of them alone will do. The scopes are the smallest that read: the token cannot send, write, delete or share
+anything. What Drive's and the calendar's also allow is to start and stop push notifications to an address (`watch` and `stop`),
+which changes no file and no event; `GoogleServices` in `fleet/ext/devpods` is the one table of them, and `GoogleScopes(set)` reads it:
 
 | key | scopes (`https://www.googleapis.com/auth/…`) | reads |
 |---|---|---|
@@ -167,12 +168,17 @@ machine (`client_id`, `client_secret`, `refresh_token`), whose one sign-in may h
 Google's token endpoint for an access token of the offered services' scopes alone (`scope=` in the request: a token narrower
 than the sign-in), and asks Google's tokeninfo what it opens:
 
-- More than was asked for (beside `openid`, `email` and `profile`): nothing is handed over; the error is a `*GoogleTooWide`.
+- More than was asked for (beside `openid`, `email` and `profile`), by tokeninfo or by the token endpoint's own `scope`: nothing is
+  handed over; the error is a `*GoogleTooWide`.
 - Less, as the person did not tick all at the sign-in: the token is handed over, and the answer's `opens` names the services
   that it opens whole (`"opens":["drive","mail"]`). fleetd passes it on and trusts it for nothing; the client may then offer
-  less, so that `devpod-link access` says what is true. None of them whole: nothing.
-- Google's `invalid_scope`, a scope that the sign-in does not hold, and `invalid_grant`, signed out or revoked, are said in
-  plain words.
+  less, so that `devpod-link access` says what is true. None of them whole: nothing, and `ErrGoogleNoneWhole`.
+- Google's `invalid_scope`, a scope that the sign-in does not hold: when more than one service was asked for, each is asked for once
+  by itself, and then those that Google gives together, with `opens` (at most 6 requests to the token endpoint). None: `ErrGoogleScope`.
+- Google's `invalid_grant`, signed out or revoked: `ErrGoogleSignedOut`.
+
+The text of each is for the person, and says what to do next. A program finds the error itself in the `Err` of the chat's
+`EventProblem`, with `errors.Is` and `errors.As`.
 
 The refresh token and the client secret go to Google alone: over https, through no proxy, following no redirect, for 15
 seconds at most. It is not built in: a client says where its login is. `fleetctl devpods open --google COMMAND`, whose COMMAND
@@ -190,7 +196,13 @@ yes to a production profile, once given, is the client's to remember for its hou
 
 **All chats of a person** use what one of them was given, without another question: `record` of a further chat has the `answered`
 entries that it may use, and when it uses one, it gets the event `access_shared` (`{"kind":"github"}`) and a record with
-`"how":"shared"`. What is offered with `"ask":true` is never shared: each chat asks for its own.
+`"how":"shared"`. What is offered with `"ask":true` is never shared: each chat asks for its own. Nor is `google` ever: each chat asks
+for its own token, by what that chat itself is offered, and one that is not offered `google` gets none.
+
+**A changed offer.** An open request ends, refused, when the thing is not offered any more or its `set` is another. What was handed
+over before stays for its time, but for `google`: when a new offer changes its `set` for a chat, narrower, wider or gone, the devpod
+forgets that chat's token at once, and nothing else. Then the devpod's memory is empty of it, and the next command asks anew. But
+a token that a program copied before works at Google until it expires, one hour at the most: neither this nor a wipe ends it there.
 
 **Wipe.** `DELETE $S/access` takes everything that was handed over to any chat of the person out of their devpod now. It answers `{"how":"wiped"}` once
 the devpod has confirmed it, or after 2 seconds `{"how":"ordered"}`: the devpod cannot be reached at the moment, and wipes as
