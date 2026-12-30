@@ -256,6 +256,31 @@ func DrainingHandler(ops Ops, tok Tokens, orch func() *outbound.Quota) (http.Han
 	return handler(ops, tok, orch, drain), func() { once.Do(func() { close(drain) }) }
 }
 
+// goneKey holds a *bool, set by the tailnet listener for requests it records (tailnet.go): the API sets it when the
+// caller hung up and the handler failed for that reason, so the record says so and not that fleetd failed.
+type goneKey struct{}
+
+// clientLeft says that the caller of r closed its request and that err is why the handler failed: r's own context has
+// ended and err is a cancellation. A real failure is not one, nor is fleetd draining or shutting down (drain closed).
+func clientLeft(r *http.Request, err error, drain <-chan struct{}) bool {
+	if err == nil || r.Context().Err() == nil || !errors.Is(err, context.Canceled) || errors.Is(err, errDraining) || errors.Is(err, daemon.ErrStopping) {
+		return false
+	}
+	select {
+	case <-drain: // fleetd stops: whatever it cut short is not the caller's doing
+		return false
+	default:
+		return true
+	}
+}
+
+// markLeft notes on r that its caller left, for the tailnet's record.
+func markLeft(r *http.Request, err error, drain <-chan struct{}) {
+	if gone, _ := r.Context().Value(goneKey{}).(*bool); gone != nil && clientLeft(r, err, drain) {
+		*gone = true
+	}
+}
+
 // unanswered is a long poll's result that says nothing: it ran out of time
 // or was cut short. One that carries an answer is delivered even as fleetd
 // drains, since handing it over may have moved a cursor.
@@ -474,6 +499,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 						own = h
 					}
 					v, err := long(live(asMember(forMember, own)))(w, r.WithContext(context.WithValue(r.Context(), scopeKey{}, s)))
+					markLeft(r, err, drain)
 					answer(w, v, err)
 					return
 				}
@@ -495,6 +521,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				}
 			}
 			v, err := h(w, r.WithContext(ctx))
+			markLeft(r, err, drain)
 			answer(w, v, err)
 		})
 	}

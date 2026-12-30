@@ -206,6 +206,9 @@ func accessLog(c *hosts.Conn, login string, n int, asJSON bool) error {
 		if u.Allowed {
 			did = "allowed"
 		}
+		if u.Code == fleetapi.StatusClientClosed {
+			did = "caller left" // before the answer, and that is why it ended: no fault of fleetd's
+		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n", u.At.Local().Format("01-02 15:04:05"), printable(u.Login), did, u.Code, printable(cmp.Or(u.API, "-")), printable(u.Route), printable(u.Path))
 	}
 	return tw.Flush()

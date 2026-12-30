@@ -431,7 +431,10 @@ A right that is lost while the agent works ends the work within about ten second
 
 Each request made with a group's rights is an event in fleetd's ledger: login, device, API, route, path, status, allowed or
 refused. What was said is never in it. A read, a refusal or a request over the rate is noted once a minute for each login. A route
-that groups cannot be given is noted as `(closed)`.
+that groups cannot be given is noted as `(closed)`. A request whose caller hung up before the answer, and that ended for that
+reason, is noted with status 499 and shown by `fleetctl access log` as `caller left`: nobody received an answer, and it is no
+failure of fleetd's. A real failure stays a 500, also when the caller leaves after it; what fleetd cuts short when it stops keeps
+its own status.
 
 ## Who is set up
 

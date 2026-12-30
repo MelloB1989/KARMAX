@@ -74,3 +74,14 @@ func TestAnEmptyAccessListSaysWhoMayUseTheFleet(t *testing.T) {
 		t.Fatalf("%s", b.String())
 	}
 }
+
+// A request whose caller hung up before the answer says so, not that fleetd failed.
+func TestAccessLogSaysTheCallerLeft(t *testing.T) {
+	f := &fakeFleetd{reply: map[string]string{"/v1/access/log": `[{"at":"2026-12-30T09:00:00Z","login":"ada@example.com","api":"tasks.run","route":"POST /v1/run","path":"/v1/run","allowed":true,"code":499},
+		{"at":"2026-12-30T09:01:00Z","login":"ada@example.com","api":"tasks.run","route":"POST /v1/run","path":"/v1/run","allowed":true,"code":500}]`}}
+	out, err := fleetctl(t, f, "access", "log")
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if err != nil || len(lines) != 2 || !strings.Contains(lines[0], "caller left  499") || !strings.Contains(lines[1], "allowed      500") {
+		t.Errorf("%s %v", out, err)
+	}
+}

@@ -311,9 +311,17 @@ func chatErr(r *http.Request, err error) error {
 	}
 	if r.Context().Err() == nil {
 		chatLog("chat: %s %q: %v", r.Method, r.URL.Path, err)
+	} else if errors.Is(err, context.Canceled) {
+		return chatFailed{err} // says no more, and still is a cancellation: markLeft
 	}
 	return errChatFailed
 }
+
+// chatFailed is errChatFailed for a request whose caller hung up: what it says is the same, and it is still err.
+type chatFailed struct{ err error }
+
+func (e chatFailed) Error() string   { return errChatFailed.Error() }
+func (e chatFailed) Unwrap() []error { return []error{errChatFailed, e.err} }
 
 // firstUnsaid is the warning of a session that runs, and whose first message did not go for certain.
 func firstUnsaid(r *http.Request, err error) string {
