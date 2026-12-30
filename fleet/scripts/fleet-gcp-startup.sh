@@ -284,6 +284,8 @@ sshd_include_first() {
   rm -f "$tmp"
 }
 
+devpods_starts=100:30:200 # sshd's MaxStartups on a devpods host; see sshd_config
+
 # Key-only ssh, for the ssh user only. The key lives in a root-owned file, not in a home: no
 # account may add a key that reaches the docker group. A client gone without closing (fleetd's
 # link master) is dropped within a minute, freeing the ports it forwarded.
@@ -307,6 +309,11 @@ GatewayPorts clientspecified
 ClientAliveInterval 15
 ClientAliveCountMax 4
 CONF
+  # A devpods host: every docker command of fleetd is an ssh connection of its own (docker's ssh
+  # link shares none), and after a restart of fleetd 25 devpods' links and their execs come at one
+  # moment, some 60. sshd's default MaxStartups 10:30:100 drops 30% of those past 10 while they
+  # sign in. MaxSessions counts within one connection, so it stays.
+  [ "$role" != devpods ] || echo "MaxStartups $devpods_starts" >>"$tmp"
   rm -f /etc/ssh/sshd_config.d/10-fleet.conf # its old name, which sorted after the image's drop-ins
   cp /etc/ssh/sshd_config "$tmp.main"
   sshd_include_first /etc/ssh/sshd_config
@@ -323,6 +330,10 @@ CONF
   rm -f "$tmp" "$tmp.main"
   got=$(sshd -T 2>&1 | grep -E '^clientalive(interval|countmax) ' | sort | tr '\n' ' ' || true)
   [ "$got" = "clientalivecountmax 4 clientaliveinterval 15 " ] || die "sshd does not use fleet's ClientAlive settings: ${got:-none}"
+  if [ "$role" = devpods ]; then
+    got=$(sshd -T 2>&1 | grep -E '^maxstartups ' || true)
+    [ "$got" = "maxstartups $devpods_starts" ] || die "sshd does not use fleet's MaxStartups: ${got:-none}"
+  fi
 }
 
 # Stops the VM (a guest shutdown leaves it TERMINATED, disks kept) once it has not been busy

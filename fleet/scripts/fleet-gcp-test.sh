@@ -434,6 +434,43 @@ if command -v sshd >/dev/null && ssh-keygen -q -t ed25519 -N '' -f "$t/hostkey" 
   has sshd-T-after "$(sshd -T -f "$t/sshd_main" -h "$t/hostkey" 2>&1)" "clientaliveinterval 15"
 else echo "skip sshd -T (no sshd)"; fi
 
+# A devpods host's sshd takes fleetd's links that come at one moment: 60 ssh connections at once, as
+# after a restart of fleetd with 25 devpods (one connection for each docker command, none shared).
+# With sshd's default MaxStartups some are refused; with the startup script's none is.
+# shellcheck disable=SC2016
+has startup-sshd-starts "$(cat "$here/fleet-gcp-startup.sh")" '[ "$role" != devpods ] || echo "MaxStartups $devpods_starts" >>"$tmp"'
+starts=$(sed -n 's/^devpods_starts=\([0-9:]*\) .*/\1/p' "$here/fleet-gcp-startup.sh")
+# burst CONF: refused of 60 sessions begun at one moment on an sshd of this user's with CONF
+burst() {
+  local d=$t/burst i pid go n=60
+  rm -rf "$d" && mkdir "$d"
+  printf 'Port %s\nListenAddress 127.0.0.1\nHostKey %s\nPidFile %s\nAuthorizedKeysFile %s\nUsePAM no\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowUsers %s\n%s\n' \
+    "$port" "$t/hostkey" "$d/pid" "$t/userkey.pub" "$(id -un)" "$1" >"$d/conf"
+  "$(command -v sshd)" -f "$d/conf" -D -E "$d/log" &
+  pid=$!
+  for i in $(seq 50); do grep -q 'Server listening' "$d/log" 2>/dev/null && break; sleep 0.1; done
+  go=$d/go
+  for i in $(seq $n); do
+    (
+      while [ ! -e "$go" ]; do sleep 0.01; done
+      ssh -F none -p "$port" -i "$t/userkey" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -T 127.0.0.1 'sleep 2' </dev/null >/dev/null 2>&1 && touch "$d/ok.$i"
+    ) &
+  done
+  sleep 1 && touch "$go"
+  for i in $(seq 100); do [ "$(jobs -rp | grep -vcx "$pid")" = 0 ] && break; sleep 0.1; done
+  kill "$pid" 2>/dev/null; wait 2>/dev/null
+  n=$((n - $(find "$d" -name 'ok.*' | wc -l)))
+  echo "$n"
+}
+if command -v sshd >/dev/null && [ -n "$starts" ] && ssh-keygen -q -t ed25519 -N '' -f "$t/userkey" </dev/null >/dev/null; then
+  port=$((20000 + RANDOM % 20000))
+  n=$(burst '')
+  if [ "$n" -gt 0 ]; then echo "ok   sshd-burst: $n of 60 refused at sshd's defaults"; else echo "FAIL sshd-burst: none refused at sshd's defaults (no fault shown)"; fails=$((fails + 1)); fi
+  n=$(burst "MaxStartups $starts")
+  if [ "$n" = 0 ]; then echo "ok   sshd-burst: none of 60 refused with MaxStartups $starts"; else echo "FAIL sshd-burst: $n of 60 refused with MaxStartups $starts"; fails=$((fails + 1)); fi
+else echo "skip sshd burst (no sshd)"; fi
+
 # mirror_dirs: a new dir, a second run, and one an earlier version left open (0755, setgid), without
 # root: this user is the code user, a group of theirs the agents', and what needs root is a stub
 # shellcheck disable=SC1090
