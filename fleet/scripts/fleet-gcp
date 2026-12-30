@@ -415,7 +415,13 @@ up)
     [ "$role" = devpods ] && [[ $devpods =~ ^[1-9][0-9]{0,2}$ ]] || die "--devpods N is for a devpods host, N from 1 to 999"
     # Each devpod may fill 5 GB; the image, a build of it and the old image that devpods still run on
     # take some 15 GB more, and the system and xfs itself 30 GB beside them (see fleet-gcp.md).
-    [ "$disk" -ge $((devpods * 5 + 45)) ] ||
+    if [ -n "$exists" ]; then # its disk is what it has: --disk makes none larger
+      have=$(gcloud "${inst[@]}" describe "$name" --zone "$zone" "${proj[@]}" --format 'value(disks[0].diskSizeGb)')
+      [[ $have =~ ^[0-9]+$ ]] || die "could not see the size of $name's disk"
+      [ "$have" -ge $((devpods * 5 + 45)) ] ||
+        die "$name's disk has $have GB, too small for $devpods devpods: each may fill 5 GB, and the image, its build and the system need 45 GB more, $((devpods * 5 + 45)) GB; see 'A larger devpods host' in fleet-gcp.md"
+    fi
+    [ -n "$exists" ] || [ "$disk" -ge $((devpods * 5 + 45)) ] ||
       die "--disk $disk is too small for $devpods devpods: each may fill 5 GB, and the image, its build and the system need 45 GB more; give --disk $((devpods * 5 + 45)) or more"
     meta+=",fleet-devpods=$devpods"
   fi

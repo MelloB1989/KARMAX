@@ -188,6 +188,7 @@ case "$*" in
       fi ;;
     esac
     echo RUNNING >"$FAKE_STATE/status" ;;
+  *"instances describe"*"value(disks[0].diskSizeGb)"*) echo "${FAKE_DISK_GB-200}" ;;
   *"instances describe"*"value(status)"*) echo "${FAKE_STATUS-}" ;;
   *"instances list"*) [ -z "$FAKE_VMS" ] || echo "$FAKE_VMS" ;;
   *"instances describe"*"labels.fleet-role"*) [ -z "${FAKE_ROLE-runner}" ] || echo "${FAKE_ROLE-runner}" ;;
@@ -209,6 +210,14 @@ lacks down-unlabelled "$(cat "$t/live.log")" "delete"
 FAKE_VMS=runner-1 live_fails net-down-vms "fleet VMs remain (runner-1)" net-down
 lacks net-down-vms "$(cat "$t/live.log")" "delete"
 SECONDS=0
+# up --devpods on a host that exists checks the disk it has, not --disk
+FAKE_ROLE=devpods FAKE_STATUS=TERMINATED FAKE_DISK_GB=169 live_fails devpods-disk-there "devpods-1's disk has 169 GB, too small for 25 devpods" \
+  up devpods devpods-1 --ssh-key "$t/key.pub" --devpods 25 --disk 500
+lacks devpods-disk-there "$(cat "$t/live.log")" "add-metadata"
+out=$(FAKE_ROLE=devpods FAKE_STATUS=TERMINATED FAKE_DISK_GB=170 FAKE_READY=ok FLEET_GCP_POLL=0 live up devpods devpods-1 --ssh-key "$t/key.pub" --devpods 25)
+has devpods-disk-there-ok "$out" "devpods-1 is ready"
+has devpods-disk-there-ok "$(cat "$t/live.log")" "fleet-devpods=25,"
+: >"$t/live.log"
 FLEET_GCP_WAIT=600 live_fails up-failed "startup script failed: uid 1000 belongs to another account" up runner runner-1 --ssh-key "$t/key.pub"
 if [ $SECONDS -lt 20 ]; then echo "ok   up-failed: quick"; else echo "FAIL up-failed: slow"; fails=$((fails + 1)); fi
 
