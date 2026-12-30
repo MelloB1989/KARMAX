@@ -474,7 +474,8 @@ body's. Everybody in a group may send it, and an admin; not a shared device, a t
   `wrong_account`, `waiting_browser`, `left`, or empty. Anything else, or any other field, is a 400 that does not repeat what was
   sent. No free text, token, account, address or path is ever kept or logged.
 - Only the last card of each person is kept, with its time. `fleetctl people` shows it in `SETUP`; `GET /v1/setup/card` lists
-  everybody's, for the same people as `GET /v1/people/setup`.
+  the cards of who is in a group now or an admin, for the same people as may read `GET /v1/people/setup`; the row of who left stays
+  but is not shown.
 - At most 30 a minute of one person; then a 429 with `Retry-After`.
 
 ## Approvals

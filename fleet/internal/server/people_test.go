@@ -44,6 +44,11 @@ type peopleOps struct {
 	PeopleOps
 }
 
+// AccessList has the operator's admin device.
+func (peopleOps) AccessList() (fleetapi.AccessList, error) {
+	return fleetapi.AccessList{Devices: []fleetapi.Device{{Login: "Op@example.com", Role: fleetapi.RoleAdmin}}, Knocks: []fleetapi.Knock{}}, nil
+}
+
 // newSetupRig is fleetd's part of who is set up, with a real ledger.
 func newSetupRig(t *testing.T, yaml, tokens string) (*memberRig, *ledger.DB) {
 	t.Helper()
@@ -321,5 +326,42 @@ func TestASetupCardIsOfFixedWords(t *testing.T) {
 	}
 	if rec := post(bobIP, `{"card":"done"}`); rec.Code != 200 {
 		t.Errorf("another person: %d %s", rec.Code, rec.Body)
+	}
+
+	// Who left the groups is not shown, though the row stays; an admin is.
+	if err := db.SetSetupCard(ledger.SetupCard{Login: "gone@example.net", Card: "tools", At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	m.write(strings.Replace(setupGroups, "Ada@example.com, ", "", 1))
+	m.g.now()
+	got = fleetapi.SetupCards{}
+	if rec := do(t, m.api, "GET", fleetapi.PathSetupCard, "full", ""); rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	var logins []string
+	for _, c := range got.Cards {
+		logins = append(logins, c.Login)
+	}
+	if !slices.Equal(logins, []string{"bob@example.org", "op@example.com"}) {
+		t.Errorf("shown %v, want bob and the admin", logins)
+	}
+	if kept, err := db.SetupCards(); err != nil || len(kept) != 4 {
+		t.Errorf("kept %+v %v", kept, err)
+	}
+}
+
+// A body is one JSON object and nothing after it.
+func TestASetupCardIsOneObject(t *testing.T) {
+	t.Parallel()
+	m, _ := newSetupRig(t, setupGroups, "")
+	for _, body := range []string{`{"card":"done"}}`, `{"card":"done"}] JUNK`, `{"card":"done"} x`, `{"card":"done"}{}`, `{"card":"done"} null`} {
+		if rec := m.do(adaIP, "POST", fleetapi.PathSetupCard, body); rec.Code != 400 {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	for _, body := range []string{`{"card":"done"}`, ` {"card":"done"} ` + "\n", `{"Card":"done"}`, `{"card":"tools","card":"done"}`} {
+		if rec := m.do(adaIP, "POST", fleetapi.PathSetupCard, body); rec.Code != 200 {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
 	}
 }

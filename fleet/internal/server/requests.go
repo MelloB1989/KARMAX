@@ -1843,7 +1843,7 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			return nil, err
 		}
 		out.Existing = !added
-		if filled != "" {
+		if filled != "" && added { // a request asked before keeps the topic it had
 			out.Note = fmt.Sprintf("no --topic: it is about %s, the project's repo, so who is asked about it comes first (--topic says otherwise)", filled)
 		}
 		if toAdmins {

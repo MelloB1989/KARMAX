@@ -70,6 +70,11 @@ asks the same gate (`internal/server/terminals.go`) when the session is a termin
 asks the gate always, of whatever session or none: no client of the desk fetches a session's
 pictures or attachments by it. The chat API never counts a terminal as a chat, Claude Code in it or not.
 
+`desk.terminals` does not cover the Files routes (`/v1/files`, `/v1/files/read`, `/preview`, `/tar`, `/put`,
+`/untar`, `/op`; [AGENT-FLEET.md](AGENT-FLEET.md)): they read and write any file of fleetd's account
+for the full token and admin devices whatever `desk.terminals` says. `host_files: {enabled: false}`
+in fleet.yaml closes them.
+
 The gate lets through:
 
 - an admin device that Tailscale names now: not shared in from another tailnet, not a tagged

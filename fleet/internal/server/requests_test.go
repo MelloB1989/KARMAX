@@ -1098,6 +1098,17 @@ func TestALeadsRequestIsAboutItsRepo(t *testing.T) {
 		t.Errorf("no repo: asked %q, topic %q, note %q", got, m.request(p.Request).Topic, p.Note)
 	}
 
+	// The same key as a request asked before without a topic (by an older fleetd): it is that one, and the lead is not
+	// told of a topic it does not have.
+	old, _, err := m.q.Add(fleetapi.RequestAdd{To: "operator", Project: "shop", Kind: fleetapi.RequestQuestion, Title: "Which host?", Key: "host"}, m.request(r.Request).Asker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = m.ask(`{"to":"operator","kind":"question","title":"Which host?","key":"host"}`)
+	if !r.Existing || r.Request != old.ID || r.Note != "" || m.request(r.Request).Topic != "" {
+		t.Errorf("asked before: existing %v, id %d of %d, note %q, topic %q", r.Existing, r.Request, old.ID, r.Note, m.request(r.Request).Topic)
+	}
+
 	// A person by name, not a role: nothing is filled in.
 	r = m.ask(`{"to":"Ada","kind":"question","title":"Which shelf?"}`)
 	if got := m.asked(r.Request); got != "ada@example.com" || m.request(r.Request).Topic != "" || r.Note != "" {
