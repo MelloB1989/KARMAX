@@ -118,8 +118,10 @@ type pod struct {
 	busy        bool // it is made, given another login or destroyed now
 	stop        context.CancelFunc
 	chats       map[string]*room
-	user        int  // the last number given to a chat
-	anew        bool // its container was started anew: it runs without its login, its values and its masks
+	user        int    // the last number given to a chat
+	ending      bool   // its end was decided: it takes no chat and no turn any more, and its chats are lost when it is removed
+	left        string // a chat that was in it and was cleared, for wipe
+	anew        bool   // its container was started anew: it runs without its login, its values and its masks
 
 	hasOwn bool // its person's own token was put into it
 	renew  bool // that token is another one now
@@ -178,7 +180,7 @@ func (m *Manager) Need(chat, owner string, now time.Time) (ready bool) {
 		p.chats[chat] = &room{chat: chat}
 		return false
 	}
-	if p.state != devpods.Running || p.busy || p.anew || p.account == "" { // without an account it waits for another's login
+	if p.state != devpods.Running || p.busy || p.ending || p.anew || p.account == "" { // without an account it waits for another's login
 		return false
 	}
 	if m.limited[p.account].After(now) { // another account's login for the next turns: those that run end on the old one
@@ -225,8 +227,6 @@ func (m *Manager) State(chat string) (state string, known bool) {
 	switch {
 	case r == nil:
 		return "", m.adopted
-	case r.over:
-		return "", true
 	case p.state == "" && p.account == "" && r.backup == "":
 		return "", true
 	case p.state != devpods.Running || !r.ready:
@@ -317,6 +317,12 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 	}
 	open := map[string]int{}
 	for _, p := range m.pods {
+		if p.ending {
+			if p.still() && !now.Before(p.next) {
+				m.finish(ctx, p, now)
+			}
+			continue
+		}
 		over := true
 		for chat, r := range p.chats {
 			over = over && dead[chat] && !r.busy
@@ -325,8 +331,7 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 			if p.state == "" { // nothing was made for it
 				m.forget(p, false)
 			} else if !now.Before(p.next) {
-				p.next = now.Add(syncEvery) // when its machine does not answer
-				m.do(p, func() { _ = m.destroy(ctx, p) })
+				m.finish(ctx, p, now)
 			}
 			continue // what is on its way out keeps nobody waiting
 		}
@@ -336,8 +341,7 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 				for chat := range p.chats {
 					m.why[chat] = "its devpod's machine or container was started anew"
 				}
-				p.next = now.Add(syncEvery) // when its machine does not answer
-				m.do(p, func() { _ = m.destroy(ctx, p) })
+				m.finish(ctx, p, now)
 			}
 			continue
 		}
@@ -349,7 +353,7 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 	}
 	made := m.made()
 	for _, p := range m.waiting() {
-		if p.busy || p.state == "" && made >= m.Max {
+		if p.busy || p.ending || p.state == "" && made >= m.Max {
 			continue
 		}
 		account := m.ownFor(p, own, now)
@@ -368,10 +372,16 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 		m.do(p, func() { m.relogin(ctx, p, account) })
 	}
 	for _, p := range m.pods {
-		if p.state == devpods.Starting && !p.busy && !now.Before(p.next) {
+		if p.state == devpods.Starting && !p.busy && !p.ending && !now.Before(p.next) {
 			m.do(p, func() { m.start(ctx, p) })
 		}
 	}
+}
+
+// finish begins a devpod's end. m.mu is held.
+func (m *Manager) finish(ctx context.Context, p *pod, now time.Time) {
+	p.ending, p.next = true, now.Add(syncEvery) // the next try, when its machine does not answer
+	m.do(p, func() { _ = m.destroy(ctx, p) })
 }
 
 // do runs one thing at a time for a devpod. m.mu is held.
@@ -845,7 +855,7 @@ func (m *Manager) sync(ctx context.Context) {
 			for chat := range p.chats {
 				m.why[chat] = fmt.Sprintf("its devpod had more than %d GB on disk", m.DiskGB)
 			}
-			m.do(p, func() { _ = m.destroy(ctx, p) })
+			m.finish(ctx, p, began)
 		} else if !ok && p.since.Before(began) {
 			m.Log("devpod of %s: it is not there any more", owner)
 			gone = append(gone, p.one())
@@ -871,14 +881,14 @@ func (m *Manager) remove(ctx context.Context, owner string) error {
 	return nil
 }
 
-// one is any of the chats in a devpod, "" for none. m.mu is held.
+// one is any of the chats that are or were in a devpod, "" for none. m.mu is held.
 func (p *pod) one() string {
 	for chat, r := range p.chats {
 		if r.user != 0 {
 			return chat
 		}
 	}
-	return ""
+	return p.left
 }
 
 // wipe takes back all that a person handed over, by any of their chats.
@@ -888,12 +898,19 @@ func (m *Manager) wipe(chat string) {
 	}
 }
 
-// destroy ends a devpod with all that is in it.
+// destroy ends a devpod with all that is in it. What fails is tried again by
+// step, whoever writes meanwhile: they wait for the next devpod.
 func (m *Manager) destroy(ctx context.Context, p *pod) error {
 	m.mu.Lock()
+	p.ending = true
 	chat := p.one()
 	m.mu.Unlock()
 	m.wipe(chat)
+	m.mu.Lock()
+	if p.stop != nil {
+		p.stop() // what still runs in it can ask for nothing after the wipe
+	}
+	m.mu.Unlock()
 	if err := m.remove(ctx, p.owner); err != nil {
 		return err
 	}

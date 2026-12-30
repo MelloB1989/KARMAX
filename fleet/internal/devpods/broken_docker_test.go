@@ -143,6 +143,10 @@ func idleEnds(t *testing.T, set string, idle time.Duration) {
 		return r.chats.PodState(a).State == api.Lost && r.chats.PodState(b).State == api.Lost
 	})
 	took := time.Since(last)
+	t.Logf("the container was gone %v after both chats were lost", r.within(30*time.Second, "the container's end", func() bool {
+		l, err := r.pods.list(r.soon())
+		return err == nil && len(l) == 0
+	}))
 	t.Logf("idle %v: it was gone %v after the last answer", idle, took.Round(time.Second))
 	if took < idle-5*time.Second {
 		t.Errorf("it ended before its idle time")
