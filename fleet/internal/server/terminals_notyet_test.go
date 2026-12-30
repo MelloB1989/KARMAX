@@ -1,8 +1,9 @@
 package server
 
 import (
+	"context"
 	"net"
-	"net/http/httptest"
+	"net/http"
 	"os"
 	"runtime"
 	"strconv"
@@ -22,9 +23,14 @@ func TestAClientGoneBeforeTheLookIsNoProof(t *testing.T) {
 		t.Skip("as root every connection is root's")
 	}
 	d, api, _ := termSetup(t, nil) // desk.terminals absent
-	srv := httptest.NewServer(api)
-	t.Cleanup(srv.Close)
-	addr := strings.TrimPrefix(srv.URL, "http://")
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: api, BaseContext: func(net.Listener) context.Context { return OnListener(context.Background(), "api") }}
+	go hs.Serve(ln)
+	t.Cleanup(func() { hs.Close() })
+	addr := ln.Addr().String()
 	was := ownUID
 	ownUID = func() int { return os.Getuid() + 1 } // the client is another account's
 	t.Cleanup(func() { ownUID = was })

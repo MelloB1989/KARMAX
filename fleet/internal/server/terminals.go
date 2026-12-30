@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/desk"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/notify"
 	"github.com/MelloB1989/karmax/fleet/internal/sockowner"
@@ -77,9 +78,11 @@ var errNoTerminals = forbidden{errors.New("terminals are off on this host (fleet
 
 // isTerminal is a session that only the terminal gate lets through. Its
 // command decides, also for a desk that did not set its Kind, and so does
-// what runs in it now (Run): a shell after Claude Code, or anything else.
+// the shell after Claude Code (Run "shell"); the desk sets Kind by its pane.
 func isTerminal(s fleetapi.DeskSession) bool {
-	return s.Kind == fleetapi.DeskKindTerminal || fleetapi.IsTerminal(s.Command) || fleetapi.IsTerminalRun(s.Run)
+	// Run "shell" is the shell after the command at its prompt: the command's wrapper has gone. What runs in
+	// front of a command that still holds its pane (a job of Claude Code's) is the desk's to judge (Kind).
+	return s.Kind == fleetapi.DeskKindTerminal || fleetapi.IsTerminal(s.Command) || s.Run == fleetapi.RunShell
 }
 
 // ownerOfConn and ownUID are the system's word on a loopback connection's
@@ -394,39 +397,75 @@ type claudeHolds interface {
 // at the desk when nothing changes.
 var noTerminalAsk = 5 * time.Second
 
+// claudeKeys is a desk that types a caller's keys into a Claude Code
+// session's one pane round any tmux client (desk.Manager.ClaudeKeys).
+type claudeKeys interface {
+	ClaudeKeys(ctx context.Context, name string) (func([]byte) error, error)
+}
+
 // whileNoTerminal keeps an open connection to desk session name, by a
 // caller who may not use terminals, from going on once the session is one:
 // a Claude Code session whose Claude Code ended, and whose shell holds the
-// pane. ctx ends when the desk shows the change; keys is asked before each
-// write of the caller's keys, so that none reaches the shell in between.
-// A caller who may use terminals is not asked for it.
-func whileNoTerminal(ctx context.Context, r *http.Request, ops Ops, d DeskOps, name string) (_ context.Context, cancel context.CancelCauseFunc, keys func() error, _ error) {
-	refused := func() error {
+// pane. ctx ends when the desk shows the change. With typing, send is how
+// their keys go: asked of the pane before each write, then written into the
+// pane that was checked, round the tmux client (claudeKeys), so that none of
+// tmux's own keys act and nothing reaches a shell; a desk that cannot do so
+// is refused. A caller who may use terminals is not asked for any of it.
+func whileNoTerminal(ctx context.Context, r *http.Request, ops Ops, d DeskOps, name string, typing bool) (_ context.Context, cancel context.CancelCauseFunc, send func([]byte) error, _ error) {
+	refused := func(err error) error {
 		why := mayTerminal(r, ops)
 		if why == nil {
 			why = errors.New("a terminal")
 		}
+		if errors.Is(err, desk.ErrOtherPanes) {
+			return lostRights{fmt.Errorf("%s has another window or pane than its Claude Code's: %w", name, why)}
+		}
 		return lostRights{fmt.Errorf("Claude Code has ended in %s and a shell holds it now: %w", name, why)}
 	}
-	keys = func() error {
+	keys := func() error {
 		if s, ok := deskSession(ctx, d, name); ok && isTerminal(s) {
-			return refused()
+			return refused(nil)
 		}
 		return nil
 	}
 	if h, ok := d.(claudeHolds); ok {
 		holds, err := h.ClaudeHolds(ctx, name)
 		if err != nil {
-			return nil, nil, nil, refused()
+			return nil, nil, nil, refused(err)
 		}
 		keys = func() error {
-			if holds() != nil {
-				return refused()
+			if err := holds(); err != nil {
+				return refused(err)
 			}
 			return nil
 		}
 	}
+	var into func([]byte) error
+	if typing {
+		k, ok := d.(claudeKeys)
+		if !ok {
+			return nil, nil, nil, errors.New("this desk cannot type round tmux: no typing without the right to terminals")
+		}
+		var err error
+		if into, err = k.ClaudeKeys(ctx, name); err != nil {
+			return nil, nil, nil, refused(err)
+		}
+	}
 	ctx, cancel = context.WithCancelCause(ctx)
+	if typing {
+		send = func(b []byte) error {
+			err := keys()
+			if err == nil {
+				if err = into(b); err != nil {
+					err = refused(err)
+				}
+			}
+			if err != nil {
+				cancel(err)
+			}
+			return err
+		}
+	}
 	go func() {
 		since := ""
 		for {
@@ -436,7 +475,7 @@ func whileNoTerminal(ctx context.Context, r *http.Request, ops Ops, d DeskOps, n
 			}
 			i := slices.IndexFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == name })
 			if err == nil && i >= 0 && isTerminal(l.Sessions[i]) {
-				cancel(refused())
+				cancel(refused(nil))
 				return
 			}
 			if err := keys(); err != nil {
@@ -453,21 +492,5 @@ func whileNoTerminal(ctx context.Context, r *http.Request, ops Ops, d DeskOps, n
 			since = l.Version
 		}
 	}()
-	return ctx, cancel, keys, nil
-}
-
-// guardKeys is typed, asked first whether the keys may go: once keys says
-// no, the connection is ended (cancel) and the keys are held until the
-// session's pty is closed (done), so that the write after them fails.
-func guardKeys(typed func([]byte), keys func() error, cancel context.CancelCauseFunc, done <-chan struct{}) func([]byte) {
-	return func(b []byte) {
-		if err := keys(); err != nil {
-			cancel(err)
-			<-done
-			return
-		}
-		if typed != nil {
-			typed(b)
-		}
-	}
+	return ctx, cancel, send, nil
 }

@@ -85,6 +85,14 @@ func localArgv(t Target, mode fleetapi.TermMode, id string) []string {
 	return append(argv, "tmux", "-u", "-L", t.Socket, "attach", "-t", "="+t.Pane, "-f", "read-only,ignore-size")
 }
 
+// ReadOnlyTypeArgv is the type mode of a desk session for a caller whose
+// keys go round the tmux client (Session.Keys): a client that is read-only,
+// so that none of tmux's own keys, prompt, menus or mouse act, yet sizes the
+// window as a typist's does.
+func ReadOnlyTypeArgv(t Target, id string) []string {
+	return []string{"env", "-u", "TMUX", Marker + "=" + id, "tmux", "-u", "-L", t.Socket, "attach", "-t", "=" + t.Pane, "-f", "read-only"}
+}
+
 // cleanupScript ends every process in the container that carries the
 // session's marker ($1): the tmux client, or the shell and its children. One
 // grep over every environ, not a fork per process.
@@ -260,6 +268,10 @@ type Session struct {
 	Resized func(cols, rows int)
 	// Typed is called with the client's keys before the command has them.
 	Typed func(keys []byte)
+	// Keys, when set, takes the client's keys in place of the command's pty
+	// (each write in order, after Typed); an error stops them. The command
+	// then reads nothing of the client's.
+	Keys func(keys []byte) error
 	// Idle ends the session when the client sends nothing for this long; 0
 	// never does.
 	Idle time.Duration
@@ -333,6 +345,12 @@ func (s *Session) Run(ctx context.Context, c *Conn) Result {
 		for b := range keys {
 			if s.Typed != nil {
 				s.Typed(b)
+			}
+			if s.Keys != nil {
+				if s.Keys(b) != nil {
+					return
+				}
+				continue
 			}
 			if _, err := f.Write(b); err != nil {
 				return
