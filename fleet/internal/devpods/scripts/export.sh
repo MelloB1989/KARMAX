@@ -37,23 +37,49 @@ unspaced() { objects "$1" | LC_ALL=C tr -d ' \t\v\f'; }
 # carried BUNDLE: asked about all that is in a new bundle of this checkout: its
 # header, which has the names of the refs, the objects, and their whole paths.
 # A bundle is compressed, so the mask cannot be asked about the file itself.
+# $o/not has what the bundle was made without, a line ^ID each: the remotes are
+# read once, as a push or a fetch may move them while the mask is asked.
 carried() {
   LC_ALL=C sed -n '/^$/q;p' "$1" > "$o/header" || return 4
   asked cat "$o/header" || return
   LC_ALL=C sed -nE 's/^([0-9a-f]{40,64}) .*/\1/p' "$o/header" > "$o/tips"
-  git rev-list --objects --stdin --not --remotes < "$o/tips" > "$o/objects" || return 4
+  cat "$o/not" >> "$o/tips"
+  git rev-list --objects --stdin < "$o/tips" > "$o/objects" || return 4
   asked cat "$o/objects" || return
   cut -d' ' -f1 "$o/objects" > "$o/ids"
   asked objects "$o/ids" || return
   asked unspaced "$o/ids" || return
   asked paths "$o/tips"
 }
-paths() { git rev-list --stdin --not --remotes < "$1" | git diff-tree --stdin -r -m --root --no-renames --name-only -z; }
-# changed DIFF: asked about a diff of $o/index to HEAD, and about each file in it
+paths() { git rev-list --stdin < "$1" | git diff-tree --stdin -r -m --root --no-renames --name-only -z; }
+# unpacked BUNDLE CHECKOUT: asked about a bundle that was made before, as carried
+# is about a new one, in an empty repository that borrows the checkout's objects.
+# All in its pack is asked about, also what no ref leads to, and with it the
+# objects of the checkout that the pack's deltas are based on.
+unpacked() {
+  local objects id i=0
+  rm -rf "$o/scratch"
+  git init -q --bare "$o/scratch" || return 4
+  if objects=$(git -C "$2" rev-parse --path-format=absolute --git-path objects 2>/dev/null); then
+    printf '%s\n' "$objects" > "$o/scratch/objects/info/alternates"
+  fi
+  cd "$o/scratch"
+  LC_ALL=C sed -nE '/^$/q;s/^-([0-9a-f]{40,64}).*/^\1/p' "$1" > "$o/not" || return 4
+  # git unbundles only on top of commits that a ref leads to.
+  while IFS= read -r id; do
+    i=$((i + 1)); git update-ref "refs/devpod-base/$i" "${id#^}" 2>/dev/null || return 4
+  done < "$o/not"
+  git bundle unbundle "$1" > /dev/null 2>&1 || return 4
+  carried "$1" || return
+  for i in objects/pack/*.idx; do git show-index < "$i" || return 4; done | cut -d' ' -f2 > "$o/ids" || return 4
+  asked objects "$o/ids" || return
+  asked unspaced "$o/ids"
+}
+# changed DIFF: asked about a diff of $o/index to $head, and about each file in it
 # as it was and as it is: a diff has a value over lines in pieces, or compressed.
 changed() {
   asked cat "$1" || return
-  GIT_INDEX_FILE=$o/index git diff-index --cached --raw --no-abbrev --no-renames HEAD > "$o/objects" || return 4
+  GIT_INDEX_FILE=$o/index git diff-index --cached --raw --no-abbrev --no-renames "$head" > "$o/objects" || return 4
   asked cat "$o/objects" || return
   awk '{ sub(/^:/, "", $1); if ($1 != "160000" && $3 !~ /^0+$/) print $3; if ($2 != "160000" && $4 !~ /^0+$/) print $4 }' "$o/objects" > "$o/ids"
   asked objects "$o/ids" || return
@@ -76,14 +102,15 @@ export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
 # What git shows the mask must be what the backup carries, whatever a checkout's
 # own config says: no hooks, no fsmonitor, no replaced objects, no grafts, no
 # pager, and no more in a pack than rev-list names. A textconv, an external
-# diff, colours and a relative diff are turned off at the diff below; settings
-# given here win over the checkout's.
+# diff, colours and a relative diff are turned off at the diff below, which also
+# has the prefixes and the context that git apply needs; settings given here win
+# over the checkout's.
 export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=$o/none GIT_PAGER=cat PAGER=cat GIT_CONFIG_COUNT=4 \
   GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null \
   GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false \
   GIT_CONFIG_KEY_2=pack.useSparse GIT_CONFIG_VALUE_2=false \
   GIT_CONFIG_KEY_3=diff.relative GIT_CONFIG_VALUE_3=false
-plain=(--no-textconv --no-ext-diff --no-color --no-relative -U3) # git apply wants the lines around a change, whatever diff.context says
+plain=(--no-textconv --no-ext-diff --no-color --no-relative --default-prefix -U3)
 declare -A first # a repo's own folder → its first checkout: the others are worktrees of that one
 while IFS= read -r -d '' g; do
   r=${g%/.git}; at=${r#"$work"}; at=${at#/}; at=${at:-.}
@@ -101,7 +128,8 @@ while IFS= read -r -d '' g; do
     while IFS= read -r c; do i=$((i + 1)); git update-ref "refs/devpod-stash/$i" "$c"; done < <(git rev-list -g refs/stash -- 2>/dev/null)
   else refs=(HEAD) not=(--branches --remotes); fi # its branches are in the first one's
   if [ -n "$(git rev-list -n 1 "${refs[@]}" --not "${not[@]}")" ]; then
-    if git bundle create -q "$o/bundle" "${refs[@]}" --not --remotes; then
+    if git rev-parse --remotes | sed 's/^/^/' > "$o/not" &&
+      git bundle create -q "$o/bundle" "${refs[@]}" --stdin < "$o/not"; then
       is=0; carried "$o/bundle" || is=$?
       case $is in
         0) mv "$o/bundle" "$o/git/$n.bundle" ;;
@@ -114,7 +142,7 @@ while IFS= read -r -d '' g; do
   : > "$o/diff"
   cp "$(git rev-parse --git-path index)" "$o/index"
   if GIT_INDEX_FILE=$o/index git add -A . 2>/dev/null &&
-    GIT_INDEX_FILE=$o/index git diff --cached --binary "${plain[@]}" HEAD > "$o/diff"; then
+    GIT_INDEX_FILE=$o/index git diff --cached --binary "${plain[@]}" "$head" > "$o/diff"; then
     if [ -s "$o/diff" ]; then
       is=0; changed "$o/diff" || is=$?
       case $is in
@@ -134,8 +162,15 @@ for e in "$kept"/*.entry; do
   n=$((n + 1)); at=$(jq -r .path "$e")
   for x in bundle diff; do
     [ -e "$kept/$k.$x" ] || continue
-    if clean "$kept/$k.$x"; then cp "$kept/$k.$x" "$o/git/$n.$x"
-    else leave "$at" "its $x from the last backup has a value in it that was handed over"; fi
+    is=0; clean "$kept/$k.$x" || is=$?
+    [ $is != 0 ] || [ $x != bundle ] || unpacked "$kept/$k.$x" "$work/$at" || is=$?
+    # A diff has a binary file compressed, which the mask cannot read.
+    if [ $is = 0 ] && [ $x = diff ] && grep -aq '^GIT binary patch' "$kept/$k.$x"; then is=4; fi
+    case $is in
+      0) cp "$kept/$k.$x" "$o/git/$n.$x" ;;
+      3) leave "$at" "its $x from the last backup has a value in it that was handed over" ;;
+      *) leave "$at" "its $x from the last backup could not be read" ;;
+    esac
   done
   git=$(jq -c --arg n "$n" --slurpfile e "$e" '. + [$e[0] + {n: $n}]' <<< "$git")
 done
