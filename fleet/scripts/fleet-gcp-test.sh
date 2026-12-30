@@ -68,6 +68,7 @@ lacks devpods "$out" "fleet-devpods="
 # --devpods N: up refuses a disk too small for N, and the startup script gets N
 fails_with devpods-disk "--disk 150 is too small for 25 devpods: each may fill 5 GB, and the image, its build and the system need 45 GB more; give --disk 170 or more" \
   up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 25 --disk 150
+fails_with devpods-disk-169 "--disk 169 is too small for 25 devpods" up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 25 --disk 169
 has devpods-25 "$(fg up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 25 --disk 170 2>&1)" "fleet-devpods=25,"
 fails_with devpods-runner "--devpods N is for a devpods host" up runner runner-1 --dry-run --ssh-key "$t/key.pub" --devpods 25
 fails_with devpods-nan "--devpods N is for a devpods host, N from 1 to 999" up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 0
@@ -187,6 +188,7 @@ case "$*" in
       fi ;;
     esac
     echo RUNNING >"$FAKE_STATE/status" ;;
+  *"instances describe"*"value(disks[0].diskSizeGb)"*) echo "${FAKE_DISK_GB-200}" ;;
   *"instances describe"*"value(status)"*) echo "${FAKE_STATUS-}" ;;
   *"instances list"*) [ -z "$FAKE_VMS" ] || echo "$FAKE_VMS" ;;
   *"instances describe"*"labels.fleet-role"*) [ -z "${FAKE_ROLE-runner}" ] || echo "${FAKE_ROLE-runner}" ;;
@@ -208,6 +210,14 @@ lacks down-unlabelled "$(cat "$t/live.log")" "delete"
 FAKE_VMS=runner-1 live_fails net-down-vms "fleet VMs remain (runner-1)" net-down
 lacks net-down-vms "$(cat "$t/live.log")" "delete"
 SECONDS=0
+# up --devpods on a host that exists checks the disk it has, not --disk
+FAKE_ROLE=devpods FAKE_STATUS=TERMINATED FAKE_DISK_GB=169 live_fails devpods-disk-there "devpods-1's disk has 169 GB, too small for 25 devpods" \
+  up devpods devpods-1 --ssh-key "$t/key.pub" --devpods 25 --disk 500
+lacks devpods-disk-there "$(cat "$t/live.log")" "add-metadata"
+out=$(FAKE_ROLE=devpods FAKE_STATUS=TERMINATED FAKE_DISK_GB=170 FAKE_READY=ok FLEET_GCP_POLL=0 live up devpods devpods-1 --ssh-key "$t/key.pub" --devpods 25)
+has devpods-disk-there-ok "$out" "devpods-1 is ready"
+has devpods-disk-there-ok "$(cat "$t/live.log")" "fleet-devpods=25,"
+: >"$t/live.log"
 FLEET_GCP_WAIT=600 live_fails up-failed "startup script failed: uid 1000 belongs to another account" up runner runner-1 --ssh-key "$t/key.pub"
 if [ $SECONDS -lt 20 ]; then echo "ok   up-failed: quick"; else echo "FAIL up-failed: slow"; fails=$((fails + 1)); fi
 
@@ -814,6 +824,22 @@ for w in --wake ''; do
   out=$(FAKE_GCLOUD_FAIL_TYPES=e2-highmem-8 pod2 $w && echo came-back)
   has "pod-types-back${w}" "$out" "devpods-1 started on n2d-highmem-8"; has "pod-types-back${w}" "$out" "came-back"
 done
+# A type under 32 GB is never chosen for a devpods host, and fleet-gcp.md says what is said then.
+rm -f "$t/state-pod2/status"
+out=$(FAKE_MEM_MB=16384 pod2 2>&1; echo "rc=$?")
+has pod-types-small "$out" "fleet-gcp: n2d-highmem-8 has 16384 MB, under 32768 MB (FLEET_GCP_MIN_MEM_MB); skipping it"
+has pod-types-small "$out" "no capacity in asia-south1-a for any of: n2d-highmem-8 e2-highmem-8"; lacks pod-types-small "$out" "rc=0"
+doc=$(tr '\n' ' ' <"$here/fleet-gcp.md" | tr -s ' ')
+has doc-small "$doc" '"fleet-gcp: <type> has <n> MB, under 32768 MB (FLEET_GCP_MIN_MEM_MB); skipping it"'
+has doc-small "$doc" '"no capacity in <zone> for any of: <types>"'
+# n2d is the type to prefer, e2 the way out, for the balloon of e2
+has doc-types "$doc" "Prefer n2d and keep e2 for when n2d has no room"
+has doc-types "$doc" "balloon driver"
+# the first devpods example is for 25, the larger host is confirmed and fleetd kept from new devpods first
+has doc-example "$doc" "--ssh-from <orchestrator egress>/32 --types n2d-highmem-8,e2-highmem-8 --devpods 25 --disk 170"
+has doc-larger "$doc" "Confirm the host: \`fleet-gcp ls --project <project>\` shows its name, role and zone"
+has doc-larger "$doc" "take \`host:\` out of \`devpods:\` in fleet.yaml and restart fleetd"
+
 # How long a wake takes when the first type has no room and the host never says it is ready: until
 # wake_secs from its own start, or the end of the start when that is later, then one poll and one
 # round of guest attributes. A start of 1 s for each gcloud start and set-machine-type stands in.
