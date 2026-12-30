@@ -68,6 +68,7 @@ lacks devpods "$out" "fleet-devpods="
 # --devpods N: up refuses a disk too small for N, and the startup script gets N
 fails_with devpods-disk "--disk 150 is too small for 25 devpods: each may fill 5 GB, and the image, its build and the system need 45 GB more; give --disk 170 or more" \
   up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 25 --disk 150
+fails_with devpods-disk-169 "--disk 169 is too small for 25 devpods" up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 25 --disk 169
 has devpods-25 "$(fg up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 25 --disk 170 2>&1)" "fleet-devpods=25,"
 fails_with devpods-runner "--devpods N is for a devpods host" up runner runner-1 --dry-run --ssh-key "$t/key.pub" --devpods 25
 fails_with devpods-nan "--devpods N is for a devpods host, N from 1 to 999" up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 0
