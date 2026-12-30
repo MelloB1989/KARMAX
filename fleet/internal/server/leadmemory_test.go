@@ -205,7 +205,7 @@ func (g *gateSeen) KarmaxCall(_ context.Context, who daemon.Requester, _ string,
 // plantedOwn is a fleet that reads the operator's own namespace.
 type plantedOwn struct{ ownFake }
 
-func (plantedOwn) Recall(context.Context, string, int) (*memory.Result, error) {
+func (plantedOwn) Recall(context.Context, string, string, int) (*memory.Result, error) {
 	return &memory.Result{Memories: []memory.Memory{{Content: plantedOperator}, {Content: plantedDirect}}, Asked: memory.AskedOperator}, nil
 }
 

@@ -238,3 +238,21 @@ func TestLinkDirFitsASocket(t *testing.T) {
 		t.Error("two hosts share a link dir")
 	}
 }
+
+// sync.branches takes patterns; hosts.<name>.karmax defaults to true; sync.repos decides Mirrored.
+func TestHostScopeConfig(t *testing.T) {
+	t.Parallel()
+	c, err := Parse([]byte("home: /h\nhosts: {a: {exec: [docker]}, b: {exec: [docker], karmax: false}}\norchestrator: {none: true}\nsync: {repos: [app], branches: [release-*, team/**]}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.KarmaxOn("a") || c.KarmaxOn("b") || !c.KarmaxOn("gone") {
+		t.Errorf("KarmaxOn a, b, gone = %v %v %v", c.KarmaxOn("a"), c.KarmaxOn("b"), c.KarmaxOn("gone"))
+	}
+	if !c.Sync.Mirrored("app") || c.Sync.Mirrored("other") || !(Sync{}).Mirrored("other") {
+		t.Error("Mirrored")
+	}
+	if _, err := Parse([]byte("home: /h\nhosts: {a: {exec: [docker]}}\norchestrator: {none: true}\nsync: {branches: ['[']}\n")); err == nil || !strings.Contains(err.Error(), "sync: branches") {
+		t.Errorf("a bad pattern: %v", err)
+	}
+}

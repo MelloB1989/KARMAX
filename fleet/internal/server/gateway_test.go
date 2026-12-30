@@ -22,7 +22,10 @@ import (
 
 // The fake Ops's gateway: the scope tests reach it; the gateway's own tests
 // below run the real fleet behind the API.
-func (f *fake) KarmaxTools(context.Context) ([]daemon.GatewayTool, error) {
+func (f *fake) KarmaxTools(_ context.Context, agent string) ([]daemon.GatewayTool, error) {
+	if agent != "" && agent == f.kept {
+		return nil, daemon.ErrRefused
+	}
 	return []daemon.GatewayTool{}, nil
 }
 func (f *fake) KarmaxCall(_ context.Context, who daemon.Requester, tool string, _ map[string]any, _ string, _ time.Duration, _ time.Time) (daemon.CallReply, error) {

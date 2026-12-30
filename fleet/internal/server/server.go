@@ -126,9 +126,11 @@ type Ops interface {
 	Up(ctx context.Context, hosts []string) (string, error)
 	Down(ctx context.Context, hosts []string) (string, error)
 
-	Recall(ctx context.Context, query string, limit int) (*memory.Result, error)
-	Suggest(ctx context.Context, from, text, why string, now time.Time) (string, error)
-	KarmaxTools(ctx context.Context) ([]daemon.GatewayTool, error)
+	Recall(ctx context.Context, agent, query string, limit int) (*memory.Result, error)
+	// HostKept refuses an agent on a host whose fleet.yaml keeps the operator's memory and KARMAX's tools from it.
+	HostKept(agent string) error
+	Suggest(ctx context.Context, agent, from, text, why string, now time.Time) (string, error)
+	KarmaxTools(ctx context.Context, agent string) ([]daemon.GatewayTool, error)
 	KarmaxCall(ctx context.Context, who daemon.Requester, tool string, args map[string]any, reason string, timeout time.Duration, now time.Time) (daemon.CallReply, error)
 	AwaitApproval(ctx context.Context, who daemon.Requester, id int64) (daemon.CallReply, error)
 	Approvals(state string, limit int) ([]ledger.Approval, error)
@@ -1329,6 +1331,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return wo.ReleaseWorktrees(r.Context(), in.Target, in.Drop, time.Now())
 	}), fullOnly...)
 	route("GET /v1/memory/recall", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := hostKept(r, ops); err != nil {
+			return nil, err
+		}
 		shared, none := sharedFor(r, ops)
 		q := r.URL.Query().Get("q")
 		limit, err := intParam(r, "limit")
@@ -1357,7 +1362,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		} else {
 			ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 			defer cancel()
-			res, err = ops.Recall(ctx, q, int(limit))
+			res, err = ops.Recall(ctx, callerAgent(r), q, int(limit))
 		}
 		if err != nil && len(own) > 0 {
 			return &memory.Result{Query: q, Namespace: memory.AskedProject, Asked: memory.AskedProject, Memories: own}, nil
@@ -1368,6 +1373,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return res, err
 	}, full, relay)
 	route("POST /v1/memory/suggest", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := hostKept(r, ops); err != nil {
+			return nil, err
+		}
 		shared, err := sharedFor(r, ops)
 		if err != nil {
 			return nil, err
@@ -1393,7 +1401,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			}
 			return peopleMemoryOf(ops).suggest(ctx, in.From, in.Text, in.Why)
 		}
-		to, err := ops.Suggest(ctx, in.From, in.Text, in.Why, time.Now())
+		to, err := ops.Suggest(ctx, callerAgent(r), in.From, in.Text, in.Why, time.Now())
 		return map[string]any{"ok": err == nil, "to": to}, err
 	}, full, relay)
 	// Secrets: the full scope keeps and grants them; an agent reads one it is

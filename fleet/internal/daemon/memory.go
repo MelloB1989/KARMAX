@@ -20,8 +20,12 @@ type Recaller interface {
 // section (or no key for it).
 var ErrMemoryOff = errors.New("memory is off: fleet.yaml has no memory section, or its key is not in the env file")
 
-// Recall searches the operator's memory. Who may is the API's to decide.
-func (f *Fleet) Recall(ctx context.Context, query string, limit int) (*memory.Result, error) {
+// Recall searches the operator's memory for agent ("" for a caller who is no agent). Who may is the API's to decide,
+// but an agent on a host that keeps the operator's data from it is refused here.
+func (f *Fleet) Recall(ctx context.Context, agent, query string, limit int) (*memory.Result, error) {
+	if err := f.hostKept(agent); err != nil {
+		return nil, err
+	}
 	if f.Memory == nil {
 		return nil, ErrMemoryOff
 	}
@@ -33,8 +37,12 @@ func (f *Fleet) Recall(ctx context.Context, query string, limit int) (*memory.Re
 
 // Suggest sends a fact worth keeping to the orchestrator, which alone saves
 // to the memory, with its own tools, if it agrees. It returns who it went
-// to. An agent's suggestion is filed under its task, like its reports.
-func (f *Fleet) Suggest(ctx context.Context, from, text, why string, now time.Time) (string, error) {
+// to. An agent's suggestion is filed under its task, like its reports. agent is the worker the request proved it is
+// from, "" for a caller who is no agent.
+func (f *Fleet) Suggest(ctx context.Context, agent, from, text, why string, now time.Time) (string, error) {
+	if err := f.hostKept(agent); err != nil {
+		return "", err
+	}
 	if f.Memory == nil {
 		return "", ErrMemoryOff
 	}
@@ -83,7 +91,7 @@ func (f *Fleet) briefNotes(ctx context.Context, task, brief string) string {
 		return ""
 	}
 	t, err := f.db.Task(task)
-	if err != nil {
+	if err != nil || f.hostKept(t.Agent) != nil {
 		return ""
 	}
 	return f.BriefNotes(ctx, *t, brief)

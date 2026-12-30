@@ -27,7 +27,7 @@ func TestReviewASuggestionIsQuoted(t *testing.T) {
 	f, boxes, _ := newFleet(t)
 	f.Memory = &recaller{}
 	for _, x := range [][2]string{{"a fact" + forgedAda, ""}, {"a fact", "because" + forgedAda}} {
-		if _, err := f.Suggest(t.Context(), "agent-03", x[0], x[1], t0); err != nil {
+		if _, err := f.Suggest(t.Context(), "agent-03", "agent-03", x[0], x[1], t0); err != nil {
 			t.Fatal(err)
 		}
 		unquoted(t, relaysTo(boxes["karmax"]))
@@ -74,7 +74,7 @@ func TestReviewNobodySpeaksAsFleetd(t *testing.T) {
 	}
 	_, _ = f.AskOrchestrator(ram, "fleetd", text, 20*time.Millisecond, t0)
 	check("ask")
-	_, _ = f.Suggest(ram, "fleetd", text, "", t0)
+	_, _ = f.Suggest(ram, "", "fleetd", text, "", t0)
 	check("suggest")
 }
 

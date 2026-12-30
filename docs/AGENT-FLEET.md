@@ -2024,6 +2024,25 @@ The 3/5 split is a starting point — change `fleet.yaml`, nothing else.
 `gc.auto=0` in the image's gitconfig; `git gc` runs from a Kali cron, so eight agents never gc one
 `.git` at once.
 
+**A host with its own copies of the code** (`link: ssh`, `code: mirror`; [FLEET-REMOTE-HOSTS.md](FLEET-REMOTE-HOSTS.md))
+is trusted less than fleetd's own machine:
+
+- **Repos:** only a repo directly in the code directory goes there; a task on a nested name (`team/app`)
+  is refused, naming the flat repo when one exists. `sync.repos`, when set, is an allow-list for every
+  mirror host: a run, follow-up, plan task, sync round or restart never sends a repo it does not list, and
+  the refusal names `sync.repos`. Unset, every repo a task names goes. A task without a repo is not affected.
+- **Branches:** by default origin's branches go (the agent sees them as `origin/<branch>` after a plain
+  `git fetch`, and its own local branches stay as they are), and a local branch of the shared clone that
+  is on no remote does not. `sync.branches` (patterns: `release-*`, `team/**`) limits which go and lets a
+  local one go. The repo's base and the branches open tasks start from (`fleetctl run --branch B`) always
+  go; a named base whose local branch diverged from origin's goes beside it as `base/<branch>`, and the
+  brief says so. Agents' `fleet/<agent>/…` branches never go to another host.
+- **Memory and tools:** `hosts.<name>.karmax: false` keeps the operator's memory and KARMAX's tools from
+  every agent on that host, whoever gave its task (the operator, the orchestrator or a guest): fleetd
+  refuses them `memory recall`, `memory suggest`, `karmax tools` and `karmax call` (403), memory's notes
+  do not go beside their briefs, and their brief leaves those parts out. The operator, desk sessions, other
+  devices and the orchestrator keep them. An agent moved to another host has that host's rule.
+
 ## Sandbox agents — lent to guests
 
 `sandbox: true` on an agent in `fleet.yaml` makes it one the operator can lend to a guest device

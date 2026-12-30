@@ -128,6 +128,9 @@ func (f *Fleet) pickWith(repo, from, model string, among []string, want []taskSk
 		if c.Why == "" && from != "" {
 			c.Why = f.otherSide(from, held[r.SlotOf])
 		}
+		if err := f.hostRefuses(r.Agent, repo); c.Why == "" && err != nil {
+			c.Why = strings.TrimPrefix(err.Error(), ErrBadInput.Error()+": ")
+		}
 		if c.Why == "" && len(want) > 0 {
 			if _, clash, err := f.siblingSkills(r.Agent, "", want); err != nil {
 				c.Why = "ledger: " + err.Error()
@@ -433,6 +436,9 @@ func (f *Fleet) Run(ctx context.Context, in RunRequest, now time.Time) (RunReply
 	if in.Agent != "" {
 		if err := f.known(in.Agent); err != nil {
 			return RunReply{}, fmt.Errorf("%w: %v", ErrBadInput, err)
+		}
+		if err := f.hostRefuses(in.Agent, in.Repo); err != nil { // links.go
+			return RunReply{}, err
 		}
 	}
 	if in.Model != "" {
