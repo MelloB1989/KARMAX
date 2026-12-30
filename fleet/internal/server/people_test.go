@@ -44,11 +44,6 @@ type peopleOps struct {
 	PeopleOps
 }
 
-// AccessList has the operator's admin device.
-func (peopleOps) AccessList() (fleetapi.AccessList, error) {
-	return fleetapi.AccessList{Devices: []fleetapi.Device{{Login: "Op@example.com", Role: fleetapi.RoleAdmin}}, Knocks: []fleetapi.Knock{}}, nil
-}
-
 // newSetupRig is fleetd's part of who is set up, with a real ledger.
 func newSetupRig(t *testing.T, yaml, tokens string) (*memberRig, *ledger.DB) {
 	t.Helper()
@@ -328,12 +323,16 @@ func TestASetupCardIsOfFixedWords(t *testing.T) {
 		t.Errorf("another person: %d %s", rec.Code, rec.Body)
 	}
 
-	// Who left the groups is not shown, though the row stays; an admin is.
+	// A member of a group that may not chat (tasks.view, people.setup) sends a card too, and who left the groups keeps
+	// their row: the list has everybody who ever sent one.
+	m.write(strings.Replace(strings.Replace(setupGroups, "Ada@example.com, ", "", 1), "[ram@example.com]", "[ram@example.com, ada@example.com]", 1))
+	m.g.now()
+	if rec := post(adaIP, `{"card":"google","reason":"left"}`); rec.Code != 200 {
+		t.Fatalf("a member who may not chat: %d %s", rec.Code, rec.Body)
+	}
 	if err := db.SetSetupCard(ledger.SetupCard{Login: "gone@example.net", Card: "tools", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	m.write(strings.Replace(setupGroups, "Ada@example.com, ", "", 1))
-	m.g.now()
 	got = fleetapi.SetupCards{}
 	if rec := do(t, m.api, "GET", fleetapi.PathSetupCard, "full", ""); rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
@@ -342,11 +341,8 @@ func TestASetupCardIsOfFixedWords(t *testing.T) {
 	for _, c := range got.Cards {
 		logins = append(logins, c.Login)
 	}
-	if !slices.Equal(logins, []string{"bob@example.org", "op@example.com"}) {
-		t.Errorf("shown %v, want bob and the admin", logins)
-	}
-	if kept, err := db.SetupCards(); err != nil || len(kept) != 4 {
-		t.Errorf("kept %+v %v", kept, err)
+	if want := []string{"ada@example.com", "bob@example.org", "gone@example.net", "op@example.com"}; !slices.Equal(logins, want) || got.Cards[0].Card != "google" {
+		t.Errorf("shown %+v, want %v, ada's at google", got.Cards, want)
 	}
 }
 

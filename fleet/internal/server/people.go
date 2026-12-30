@@ -73,13 +73,13 @@ func peopleRoutes(route func(string, func(http.ResponseWriter, *http.Request) (a
 	route("POST "+fleetapi.PathSetupCard, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return postSetupCard(w, r, ops, cards, time.Now())
 	}, full, member)
-	route("GET "+fleetapi.PathSetupCard, func(_ http.ResponseWriter, r *http.Request) (any, error) {
-		return setupCards(r.Context(), ops, time.Now())
+	route("GET "+fleetapi.PathSetupCard, func(_ http.ResponseWriter, _ *http.Request) (any, error) {
+		return setupCards(ops)
 	}, full)
 }
 
-func (m members) setupCards(_ http.ResponseWriter, r *http.Request, _ *Caller) (any, error) {
-	return setupCards(r.Context(), m.ops, time.Now())
+func (m members) setupCards(_ http.ResponseWriter, _ *http.Request, _ *Caller) (any, error) {
+	return setupCards(m.ops)
 }
 
 func (m members) peopleSetup(_ http.ResponseWriter, r *http.Request, _ *Caller) (any, error) {
@@ -286,9 +286,8 @@ func postSetupCard(w http.ResponseWriter, r *http.Request, ops Ops, limit *rateL
 	return fleetapi.SetupCard{Login: strings.ToLower(c.Login), Card: card.Card, Reason: card.Reason, At: now}, nil
 }
 
-// setupCards is the last card of a client's setup of each person who is in a group now, by the list of
-// /v1/people/setup, or an admin; who has left is not shown, though their row stays.
-func setupCards(ctx context.Context, ops Ops, now time.Time) (*fleetapi.SetupCards, error) {
+// setupCards is each person's last card of a client's setup.
+func setupCards(ops Ops) (*fleetapi.SetupCards, error) {
 	o, err := opsAs[PeopleOps](ops)
 	if err != nil {
 		return nil, err
@@ -297,30 +296,9 @@ func setupCards(ctx context.Context, ops Ops, now time.Time) (*fleetapi.SetupCar
 	if err != nil {
 		return nil, err
 	}
-	people, err := peopleSetup(ctx, ops, now)
-	if err != nil {
-		return nil, err
-	}
-	current := map[string]bool{}
-	for _, p := range people.People {
-		current[p.Login] = true
-	}
-	if a, err := opsAs[AccessOps](ops); err == nil {
-		l, err := a.AccessList()
-		if err != nil {
-			return nil, err
-		}
-		for _, d := range l.Devices {
-			if d.Role == fleetapi.RoleAdmin {
-				current[strings.ToLower(d.Login)] = true
-			}
-		}
-	}
 	out := &fleetapi.SetupCards{Cards: []fleetapi.SetupCard{}}
 	for _, c := range cs {
-		if current[c.Login] {
-			out.Cards = append(out.Cards, fleetapi.SetupCard(c))
-		}
+		out.Cards = append(out.Cards, fleetapi.SetupCard(c))
 	}
 	return out, nil
 }
