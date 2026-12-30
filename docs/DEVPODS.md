@@ -286,6 +286,8 @@ profiles:
 ```
 
 With `people: [ada@example.com]` the profile is for these logins alone, admins too: they must have the right by a group or as an admin as well.
+`closed: true` switches a profile off without harm: nobody is offered it or begins a chat with it, and the chats that are there go
+on. Taking the profile or a person's right away ends their chats. Each counts within a second, without a restart.
 Such a profile has no `agents`, `repos`, `tools` or `commands`: Claude Code has all its tools, and the devpod is the bound.
 
 # Security

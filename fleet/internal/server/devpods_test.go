@@ -291,6 +291,36 @@ func TestADevpodsAccessIsItsOwnersAlone(t *testing.T) {
 	}
 }
 
+// A closed profile takes no new chats, of admins neither, and those that are there go on.
+func TestAClosedProfileTakesNoNewChats(t *testing.T) {
+	m, man, _, _ := newPodRig(t)
+	mine := m.chat(adaIP, `{"profile":"dev","text":"hello"}`).ID
+	m.pod(mine, api.Running)
+	m.write(strings.Replace(podGroups, "{devpod: true}", "{devpod: true, closed: true}", 1))
+	if !man.Config().Profiles["dev"].Closed {
+		t.Fatal("the file was not taken")
+	}
+	for _, ip := range []string{adaIP, opIP} {
+		if b := m.do(ip, "GET", "/v1/chat/profiles", "").Body.String(); strings.Contains(b, `"dev"`) {
+			t.Errorf("%s is offered the profile: %s", ip, b)
+		}
+		if rec := m.do(ip, "POST", chats, `{"profile":"dev","text":"hello","new":true}`); rec.Code != 403 {
+			t.Errorf("%s begins one: %d %s", ip, rec.Code, rec.Body)
+		}
+	}
+	m.codes(adaIP, map[string]int{"GET " + chats + "/" + mine + "/messages": 200, "GET " + chats + "/" + mine + "/access": 200})
+	if c, _ := man.Get(mine); !man.May(c) || !c.Ended.IsZero() {
+		t.Errorf("the chat that was there: %+v", c)
+	}
+	if rec := m.do(adaIP, "POST", chats+"/"+mine+"/messages", `{"text":"go on"}`); rec.Code >= 300 {
+		t.Errorf("it does not go on: %d %s", rec.Code, rec.Body)
+	}
+	m.write(podGroups)
+	if b := m.do(adaIP, "GET", "/v1/chat/profiles", "").Body.String(); !strings.Contains(b, `"dev"`) {
+		t.Errorf("it is not offered again: %s", b)
+	}
+}
+
 // A profile's people are the only ones who list it, start with it or reach its chats, admins too.
 func TestAProfileIsForItsPeopleAlone(t *testing.T) {
 	m, man, _, _ := newPodRig(t)
