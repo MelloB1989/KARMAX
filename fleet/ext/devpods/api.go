@@ -64,12 +64,13 @@ type Offered struct {
 
 // Ask is one request of a devpod's.
 type Ask struct {
-	ID    string    `json:"id"`
-	Kind  string    `json:"kind"`
-	Name  string    `json:"name,omitempty"`
-	Ask   bool      `json:"ask,omitempty"` // as offered
-	Time  time.Time `json:"time"`
-	Until time.Time `json:"until"` // no answer is taken after it
+	ID    string            `json:"id"`
+	Kind  string            `json:"kind"`
+	Name  string            `json:"name,omitempty"`
+	Ask   bool              `json:"ask,omitempty"` // as offered
+	Time  time.Time         `json:"time"`
+	Until time.Time         `json:"until"`         // no answer is taken after it
+	Set   map[string]string `json:"set,omitempty"` // as offered
 }
 
 // Answer has the values, or Refuse with the reason that the model is told.

@@ -124,6 +124,11 @@ func (s *standIn) ask(id, kind, name string, cut bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a := Ask{ID: id, Kind: kind, Name: name, Time: time.Now(), Until: time.Now().Add(AskWait)}
+	for _, o := range s.offer.Access {
+		if o.Kind == kind && o.Name == name {
+			a.Set = o.Set
+		}
+	}
 	s.open = append(s.open, a)
 	e := event("", EventAccess, js(a))
 	if cut {

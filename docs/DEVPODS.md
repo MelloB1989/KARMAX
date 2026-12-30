@@ -138,7 +138,8 @@ data: {"id":"3f9c…","kind":"aws","name":"dev","time":"2026-01-02T03:04:05Z","u
 ```
 
 A stream that is opened while requests are open gets them again: tell them apart by `id`. All connected clients of the
-owner are asked; the first answer counts.
+owner are asked; the first answer counts. With two windows on one chat the last offer counts, for both, so a service must
+be switched off in each of them.
 
 **4. Answer**, within 120 seconds:
 

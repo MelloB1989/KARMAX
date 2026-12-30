@@ -3,6 +3,7 @@ package devpods
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -172,6 +173,71 @@ func TestSetChangedWhileTheKindRuns(t *testing.T) {
 			want := map[string]string{"narrower": changed, "wider": changed, "gone": notShared}[name]
 			if a := s.answered("ask-1"); a.Refuse != want || (a.Values == nil) != (want != "") {
 				t.Errorf("%q", a.Refuse)
+			}
+		})
+	}
+}
+
+// Two windows on one chat share different services. The request is made under
+// the last offer, and either window may answer it: neither makes a token for
+// more than that offer, nor for more than its own person shares there.
+func TestGoogleTwoWindows(t *testing.T) {
+	drive, both, mail := reads("drive"), reads("drive", "mail"), reads("mail")
+	for name, c := range map[string]struct {
+		first, last         Offered
+		byFirst, byLast     map[string]string // what each makes a token for; nil: it refuses
+		older, firstRefuses bool
+	}{
+		"narrow last":     {first: both, last: drive, byFirst: drive.Set, byLast: drive.Set},
+		"wide last":       {first: drive, last: both, byFirst: drive.Set, byLast: both.Set},
+		"nothing in both": {first: mail, last: drive, byLast: drive.Set, firstRefuses: true},
+		"older fleetd":    {first: both, last: drive, byFirst: both.Set, byLast: drive.Set, older: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStandIn(t)
+			window := func(o Offered) (*person, chan map[string]string, chan struct{}) {
+				made, goOn := make(chan map[string]string, 1), make(chan struct{})
+				p := s.person(Options{Access: []Offered{o}, Kinds: map[string]Kind{Google: func(ctx context.Context, o Offered) (Answer, error) {
+					made <- o.Set
+					select {
+					case <-goOn:
+					case <-ctx.Done():
+					}
+					in := time.Now().Add(time.Hour)
+					return Answer{Expires: &in, Values: map[string]string{"token": "made-up-token"}}, nil
+				}}})
+				return p, made, goOn
+			}
+			_, first, firstGoesOn := window(c.first)
+			_, last, _ := window(c.last)
+			if c.older {
+				s.mu.Lock()
+				s.offer = Offer{} // so that the request does not say the Set
+				s.mu.Unlock()
+			}
+			s.ask("ask-1", Google, "", false)
+			made := func(who string, by chan map[string]string, want map[string]string) {
+				t.Helper()
+				select {
+				case got := <-by:
+					if !maps.Equal(got, want) {
+						t.Errorf("the %s window makes a token for %v, want %v", who, got, want)
+					}
+				case <-time.After(15 * time.Second):
+					t.Errorf("the %s window makes no token", who)
+				}
+			}
+			made("last", last, c.byLast)
+			if c.firstRefuses {
+				if a := s.answered("ask-1"); a.Refuse != notShared || a.Values != nil || len(first) != 0 {
+					t.Errorf("%q, and %d tokens", a.Refuse, len(first))
+				}
+				return
+			}
+			made("first", first, c.byFirst)
+			close(firstGoesOn) // its answer is taken, though it was made for less than it shares
+			if a := s.answered("ask-1"); a.Refuse != "" || a.Values["token"] == "" {
+				t.Errorf("refused: %q", a.Refuse)
 			}
 		})
 	}

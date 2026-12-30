@@ -222,6 +222,14 @@ func (h *Chat) values(ctx context.Context, a Ask) (Answer, map[string]string, ti
 	if !ok {
 		return Answer{Refuse: notShared}, nil, time.Time{}
 	}
+	own := o.Set
+	if a.Kind == Google && a.Set != nil { // an older fleetd does not say it
+		o.Set = maps.Clone(own)
+		maps.DeleteFunc(o.Set, func(k, v string) bool { return a.Set[k] != v })
+		if len(o.Set) == 0 {
+			return Answer{Refuse: notShared}, nil, time.Time{}
+		}
+	}
 	var yes time.Time
 	if o.Ask {
 		var refuse string
@@ -244,7 +252,7 @@ func (h *Chat) values(ctx context.Context, a Ask) (Answer, map[string]string, ti
 		}
 		return Answer{Refuse: notHad}, nil, yes
 	}
-	return ans, o.Set, yes
+	return ans, own, yes
 }
 
 // allowed has the person's yes, from before or by asking now.
