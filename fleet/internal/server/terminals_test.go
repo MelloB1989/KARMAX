@@ -440,7 +440,7 @@ func TestWhatIsATerminal(t *testing.T) {
 		"claude": false, "claude --model opus": false, "claude --disallowedTools AskUserQuestion,ExitPlanMode": false,
 		"shell": true, "bash": true, "claude; bash": true, "claude && sh": true, "claude $(id)": true, "claude `id`": true,
 		"claude\nbash": true, "claude #(x)": true, "claude  --x": true, "claude 'a b'": true, "claude|sh": true, "claude>x": true,
-		"claudex": true, "/usr/bin/claude": true, " claude": true, "claude ../..": false,
+		"claudex": true, "/usr/bin/claude": true, " claude": true, "claude ../..": true, // a word after claude: a prompt or a sub-command (claude doctor)
 	} {
 		if got := fleetapi.IsTerminal(cmd); got != want {
 			t.Errorf("%q: %v, want %v", cmd, got, want)

@@ -59,11 +59,20 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		record := ops.RecordTerm
+		var keys func() error // asked before each key, for a caller who may not use terminals
+		var stop context.CancelCauseFunc
 		if name, isDesk := fleetapi.DeskName(worker); isDesk && deskOf(ops) != nil {
 			if err := gateSession(r, ops, deskOf(ops), name); err != nil { // a terminal: the gate (terminals.go)
 				return nil, err
 			}
-			if s, _ := deskSession(r.Context(), deskOf(ops), name); isTerminal(s) {
+			if s, ok := deskSession(r.Context(), deskOf(ops), name); ok && !isTerminal(s) && mayTerminal(r, ops) != nil {
+				ctx, cancel, k, err := whileNoTerminal(r.Context(), r, ops, deskOf(ops), name)
+				if err != nil {
+					return nil, forbidden{err}
+				}
+				defer cancel(nil)
+				keys, stop, r = k, cancel, r.WithContext(ctx)
+			} else if isTerminal(s) {
 				release, err := terminalsOf(ops).t.held(terminalDevice(r))
 				if err != nil {
 					return nil, err
@@ -117,7 +126,13 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		defer cancel()
 		started := time.Now()
 		record(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
-		res := runTerm(ctx, conn, tg, mode, cols, rows, lease, typist(r, ops, worker))
+		typed := typist(r, ops, worker)
+		if keys != nil {
+			done := make(chan struct{})
+			defer close(done)
+			typed = guardKeys(typed, keys, stop, done)
+		}
+		res := runTerm(ctx, conn, tg, mode, cols, rows, lease, typed)
 		if res.Released { // an admin took the keyboard: the holder watches on
 			conn.Frame(fleetapi.TermFrame{Type: fleetapi.FrameReleased, Worker: worker, Mode: fleetapi.TermWatch, Holder: locks.Holder(worker)})
 			record(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: "released"})
