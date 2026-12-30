@@ -583,6 +583,18 @@ func TestTheTabStaysWithAChangeOfHost(t *testing.T) {
 	}
 }
 
+// drawn says that no terminal of d is still on its way: each that is
+// connected or connecting has its prompt on the screen.
+func drawn(d *deskTab) bool {
+	d.mgr.mu.Lock()
+	terms := slices.Collect(maps.Values(d.mgr.terms))
+	d.mgr.mu.Unlock()
+	return !slices.ContainsFunc(terms, func(x *deskTerm) bool {
+		st, _, _ := x.status()
+		return st == termConnecting || st == termLive && !strings.Contains(x.emu.Render(), "$")
+	})
+}
+
 // Every key does with one saved host what it does with none: the same
 // screen, and the same asked of fleetd.
 func TestEveryKeyIsTheSameWithOneHost(t *testing.T) {
@@ -600,10 +612,13 @@ func TestEveryKeyIsTheSameWithOneHost(t *testing.T) {
 		goTab(t, a, "Sessions")
 		l, _ := f.DeskWatch(context.Background(), "")
 		a.Update(deskListMsg{list: l, gen: a.c.FleetGen})
+		d, _ := a.desk()
 		for _, k := range keys {
 			a.Update(deskKey("esc"))
 			a.Update(tea.KeyPressMsg{Code: ']', Mod: tea.ModCtrl})
 			a.Update(deskKey(k))
+			view(a) // may connect a terminal, which draws in a moment of its own
+			eventually(t, "the terminals after "+k, func() bool { return drawn(d) })
 			views = append(views, view(a))
 		}
 		return views, slices.DeleteFunc(slices.Clone(f.Calls), func(c string) bool { return strings.HasPrefix(c, "desk term ") })
