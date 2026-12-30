@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -257,9 +258,11 @@ func (r Reader) Graph(ctx context.Context, limit int) (*Graph, error) {
 		return g, err
 	}
 	if !r.who.Operator {
-		g.Nodes = slices.DeleteFunc(g.Nodes, func(n GraphNode) bool { return isRulesPath(n.ID) })
-		g.Links = slices.DeleteFunc(g.Links, func(l GraphLink) bool { return isRulesPath(l.FromID) || isRulesPath(l.ToID) })
+		if err := r.graphWithin(ctx, g); err != nil {
+			return nil, err
+		}
 	}
+	cutGraph(g, limit)
 	var ids, texts []string
 	for _, n := range g.Nodes {
 		ids, texts = append(ids, n.ID, n.ID), append(texts, n.Title, n.Content)
@@ -272,6 +275,62 @@ func (r Reader) Graph(ctx context.Context, limit int) (*Graph, error) {
 		}
 	}
 	return g, nil
+}
+
+// graphWithin keeps of the graph what the list would show this asker: no
+// rules, only the plain memories the scopes let them read, and no document of
+// facts while the facts have their own rule, which judges a fact and not the
+// document that holds it.
+func (r Reader) graphWithin(ctx context.Context, g *Graph) error {
+	r.m.mu.Lock()
+	scopes, f := r.m.scopes, r.m.facts
+	r.m.mu.Unlock()
+	if r.who.Strict {
+		scopes = ScopesOn
+	}
+	var plain []MemoryEntry
+	for _, n := range g.Nodes {
+		if !isRulesPath(n.ID) && !(f.on() && IsFactPath(n.ID)) {
+			plain = append(plain, MemoryEntry{ID: n.ID, Content: n.Content, Category: n.Category, Tags: n.Tags})
+		}
+	}
+	kept, err := r.within(ctx, "graph", scopes, plain)
+	if err != nil {
+		return err
+	}
+	may := map[string]bool{}
+	for _, e := range kept {
+		may[e.ID] = true
+	}
+	g.Nodes = slices.DeleteFunc(g.Nodes, func(n GraphNode) bool { return !may[n.ID] })
+	g.Links = slices.DeleteFunc(g.Links, func(l GraphLink) bool { return !may[l.FromID] || !may[l.ToID] })
+	return nil
+}
+
+// cutGraph keeps the limit's worth of nodes: the most tied first, then the
+// newest told, then by path, so the same memory gives the same picture. Total
+// is what there was, LeftOut what the limit left out, and a link to a node left
+// out goes with it.
+func cutGraph(g *Graph, limit int) {
+	g.Total = len(g.Nodes)
+	if limit <= 0 || len(g.Nodes) <= limit {
+		return
+	}
+	ties := map[string]int{}
+	for _, l := range g.Links {
+		ties[l.FromID]++
+		ties[l.ToID]++
+	}
+	slices.SortStableFunc(g.Nodes, func(a, b GraphNode) int {
+		return cmp.Or(cmp.Compare(ties[b.ID], ties[a.ID]), strings.Compare(b.At, a.At), strings.Compare(a.ID, b.ID))
+	})
+	g.LeftOut = len(g.Nodes) - limit
+	g.Nodes, g.Truncated = slices.Clip(g.Nodes[:limit]), true
+	kept := map[string]bool{}
+	for _, n := range g.Nodes {
+		kept[n.ID] = true
+	}
+	g.Links = slices.DeleteFunc(g.Links, func(l GraphLink) bool { return !kept[l.FromID] || !kept[l.ToID] })
 }
 
 // History is what the facts of a memory used to say, newest first.

@@ -15,6 +15,7 @@ import (
 	"github.com/MelloB1989/karmax/internal/safety"
 	"github.com/MelloB1989/karmax/internal/store"
 	"github.com/MelloB1989/karmax/internal/work"
+	"go.uber.org/zap"
 )
 
 // ErrNoRemote means the store has no relationship graph of its own to read.
@@ -40,8 +41,10 @@ type Graph struct {
 	Links []GraphLink `json:"links"`
 	// Total is how many memories exist, which can exceed the nodes rendered.
 	Total int `json:"total"`
-	// Truncated reports that the store had more than the limit allowed.
+	// Truncated reports that the store had more than the limit allowed, and
+	// LeftOut how many memories that left out.
 	Truncated bool `json:"truncated"`
+	LeftOut   int  `json:"left_out"`
 }
 
 // GraphNode is one memory in the graph.
@@ -53,6 +56,8 @@ type GraphNode struct {
 	// At is when it was last told and Subject what it is about: see Filing.
 	At      string `json:"at,omitempty"`
 	Subject string `json:"subject,omitempty"`
+	// Tags are the memory's own tags, when the store's listing gave them.
+	Tags []string `json:"tags,omitempty"`
 }
 
 // GraphLink is one relationship.
@@ -688,55 +693,91 @@ func CountFacts(content string) int {
 	return n
 }
 
-// graph reads GitLoom's relationship graph, and which documents the tree has,
-// without the forgotten ones; nil when the tree could not be read.
+// graphTiesWait bounds the wait for the store's graph, which is asked at the
+// same time as the list. Without it in time the nodes come without ties.
+var graphTiesWait = 10 * time.Second
+
+// graph reads the memory for its graph: the nodes are the whole tree, the one
+// full list of the store, and the store's own graph gives only the ties between
+// them; a tie to a node the tree does not have is dropped. The store's graph
+// can hold a part of the memory only, so its nodes are not the picture. When
+// the tree cannot be read they are all there is. held are the documents the
+// tree has, without the forgotten ones; nil when it could not be read.
 func (g *gitloomBackend) graph(ctx context.Context, limit int) (*Graph, map[string]bool, error) {
-	cctx, cancel := context.WithTimeout(ctx, g.cfg.Timeout)
-	defer cancel()
-
-	res, err := g.client.Graph(cctx, &gitloom.RecallOptions{Namespace: g.cfg.Namespace, Limit: limit})
-	if err != nil {
-		g.setHealth(false, err)
-		return nil, nil, err
+	type answer struct {
+		res *gitloom.GraphResult
+		err error
 	}
-	g.setHealth(true, nil)
-
-	// The graph call returns structure, not text — so the summaries come from
-	// one extra call rather than none. Without it the app renders several
-	// hundred unlabelled dots, which is a picture of the memory rather than a
-	// way into it.
-	summaries := map[string]string{}
-	var held map[string]bool
-	if surveyed, err := g.survey(ctx, 0); err == nil {
-		held = map[string]bool{}
-		for _, s := range surveyed {
-			summaries[s.ID] = s.Content
-			doc, _, _ := strings.Cut(s.ID, "#")
-			held[doc] = true
+	asked := make(chan answer, 1)
+	go func() {
+		cctx, cancel := context.WithTimeout(ctx, min(g.cfg.Timeout, graphTiesWait))
+		defer cancel()
+		res, err := g.client.Graph(cctx, &gitloom.RecallOptions{Namespace: g.cfg.Namespace, Limit: limit})
+		asked <- answer{res, err}
+	}()
+	surveyed, listErr := g.survey(ctx, 0)
+	ties := <-asked
+	if ties.err != nil {
+		g.log.Warn("memory: the store's graph could not be read; the nodes come without ties", zap.Error(ties.err))
+		ties.res = &gitloom.GraphResult{}
+		if listErr != nil {
+			return nil, nil, listErr
+		}
+	}
+	storeTitles := map[string]string{}
+	for _, n := range ties.res.Nodes {
+		if n.Kind != "dir" {
+			storeTitles[n.Path] = n.Title
 		}
 	}
 
-	out := &Graph{Truncated: res.Truncated}
+	out := &Graph{}
 	files := map[string]bool{}
-	for _, n := range res.Nodes {
-		// Directories are structure, not memories. Rendering them as nodes puts
-		// "facts" and "facts/context" in the graph as though they were things
-		// the operator was told.
-		if n.Kind == "dir" {
-			continue
+	var held map[string]bool
+	if listErr == nil && len(surveyed) > 0 {
+		// A document may come as its sections; it is one node all the same,
+		// with its own summary only, as the store's graph had it.
+		held = map[string]bool{}
+		summaries := map[string]string{}
+		for _, s := range surveyed {
+			doc, section, _ := strings.Cut(s.ID, "#")
+			if _, had := summaries[doc]; section == "" || !had {
+				summaries[doc] = s.Content
+			}
+			if held[doc] {
+				continue
+			}
+			held[doc] = true
+			out.Nodes = append(out.Nodes, GraphNode{ID: doc, Category: s.Category})
 		}
-		files[n.Path] = true
-		summary := summaries[n.Path]
-		out.Nodes = append(out.Nodes, GraphNode{
-			ID:       n.Path,
-			Title:    firstNonEmpty(n.Title, summaryTitle(summary), graphTitleFor("", n.Path)),
-			Content:  firstNonEmpty(summary, n.Title),
-			Category: firstNonEmpty(n.Tier, "facts"),
-		})
+		for i := range out.Nodes {
+			n := &out.Nodes[i]
+			summary := summaries[n.ID]
+			n.Title = firstNonEmpty(storeTitles[n.ID], summaryTitle(summary), graphTitleFor("", n.ID))
+			n.Content = firstNonEmpty(summary, n.Title)
+			files[n.ID] = true
+		}
+	} else {
+		// Without the tree, the store's graph is all there is, as it always was.
+		out.Truncated = ties.res.Truncated
+		for _, n := range ties.res.Nodes {
+			// Directories are structure, not memories. Rendering them as nodes puts
+			// "facts" and "facts/context" in the graph as though they were things
+			// the operator was told.
+			if n.Kind == "dir" || files[n.Path] {
+				continue
+			}
+			files[n.Path] = true
+			out.Nodes = append(out.Nodes, GraphNode{
+				ID:       n.Path,
+				Title:    firstNonEmpty(n.Title, graphTitleFor("", n.Path)),
+				Content:  n.Title,
+				Category: firstNonEmpty(n.Tier, "facts"),
+			})
+		}
 	}
-	for _, e := range res.Edges {
-		// An edge to a node that was truncated away would render as a link into
-		// nothing.
+	for _, e := range ties.res.Edges {
+		// An edge to a node that is not drawn would render as a link into nothing.
 		if !files[e.Src] || !files[e.Dst] {
 			continue
 		}

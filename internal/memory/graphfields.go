@@ -48,6 +48,7 @@ type graphDate struct {
 	created, updated time.Time
 	merged           bool
 	subject          string
+	tags             []string // the memory's own, not what the store guessed
 }
 
 // graphDates is what the listings said so far. Everything the store wrote
@@ -246,7 +247,8 @@ func (d *graphDates) list(ctx context.Context, g *gitloomBackend, o *gitloom.Rec
 			}
 		}
 		h := graphDate{created: created, updated: at,
-			merged: slices.Contains(e.Tags, mergedTag) || slices.Contains(e.UserTags, mergedTag), subject: subjectAt(e.Path, e.UserTags)}
+			merged: slices.Contains(e.Tags, mergedTag) || slices.Contains(e.UserTags, mergedTag), subject: subjectAt(e.Path, e.UserTags),
+			tags: slices.Clone(e.UserTags)}
 		if _, _, folder := PersonOfPath(e.Path); folder {
 			h.created = time.Time{} // moving notes into a person's folder made the document
 		}
@@ -357,7 +359,8 @@ func (m *Manager) file(ctx context.Context, g *gitloomBackend, nodes []GraphNode
 		if n.At = rfc3339(at); n.At == "" {
 			undated++
 		}
-		n.Subject = firstNonEmpty(listed.subject, subjectAt(doc, nil))
+		n.Subject = firstNonEmpty(listed.subject, subjectAt(doc, nil), folderSubject(doc, n.Category))
+		n.Tags = listed.tags
 	}
 	m.log.Debug("memory: the graph's dates", zap.Int("undated", undated), zap.Int("nodes", len(nodes)))
 }
@@ -428,6 +431,22 @@ func subjectAt(path string, tags []string) string {
 		return ""
 	}
 	return subjectWords(name)
+}
+
+// folderSubject is the subject of a node of the graph that is about no one
+// thing, so that it is drawn with the others of its kind under a name: the
+// nearest folder of its path that is a word (not a number, a month or "it",
+// the word for no subject), else its category. The rule for a subject is then:
+// the person or project whose folder or file it is, or a tag of its own that
+// is the file's name (subjectAt); else this.
+func folderSubject(doc, category string) string {
+	dirs := strings.Split(path.Dir(doc), "/")
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if s := subjectWords(dirs[i]); s != "" && s != "." && s != "it" && strings.Trim(s, "0123456789") != "" {
+			return s
+		}
+	}
+	return subjectWords(category)
 }
 
 // subjectOfRow is what a local row is about: the tag its document would be

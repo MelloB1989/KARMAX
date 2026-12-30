@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -243,7 +244,8 @@ func TestGraphSubjects(t *testing.T) {
 	}
 }
 
-// What the store's own tagging adds is a guess, and no subject.
+// What the store's own tagging adds is a guess, and no subject: such a node is
+// drawn under its folder.
 func TestGraphSubjectComesFromTheCallersTags(t *testing.T) {
 	l := &datedLoom{docs: []loomDoc{
 		{path: "facts/context/guessed.md", created: may(1), updated: may(1)},
@@ -251,8 +253,8 @@ func TestGraphSubjectComesFromTheCallersTags(t *testing.T) {
 	}}
 	m, _ := managerWithGitLoom(t, fakeGitLoom(t, l.handle).URL)
 	nodes := nodesOf(t, m)
-	if n := nodes["facts/context/guessed.md"]; n.Subject != "" || n.At == "" {
-		t.Errorf("a date without a subject: %+v", n)
+	if n := nodes["facts/context/guessed.md"]; n.Subject != "context" || n.At == "" {
+		t.Errorf("a date and the folder for a subject: %+v", n)
 	}
 	if n := nodes["facts/context/fern.md"]; n.Subject != "fern" {
 		t.Errorf("its own tag: %+v", n)
@@ -278,7 +280,7 @@ func TestTheGraphComesWithoutDates(t *testing.T) {
 			if took := time.Since(began); took > 5*time.Second {
 				t.Errorf("held up for %v", took)
 			}
-			if n != (GraphNode{ID: doc.path, Title: "Ada", Content: doc.summary, Category: "facts", Subject: "ada"}) {
+			if !reflect.DeepEqual(n, GraphNode{ID: doc.path, Title: "Ada", Content: doc.summary, Category: "facts", Subject: "ada"}) {
 				t.Errorf("the node is %+v", n)
 			}
 			if ok, _ := m.remote.status(); !ok {
@@ -347,7 +349,9 @@ func oldest(docs []loomDoc, n int) map[string]bool {
 	return out
 }
 
-// The 1200 shown are the oldest: the newest-first listing brings them last.
+// The store's graph holds the 1200 oldest, which the newest-first listing
+// brings last; the nodes come from the whole tree now and the newest told are
+// the ones kept, so none of those shown is left undated.
 func TestEveryShownMemoryGetsItsDate(t *testing.T) {
 	apart := func(i int) time.Time { return may(28).Add(-time.Duration(i) * time.Minute) }
 	for _, c := range []struct {
@@ -359,9 +363,9 @@ func TestEveryShownMemoryGetsItsDate(t *testing.T) {
 		{"1200 in all", many(1200, apart), false, 0, 0},
 		{"of 4000", many(4000, apart), false, 0, 0},
 		{"of 4000, until leaves its second out", many(4000, apart), true, 0, 0},
-		{"of 7000", many(7000, apart), false, 1200, 0},
+		{"of 7000", many(7000, apart), false, 0, 0},
 		// No listing by time gets past that second, so they are found by folder.
-		{"of 3000 written in one second", many(3000, func(int) time.Time { return may(28) }), false, 470, 0},
+		{"of 3000 written in one second", many(3000, func(int) time.Time { return may(28) }), false, 0, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			waitFor(t, time.Minute) // for the whole walk
