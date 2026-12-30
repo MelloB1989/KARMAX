@@ -41,6 +41,16 @@ RUN set -eux; arch=$(dpkg --print-architecture); \
     npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}" \
       "typescript@${TYPESCRIPT_VERSION}" "typescript-language-server@${TSSERVER_LS_VERSION}" "pyright@${PYRIGHT_VERSION}" "corepack@${COREPACK_VERSION}"; npm cache clean --force; corepack enable; \
     rm -rf /root/.npm /tmp/*
+# gws, the Google Workspace CLI (@googleworkspace/cli 0.22.5): the binary that its npm
+# package fetches, from the same release, by its own checksum.
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) gws=x86_64; sum=de78ecdbd2f1a84cca0063a7ecbc440240fc14b6ebccbb17f4646b792a8c5c1f ;; \
+      arm64) gws=aarch64; sum=94490295d9580e1e88574e715a0a162991747d12d62f8c7b8dcc8268b6c1cea0 ;; \
+      *) echo "unsupported"; exit 1 ;; esac; \
+    curl -fsSL -o /tmp/gws.tar.gz "https://github.com/googleworkspace/cli/releases/download/v0.22.5/google-workspace-cli-${gws}-unknown-linux-gnu.tar.gz"; \
+    echo "$sum  /tmp/gws.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/gws.tar.gz --no-same-owner -C /usr/bin ./gws; chmod 755 /usr/bin/gws; rm -f /tmp/gws.tar.gz
 
 # devpod-link holds the values. Each chat is a user of its own (fleetd gives out
 # the numbers), with its home in /work: no chat can read or stop another, become
@@ -56,15 +66,15 @@ COPY packaging/fleet/devpod/git /usr/local/bin/git
 # --mcp-config /opt/devpod/mcp.json the tool mcp__fleet__ask.
 COPY packaging/fleet/devpod/lsp /opt/devpod/lsp
 COPY packaging/fleet/devpod/mcp.json /opt/devpod/mcp.json
-# git asks devpod-link; so does gh, which is devpod-link here and then runs
-# /usr/bin/gh. aws and the SDKs read the profiles that it writes.
+# git asks devpod-link; so do gh and gws, which are devpod-link here and then run
+# /usr/bin/gh and /usr/bin/gws. aws and the SDKs read the profiles that it writes.
 RUN set -eux; \
-    ln -s devpod-link /usr/local/bin/gh; ln -s devpod-link /usr/local/bin/git-credential-devpod; \
+    ln -s devpod-link /usr/local/bin/gh; ln -s devpod-link /usr/local/bin/gws; ln -s devpod-link /usr/local/bin/git-credential-devpod; \
     git config --system credential.helper devpod; \
     git config --system url."https://github.com/".insteadOf git@github.com:; \
     git config --system --add url."https://github.com/".insteadOf ssh://git@github.com/; \
     git config --system init.defaultBranch main; \
-    claude --version; /usr/bin/gh --version; aws --version; node --version; /usr/local/go/bin/go version; python3 --version; gopls version; tsc --version; du -xsh /usr/local/* /usr/lib /usr/share; \
+    claude --version; /usr/bin/gh --version; /usr/bin/gws --version; aws --version; node --version; /usr/local/go/bin/go version; python3 --version; gopls version; tsc --version; du -xsh /usr/local/* /usr/lib /usr/share; \
     rm -rf /tmp/* /root/.cache /root/.config /root/.local
 ENV PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/go/bin LANG=C.UTF-8 CGO_ENABLED=0 \
     GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \

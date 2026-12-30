@@ -40,7 +40,7 @@ packaging/fleet/devpod-image --host user@the-devpods-machine     # without --hos
 #   image: fleet-devpod:<Claude Code's version>-<commit>
 ```
 
-It is for reading and type-checking code: git, gh, aws, ripgrep, node with TypeScript, Go, Python, their language servers and
+It is for reading and type-checking code: git, gh, aws, gws (Google Workspace), ripgrep, node with TypeScript, Go, Python, their language servers and
 Claude Code. It has no compiler for C, no docker, no browser, no database and nothing of the fleet's, and no key or token is
 in it. fleetd starts it so (`runArgs` in `fleet/internal/devpods/devpods.go`; its labels and the limit of the disk are left out here):
 
@@ -57,7 +57,14 @@ docker run -d --rm --init --name <name> --hostname devpod --user 10001:10001 --c
   chat cannot read another's files, stop its processes, or become 10001 or root. fleetd writes the chat's id to
   `/run/devpod/chats/<user>` before anything of the chat runs, and empties the file when the chat has ended. serve knows by the
   kernel which user asks, and so which chat: no file, no access.
-- git and gh ask `devpod-link` for the token, and aws for its profiles, without any set-up in the chat.
+- git, gh and gws ask `devpod-link` for the token, and aws for its profiles, without any set-up in the chat. `gws auth` is
+  refused: the person signs in to Google on their own computer. gws keeps its cache of Google's API descriptions in the chat's
+  home, without a token, and writes no log: the devpod takes its settings for a log and a sign-in away.
+- `devpod-link access` (`--json`: a list) says what the person offers this chat, a line each, names only: `github`,
+  `aws dev`, `aws prod (asks)`, `google drive:read`, or `none` when nothing is offered or no client is connected. It asks
+  nobody. The brief of a chat has the model run it at the start.
+- `devpod-link drop <kind> [name]` forgets what the chat holds of it: the next command asks anew. It is for a token that
+  Google revoked within its hour; one that has less than 2 minutes left is asked for anew by gws itself.
 - `git clone` from GitHub gets the last commit alone, unless the command has a `--depth` or a `--filter` of its own.
 - For Claude Code: `--plugin-dir /opt/devpod/lsp` (language servers) and `--mcp-config /opt/devpod/mcp.json` (the tool
   `mcp__fleet__ask`; it only says `asked`, and fleetd reads the question from the turn's stream).
@@ -107,7 +114,7 @@ curl -N "$S/stream?access=1"
 every request is refused. Names only, never a value:
 
 ```sh
-curl -X PUT -d '{"access":[{"kind":"github"},{"kind":"aws","name":"dev","set":{"region":"eu-west-1"}},{"kind":"aws","name":"prod","ask":true}]}' $S/access
+curl -X PUT -d '{"access":[{"kind":"github"},{"kind":"aws","name":"dev","set":{"region":"eu-west-1"}},{"kind":"aws","name":"prod","ask":true},{"kind":"google","set":{"drive":"read"}}]}' $S/access
 # {"client":true,"offer":{…},"open":[],"record":[]}          409: no stream with access=1 is open
 ```
 
@@ -137,6 +144,16 @@ curl -d '{"refuse":"production is off in this chat"}' $S/access/3f9c…
 |---|---|---|---|
 | `github` | none | `token` | optional |
 | `aws` | the profile | `access_key_id`, `secret_access_key`, `session_token` | required |
+| `google` | none | `token`: an access token of Google's | required |
+
+A `google` offer's `set` says what the token opens: a key for each service, with the value `read`. Today there is `drive`
+alone; another service is one more key and one more scope. In `fleet/ext/devpods`, `GoogleFrom(login, scopes...)` answers it:
+`login` gives an `authorized_user` file of the person's own machine (`client_id`, `client_secret`, `refresh_token`), and
+`GoogleFrom` trades it at Google's token endpoint for an access token, which it hands over only when Google's tokeninfo says
+that it opens no more than `scopes`, `openid`, `email` and `profile`, and at least one of `scopes`. The refresh token and the
+client secret go to Google alone: over https, through no proxy, following no redirect, for 15 seconds at most. It is not built
+in: a client says where its login is (`fleetctl devpods open --google COMMAND`, whose COMMAND prints that file, asks for
+`drive.readonly`).
 
 - 409: it was answered already, is too late, or the devpod asks no more. Drop the value.
 - 400: other values than the kind has, or `expires` has passed. An AWS key that does not expire is not taken.
