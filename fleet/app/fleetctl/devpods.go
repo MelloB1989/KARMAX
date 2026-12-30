@@ -28,6 +28,7 @@ import (
 )
 
 const devpodsUse = `usage: fleetctl devpods open [--repo R] [--resume [ID]] [--profile P] [--aws PROFILE]… [--no-aws] [--no-github]
+                             [--google COMMAND]   COMMAND prints an authorized_user file: Google Drive, to read
        fleetctl devpods ls [--json]
        fleetctl devpods end ID       your chat
        fleetctl devpods end LOGIN    a person's devpod, for admins`
@@ -127,7 +128,7 @@ var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~:/@-]{0,199}$`)
 const askWhich = "?"
 
 func devpodsOpen(args []string) error {
-	var repo, resume, profile string
+	var repo, resume, profile, google string
 	var aws repeated
 	var noAWS, noGitHub bool
 	args = slices.Clone(args)
@@ -143,6 +144,7 @@ func devpodsOpen(args []string) error {
 		fs.Var(&aws, "aws", "")
 		fs.BoolVar(&noAWS, "no-aws", false, "")
 		fs.BoolVar(&noGitHub, "no-github", false, "")
+		fs.StringVar(&google, "google", "", "")
 	})
 	switch {
 	case err != nil:
@@ -155,6 +157,8 @@ func devpodsOpen(args []string) error {
 		return errors.New("--repo is for a new chat: say it in the one you resume")
 	case repo != "" && !repoName.MatchString(repo):
 		return fmt.Errorf("%q is no repository", repo)
+	case google != "" && len(strings.Fields(google)) == 0:
+		return errors.New("--google: which command?")
 	}
 	c, err := newClient()
 	if err != nil {
@@ -167,6 +171,10 @@ func devpodsOpen(args []string) error {
 	t := &podTerm{c: devpodsClient(c), in: bufio.NewReader(os.Stdin), out: os.Stdout, dir: dir}
 	t.opt = devpods.Options{Chat: resume, Profile: profile, Dir: filepath.Join(dir, "devpods"),
 		Access: toShare(!noGitHub, !noAWS, aws), Confirm: t.confirm}
+	if google != "" {
+		t.opt.Access = append(t.opt.Access, devpods.Offered{Kind: devpods.Google, Set: map[string]string{"drive": "read"}})
+		t.opt.Kinds = map[string]devpods.Kind{devpods.Google: googleKind(strings.Fields(google))}
+	}
 	if resume == askWhich {
 		if t.opt.Chat, err = t.which(context.Background()); err != nil {
 			return err
@@ -205,6 +213,14 @@ func toShare(github, aws bool, profiles []string) []devpods.Offered {
 		share = append(share, o)
 	}
 	return share
+}
+
+// googleKind gives a token for Google Drive, to read, from the authorized_user
+// file that command prints. The command is run as it is, without a shell.
+func googleKind(command []string) devpods.Kind {
+	return devpods.GoogleFrom(func(ctx context.Context) ([]byte, error) {
+		return devpods.Run(ctx, command[0], command[1:]...)
+	}, "https://www.googleapis.com/auth/drive.readonly")
 }
 
 // podTerm is a plain chat with a devpod in a terminal: a line is a message.

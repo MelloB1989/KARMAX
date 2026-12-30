@@ -39,6 +39,9 @@ const (
 const (
 	GitHub = "github" // token
 	AWS    = "aws"    // access_key_id, secret_access_key, session_token; Expires is required
+	// token; Expires is required. It has no name: Offered.Set says what the token
+	// opens, a key for each service with the value "read" ({"drive": "read"}).
+	Google = "google"
 )
 
 // Offer is what the person allows for this chat. What is not in it is refused

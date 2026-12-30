@@ -46,7 +46,7 @@ const (
 // request is the first line on a socket. mask is followed by the text, and
 // "login set" by the login, each until the writer closes its side.
 type request struct {
-	Op   string `json:"op"` // get, drop, mask, mask-json, login; attach, login-set
+	Op   string `json:"op"` // get, drop, offer, mask, mask-json, login; attach, login-set
 	Kind string `json:"kind,omitempty"`
 	Name string `json:"name,omitempty"`
 }
@@ -76,6 +76,8 @@ type server struct {
 	config string
 	// What is given to one chat alone, as far as an offer says so; without a chat.
 	single map[key]bool
+	// What each chat is offered itself, as fleetd said last: names, never a value.
+	offers map[string][]devpods.Offered
 }
 
 type held struct {
@@ -187,6 +189,14 @@ func (s *server) ask(conn net.Conn, r *bufio.Reader, q request) {
 		s.forget(key{"", q.Kind, q.Name})
 		s.mu.Unlock()
 		_, _ = fmt.Fprintln(conn, "ok") // only now may the next command ask
+	case "offer":
+		var offer []devpods.Offered
+		s.mu.Lock()
+		if chat != "" && s.pipe != nil && s.client {
+			offer = s.offers[chat]
+		}
+		s.mu.Unlock()
+		_ = json.NewEncoder(conn).Encode(offer)
 	case "login":
 		if chat == "" {
 			return
@@ -450,7 +460,14 @@ func (s *server) take(d access.Down) {
 		} else {
 			s.left(s.here(d.State.Away))
 		}
-		s.single = map[key]bool{}
+		s.single, s.offers = map[key]bool{}, map[string][]devpods.Offered{}
+		for chat, at := range d.State.Each {
+			for _, i := range at {
+				if i >= 0 && i < len(d.State.Offer) {
+					s.offers[chat] = append(s.offers[chat], d.State.Offer[i])
+				}
+			}
+		}
 		for _, o := range d.State.Offer {
 			if o.Ask {
 				s.single[key{"", o.Kind, o.Name}] = true

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -30,8 +31,10 @@ const usage = `devpod-link: a person's own access in their devpod
   git get | store | erase     git's credential helper, also as git-credential-devpod
   aws <profile>               for credential_process
   get <kind> [name]           the values as JSON
+  drop <kind> [name]          forgets them: the next command asks anew
+  access [--json]             what the person offers this chat, names only
   mcp                         the tool with which the model asks the person
-As gh, it runs the next gh in PATH with the person's token.`
+As gh, it runs the next gh in PATH with the person's token; as gws, the next gws.`
 
 // maskedSome is mask's exit code when it masked something. Any but this and 0 is
 // a failure, and what came out must not be used.
@@ -69,6 +72,8 @@ func (c command) run(as string, args []string) (int, error) {
 	switch as {
 	case "gh":
 		return 1, c.gh(args)
+	case "gws":
+		return 1, c.gws(args)
 	case "git-credential-devpod":
 		args = append([]string{"git"}, args...)
 	}
@@ -91,6 +96,12 @@ func (c command) run(as string, args []string) (int, error) {
 		return 0, c.git(args[1])
 	case len(args) == 2 && args[0] == "aws":
 		return 0, c.aws(args[1])
+	case what == "access":
+		return 0, c.access(false)
+	case what == "access --json":
+		return 0, c.access(true)
+	case (len(args) == 2 || len(args) == 3) && args[0] == "drop":
+		return 0, c.drop(args[1], strings.Join(args[2:], ""))
 	case (len(args) == 2 || len(args) == 3) && args[0] == "get":
 		reply, err := c.get(args[1], strings.Join(args[2:], ""))
 		if err != nil {
@@ -297,6 +308,99 @@ func (c command) gh(args []string) error {
 		}
 	}
 	return syscall.Exec(real, append([]string{"gh"}, args...), os.Environ())
+}
+
+// gwsLeft is the least that a token must have left for a gws command: a token
+// that runs out on its way is gws's exit code 1, which nothing sees, as the
+// command becomes gws. One that Google revoked before is `drop google`.
+const gwsLeft = 2 * time.Minute
+
+// gws becomes the next gws in PATH with the token in its environment, as gh
+// does. None of gws's own ways to a sign-in is left to it.
+func (c command) gws(args []string) error {
+	if len(args) > 0 && args[0] == "auth" {
+		return errors.New("gws auth is not for a devpod: the person signs in to Google on their own computer, and a command here asks it for a token")
+	}
+	real, err := nextInPath("gws")
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"CREDENTIALS_FILE", "CLIENT_ID", "CLIENT_SECRET", "LOG", "LOG_FILE"} {
+		if err := os.Unsetenv("GOOGLE_WORKSPACE_CLI_" + name); err != nil {
+			return err
+		}
+	}
+	if needsToken(args) && args[0] != "schema" && os.Getenv("GOOGLE_WORKSPACE_CLI_TOKEN") == "" {
+		reply, err := c.get(devpods.Google, "")
+		if err == nil && time.Until(reply.Until) < gwsLeft {
+			reply.Values.Wipe()
+			if err = c.drop(devpods.Google, ""); err == nil {
+				reply, err = c.get(devpods.Google, "")
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if err := os.Setenv("GOOGLE_WORKSPACE_CLI_TOKEN", string([]byte(reply.Values["token"]))); err != nil {
+			return err
+		}
+	}
+	return syscall.Exec(real, append([]string{"gws"}, args...), os.Environ())
+}
+
+// drop forgets what this chat holds of a kind, so that the next command asks.
+func (c command) drop(kind, name string) error {
+	if !access.CanBe(kind, name) {
+		return errors.New("there is no such access")
+	}
+	conn, err := c.dial(askSocket, request{Op: "drop", Kind: kind, Name: name})
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if said, err := io.ReadAll(conn); err != nil || string(said) != "ok\n" {
+		return errors.New("this user has no chat in the devpod")
+	}
+	return nil
+}
+
+// access prints what the person offers this chat, a line each: the kind, its
+// name, what it opens, and "(asks)" when each use needs the person's yes. It
+// asks the person for nothing.
+func (c command) access(asJSON bool) error {
+	conn, err := c.dial(askSocket, request{Op: "offer"})
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var offer []devpods.Offered
+	if err := json.NewDecoder(conn).Decode(&offer); err != nil {
+		return fmt.Errorf("the offer cannot be read: %w", err)
+	}
+	lines := []string{}
+	for _, o := range offer {
+		words := []string{o.Kind}
+		if o.Name != "" {
+			words = append(words, o.Name)
+		}
+		if access.Kinds[o.Kind].Shown {
+			for _, k := range slices.Sorted(maps.Keys(o.Set)) {
+				words = append(words, k+":"+o.Set[k])
+			}
+		}
+		if o.Ask {
+			words = append(words, "(asks)")
+		}
+		lines = append(lines, strings.Join(words, " "))
+	}
+	if asJSON {
+		return json.NewEncoder(c.out).Encode(lines)
+	}
+	if len(lines) == 0 {
+		lines = []string{"none"}
+	}
+	_, err = fmt.Fprintln(c.out, strings.Join(lines, "\n"))
+	return err
 }
 
 func needsToken(args []string) bool {
