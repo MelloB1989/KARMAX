@@ -83,7 +83,7 @@ export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=$o/none GIT_PAGER=cat PAGER=cat G
   GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false \
   GIT_CONFIG_KEY_2=pack.useSparse GIT_CONFIG_VALUE_2=false \
   GIT_CONFIG_KEY_3=diff.relative GIT_CONFIG_VALUE_3=false
-plain=(--no-textconv --no-ext-diff --no-color --no-relative)
+plain=(--no-textconv --no-ext-diff --no-color --no-relative -U3) # git apply wants the lines around a change, whatever diff.context says
 declare -A first # a repo's own folder → its first checkout: the others are worktrees of that one
 while IFS= read -r -d '' g; do
   r=${g%/.git}; at=${r#"$work"}; at=${at#/}; at=${at:-.}
