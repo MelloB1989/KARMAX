@@ -332,7 +332,7 @@ func (b *Broker) ask(ctx context.Context, id, kind, name string) (*ask, error) {
 	}
 	now := b.now()
 	a := &ask{done: make(chan struct{}), own: c.of.alone(kind, name), set: o.Set, Ask: devpods.Ask{
-		ID: newID(), Kind: kind, Name: name, Ask: o.Ask, Time: now, Until: now.Add(devpods.AskWait),
+		ID: newID(), Kind: kind, Name: name, Ask: o.Ask, Time: now, Until: now.Add(devpods.AskWait), Set: maps.Clone(o.Set),
 	}}
 	c.open[a.ID] = a
 	b.mu.Unlock()

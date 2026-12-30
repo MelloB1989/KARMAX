@@ -1,6 +1,7 @@
 package access
 
 import (
+	"maps"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -37,6 +38,34 @@ func TestANewSetEndsTheRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 		refused(t, <-got, "not today")
+	})
+}
+
+// Two windows on one chat: the request says the last offer's Set to both.
+func TestTheRequestSaysTheLastSet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture()
+		defer f.Connect("a", "ann", "pc1")()
+		defer f.Connect("a", "ann", "pc2")()
+		wide, narrow := reads("drive", "mail"), reads("drive")
+		for _, c := range [][2][]devpods.Offered{{wide, narrow}, {narrow, wide}} {
+			for _, o := range c {
+				if err := f.Offer("a", "ann", o); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := f.start(t.Context(), "a", "google", "")
+			f.mu.Lock()
+			told, _ := f.events[len(f.events)-1].data.(devpods.Ask)
+			f.mu.Unlock()
+			if want := c[1][0].Set; !maps.Equal(told.Set, want) || !maps.Equal(f.Access("a").Open[0].Set, want) {
+				t.Errorf("the request says %v, want %v", told.Set, want)
+			}
+			if err := f.Answer("a", "ann", told.ID, devpods.Answer{Refuse: "not today"}); err != nil {
+				t.Fatal(err)
+			}
+			<-got
+		}
 	})
 }
 
