@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -210,11 +211,14 @@ func TestAttackWhatLeavesTheChat(t *testing.T) {
 		w := newWorld(t, logins)
 		defer w.end()
 		var out strings.Builder
+		var mu sync.Mutex // Notify is called from the broker's goroutines too
 		write := func(v any) {
 			b, err := json.Marshal(v)
 			if err != nil {
-				t.Fatal(err)
+				t.Error(err)
 			}
+			mu.Lock()
+			defer mu.Unlock()
 			out.Write(b)
 			fmt.Fprintf(&out, " %v %+v\n", v, v)
 		}
@@ -252,11 +256,11 @@ func TestAttackWhatLeavesTheChat(t *testing.T) {
 			{"bob", devpods.Answer{Refuse: "two\nlines " + planted}},
 		} {
 			if err := w.Answer("b", try.login, a.ID, try.answer); err != nil {
-				out.WriteString(err.Error())
+				write(err.Error())
 			}
 		}
 		if err := w.Answer("b", "bob", "not-"+a.ID, k.answer(planted, time.Now().Add(30*time.Minute))); err != nil {
-			out.WriteString(err.Error())
+			write(err.Error())
 		}
 		w.refuseAll(logins)
 		synctest.Wait()
@@ -275,6 +279,8 @@ func TestAttackWhatLeavesTheChat(t *testing.T) {
 		for _, chat := range []string{"a1", "a2", "b"} {
 			write(w.Access(chat))
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		return found(out.String())
 	})
 }
