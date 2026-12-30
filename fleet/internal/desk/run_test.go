@@ -221,6 +221,43 @@ func TestClaudeCodesNoteGoesWithIt(t *testing.T) {
 	}
 }
 
+// While the shell after Claude Code runs short commands the pane is now and then not seen (a child between
+// fork and exec, or just ended): Claude Code, still the kept line until Settle, must not show again, nor its note.
+func TestClaudeCodesNoteStaysGoneWhileTheShellWorks(t *testing.T) {
+	t.Parallel()
+	d := newTestDesk(t)
+	d.Settle = time.Hour // the kept line stays claude's throughout
+	fakeAgy(t, d)
+	d.create(fleetapi.DeskCreate{Name: "a", Dir: "~/code"})
+	eventually(t, "claude's start", func() bool { return len(d.starts()) == 1 })
+	os.MkdirAll(d.notesDir(), 0o700)
+	os.WriteFile(filepath.Join(d.notesDir(), "a"), []byte("notification 1700000000\n{\"message\":\"Claude needs your permission\"}\n"), 0o600)
+	d.quit("a")
+	eventually(t, "the shell", func() bool { return d.session("a").Run == fleetapi.RunShell })
+	d.typeLine("a", "while :; do /bin/true; done")
+	for i := 0; i < 200; i++ {
+		if s := d.session("a"); s.Note != nil || s.Run == "claude" {
+			t.Fatalf("read %d: claude came back: run %q, note %+v", i, s.Run, s.Note)
+		}
+	}
+}
+
+// A pane not seen for a moment is what was seen last, not the kept line it is leaving.
+func TestAnUnseenPaneIsWhatWasSeenLast(t *testing.T) {
+	d := newTestDesk(t)
+	r := record{Name: "a", Command: "claude"}
+	p := pane{} // no pid: look sees nothing
+	d.pending = map[string]pendingRun{"a": {seenRun: seenRun{line: runShell}, since: time.Now()}}
+	if d.follow(&r, &p) || p.line != runShell {
+		t.Fatalf("seen last was the shell: line %q", p.line)
+	}
+	delete(d.pending, "a")
+	p = pane{}
+	if d.follow(&r, &p) || p.line != "" {
+		t.Fatalf("nothing seen but the kept line: line %q", p.line)
+	}
+}
+
 func TestResumeLine(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ line, id, want string }{
