@@ -2,14 +2,12 @@ package devpods
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os/exec"
 	"slices"
@@ -130,25 +128,79 @@ var (
 
 var googleWait = 15 * time.Second // a test waits less
 
+// GoogleService is a key of a google offer's Set, and the scopes that its
+// value "read" opens: the smallest that read, so that no token of the kind can
+// send, write, delete or share.
+type GoogleService struct {
+	Key    string
+	Scopes []string
+}
+
+// GoogleServices is the one table of them, in the order in which they are
+// shown. Another service is one more line.
+var GoogleServices = []GoogleService{
+	{"drive", []string{"https://www.googleapis.com/auth/drive.readonly"}}, // Docs, Sheets and Slides too
+	{"chat", []string{"https://www.googleapis.com/auth/chat.messages.readonly", "https://www.googleapis.com/auth/chat.spaces.readonly",
+		"https://www.googleapis.com/auth/chat.memberships.readonly"}},
+	{"calendar", []string{"https://www.googleapis.com/auth/calendar.events.readonly", "https://www.googleapis.com/auth/calendar.calendarlist.readonly"}},
+	{"mail", []string{"https://www.googleapis.com/auth/gmail.messages.readonly"}}, // messages, threads, attachments; no labels, no settings
+}
+
+// GoogleTooWide is GoogleFrom's error for a token that opens more than was
+// asked for: nothing is handed over. More is what it opens beyond.
+type GoogleTooWide struct{ More []string }
+
+func (e *GoogleTooWide) Error() string {
+	return "Google gave a token that opens more than was asked for (" + strings.Join(e.More, " ") + "): nothing was handed over"
+}
+
+// GoogleScopes is what the keys of set open, in the table's order; nil if one
+// of them is not in it.
+func GoogleScopes(set map[string]string) []string {
+	var scopes []string
+	for _, s := range GoogleServices {
+		if _, ok := set[s.Key]; ok {
+			scopes = append(scopes, s.Scopes...)
+		}
+	}
+	for key := range set {
+		if !slices.ContainsFunc(GoogleServices, func(s GoogleService) bool { return s.Key == key }) {
+			return nil
+		}
+	}
+	return scopes
+}
+
 // What any Google sign-in may also open: who the person is, and no data.
 var googleIdentity = []string{"openid", "email", "profile",
 	"https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/userinfo.profile"}
 
 // GoogleFrom is the kind Google. login gives an authorized_user file
-// ({"client_id", "client_secret", "refresh_token"}) of the person's own machine.
-// GoogleFrom trades it at Google for an access token, and hands that over only
-// if Google says that it opens no more than scopes (and who the person is), and
-// at least one of them. Neither the refresh token nor the client secret leaves
-// this function: not in an error, nor anywhere but the request to Google.
+// ({"client_id", "client_secret", "refresh_token"}) of the person's own machine,
+// whose sign-in may hold more than one chat is offered. GoogleFrom trades it at
+// Google for an access token of the scopes of the offered services alone
+// (GoogleScopes of the offer's Set), and asks Google's tokeninfo what the token
+// opens. One that opens more (beside who the person is) is a *GoogleTooWide.
+// One that opens less, as the person did not tick all at the sign-in, is
+// handed over with Answer.Opens: the services that it opens whole. scopes, if
+// any, are the most that an offer may ask for. Neither the refresh token nor
+// the client secret leaves this function: not in an error, nor anywhere but
+// the request to Google.
 func GoogleFrom(login func(ctx context.Context) ([]byte, error), scopes ...string) Kind {
-	allowed := append(slices.Clone(googleIdentity), scopes...)
 	return func(ctx context.Context, o Offered) (Answer, error) {
+		asked := GoogleScopes(o.Set)
+		if len(asked) == 0 {
+			return Answer{}, errors.New("the offer names no Google service that can be read")
+		}
+		if len(scopes) > 0 && slices.ContainsFunc(asked, func(s string) bool { return !slices.Contains(scopes, s) }) {
+			return Answer{}, errors.New("the offer asks for a Google service that this program does not give")
+		}
 		file, err := login(ctx)
 		defer clear(file)
 		if err != nil {
 			return Answer{}, err
 		}
-		token, expires, err := googleRefresh(ctx, file)
+		token, expires, err := googleRefresh(ctx, file, asked)
 		if err != nil {
 			return Answer{}, err
 		}
@@ -156,20 +208,41 @@ func GoogleFrom(login func(ctx context.Context) ([]byte, error), scopes ...strin
 		if err != nil {
 			return Answer{}, err
 		}
-		services := cmp.Or(strings.Join(slices.Sorted(maps.Keys(o.Set)), ", "), "what is offered")
+		allowed := append(slices.Clone(googleIdentity), asked...)
 		if more := slices.DeleteFunc(slices.Clone(granted), func(g string) bool { return slices.Contains(allowed, g) }); len(more) > 0 {
-			return Answer{}, fmt.Errorf("this Google sign-in opens more than %s (%s): sign in again with %s alone", services, strings.Join(more, " "), strings.Join(scopes, " "))
+			return Answer{}, &GoogleTooWide{More: more}
 		}
-		if !slices.ContainsFunc(granted, func(g string) bool { return slices.Contains(scopes, g) }) {
-			return Answer{}, fmt.Errorf("this Google sign-in does not open %s at all: sign in again with %s", services, strings.Join(scopes, " "))
+		var opens []string
+		for _, s := range GoogleServices {
+			if _, ok := o.Set[s.Key]; ok && !slices.ContainsFunc(s.Scopes, func(sc string) bool { return !slices.Contains(granted, sc) }) {
+				opens = append(opens, s.Key)
+			}
 		}
-		return Answer{Expires: &expires, Values: map[string]string{"token": token}}, nil
+		if len(opens) == 0 {
+			return Answer{}, fmt.Errorf("this Google sign-in opens none of %s whole: sign in again and tick %s", googleKeys(o.Set), googleKeys(o.Set))
+		}
+		a := Answer{Expires: &expires, Values: map[string]string{"token": token}}
+		if len(opens) < len(o.Set) {
+			a.Opens = opens
+		}
+		return a, nil
 	}
+}
+
+// googleKeys are the services of set, in the table's order, for a person to read.
+func googleKeys(set map[string]string) string {
+	var keys []string
+	for _, s := range GoogleServices {
+		if _, ok := set[s.Key]; ok {
+			keys = append(keys, s.Key)
+		}
+	}
+	return strings.Join(keys, ", ")
 }
 
 // googleRefresh trades an authorized_user file for an access token. The
 // request is made of bytes that are overwritten after it.
-func googleRefresh(ctx context.Context, file []byte) (string, time.Time, error) {
+func googleRefresh(ctx context.Context, file []byte, scopes []string) (string, time.Time, error) {
 	var raw struct {
 		ClientID     json.RawMessage `json:"client_id"`
 		ClientSecret json.RawMessage `json:"client_secret"`
@@ -181,14 +254,18 @@ func googleRefresh(ctx context.Context, file []byte) (string, time.Time, error) 
 	if err != nil || id == nil || secret == nil || refresh == nil {
 		return "", time.Time{}, errors.New("the Google sign-in is no authorized_user file with client_id, client_secret and refresh_token")
 	}
-	// Made large enough at once: growing would leave a copy behind.
-	body := make([]byte, 0, 3*(len(id)+len(secret)+len(refresh))+100)
+	// Made large enough at once: growing would leave a copy behind. A scope
+	// narrows the token to what is asked for, out of what the sign-in holds.
+	scope := []byte(strings.Join(scopes, " "))
+	body := make([]byte, 0, 3*(len(id)+len(secret)+len(refresh)+len(scope))+100)
 	body = append(body, "grant_type=refresh_token&client_id="...)
 	body = formEscape(body, id)
 	body = append(body, "&client_secret="...)
 	body = formEscape(body, secret)
 	body = append(body, "&refresh_token="...)
 	body = formEscape(body, refresh)
+	body = append(body, "&scope="...)
+	body = formEscape(body, scope)
 	defer clear(body)
 	out, status, err := googlePost(ctx, googleToken, body)
 	defer clear(out)
@@ -204,6 +281,8 @@ func googleRefresh(ctx context.Context, file []byte) (string, time.Time, error) 
 		return "", time.Time{}, fmt.Errorf("Google's answer to the sign-in cannot be read (%d)", status)
 	}
 	switch {
+	case got.Error == "invalid_scope":
+		return "", time.Time{}, errors.New("the Google sign-in on this computer does not hold all that this chat is offered (invalid_scope): sign in again and tick what you share, or share less")
 	case got.Error == "invalid_grant":
 		return "", time.Time{}, errors.New("Google refused the sign-in (invalid_grant): it was signed out or revoked; sign in to Google again on this computer")
 	case status != http.StatusOK || got.Error != "":

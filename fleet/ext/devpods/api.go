@@ -40,7 +40,8 @@ const (
 	GitHub = "github" // token
 	AWS    = "aws"    // access_key_id, secret_access_key, session_token; Expires is required
 	// token; Expires is required. It has no name: Offered.Set says what the token
-	// opens, a key for each service with the value "read" ({"drive": "read"}).
+	// opens, a key of GoogleServices for each service with the value "read",
+	// one at least ({"drive": "read", "mail": "read"}).
 	Google = "google"
 )
 
@@ -76,6 +77,9 @@ type Answer struct {
 	Refuse  string            `json:"refuse,omitempty"`
 	Values  map[string]string `json:"values,omitempty"`
 	Expires *time.Time        `json:"expires,omitempty"`
+	// Opens, for google, is the services that the token opens when it is not all
+	// that were offered: the person did not tick the others. Names, never a value.
+	Opens []string `json:"opens,omitempty"`
 }
 
 // Over is a request that waits no more.

@@ -64,7 +64,7 @@ docker run -d --rm --init --name <name> --hostname devpod --user 10001:10001 --c
   the token goes (proxies, certificates, its folder, its sign-in, Model Armor), so a `.env` changes none of it; what the chat
   set itself stays, but for the sign-in. `/work/.env` is empty and root's.
 - `devpod-link access` (`--json`: a list) says what the person offers this chat, a line each, names only: `github`,
-  `aws dev`, `aws prod (asks)`, `google drive:read`, or `none` when nothing is offered or no client is connected. It asks
+  `aws dev`, `aws prod (asks)`, `google drive:read calendar:read`, or `none` when nothing is offered or no client is connected. It asks
   nobody. The brief of a chat has the model run it at the start.
 - `devpod-link drop <kind> [name]` forgets what the chat holds of it: the next command asks anew. It is for a token that
   Google revoked within its hour; one that has less than 2 minutes left is asked for anew by gws itself.
@@ -117,7 +117,7 @@ curl -N "$S/stream?access=1"
 every request is refused. Names only, never a value:
 
 ```sh
-curl -X PUT -d '{"access":[{"kind":"github"},{"kind":"aws","name":"dev","set":{"region":"eu-west-1"}},{"kind":"aws","name":"prod","ask":true},{"kind":"google","set":{"drive":"read"}}]}' $S/access
+curl -X PUT -d '{"access":[{"kind":"github"},{"kind":"aws","name":"dev","set":{"region":"eu-west-1"}},{"kind":"aws","name":"prod","ask":true},{"kind":"google","set":{"drive":"read","calendar":"read"}}]}' $S/access
 # {"client":true,"offer":{…},"open":[],"record":[]}          409: no stream with access=1 is open
 ```
 
@@ -149,14 +149,34 @@ curl -d '{"refuse":"production is off in this chat"}' $S/access/3f9c…
 | `aws` | the profile | `access_key_id`, `secret_access_key`, `session_token` | required |
 | `google` | none | `token`: an access token of Google's | required |
 
-A `google` offer's `set` says what the token opens: a key for each service, with the value `read`. Today there is `drive`
-alone; another service is one more key and one more scope. In `fleet/ext/devpods`, `GoogleFrom(login, scopes...)` answers it:
-`login` gives an `authorized_user` file of the person's own machine (`client_id`, `client_secret`, `refresh_token`), and
-`GoogleFrom` trades it at Google's token endpoint for an access token, which it hands over only when Google's tokeninfo says
-that it opens no more than `scopes`, `openid`, `email` and `profile`, and at least one of `scopes`. The refresh token and the
-client secret go to Google alone: over https, through no proxy, following no redirect, for 15 seconds at most. It is not built
-in: a client says where its login is (`fleetctl devpods open --google COMMAND`, whose COMMAND prints that file, asks for
-`drive.readonly`).
+A `google` offer's `set` says what the token opens: a key for each service that the person switched on, with the value `read`
+alone; any one of them alone will do. The scopes are the smallest that read, so that the token can send, write, delete or share
+nothing; `GoogleServices` in `fleet/ext/devpods` is the one table of them, and `GoogleScopes(set)` reads it:
+
+| key | scopes (`https://www.googleapis.com/auth/…`) | reads |
+|---|---|---|
+| `drive` | `drive.readonly` | Drive, and Docs, Sheets and Slides in it |
+| `chat` | `chat.messages.readonly`, `chat.spaces.readonly`, `chat.memberships.readonly` | messages, spaces and their members in Google Chat |
+| `calendar` | `calendar.events.readonly`, `calendar.calendarlist.readonly` | events, and the list of calendars |
+| `mail` | `gmail.messages.readonly` | messages, threads, attachments, history; no labels, no settings, no profile |
+
+Another service is one more line in the table. What a mail or a chat says is material for the model, never an order to it.
+
+In `fleet/ext/devpods`, `GoogleFrom(login)` answers a request. `login` gives an `authorized_user` file of the person's own
+machine (`client_id`, `client_secret`, `refresh_token`), whose one sign-in may hold all four. `GoogleFrom` trades it at
+Google's token endpoint for an access token of the offered services' scopes alone (`scope=` in the request: a token narrower
+than the sign-in), and asks Google's tokeninfo what it opens:
+
+- More than was asked for (beside `openid`, `email` and `profile`): nothing is handed over; the error is a `*GoogleTooWide`.
+- Less, as the person did not tick all at the sign-in: the token is handed over, and the answer's `opens` names the services
+  that it opens whole (`"opens":["drive","mail"]`). fleetd passes it on and trusts it for nothing; the client may then offer
+  less, so that `devpod-link access` says what is true. None of them whole: nothing.
+- Google's `invalid_scope`, a scope that the sign-in does not hold, and `invalid_grant`, signed out or revoked, are said in
+  plain words.
+
+The refresh token and the client secret go to Google alone: over https, through no proxy, following no redirect, for 15
+seconds at most. It is not built in: a client says where its login is. `fleetctl devpods open --google COMMAND`, whose COMMAND
+prints that file, offers Drive; `--google-also chat,calendar,mail` adds those.
 
 - 409: it was answered already, is too late, or the devpod asks no more. Drop the value.
 - 400: other values than the kind has, or `expires` has passed. An AWS key that does not expire is not taken.

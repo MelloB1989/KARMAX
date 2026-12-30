@@ -450,9 +450,11 @@ func (c command) access(asJSON bool) error {
 		if o.Name != "" {
 			words = append(words, o.Name)
 		}
-		if access.Kinds[o.Kind].Shown {
-			for _, k := range slices.Sorted(maps.Keys(o.Set)) {
-				words = append(words, k+":"+o.Set[k])
+		if k := access.Kinds[o.Kind]; k.Shown {
+			for _, key := range k.Set { // in the kind's order
+				if v, ok := o.Set[key]; ok {
+					words = append(words, key+":"+v)
+				}
 			}
 		}
 		if o.Ask {

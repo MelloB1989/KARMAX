@@ -18,6 +18,7 @@ type Kind struct {
 	Expires bool     // an answer must say when its values expire
 	Set     []string // what an offer may tell the devpod about it
 	SetTo   []string // the only values that Set's keys may have; nil: any
+	SetSome bool     // every offer of it sets one key at least
 	Shown   bool     // its settings say what it opens, and so are part of its name to the model
 }
 
@@ -31,7 +32,7 @@ var Kinds = map[string]Kind{
 		Set:     []string{"region", "output"},
 	},
 	// A service more is one more key in Set, and its scope in the client.
-	devpods.Google: {Values: []string{"token"}, Expires: true, Set: []string{"drive"}, SetTo: []string{"read"}, Shown: true},
+	devpods.Google: {Values: []string{"token"}, Expires: true, Set: googleKeys(), SetTo: []string{"read"}, SetSome: true, Shown: true},
 }
 
 const (
@@ -48,6 +49,15 @@ var (
 	nameRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@/+-]{0,127}$`)
 	setRule  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
+
+// googleKeys are the services of devpods.GoogleServices, in its order, which
+// is the order in which `devpod-link access` shows them.
+func googleKeys() (keys []string) {
+	for _, s := range devpods.GoogleServices {
+		keys = append(keys, s.Key)
+	}
+	return keys
+}
 
 // CanBe says that there may be such an access at all, offered or not.
 func CanBe(kind, name string) bool {
@@ -72,6 +82,9 @@ func checkOffer(offer []devpods.Offered) error {
 			return fmt.Errorf("%w: entry %d is there twice", ErrBad, i+1)
 		}
 		seen[[2]string{o.Kind, o.Name}] = true
+		if k.SetSome && len(o.Set) == 0 {
+			return fmt.Errorf("%w: entry %d (%s) sets nothing", ErrBad, i+1, o.Kind)
+		}
 		for key, v := range o.Set {
 			if !slices.Contains(k.Set, key) || !setRule.MatchString(v) || k.SetTo != nil && !slices.Contains(k.SetTo, v) {
 				return fmt.Errorf("%w: entry %d (%s) sets what cannot be set", ErrBad, i+1, o.Kind)
