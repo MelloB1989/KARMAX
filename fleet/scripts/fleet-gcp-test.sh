@@ -824,6 +824,19 @@ for w in --wake ''; do
   out=$(FAKE_GCLOUD_FAIL_TYPES=e2-highmem-8 pod2 $w && echo came-back)
   has "pod-types-back${w}" "$out" "devpods-1 started on n2d-highmem-8"; has "pod-types-back${w}" "$out" "came-back"
 done
+# A type under 32 GB is never chosen for a devpods host, and fleet-gcp.md says what is said then.
+rm -f "$t/state-pod2/status"
+out=$(FAKE_MEM_MB=16384 pod2 2>&1; echo "rc=$?")
+has pod-types-small "$out" "fleet-gcp: n2d-highmem-8 has 16384 MB, under 32768 MB (FLEET_GCP_MIN_MEM_MB); skipping it"
+has pod-types-small "$out" "no capacity in asia-south1-a for any of: n2d-highmem-8 e2-highmem-8"; lacks pod-types-small "$out" "rc=0"
+doc=$(tr '\n' ' ' <"$here/fleet-gcp.md" | tr -s ' ')
+has doc-small "$doc" '"fleet-gcp: <type> has <n> MB, under 32768 MB (FLEET_GCP_MIN_MEM_MB); skipping it"'
+has doc-small "$doc" '"no capacity in <zone> for any of: <types>"'
+# the first devpods example is for 25, the larger host is confirmed and fleetd kept from new devpods first
+has doc-example "$doc" "--ssh-from <orchestrator egress>/32 --types n2d-highmem-8,e2-highmem-8 --devpods 25 --disk 170"
+has doc-larger "$doc" "Confirm the host: \`fleet-gcp ls --project <project>\` shows its name, role and zone"
+has doc-larger "$doc" "take \`host:\` out of \`devpods:\` in fleet.yaml and restart fleetd"
+
 # How long a wake takes when the first type has no room and the host never says it is ready: until
 # wake_secs from its own start, or the end of the start when that is later, then one poll and one
 # round of guest attributes. A start of 1 s for each gcloud start and set-machine-type stands in.
