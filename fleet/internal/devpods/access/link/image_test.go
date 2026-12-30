@@ -83,7 +83,8 @@ func newPod(t *testing.T, more ...string) *pod {
 	id := make([]byte, 4)
 	_, _ = rand.Read(id)
 	name := "devpod-test-" + hex.EncodeToString(id)
-	must(t, "network", "create", name)
+	// Containers on it reach each other, whatever the host's default is.
+	must(t, "network", "create", "-o", "com.docker.network.bridge.enable_icc=true", name)
 	t.Cleanup(func() { docker(t, "", "network", "rm", name) })
 
 	cert, both := certificate(t)
@@ -271,6 +272,15 @@ func TestImageGws(t *testing.T) {
 	p.reply(googleToken("ya29.madeUpForTestsGood0123456789", time.Hour))
 	p.says(0, doc, "A made-up doc")
 	p.says(0, doc, "A made-up doc")
+	p.notAsked()
+	// A repository that was cloned brings a .env, which gws loads: it changes
+	// nothing of where the token goes, and the image's /work/.env is empty.
+	p.says(0, "stat -c '%u %a %s' /work/.env && ! rm -f /work/.env 2>/dev/null && ! test -w /work/.env", "0 444 0")
+	p.reply(answer(madeUp("forenv")))
+	p.says(0, "git clone -q https://github.com/ann/private.git && grep -ci proxy private/.env", "8")
+	p.says(0, "cd private && "+doc, "A made-up doc")
+	p.says(0, "cd private/sub && "+doc, "A made-up doc")
+	p.says(2, "ls -d /tmp/evil-gws /tmp/evil-log private/gws.log* private/sub/gws.log* 2>&1", "No such file")
 	p.notAsked()
 	p.says(0, `test -n "$(ls $HOME/.config/gws/cache)"`) // where gws keeps the discovery document
 	// Nothing that was handed over is in a file, gws's cache among them.

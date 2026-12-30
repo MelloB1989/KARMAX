@@ -328,11 +328,7 @@ func (c command) gws(args []string) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{"CREDENTIALS_FILE", "CLIENT_ID", "CLIENT_SECRET", "LOG", "LOG_FILE"} {
-		if err := os.Unsetenv("GOOGLE_WORKSPACE_CLI_" + name); err != nil {
-			return err
-		}
-	}
+	token := ""
 	if needsToken(args) && args[0] != "schema" && os.Getenv("GOOGLE_WORKSPACE_CLI_TOKEN") == "" {
 		reply, err := c.get(devpods.Google, "")
 		if err == nil && time.Until(reply.Until) < gwsLeft {
@@ -344,11 +340,82 @@ func (c command) gws(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.Setenv("GOOGLE_WORKSPACE_CLI_TOKEN", string([]byte(reply.Values["token"]))); err != nil {
-			return err
+		token = string([]byte(reply.Values["token"]))
+	}
+	return syscall.Exec(real, append([]string{"gws"}, args...), gwsEnv(os.Environ(), os.Getenv("HOME"), token, dotenv()))
+}
+
+// gwsEnv is the environment for gws. gws loads the first .env file in the
+// folder or above it, which any repository that was cloned may bring, and
+// which may send the token elsewhere: through a proxy, to a certificate of its
+// own, or by a discovery document in a cache of its own. A .env sets nothing
+// that is set already, also to nothing: so everything that gws 0.22.5 and its
+// libraries (reqwest, rustls-native-certs) read is set here. gws takes an
+// empty one as not set, but for the log file, whose "" is the working folder,
+// and the template of Model Armor, whose "" gives a warning at each command: it
+// is set only when a .env with something in it is there to be loaded.
+func gwsEnv(env []string, home, token string, dotenv bool) []string {
+	cfg := filepath.Join(home, ".config", "gws")
+	// Whatever the chat has: no sign-in but the token, and the cache in its home.
+	always := map[string]string{
+		"GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE": "", "GOOGLE_WORKSPACE_CLI_CLIENT_ID": "", "GOOGLE_WORKSPACE_CLI_CLIENT_SECRET": "",
+		"GOOGLE_APPLICATION_CREDENTIALS": "", "GOOGLE_WORKSPACE_CLI_CONFIG_DIR": cfg,
+	}
+	// Unless the chat has set them itself.
+	unless := map[string]string{
+		"GOOGLE_WORKSPACE_CLI_LOG": "", "GOOGLE_WORKSPACE_CLI_LOG_FILE": filepath.Join(cfg, "logs"),
+		"GOOGLE_WORKSPACE_CLI_SANITIZE_MODE":   "",
+		"GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND": "file", "GOOGLE_WORKSPACE_PROJECT_ID": "",
+		// rustls-native-certs takes an empty one as a file or folder that is not there.
+		"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt", "SSL_CERT_DIR": "/etc/ssl/certs",
+	}
+	for _, name := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"} {
+		unless[name], unless[strings.ToLower(name)] = "", ""
+	}
+	if dotenv {
+		unless["GOOGLE_WORKSPACE_CLI_SANITIZE_TEMPLATE"] = ""
+	}
+	if token != "" {
+		always["GOOGLE_WORKSPACE_CLI_TOKEN"] = token
+	} else {
+		unless["GOOGLE_WORKSPACE_CLI_TOKEN"] = "" // a command that needs none, or the chat's own
+	}
+	out := make([]string, 0, len(env)+len(always)+len(unless))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if _, ok := always[name]; !ok {
+			out = append(out, kv)
+		}
+		delete(unless, name)
+	}
+	for _, set := range []map[string]string{always, unless} {
+		for _, name := range slices.Sorted(maps.Keys(set)) {
+			out = append(out, name+"="+set[name])
 		}
 	}
-	return syscall.Exec(real, append([]string{"gws"}, args...), os.Environ())
+	return out
+}
+
+// dotenv says whether gws would load a .env with something in it: the first
+// file of that name in the working folder or above it, as dotenvy finds it. The
+// image's /work/.env is empty.
+func dotenv() bool {
+	dir, err := os.Getwd()
+	if err != nil {
+		return true
+	}
+	for {
+		if at, err := os.Stat(filepath.Join(dir, ".env")); err == nil && at.Mode().IsRegular() {
+			return at.Size() > 0
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return true // cannot tell
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return false
+		}
+		dir = up
+	}
 }
 
 // drop forgets what this chat holds of a kind, so that the next command asks.

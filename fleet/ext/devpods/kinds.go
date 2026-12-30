@@ -113,6 +113,9 @@ func (c *capped) Write(p []byte) (int, error) {
 	if c.b.Len()+len(p) > mostOut {
 		return 0, errors.New("too much output")
 	}
+	if c.b.Cap() == 0 {
+		c.b.Grow(mostOut) // at once: growing would leave a copy behind
+	}
 	return c.b.Write(p)
 }
 
@@ -208,7 +211,8 @@ func googleRefresh(ctx context.Context, file []byte) (string, time.Time, error) 
 	case got.AccessToken == "" || got.ExpiresIn <= 0:
 		return "", time.Time{}, errors.New("Google gave no access token that expires")
 	}
-	return got.AccessToken, time.Now().Add(min(time.Duration(got.ExpiresIn)*time.Second, MostHeld)), nil
+	// Capped before it is multiplied, which a very large one would overflow.
+	return got.AccessToken, time.Now().Add(time.Duration(min(got.ExpiresIn, int64(MostHeld/time.Second))) * time.Second), nil
 }
 
 // googleScopes is what Google says that a token opens.
@@ -256,7 +260,10 @@ func googlePost(ctx context.Context, address string, body []byte) ([]byte, int, 
 	if resp.StatusCode/100 == 3 {
 		return nil, resp.StatusCode, fmt.Errorf("Google answered with a redirect (%d), which is not followed", resp.StatusCode)
 	}
-	out, err := io.ReadAll(io.LimitReader(resp.Body, mostOut))
+	// Room for all of it at once: growing would leave a copy of the token behind.
+	read := bytes.NewBuffer(make([]byte, 0, mostOut+bytes.MinRead))
+	_, err = read.ReadFrom(io.LimitReader(resp.Body, mostOut))
+	out := read.Bytes()
 	if err != nil {
 		return nil, resp.StatusCode, errors.New("Google's answer broke off: is this computer offline?")
 	}
