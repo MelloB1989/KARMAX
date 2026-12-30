@@ -70,8 +70,11 @@ func TestTmuxKeysGiveNoShellWithoutTheRight(t *testing.T) {
 	var want strings.Builder
 	for _, k := range keys {
 		s.send([]byte(k))
-		want.WriteString(k)
+		want.WriteString(string(tmuxsOwn([]byte(k))))
 		time.Sleep(150 * time.Millisecond)
+	}
+	if !strings.Contains(want.String(), "\x02c") || strings.Contains(want.String(), "[<2") {
+		t.Fatalf("want %q", want.String())
 	}
 	deadline = time.Now().Add(10 * time.Second)
 	for {
@@ -151,5 +154,21 @@ func TestASecondWindowCutsOffWithoutTheRight(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(typed); len(b) > 1 {
 		t.Errorf("Claude Code read %q", b)
+	}
+}
+
+// What the caller's terminal sends for the tmux client (mouse, focus, answers to its questions) is no key for
+// Claude Code; keys, Escape and a bracketed paste are.
+func TestTmuxsOwnBytes(t *testing.T) {
+	for in, want := range map[string]string{
+		"abc\r": "abc\r", "\x1b": "\x1b", "\x1b[A\x1bOB": "\x1b[A\x1bOB", "\x1b[200~hi\x1b[201~": "\x1b[200~hi\x1b[201~",
+		"\x02c": "\x02c", "\x1b[3~": "\x1b[3~", "\x1b[1;5D": "\x1b[1;5D",
+		"a\x1b[<0;10;5Mb\x1b[<0;10;5m": "ab", "\x1b[M\"**x": "x", "\x1b[I\x1b[Ox": "x",
+		"\x1b[?1;2c\x1b[>0;95;0cq": "q", "\x1b]11;rgb:0000/0000/0000\x1b\\z": "z", "\x1b]10;rgb:ffff/ffff/ffff\x07z": "z",
+		"\x1bP>|xterm(390)\x1b\\z": "z", "\x1b[?2004;1$y": "", "\x1b[<0;1": "", "\x1b]11;rgb": "",
+	} {
+		if got := string(tmuxsOwn([]byte(in))); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }

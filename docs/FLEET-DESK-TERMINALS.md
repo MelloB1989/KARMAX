@@ -32,7 +32,8 @@ A caller without the right to terminals who types into a Claude Code session nev
 client of their own to type into: theirs is attached read-only (it sizes the window as a typist's
 does), and each of their writes goes, in order and after the look at the pane, as literal bytes into
 the session's one pane by its id (`tmux send-keys -H`). tmux's prefix key, its command prompt, a new
-window, a split and the mouse menu are therefore bytes for Claude Code, not tmux's. A session with
+window and a split are therefore bytes for Claude Code, not tmux's; the mouse (no menu, no
+scrolling), focus events and the terminal's answers to the client's questions are dropped. A session with
 another window or pane than its Claude Code's is refused them, and cut off when one appears. A
 caller with the right keeps the real client.
 - `desk.terminals: false`: a Claude Code session started from then on has no shell after Claude Code.

@@ -455,7 +455,7 @@ func whileNoTerminal(ctx context.Context, r *http.Request, ops Ops, d DeskOps, n
 	if typing {
 		send = func(b []byte) error {
 			err := keys()
-			if err == nil {
+			if b = tmuxsOwn(b); err == nil && len(b) > 0 {
 				if err = into(b); err != nil {
 					err = refused(err)
 				}
@@ -493,4 +493,60 @@ func whileNoTerminal(ctx context.Context, r *http.Request, ops Ops, d DeskOps, n
 		}
 	}()
 	return ctx, cancel, send, nil
+}
+
+// tmuxsOwn is b without what the caller's terminal sends for the tmux client
+// rather than for the program in the pane: its mouse (SGR and X10), focus
+// events, and its answers to the client's questions (CSI with a private
+// marker ? > = <, OSC and DCS strings). Typed round the client
+// (whileNoTerminal), these would reach Claude Code as keys. A sequence cut
+// at the end of b is dropped with it; a lone ESC (the Escape key) stays.
+func tmuxsOwn(b []byte) []byte {
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); {
+		if b[i] != 0x1b || i+1 >= len(b) {
+			out = append(out, b[i])
+			i++
+			continue
+		}
+		switch b[i+1] {
+		case '[':
+			j := i + 2
+			if j < len(b) && b[j] == 'M' { // X10 mouse: three bytes follow
+				i = min(j+4, len(b))
+				continue
+			}
+			if j < len(b) && (b[j] == 'I' || b[j] == 'O') { // focus in, out
+				i = j + 1
+				continue
+			}
+			private := j < len(b) && strings.IndexByte("?>=<", b[j]) >= 0
+			for j < len(b) && (b[j] < 0x40 || b[j] > 0x7e) { // parameters and intermediates
+				j++
+			}
+			if private || j >= len(b) {
+				i = min(j+1, len(b))
+				continue
+			}
+			out = append(out, b[i:j+1]...)
+			i = j + 1
+		case ']', 'P', '_', '^': // OSC, DCS, APC, PM: up to BEL or ST
+			j := i + 2
+			for j < len(b) && b[j] != 0x07 && !(b[j] == 0x1b && j+1 < len(b) && b[j+1] == '\\') {
+				j++
+			}
+			switch {
+			case j >= len(b):
+				i = j
+			case b[j] == 0x07:
+				i = j + 1
+			default:
+				i = j + 2
+			}
+		default:
+			out = append(out, b[i])
+			i++
+		}
+	}
+	return out
 }
