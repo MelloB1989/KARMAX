@@ -76,3 +76,59 @@ func TestAdoptStuckLogin(t *testing.T) {
 		t.Fatal("the login of a devpod taken on has no time limit")
 	}
 }
+
+// refusing is oneMachine whose ssh refuses an exec into one devpod.
+type refusing struct {
+	*oneMachine
+	refuse string // a container
+}
+
+func (d *refusing) Run(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+	if d.refuse != "" && strings.Contains(strings.Join(argv, " "), " exec ") && strings.Contains(strings.Join(argv, " "), d.refuse) {
+		return nil, errorString("ssh: connect to host 192.0.2.10 port 22: Connection refused")
+	}
+	return d.oneMachine.Run(ctx, argv, stdin)
+}
+
+func (d *refusing) Stream(ctx context.Context, argv []string, stdin io.Reader, stdout io.Writer) (target.Result, error) {
+	return d.oneMachine.Stream(ctx, argv, stdin, stdout)
+}
+
+type errorString string
+
+func (e errorString) Error() string { return string(e) }
+
+// A devpod that runs and does not answer an exec is not known to be a stray: it stays until one is sure.
+func TestAdoptUnknownKeeps(t *testing.T) {
+	d := &refusing{oneMachine: newOneMachine(), refuse: name("p2")}
+	d.runs[name("p1")], d.marks[name("p1")] = "p1", "a1"
+	d.runs[name("p2")], d.marks[name("p2")] = "p2", "a1"
+	m := adoptRig(t, d)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.sync(ctx)
+	if _, ok := d.runs[name("p2")]; !ok {
+		t.Fatal("a devpod that did not answer was destroyed")
+	}
+	d.refuse = ""
+	m.sync(ctx)
+	m.mu.Lock()
+	got := m.pods["p2"] != nil && m.pods["p1"] != nil
+	m.mu.Unlock()
+	if !got {
+		t.Fatal("once they answer, both are taken on")
+	}
+	// A definite answer: one that is not marked is half made, and goes.
+	d.runs[name("p3")] = "p3"
+	m.sync(ctx)
+	if _, ok := d.runs[name("p3")]; ok {
+		t.Error("a devpod that nobody asked for and that has no mark stays")
+	}
+	m.mu.Lock()
+	for _, p := range m.pods {
+		if p.stop != nil {
+			p.stop()
+		}
+	}
+	m.mu.Unlock()
+}

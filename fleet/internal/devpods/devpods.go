@@ -711,11 +711,11 @@ func (m *Manager) adopt(ctx context.Context) error {
 		if err == nil && is.account != "" {
 			is.chats, err = m.inside(ctx, owner)
 		}
+		// Definite: its mark and chats read, an empty mark (half made), or docker saying it is not
+		// there or not running. Anything else (ssh refused, a timeout, the machine away) is unknown,
+		// and an unknown devpod is never taken for a stray: nothing is adopted, the next sync asks again.
 		if err != nil && !noPod(err) {
-			if _, lerr := m.list(ctx); lerr != nil {
-				return lerr // the machine is away: nothing is known
-			}
-			m.Log("devpod of %s: nothing can be run in it: %v", owner, err)
+			return fmt.Errorf("devpod of %s does not answer: %w", owner, err)
 		}
 		if err == nil && is.account != "" { // else half made, or broken: sync removes it, and it is gone
 			on[owner] = is
