@@ -213,7 +213,7 @@ func (s *Server) handleMemoryGraph(w http.ResponseWriter, r *http.Request) {
 	if g, ok := s.storeGraph(ctx, ns); ok {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"nodes": g.Nodes, "links": g.Links,
-			"total": g.Total, "shown": len(g.Nodes), "capped": g.Truncated,
+			"total": g.Total, "shown": len(g.Nodes), "capped": g.Truncated, "left_out": g.LeftOut,
 		})
 		return
 	}
@@ -243,9 +243,10 @@ func (s *Server) handleMemoryGraph(w http.ResponseWriter, r *http.Request) {
 		"links": links,
 		// The true memory size, so the app shows real growth even though the
 		// graph renders at most graphNodeLimit nodes.
-		"total":  total,
-		"shown":  len(nodes),
-		"capped": total > len(nodes),
+		"total":    total,
+		"shown":    len(nodes),
+		"capped":   total > len(nodes),
+		"left_out": max(0, total-len(nodes)),
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -243,7 +244,8 @@ func TestGraphSubjects(t *testing.T) {
 	}
 }
 
-// What the store's own tagging adds is a guess, and no subject.
+// What the store's own tagging adds is a guess, and no subject: such a node is
+// drawn under its folder.
 func TestGraphSubjectComesFromTheCallersTags(t *testing.T) {
 	l := &datedLoom{docs: []loomDoc{
 		{path: "facts/context/guessed.md", created: may(1), updated: may(1)},
@@ -251,8 +253,8 @@ func TestGraphSubjectComesFromTheCallersTags(t *testing.T) {
 	}}
 	m, _ := managerWithGitLoom(t, fakeGitLoom(t, l.handle).URL)
 	nodes := nodesOf(t, m)
-	if n := nodes["facts/context/guessed.md"]; n.Subject != "" || n.At == "" {
-		t.Errorf("a date without a subject: %+v", n)
+	if n := nodes["facts/context/guessed.md"]; n.Subject != "context" || n.At == "" {
+		t.Errorf("a date and the folder for a subject: %+v", n)
 	}
 	if n := nodes["facts/context/fern.md"]; n.Subject != "fern" {
 		t.Errorf("its own tag: %+v", n)
@@ -278,7 +280,7 @@ func TestTheGraphComesWithoutDates(t *testing.T) {
 			if took := time.Since(began); took > 5*time.Second {
 				t.Errorf("held up for %v", took)
 			}
-			if n != (GraphNode{ID: doc.path, Title: "Ada", Content: doc.summary, Category: "facts", Subject: "ada"}) {
+			if !reflect.DeepEqual(n, GraphNode{ID: doc.path, Title: "Ada", Content: doc.summary, Category: "facts", Subject: "ada"}) {
 				t.Errorf("the node is %+v", n)
 			}
 			if ok, _ := m.remote.status(); !ok {

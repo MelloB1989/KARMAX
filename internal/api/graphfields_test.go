@@ -13,9 +13,9 @@ import (
 	"go.uber.org/zap"
 )
 
-var newFields = regexp.MustCompile(`"(at|subject)":"[^"]*",?`)
+var newFields = regexp.MustCompile(`"(at|subject)":"[^"]*",?|"left_out":\d+,?|"tags":\[[^\]]*\],?`)
 
-// asBefore is an answer without the two fields an older app does not know.
+// asBefore is an answer without the fields an older app does not know.
 func asBefore(body string) string {
 	return strings.ReplaceAll(newFields.ReplaceAllString(strings.TrimSpace(body), ""), ",}", "}")
 }
@@ -55,8 +55,8 @@ func TestTheStoresGraphKeepsItsShape(t *testing.T) {
 	srv := graphServer(t)
 	srv.mem.UseGitLoom(memory.GitLoomConfig{APIKey: "k", BaseURL: loom.URL, Namespace: "ns", PrimaryLocal: srv.defaultNamespace()})
 
-	const nodes = `"nodes":[{"id":"facts/projects/atlas.md","title":"atlas","content":"atlas","category":"facts"},` +
-		`{"id":"facts/people/ada.md","title":"Ada","content":"Ada keeps bees.","category":"facts"}]`
+	const nodes = `"nodes":[{"id":"facts/people/ada.md","title":"Ada","content":"Ada keeps bees.","category":"facts"},` +
+		`{"id":"facts/projects/atlas.md","title":"atlas","content":"atlas","category":"facts"}]`
 	const links = `"links":[{"from":"facts/people/ada.md","to":"facts/projects/atlas.md","relation":"works on"}]`
 	for name, c := range map[string]struct {
 		h    http.HandlerFunc
