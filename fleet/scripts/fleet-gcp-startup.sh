@@ -40,8 +40,10 @@ cache_dir=$(md fleet-cache-dir)
 job_root=$(md fleet-job-root)
 idle_stop=$(md fleet-idle-stop)
 ssh_key=$(md fleet-ssh-key)
+devpods=$(md fleet-devpods) # how many devpods this host is for; none: not checked
 
 case $role in runner | build | devpods) ;; *) die "fleet-role is runner, build or devpods, not '$role'" ;; esac
+[[ $devpods =~ ^([1-9][0-9]{0,2})?$ ]] || die "fleet-devpods is a number from 1 to 999, not '$devpods'"
 [[ $uid =~ ^[0-9]+$ && $uid -ge 1000 ]] || die "fleet-uid must be a number of 1000 or more"
 [[ $gid =~ ^[0-9]+$ && $gid -ge 1000 ]] || die "fleet-gid must be a number of 1000 or more"
 for u in "$user" "$agent" "$git_user"; do
@@ -84,6 +86,10 @@ devpod_disk() {
   install -d -o root -g root -m 0710 "$dir"
   # By its unit: with nofail nothing waits for it at boot, and a second mount beside that one fails.
   systemctl start var-lib-docker.mount
+  # At every start: the file was made once, as large as the disk was then, and does not grow with it.
+  gb=$(df --output=size -BG "$dir" | tail -n 1 | tr -dc 0-9)
+  [ -z "$devpods" ] || [ "${gb:-0}" -ge $((devpods * 5 + 15)) ] ||
+    note "docker's disk has ${gb} GB, and $devpods devpods of 5 GB with the image and its build need $((devpods * 5 + 15)) GB: a devpod that cannot write fails; a larger disk alone does not help, see fleet-gcp.md, A larger devpods host"
 }
 
 # What a restart in the middle of an install left half done is finished first: apt does nothing

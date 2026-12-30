@@ -64,6 +64,14 @@ has devpods "$out" "--metadata fleet-role=devpods,"
 has devpods "$out" "fleet-idle-stop=1800"
 lacks devpods "$out" "SPOT"
 lacks devpods "$out" "fleet-job-root"
+lacks devpods "$out" "fleet-devpods="
+# --devpods N: up refuses a disk too small for N, and the startup script gets N
+fails_with devpods-disk "--disk 150 is too small for 25 devpods: each may fill 5 GB, and the image, its build and the system need 45 GB more; give --disk 170 or more" \
+  up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 25 --disk 150
+has devpods-25 "$(fg up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 25 --disk 170 2>&1)" "fleet-devpods=25,"
+fails_with devpods-runner "--devpods N is for a devpods host" up runner runner-1 --dry-run --ssh-key "$t/key.pub" --devpods 25
+fails_with devpods-nan "--devpods N is for a devpods host, N from 1 to 999" up devpods devpods-1 --dry-run --ssh-key "$t/key.pub" --devpods 0
+has startup-devpods "$(cat "$here/fleet-gcp-startup.sh")" "die \"fleet-devpods is a number from 1 to 999"
 out=$(fg ssh-config devpods-1 --dry-run --role devpods --project example-proj 2>&1)
 has devpods-config "$out" "wake: [fleet-gcp, start, devpods-1, --zone, asia-south1-a, --project, example-proj, --wake]"
 has devpods-config "$out" 'host_key: "ssh-ed25519 AAAA<HOST_KEY>"'
@@ -155,7 +163,7 @@ case "$*" in
     cur=$(cat "$FAKE_STATE/type" 2>/dev/null || echo "${FAKE_TYPE:-c2d-standard-8}")
     printf '%s|%s|%s|%s|%s|%s\n' "$st" "${FAKE_LABEL_TYPES-}" "${FAKE_LABEL_PREFERRED-}" "$cur" \
       "$(cat "$FAKE_STATE/prov" 2>/dev/null || echo SPOT)" "$(cat "$FAKE_STATE/ondemand" 2>/dev/null)" ;;
-  *"instances set-machine-type"*) echo "$*" | sed 's/.*--machine-type \([^ ]*\).*/\1/' >"$FAKE_STATE/type" ;;
+  *"instances set-machine-type"*) sleep "${FAKE_SLOW:-0}"; echo "$*" | sed 's/.*--machine-type \([^ ]*\).*/\1/' >"$FAKE_STATE/type" ;;
   *"instances set-scheduling"*) echo "$*" | sed 's/.*--provisioning-model \([A-Z]*\).*/\1/' >"$FAKE_STATE/prov" ;;
   *"instances update"*"--update-labels fleet-ondemand=true"*) echo true >"$FAKE_STATE/ondemand" ;;
   *"instances update"*"--remove-labels fleet-ondemand"*) : >"$FAKE_STATE/ondemand" ;;
@@ -169,6 +177,7 @@ case "$*" in
     esac ;;
   *"instances stop"*) echo TERMINATED >"$FAKE_STATE/status" ;;
   *"instances start"*)
+    sleep "${FAKE_SLOW:-0}"
     t=$(cat "$FAKE_STATE/type" 2>/dev/null || echo "${FAKE_TYPE:-c2d-standard-8}")
     if [ -n "${FAKE_FAIL_OTHER-}" ]; then echo "ERROR: (gcloud.compute.instances.start) $FAKE_FAIL_OTHER" >&2; exit 1; fi
     case ",${FAKE_GCLOUD_FAIL_TYPES-}," in *",$t,"*)
@@ -591,7 +600,7 @@ pod_run() ( # pod_run FUNCTION: its output, then "done" if it came to its end; $
   set -eEuo pipefail
   export POD=$pod PATH="$pod/bin:$PATH"
   : >"$pod/log"
-  md_url=http://192.0.2.1 user=fleet idle_stop=1800 role=${POD_ROLE:-devpods} docker_major=28
+  md_url=http://192.0.2.1 user=fleet idle_stop=1800 role=${POD_ROLE:-devpods} docker_major=28 devpods=${POD_DEVPODS-}
   die() { echo "die: $*"; exit 1; }
   log() { echo "log: $*"; }
   note() { log "$@"; }
@@ -619,6 +628,11 @@ has pod-disk-restart "$(cat "$pod/log")" "fallocate -l 70G"
 mv "$pod/lib/docker.xfs" "$pod/lib/kept"; mkdir "$pod/lib/docker/overlay2"
 has pod-disk-old-docker "$(pod_run devpod_disk 2>&1)" "die: docker has data in"
 rmdir "$pod/lib/docker/overlay2"; mv "$pod/lib/kept" "$pod/lib/docker.xfs"
+# at every start: docker's disk (90 GB here) is checked against the devpods the host is for
+has pod-disk-25 "$(POD_DEVPODS=25 pod_run devpod_disk 2>&1)" "docker's disk has 90 GB, and 25 devpods of 5 GB with the image and its build need 140 GB"
+has pod-disk-25 "$(POD_DEVPODS=25 pod_run devpod_disk 2>&1)" "done"
+lacks pod-disk-15 "$(POD_DEVPODS=15 pod_run devpod_disk 2>&1)" "docker's disk has"
+lacks pod-disk-none "$(pod_run devpod_disk 2>&1)" "docker's disk has"
 
 # devpod_net: the unit, the script it installs, and a second start that changes nothing
 POD_FAIL="is-active --quiet fleet-devpod-net"; export POD_FAIL
@@ -784,6 +798,33 @@ lacks pod-start-denied "$(cat "$t/live.log")" "instances start"
 : >"$t/live.log"
 FAKE_STATE=$t/state-pod FAKE_ROLE=build FAKE_STATUS=TERMINATED live start build-1 >/dev/null
 lacks start-build-no-wait "$(cat "$t/live.log")" "fleet/ready"
+
+# A stopped devpods host moves between its two types at a start, with --wake too: the preferred type
+# first each time, the other when it has no room, and back once it has.
+mkdir -p "$t/state-pod2"
+pod2() { FAKE_STATE=$t/state-pod2 FAKE_ROLE=devpods FAKE_LABEL_TYPES=n2d-highmem-8_e2-highmem-8 FAKE_LABEL_PREFERRED=n2d-highmem-8 \
+  FAKE_STATUS=TERMINATED FAKE_AT=${FAKE_AT-2026-01-02T03:04:25} FAKE_READY=ok FLEET_GCP_POLL=${FLEET_GCP_POLL-0} live start devpods-1 "$@"; }
+echo n2d-highmem-8 >"$t/state-pod2/type"
+for w in --wake ''; do
+  rm -f "$t/state-pod2/status"
+  out=$(FAKE_GCLOUD_FAIL_TYPES=n2d-highmem-8 pod2 $w && echo came-back)
+  has "pod-types-away${w}" "$out" "no capacity for n2d-highmem-8"; has "pod-types-away${w}" "$out" "devpods-1 started on e2-highmem-8"
+  has "pod-types-away${w}" "$out" "came-back"
+  rm -f "$t/state-pod2/status"
+  out=$(FAKE_GCLOUD_FAIL_TYPES=e2-highmem-8 pod2 $w && echo came-back)
+  has "pod-types-back${w}" "$out" "devpods-1 started on n2d-highmem-8"; has "pod-types-back${w}" "$out" "came-back"
+done
+# How long a wake takes when the first type has no room and the host never says it is ready: until
+# wake_secs from its own start, or the end of the start when that is later, then one poll and one
+# round of guest attributes. A start of 1 s for each gcloud start and set-machine-type stands in.
+for slow in 0 1; do
+  rm -f "$t/state-pod2/status"; echo n2d-highmem-8 >"$t/state-pod2/type"
+  began=$SECONDS
+  out=$(FAKE_SLOW=$slow FAKE_AT='' FLEET_GCP_POLL=1 FLEET_GCP_WAKE_WAIT=2 FAKE_GCLOUD_FAIL_TYPES=n2d-highmem-8 pod2 --wake && echo came-back)
+  took=$((SECONDS - began)) most=$((2 + 3 * slow + 1 + 1))
+  has "pod-wake-time-$slow" "$out" "still starting"; has "pod-wake-time-$slow" "$out" "came-back"
+  if [ "$took" -le "$most" ]; then echo "ok   pod-wake-time-$slow: ${took}s, at most ${most}s"; else echo "FAIL pod-wake-time-$slow: ${took}s, over ${most}s"; fails=$((fails + 1)); fi
+done
 
 # the startup script's idle-stop and docker pin are checked for in its text
 for pat in "pgrep -x 'buildctl|docker-buildx|buildkitd'" "/run/fleet-build.lock" "pgrep -f '^sshd: \$user@'" "docker_major=28" "docker-ce=\$ver" "apt-mark hold"; do

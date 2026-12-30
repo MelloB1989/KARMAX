@@ -9,7 +9,7 @@
 #                              [--ssh-from CIDR[,CIDR]] [--ssh-from-add CIDR[,CIDR]] [--ssh-key FILE] [--uid N] [--gid N]
 #                              [--ssh-user fleet] [--agent-user agent] [--code-user fleet-git]
 #                              [--mirror-dir /srv/fleet/mirror] [--code DIR] [--home DIR] [--ephemeral-ip]
-#                              [--identity FILE | --restart, for a running VM]
+#                              [--identity FILE | --restart, for a running VM] [--devpods N, a devpods host]
 #   fleet-gcp reconfigure NAME --identity FILE | --restart
 #   fleet-gcp hostkey NAME
 #   fleet-gcp down NAME [--yes]
@@ -57,6 +57,7 @@ type=${FLEET_GCP_TYPE:-c2d-standard-8} type_given=${FLEET_GCP_TYPE:+1} types='' 
 disk=200 spot=0 idle='' yes=0 ssh_from='' ssh_add='' ssh_key='' user=fleet identity=''
 agent_user=agent code_user=fleet-git mirror_dir=/srv/fleet/mirror restart=0
 uid='' gid='' code='' home='' want_role='' ephemeral=0
+devpods='' # how many devpods a devpods host is for: up checks --disk, the startup script docker's disk
 wait_secs=${FLEET_GCP_WAIT:-600}
 wake=0 # start --wake: fleetd ends its wake command after 2 minutes, and then asks docker itself
 wake_secs=${FLEET_GCP_WAKE_WAIT:-100} # from the command's own start
@@ -121,6 +122,7 @@ while [ $# -gt 0 ]; do
     --identity) identity=${2:?}; shift 2 ;;
     --role) want_role=${2:?}; shift 2 ;;
     --ephemeral-ip) ephemeral=1; shift ;;
+    --devpods) devpods=${2:?}; shift 2 ;;
     --yes) yes=1; shift ;;
     *) use ;;
   esac
@@ -409,6 +411,14 @@ up)
   meta+=",fleet-mirror-dir=$mirror_dir,fleet-code=$code,fleet-home=$home,fleet-idle-stop=$idle_s"
   meta+=",enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE"
   [ "$role" != build ] || meta+=",fleet-cache-dir=/var/cache/fleet-deps,fleet-job-root=/var/tmp/fleet-jobs"
+  if [ -n "$devpods" ]; then
+    [ "$role" = devpods ] && [[ $devpods =~ ^[1-9][0-9]{0,2}$ ]] || die "--devpods N is for a devpods host, N from 1 to 999"
+    # Each devpod may fill 5 GB; the image, a build of it and the old image that devpods still run on
+    # take some 15 GB more, and the system and xfs itself 30 GB beside them (see fleet-gcp.md).
+    [ "$disk" -ge $((devpods * 5 + 45)) ] ||
+      die "--disk $disk is too small for $devpods devpods: each may fill 5 GB, and the image, its build and the system need 45 GB more; give --disk $((devpods * 5 + 45)) or more"
+    meta+=",fleet-devpods=$devpods"
+  fi
   meta+=",fleet-config-id=$config_id"
   files="startup-script=$startup,fleet-ssh-key=$ssh_key"
   if [ -n "$exists" ] && [ "$dry" = 0 ]; then
