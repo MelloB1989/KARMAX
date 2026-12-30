@@ -107,19 +107,26 @@ type fake struct {
 	methods map[string][]method
 	proxy   *httptest.Server
 
+	real   map[string]string // "drive_v3" → "www.googleapis.com/drive/v3/", where Google has it
+	inner  *http.Server      // serves the tunnels it intercepts
+	conns  *connListener
+	caFile string // the made-up authority, for SSL_CERT_FILE
+
 	mu      sync.Mutex
 	hits    []hit
 	tunnels []string // CONNECT requests to a host that is not ours: refused
 }
 
 func newFake(t *testing.T, discovery map[string][]byte) *fake {
-	f := &fake{t: t, apis: map[string]*httptest.Server{}, methods: map[string][]method{}}
+	f := &fake{t: t, apis: map[string]*httptest.Server{}, methods: map[string][]method{}, real: map[string]string{}}
 	for name, doc := range discovery {
 		var d map[string]any
 		if err := json.Unmarshal(doc, &d); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		sp, _ := d["servicePath"].(string)
+		root, _ := d["rootUrl"].(string)
+		f.real[name] = strings.TrimPrefix(root, "https://") + sp
 		var ms []method
 		collect(d, sp, &ms)
 		sort.Slice(ms, func(i, j int) bool { return ms[i].literal > ms[j].literal })
@@ -132,6 +139,7 @@ func newFake(t *testing.T, discovery map[string][]byte) *fake {
 	}
 	f.proxy = httptest.NewServer(http.HandlerFunc(f.serveProxy))
 	t.Cleanup(f.proxy.Close)
+	f.startInner(t)
 	return f
 }
 
@@ -147,7 +155,15 @@ func collect(node map[string]any, servicePath string, out *[]method) {
 			for _, s := range asList(m["scopes"]) {
 				scopes = append(scopes, s.(string))
 			}
-			re, lit := pathRegexp(servicePath + p)
+			patterns := map[string]string{}
+			if ps, ok := m["parameters"].(map[string]any); ok {
+				for name, v := range ps {
+					if pat, ok := v.(map[string]any)["pattern"].(string); ok {
+						patterns[name] = pat
+					}
+				}
+			}
+			re, lit := pathRegexp(servicePath+p, patterns)
 			*out = append(*out, method{ID: m["id"].(string), HTTP: m["httpMethod"].(string), re: re, literal: lit, Scopes: scopes})
 		}
 	}
@@ -160,17 +176,22 @@ func collect(node map[string]any, servicePath string, out *[]method) {
 
 func asList(v any) []any { l, _ := v.([]any); return l }
 
-var param = regexp.MustCompile(`\{(\+?)[^}]+\}`)
+var param = regexp.MustCompile(`\{(\+?)([^}]+)\}`)
 
 // pathRegexp turns "v4/spreadsheets/{spreadsheetId}/values/{range}" into a
-// regexp: {x} is one segment, {+x} may hold slashes.
-func pathRegexp(p string) (*regexp.Regexp, int) {
+// regexp: {x} is one segment, {+x} may hold slashes. Chat has many methods on
+// the one path v1/{+name}; the pattern of the parameter in the discovery
+// document (^spaces/[^/]+/messages/[^/]+$) tells them apart, as at Google.
+func pathRegexp(p string, patterns map[string]string) (*regexp.Regexp, int) {
 	var b strings.Builder
 	lit, last := 0, 0
 	for _, m := range param.FindAllStringSubmatchIndex(p, -1) {
 		b.WriteString(regexp.QuoteMeta(p[last:m[0]]))
 		lit += m[0] - last
-		if m[3] > m[2] {
+		pat := strings.TrimSuffix(strings.TrimPrefix(patterns[p[m[4]:m[5]]], "^"), "$")
+		if m[3] > m[2] && pat != "" && !strings.Contains(pat, "(") {
+			b.WriteString(`(` + pat + `)`)
+		} else if m[3] > m[2] {
 			b.WriteString(`(.+)`)
 		} else {
 			b.WriteString(`([^/]+)`)
@@ -216,10 +237,16 @@ func (f *fake) Tunnels() []string {
 	return append([]string(nil), f.tunnels...)
 }
 
-// serveProxy is gws's HTTPS_PROXY. Plain requests for our own servers pass;
-// a tunnel to anything else (Google itself) is written down and refused, so a
-// URL that gws did not take from the discovery documents never leaves.
+// serveProxy is gws's HTTPS_PROXY. Plain requests for our own servers pass.
+// A tunnel to a Google host of one of our APIs ends here, in TLS with the
+// made-up authority gws trusts by SSL_CERT_FILE: the helpers that build
+// their own URLs (gmail +triage, calendar +agenda) then reach the made-up
+// Google too. A tunnel to anything else is written down and refused, so
+// nothing ever leaves.
 func (f *fake) serveProxy(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodConnect && f.intercept(w, r) {
+		return
+	}
 	if r.Method == http.MethodConnect {
 		f.mu.Lock()
 		f.tunnels = append(f.tunnels, r.Host)
@@ -251,7 +278,7 @@ func (f *fake) serve(api string, w http.ResponseWriter, r *http.Request) {
 	case !hasBearer || tok == "":
 		unauthorized(w, "CREDENTIALS_MISSING")
 		return
-	case tok != goodToken:
+	case tokens[tok] == nil:
 		// An old token and a wrong one get the same answer, as from Google.
 		unauthorized(w, "ACCESS_TOKEN_EXPIRED")
 		return
@@ -260,7 +287,20 @@ func (f *fake) serve(api string, w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "NOT_FOUND", "notFound", "The requested URL was not found on this server.")
 		return
 	}
-	if !allowed(m.Scopes) {
+	if off := apiOff[tok]; off == api {
+		// The project of the login has not switched this API on: Google says
+		// so before it looks at the scopes.
+		writeJSON(w, 403, map[string]any{"error": map[string]any{
+			"code":    403,
+			"message": "Gmail API has not been used in project 123456789012 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/gmail.googleapis.com/overview?project=123456789012 then retry. If you enabled this API recently, wait a few minutes for the action to propagate to our systems and retry.",
+			"errors":  []any{map[string]any{"message": "Gmail API has not been used in project 123456789012 before or it is disabled.", "domain": "usageLimits", "reason": "accessNotConfigured", "extendedHelp": "https://console.developers.google.com"}},
+			"status":  "PERMISSION_DENIED",
+			"details": []any{map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED", "domain": "googleapis.com",
+				"metadata": map[string]any{"service": "gmail.googleapis.com", "consumer": "projects/123456789012"}}},
+		}})
+		return
+	}
+	if !allowed(tokens[tok], m.Scopes) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="https://accounts.google.com/", error="insufficient_scope", scope="`+strings.Join(m.Scopes, " ")+`"`)
 		writeJSON(w, 403, map[string]any{"error": map[string]any{
 			"code":    403,
@@ -279,7 +319,7 @@ func (f *fake) serve(api string, w http.ResponseWriter, r *http.Request) {
 	f.answer(m.ID, args, w, r)
 }
 
-func allowed(scopes []string) bool {
+func allowed(granted map[string]bool, scopes []string) bool {
 	for _, s := range scopes {
 		if granted[s] {
 			return true
@@ -490,7 +530,9 @@ func (f *fake) answer(id string, args []string, w http.ResponseWriter, r *http.R
 			}}}}},
 		}})
 	default:
-		writeJSON(w, 200, map[string]any{})
+		if !f.answerWorkspace(id, args, w, r) {
+			writeJSON(w, 200, map[string]any{})
+		}
 	}
 }
 

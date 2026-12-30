@@ -19,6 +19,7 @@ import (
 var apis = map[string]string{
 	"drive_v3": "drive", "docs_v1": "docs", "sheets_v4": "sheets", "slides_v1": "slides",
 	"gmail_v1": "gmail", "calendar_v3": "calendar", "chat_v1": "chat",
+	"tasks_v1": "tasks", "people_v1": "people",
 }
 
 type env struct {
@@ -100,6 +101,7 @@ func (e *env) run(t *testing.T, token string, extra []string, args ...string) re
 		"HTTPS_PROXY=" + e.fake.proxy.URL, "https_proxy=" + e.fake.proxy.URL,
 		"HTTP_PROXY=" + e.fake.proxy.URL, "http_proxy=" + e.fake.proxy.URL,
 		"ALL_PROXY=" + e.fake.proxy.URL,
+		"SSL_CERT_FILE=" + e.fake.caFile,
 	}, extra...)
 	if token != "" {
 		cmd.Env = append(cmd.Env, "GOOGLE_WORKSPACE_CLI_TOKEN="+token)
