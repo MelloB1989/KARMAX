@@ -530,3 +530,23 @@ func TestQuotaRefreshAsksFleetdToReadEveryAccount(t *testing.T) {
 		t.Error("still refreshing after the answer")
 	}
 }
+
+// A host with a link has one muted line on its mirrors: when they synced, the last sync error, how many branches
+// stayed home; a host without a link, or with nothing to say, has none.
+func TestHostsShowTheMirrorLine(t *testing.T) {
+	t.Parallel()
+	c, _ := tabCtx(t, fleetapi.RoleAdmin)
+	if len(c.Snap.Hosts) < 2 {
+		t.Fatalf("hosts = %d", len(c.Snap.Hosts))
+	}
+	c.Snap.Hosts[0].Link = &fleetapi.HostLink{Up: true, Synced: tabsNow.Add(-3 * time.Minute), SyncErr: "proj: out: busy",
+		Held: []string{"proj: a", "proj: b"}, HeldMore: 3}
+	c.Snap.Hosts[1].Link = &fleetapi.HostLink{Up: true}
+	view := ansi.Strip(newHosts().View(c, 160, 60))
+	if !strings.Contains(view, "  mirror synced 3m ago · sync_err proj: out: busy · held 5") {
+		t.Errorf("no mirror line:\n%s", view)
+	}
+	if strings.Count(view, "mirror synced") != 1 || strings.Contains(view, "held 0") {
+		t.Errorf("a mirror line where there is nothing to say:\n%s", view)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
@@ -100,6 +101,9 @@ func (o *hosts) View(c *Ctx, w, h int) string {
 				out = append(out, head, "  "+res)
 			}
 		}
+		if l := mirrorLine(hs.Link, now); l != "" {
+			out = append(out, t.Muted.Render(ansi.Truncate("  "+l, max(w, 20), "…")))
+		}
 		for _, ct := range hs.Containers {
 			out = append(out, containerLine(t, c.Snap, hs, ct, now, sparkW))
 		}
@@ -118,6 +122,25 @@ func (o *hosts) View(c *Ctx, w, h int) string {
 }
 
 // buildHostLine is whether a build host answers; one asleep is a state, not an error.
+// mirrorLine is a host's code mirrors in one line: when they last synced, why the last sync failed, and how many local
+// branches stayed home for having no remote; "" when the host has no link or none of these.
+func mirrorLine(l *fleetapi.HostLink, now time.Time) string {
+	if l == nil {
+		return ""
+	}
+	var parts []string
+	if !l.Synced.IsZero() {
+		parts = append(parts, "mirror synced "+Since(now, l.Synced)+" ago")
+	}
+	if l.SyncErr != "" {
+		parts = append(parts, "sync_err "+l.SyncErr)
+	}
+	if n := len(l.Held) + l.HeldMore; n > 0 {
+		parts = append(parts, fmt.Sprintf("held %d", n))
+	}
+	return strings.Join(parts, " · ")
+}
+
 func buildHostLine(t *Theme, b fleetapi.BuildHostState) string {
 	name := Fit(b.Name, 10) + " "
 	switch {
