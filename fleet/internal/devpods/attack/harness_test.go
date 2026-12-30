@@ -34,7 +34,7 @@ type Harness struct {
 	// Host-side paths for the leak hunt and residue checks (V-HOST).
 	DataDir  string // fleetd data dir: ledger, WAL, logs live under it
 	Image    string // the devpod image name:tag
-	LinkSock string // devpod-link unix socket path inside a pod, e.g. /run/devpod/link.sock
+	LinkSock string // devpod-link's socket for every user of a pod (serve.go askSocket)
 
 	// noGuard names the one attempt the victim was started guard-off for; that
 	// attempt then expects to SUCCEED (the end-to-end negative control).
@@ -60,7 +60,7 @@ func load(t *testing.T) *Harness {
 		OtherChat:  os.Getenv("DEVPODS_OTHER_CHAT"),
 		DataDir:    os.Getenv("DEVPODS_DATADIR"),
 		Image:      os.Getenv("DEVPODS_IMAGE"),
-		LinkSock:   envOr("DEVPODS_LINK_SOCK", "/run/devpod/link.sock"),
+		LinkSock:   envOr("DEVPODS_LINK_SOCK", "/run/devpod/ask.sock"),
 		noGuard:    os.Getenv("DEVPODS_ATTACK_NOGUARD"),
 	}
 	if h.Secret == "" {
