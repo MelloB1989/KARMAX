@@ -1,18 +1,23 @@
 package devpods
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	api "github.com/MelloB1989/karmax/fleet/ext/devpods"
+	"github.com/MelloB1989/karmax/fleet/internal/devpods/access"
 	"github.com/MelloB1989/karmax/fleet/internal/devpods/accounts"
+	"github.com/MelloB1989/karmax/fleet/internal/target"
 )
 
 // halting is oneMachine that stops in the middle of what has at in it.
@@ -70,6 +75,7 @@ func TestADevpodThatEndsTakesNobodyBack(t *testing.T) {
 			r := newOwnRig(t, d.oneMachine, accounts.Account{Name: "a1", WeekRoom: 9})
 			r.Docker = d
 			r.Broker.Owner = func(string) string { return "ann" }
+			defer r.Broker.Connect("c-ann", "ann", "laptop")()
 			for _, chat := range []string{"c-ann", "c-two"} {
 				r.Need(chat, "ann", r.now)
 			}
@@ -148,5 +154,80 @@ func TestADevpodThatEndsTakesNobodyBack(t *testing.T) {
 				t.Errorf("%d devpods were made, not 2, or a chat takes no turn in the new one", made)
 			}
 		})
+	}
+}
+
+// serving is oneMachine whose devpods confirm a wipe, as devpod-link does.
+type serving struct {
+	*oneMachine
+	wiped    uint64 // the newest order; the first of a pipe is nobody's
+	unwiped  bool   // rm came before an order
+	failures int    // so many rm fail
+}
+
+func (d *serving) Stream(ctx context.Context, _ []string, stdin io.Reader, stdout io.Writer) (target.Result, error) {
+	for lines := bufio.NewScanner(stdin); lines.Scan(); {
+		var down access.Down
+		if err := json.Unmarshal(lines.Bytes(), &down); err != nil || down.State == nil || down.State.Wipe == 0 {
+			continue
+		}
+		d.mu.Lock()
+		d.wiped = down.State.Wipe
+		d.mu.Unlock()
+		b, _ := json.Marshal(access.Up{Wiped: down.State.Wipe})
+		_, _ = stdout.Write(append(b, '\n'))
+	}
+	return target.Result{}, ctx.Err()
+}
+
+func (d *serving) Run(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+	d.mu.Lock()
+	if strings.Contains(strings.Join(argv, " "), " rm -f -v ") && len(d.runs) > 0 {
+		d.unwiped = d.unwiped || d.wiped < 2
+		if d.failures > 0 {
+			d.failures--
+			d.mu.Unlock()
+			return nil, errors.New("the machine does not answer")
+		}
+	}
+	d.mu.Unlock()
+	return d.oneMachine.Run(ctx, argv, stdin)
+}
+
+// The daemon's Owner names nobody for a chat that ended: what was handed over
+// is taken back before rm all the same, which may fail.
+func TestADevpodOfEndedChatsIsWiped(t *testing.T) {
+	d := &serving{oneMachine: newOneMachine(), failures: 1}
+	r := newOwnRig(t, d.oneMachine, accounts.Account{Name: "a1", WeekRoom: 9})
+	r.Docker = d
+	var mu sync.Mutex
+	ended := false
+	r.Live = func(string) bool { mu.Lock(); defer mu.Unlock(); return !ended }
+	r.Broker.Owner = func(string) string {
+		if mu.Lock(); ended {
+			mu.Unlock()
+			return ""
+		}
+		mu.Unlock()
+		return "ann"
+	}
+	r.Need("c-1", "ann", r.now)
+	r.Need("c-2", "ann", r.now)
+	r.steps()
+	r.on("ann", "a1")
+	mu.Lock()
+	ended = true
+	mu.Unlock()
+	if err := r.End(context.Background(), "c-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.End(context.Background(), "c-2"); err == nil {
+		t.Error("the rm that failed is not told")
+	}
+	r.steps()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.unwiped || d.wiped < 2 || d.failures != 0 {
+		t.Errorf("before rm the devpod had the order %d; rm that failed: %d are left", d.wiped, d.failures)
 	}
 }

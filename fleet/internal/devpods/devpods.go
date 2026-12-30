@@ -118,10 +118,9 @@ type pod struct {
 	busy        bool // it is made, given another login or destroyed now
 	stop        context.CancelFunc
 	chats       map[string]*room
-	user        int    // the last number given to a chat
-	ending      bool   // its end was decided: it takes no chat and no turn any more, and its chats are lost when it is removed
-	left        string // a chat that was in it and was cleared, for wipe
-	anew        bool   // its container was started anew: it runs without its login, its values and its masks
+	user        int  // the last number given to a chat
+	ending      bool // its end was decided: it takes no chat and no turn any more, and its chats are lost when it is removed
+	anew        bool // its container was started anew: it runs without its login, its values and its masks
 
 	hasOwn bool // its person's own token was put into it
 	renew  bool // that token is another one now
@@ -533,11 +532,15 @@ func (m *Manager) mark(ctx context.Context, owner, account string) error {
 	return err
 }
 
+// markedScript says nothing of a mark that is not there, and fails when it cannot
+// read one that is: a devpod without a mark is destroyed.
+const markedScript = `[ ! -e /run/devpod/account ] || cat /run/devpod/account`
+
 // marked is the account of a devpod that is whole, "" for one that is not.
 func (m *Manager) marked(ctx context.Context, owner string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	b, err := m.docker(ctx, nil, "exec", "-u", linkUser, name(owner), "sh", "-c", "cat /run/devpod/account 2>/dev/null || :")
+	b, err := m.docker(ctx, nil, "exec", "-u", linkUser, name(owner), "sh", "-c", markedScript)
 	return strings.TrimSpace(string(b)), err
 }
 
@@ -604,10 +607,13 @@ func (m *Manager) login(ctx context.Context, owner, account string) error {
 func (m *Manager) relogin(ctx context.Context, p *pod, account string) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	if anew, _ := m.startedAnew(ctx, p); anew {
-		return // a mark now would hide it
+	anew, err := m.startedAnew(ctx, p)
+	if anew {
+		return
 	}
-	err := m.mark(ctx, p.owner, account) // first: adopt gives a devpod the login of the account it is marked with
+	if err == nil { // not known is no: a mark now would hide it for good
+		err = m.mark(ctx, p.owner, account) // first: adopt gives a devpod the login of the account it is marked with
+	}
 	if err == nil {
 		err = m.login(ctx, p.owner, account)
 	}
@@ -629,13 +635,16 @@ func (m *Manager) relogin(ctx context.Context, p *pod, account string) {
 // it was made: its mark was in memory, and went with the login and all that
 // devpod-link had. The next step destroys such a one.
 func (m *Manager) startedAnew(ctx context.Context, p *pod) (bool, error) {
+	m.mu.Lock()
+	ran := p.state == devpods.Running // before the read: one that is being made has no mark yet
+	m.mu.Unlock()
 	account, err := m.marked(ctx, p.owner)
 	if err != nil {
 		return false, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if account == "" && p.state == devpods.Running { // one that is being made has no mark yet
+	if account == "" && ran {
 		p.anew = true
 	}
 	return p.anew, nil
@@ -858,13 +867,13 @@ func (m *Manager) sync(ctx context.Context) {
 			m.finish(ctx, p, began)
 		} else if !ok && p.since.Before(began) {
 			m.Log("devpod of %s: it is not there any more", owner)
-			gone = append(gone, p.one())
+			gone = append(gone, owner)
 			m.forget(p, true)
 		}
 	}
 	m.mu.Unlock()
-	for _, chat := range gone {
-		m.wipe(chat)
+	for _, owner := range gone {
+		m.Broker.WipeOf(owner)
 	}
 	for _, owner := range stray {
 		if err := m.remove(ctx, owner); err != nil {
@@ -881,31 +890,13 @@ func (m *Manager) remove(ctx context.Context, owner string) error {
 	return nil
 }
 
-// one is any of the chats that are or were in a devpod, "" for none. m.mu is held.
-func (p *pod) one() string {
-	for chat, r := range p.chats {
-		if r.user != 0 {
-			return chat
-		}
-	}
-	return p.left
-}
-
-// wipe takes back all that a person handed over, by any of their chats.
-func (m *Manager) wipe(chat string) {
-	if chat != "" {
-		m.Broker.Wipe(chat)
-	}
-}
-
 // destroy ends a devpod with all that is in it. What fails is tried again by
 // step, whoever writes meanwhile: they wait for the next devpod.
 func (m *Manager) destroy(ctx context.Context, p *pod) error {
 	m.mu.Lock()
 	p.ending = true
-	chat := p.one()
 	m.mu.Unlock()
-	m.wipe(chat)
+	m.Broker.WipeOf(p.owner) // by its owner: its chats may all have ended
 	m.mu.Lock()
 	if p.stop != nil {
 		p.stop() // what still runs in it can ask for nothing after the wipe

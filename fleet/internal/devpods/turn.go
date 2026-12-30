@@ -101,7 +101,7 @@ func (m *Manager) lost(chat string) {
 	}
 	m.mu.Unlock()
 	if gone {
-		m.wipe(chat)
+		m.Broker.WipeOf(p.owner)
 	}
 }
 

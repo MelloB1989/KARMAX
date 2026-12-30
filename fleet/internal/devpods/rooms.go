@@ -149,9 +149,6 @@ func (m *Manager) drop(p *pod, r *room) {
 	if r.backup != "" {
 		os.Remove(r.backup)
 	}
-	if r.user != 0 {
-		p.left = r.chat
-	}
 	if p.chats[r.chat] == r {
 		delete(p.chats, r.chat)
 	}

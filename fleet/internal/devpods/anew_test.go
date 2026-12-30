@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,5 +117,126 @@ func TestAContainerStartedAnewIsGone(t *testing.T) {
 				t.Errorf("the next devpod: %q", state)
 			}
 		})
+	}
+}
+
+// slowMark is oneMachine whose first pipe breaks at once, and whose mark is
+// written while a read of it, begun before, is on its way.
+type slowMark struct {
+	*oneMachine
+	read, wrote, answered chan struct{}
+	piped                 bool
+}
+
+func (d *slowMark) Run(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+	all := strings.Join(argv, " ")
+	if strings.Contains(all, "/run/devpod/account.part") {
+		select {
+		case <-d.read:
+		case <-time.After(10 * time.Second):
+		}
+		defer close(d.wrote)
+	}
+	b, err := d.oneMachine.Run(ctx, argv, stdin)
+	if strings.Contains(all, markedScript) {
+		select {
+		case <-d.wrote:
+		default:
+			close(d.read)
+			<-d.wrote
+			time.Sleep(300 * time.Millisecond) // the devpod runs by then
+			defer close(d.answered)
+		}
+	}
+	return b, err
+}
+
+func (d *slowMark) Stream(ctx context.Context, _ []string, _ io.Reader, _ io.Writer) (target.Result, error) {
+	d.mu.Lock()
+	first := !d.piped
+	d.piped = true
+	d.mu.Unlock()
+	if !first {
+		<-ctx.Done()
+	}
+	return target.Result{}, errors.New("the pipe broke")
+}
+
+func TestADevpodThatIsBeingMadeIsNotStartedAnew(t *testing.T) {
+	d := &slowMark{oneMachine: newOneMachine(), read: make(chan struct{}), wrote: make(chan struct{}), answered: make(chan struct{})}
+	r := newOwnRig(t, d.oneMachine, accounts.Account{Name: "a1", WeekRoom: 9})
+	r.Docker = d
+	r.Need("c-ann", "ann", r.now)
+	r.steps()
+	select {
+	case <-d.answered:
+	case <-time.After(20 * time.Second):
+		t.Fatal("no mark was read while it was made")
+	}
+	time.Sleep(100 * time.Millisecond) // what was read is looked at
+	r.steps()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p := r.pods["ann"]; p == nil || p.anew || p.ending || p.state != devpods.Running {
+		t.Errorf("it is taken as started anew: %+v, %q", p, r.why["c-ann"])
+	}
+}
+
+// oneBadRead is oneMachine on which one read of a mark fails.
+type oneBadRead struct {
+	*oneMachine
+	bad atomic.Bool
+}
+
+func (d *oneBadRead) Run(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+	if strings.Contains(strings.Join(argv, " "), markedScript) && d.bad.CompareAndSwap(true, false) {
+		return nil, errors.New("signal: killed")
+	}
+	return d.oneMachine.Run(ctx, argv, stdin)
+}
+
+func TestAnotherLoginDoesNotHideAStartAnew(t *testing.T) {
+	d := &oneBadRead{oneMachine: newOneMachine()}
+	r := newOwnRig(t, d.oneMachine, accounts.Account{Name: "a1", WeekRoom: 9}, accounts.Account{Name: "a2", WeekRoom: 8})
+	r.Docker = d
+	r.Need("c-ann", "ann", r.now)
+	r.steps()
+	r.on("ann", "a1")
+	d.mu.Lock()
+	delete(d.marks, name("ann"))
+	d.mu.Unlock()
+	d.bad.Store(true)
+	r.Limited("c-ann", r.now.Add(time.Hour))
+	r.Need("c-ann", "ann", r.now)
+	r.steps()
+	if d.bad.Load() {
+		t.Fatal("no read failed")
+	}
+	if state, known := r.State("c-ann"); state != "" || !known {
+		t.Errorf("it lives on: %q", state)
+	}
+}
+
+// A mark that cannot be read is not one that is not there.
+func TestAMarkThatCannotBeRead(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "account")
+	read := func() (string, error) {
+		b, err := exec.Command("sh", "-c", strings.ReplaceAll(markedScript, "/run/devpod/account", file)).Output()
+		return string(b), err
+	}
+	if got, err := read(); got != "" || err != nil {
+		t.Errorf("none: %q %v", got, err)
+	}
+	if err := os.WriteFile(file, []byte("a1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := read(); got != "a1" || err != nil {
+		t.Errorf("one: %q %v", got, err)
+	}
+	if err := errors.Join(os.Remove(file), os.Mkdir(file, 0o700)); err != nil { // cat fails on it, for root too
+		t.Fatal(err)
+	}
+	if got, err := read(); err == nil {
+		t.Errorf("cat failed, and it said %q", got)
 	}
 }
