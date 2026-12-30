@@ -56,12 +56,15 @@ type podRig struct {
 
 func fakeLogin(account string) string { return "sk-ant-oat01-" + account + strings.Repeat("Zq7", 20) }
 
+// dockerCLI is the manager's docker in the rigs: a test may put another in its place before it makes one.
+var dockerCLI = []string{"docker"}
+
 func newPodRig(t *testing.T, rooms ...accounts.Account) *podRig {
 	image := os.Getenv("DEVPODS_TEST_IMAGE")
 	if image == "" {
 		t.Skip("DEVPODS_TEST_IMAGE is not set")
 	}
-	docker := []string{"docker"}
+	docker := dockerCLI
 	ctx := context.Background()
 	fake := "devpods-test:" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))
 	file := "FROM " + image + "\nUSER 0\nCOPY --chmod=755 claude /usr/local/bin/claude.new\nRUN rm -f /usr/local/bin/claude && mv /usr/local/bin/claude.new /usr/local/bin/claude\nUSER 10001:10001\n"
@@ -108,8 +111,13 @@ func newPodRig(t *testing.T, rooms ...accounts.Account) *podRig {
 	go func() { r.chats.Run(run); close(chatsDone) }()
 	t.Cleanup(func() {
 		stop()
-		<-podsDone
-		<-chatsDone
+		for what, done := range map[string]chan struct{}{"the manager": podsDone, "the chats": chatsDone} {
+			select {
+			case <-done:
+			case <-time.After(mostWait):
+				t.Errorf("%s did not end in %v", what, mostWait)
+			}
+		}
 		r.pods.mu.Lock() // a link outlives Run, and would attach to the next test's devpod of the same owner
 		for _, p := range r.pods.pods {
 			if p.stop != nil {
@@ -144,10 +152,20 @@ func (r *podRig) send(id, text string) {
 	}
 }
 
-// until waits for something, for at most 90 seconds.
+// mostWait is the longest that a test waits for one thing.
+const mostWait = 90 * time.Second
+
+// soon is a context for one docker command, or for a few.
+func (r *podRig) soon() context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), mostWait)
+	r.Cleanup(cancel)
+	return ctx
+}
+
+// until waits for something, for at most mostWait.
 func (r *podRig) until(what string, is func() bool) {
 	r.Helper()
-	for end := time.Now().Add(90 * time.Second); !is(); time.Sleep(100 * time.Millisecond) {
+	for end := time.Now().Add(mostWait); !is(); time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(end) {
 			r.Fatalf("it never came to this: %s", what)
 		}
@@ -186,7 +204,7 @@ func (r *podRig) backup(id, not string) string {
 }
 
 func (r *podRig) in(id, script string) string {
-	out, err := r.pods.in(context.Background(), nil, id, `cd "$HOME"; `+script)
+	out, err := r.pods.in(r.soon(), nil, id, `cd "$HOME"; `+script)
 	return strings.TrimSpace(string(out) + fmt.Sprint(map[bool]any{true: "", false: err}[err == nil]))
 }
 
@@ -522,7 +540,7 @@ func (r *podRig) saved(id string) (file, session string) {
 	r.Helper()
 	c, _ := r.chats.Get(id)
 	var b bytes.Buffer
-	if err := r.pods.Backup(context.Background(), id, c.Pod.Backup, &b); err != nil {
+	if err := r.pods.Backup(r.soon(), id, c.Pod.Backup, &b); err != nil {
 		r.Fatal(err)
 	}
 	is, err := ReadManifest(bytes.NewReader(b.Bytes()))

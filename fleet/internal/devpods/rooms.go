@@ -233,6 +233,9 @@ func (m *Manager) clear(ctx context.Context, p *pod, r *room) {
 	err := m.leave(ctx, p.owner, r.chat, r.user)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if p.ending {
+		return // the chat is lost when the devpod is removed
+	}
 	if err != nil && !noPod(err) {
 		m.Log("chat %s: its place in the devpod of %s could not be cleared: %v", r.chat, p.owner, err)
 		r.next = time.Now().Add(10 * time.Second)
@@ -292,8 +295,21 @@ func (m *Manager) End(ctx context.Context, chat string) error {
 		m.drop(p, r) // step ends the devpod when it was the last
 		m.mu.Unlock()
 		return nil
+	case p.ending: // it goes with its devpod
+		r.over = true
+		m.mu.Unlock()
+		return nil
 	case len(p.chats) > 1:
-		r.over, r.busy = true, true
+		r.over = true
+		p.ending = true
+		for _, x := range p.chats {
+			p.ending = p.ending && x.over
+		}
+		if p.ending { // it was the last: step ends the devpod
+			m.mu.Unlock()
+			return nil
+		}
+		r.busy = true
 		m.mu.Unlock()
 		m.clear(context.WithoutCancel(ctx), p, r)
 		m.mu.Lock()

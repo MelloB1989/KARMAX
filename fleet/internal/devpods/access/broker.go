@@ -450,7 +450,19 @@ func (b *Broker) Wipe(id string) (how string) {
 		return devpods.Ordered
 	}
 	b.mu.Lock()
-	p := b.chat(id, owner).of
+	b.chat(id, owner)
+	b.mu.Unlock()
+	return b.WipeOf(owner)
+}
+
+// WipeOf is Wipe by the person's login, also when all their chats have ended.
+func (b *Broker) WipeOf(login string) (how string) {
+	b.mu.Lock()
+	p := b.people[strings.ToLower(login)]
+	if p == nil { // nothing was handed over, and the first Link says a wipe anyway
+		b.mu.Unlock()
+		return devpods.Ordered
+	}
 	p.wipes++
 	p.given = nil
 	mine := p.wipes

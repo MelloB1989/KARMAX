@@ -159,7 +159,7 @@ func (r *attackRig) left() string {
 	return r.leaves.String()
 }
 
-func newAttackRig(t *testing.T) *attackRig {
+func newAttackRig(t *testing.T, rooms ...accounts.Account) *attackRig {
 	if os.Getenv("DEVPODS_TEST_IMAGE") == "" {
 		t.Skip("DEVPODS_TEST_IMAGE is not set")
 	}
@@ -172,7 +172,10 @@ func newAttackRig(t *testing.T) *attackRig {
 	if len(strings.TrimSpace(string(out))) > 0 {
 		t.Skip("devpods run on this machine already; the attack removes none that is not its own")
 	}
-	r := &attackRig{podRig: newPodRig(t, accounts.Account{Name: "a1", WeekRoom: 10}), value: madeUpValue()}
+	if len(rooms) == 0 {
+		rooms = []accounts.Account{{Name: "a1", WeekRoom: 10}}
+	}
+	r := &attackRig{podRig: newPodRig(t, rooms...), value: madeUpValue()}
 	b := r.pods.Broker
 	r.pods.mu.Lock()
 	log := r.pods.Log
@@ -226,7 +229,7 @@ func (r *attackRig) client(id, owner string, k dockerKind, ask bool) (stop func(
 
 // as runs a script as the user of a chat, in its devpod.
 func (r *attackRig) as(id, script string) string {
-	out, err := r.pods.in(context.Background(), nil, id, `cd "$HOME"; `+script)
+	out, err := r.pods.in(r.soon(), nil, id, `cd "$HOME"; `+script)
 	if err != nil {
 		return string(out) + " " + err.Error()
 	}
@@ -240,7 +243,7 @@ func (r *attackRig) root(owner, script string, all bool) string {
 	if all {
 		args = append(args, "--privileged")
 	}
-	out, err := r.pods.docker(context.Background(), strings.NewReader(script), append(args, name(owner), "python3", "-")...)
+	out, err := r.pods.docker(r.soon(), strings.NewReader(script), append(args, name(owner), "python3", "-")...)
 	if err != nil {
 		return string(out) + " " + err.Error()
 	}

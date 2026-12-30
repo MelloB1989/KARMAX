@@ -118,7 +118,9 @@ type pod struct {
 	busy        bool // it is made, given another login or destroyed now
 	stop        context.CancelFunc
 	chats       map[string]*room
-	user        int // the last number given to a chat
+	user        int  // the last number given to a chat
+	ending      bool // its end was decided: it takes no chat and no turn any more, and its chats are lost when it is removed
+	anew        bool // its container was started anew: it runs without its login, its values and its masks
 
 	hasOwn bool // its person's own token was put into it
 	renew  bool // that token is another one now
@@ -177,7 +179,7 @@ func (m *Manager) Need(chat, owner string, now time.Time) (ready bool) {
 		p.chats[chat] = &room{chat: chat}
 		return false
 	}
-	if p.state != devpods.Running || p.busy || p.account == "" { // without an account it waits for another's login
+	if p.state != devpods.Running || p.busy || p.ending || p.anew || p.account == "" { // without an account it waits for another's login
 		return false
 	}
 	if m.limited[p.account].After(now) { // another account's login for the next turns: those that run end on the old one
@@ -224,8 +226,6 @@ func (m *Manager) State(chat string) (state string, known bool) {
 	switch {
 	case r == nil:
 		return "", m.adopted
-	case r.over:
-		return "", true
 	case p.state == "" && p.account == "" && r.backup == "":
 		return "", true
 	case p.state != devpods.Running || !r.ready:
@@ -316,6 +316,12 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 	}
 	open := map[string]int{}
 	for _, p := range m.pods {
+		if p.ending {
+			if p.still() && !now.Before(p.next) {
+				m.finish(ctx, p, now)
+			}
+			continue
+		}
 		over := true
 		for chat, r := range p.chats {
 			over = over && dead[chat] && !r.busy
@@ -324,10 +330,19 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 			if p.state == "" { // nothing was made for it
 				m.forget(p, false)
 			} else if !now.Before(p.next) {
-				p.next = now.Add(syncEvery) // when its machine does not answer
-				m.do(p, func() { _ = m.destroy(ctx, p) })
+				m.finish(ctx, p, now)
 			}
 			continue // what is on its way out keeps nobody waiting
+		}
+		if p.anew {
+			if p.still() && !now.Before(p.next) {
+				m.Log("devpod of %s: its container was started anew: it is destroyed", p.owner)
+				for chat := range p.chats {
+					m.why[chat] = "its devpod's machine or container was started anew"
+				}
+				m.finish(ctx, p, now)
+			}
+			continue
 		}
 		m.rooms(ctx, p, dead, now)
 		m.mind(ctx, p, own, now)
@@ -337,7 +352,7 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 	}
 	made := m.made()
 	for _, p := range m.waiting() {
-		if p.busy || p.state == "" && made >= m.Max {
+		if p.busy || p.ending || p.state == "" && made >= m.Max {
 			continue
 		}
 		account := m.ownFor(p, own, now)
@@ -356,10 +371,16 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 		m.do(p, func() { m.relogin(ctx, p, account) })
 	}
 	for _, p := range m.pods {
-		if p.state == devpods.Starting && !p.busy && !now.Before(p.next) {
+		if p.state == devpods.Starting && !p.busy && !p.ending && !now.Before(p.next) {
 			m.do(p, func() { m.start(ctx, p) })
 		}
 	}
+}
+
+// finish begins a devpod's end. m.mu is held.
+func (m *Manager) finish(ctx context.Context, p *pod, now time.Time) {
+	p.ending, p.next = true, now.Add(syncEvery) // the next try, when its machine does not answer
+	m.do(p, func() { _ = m.destroy(ctx, p) })
 }
 
 // do runs one thing at a time for a devpod. m.mu is held.
@@ -511,11 +532,15 @@ func (m *Manager) mark(ctx context.Context, owner, account string) error {
 	return err
 }
 
+// markedScript says nothing of a mark that is not there, and fails when it cannot
+// read one that is: a devpod without a mark is destroyed.
+const markedScript = `[ ! -e /run/devpod/account ] || cat /run/devpod/account`
+
 // marked is the account of a devpod that is whole, "" for one that is not.
 func (m *Manager) marked(ctx context.Context, owner string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	b, err := m.docker(ctx, nil, "exec", "-u", linkUser, name(owner), "sh", "-c", "cat /run/devpod/account 2>/dev/null || :")
+	b, err := m.docker(ctx, nil, "exec", "-u", linkUser, name(owner), "sh", "-c", markedScript)
 	return strings.TrimSpace(string(b)), err
 }
 
@@ -582,7 +607,13 @@ func (m *Manager) login(ctx context.Context, owner, account string) error {
 func (m *Manager) relogin(ctx context.Context, p *pod, account string) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	err := m.mark(ctx, p.owner, account) // first: adopt gives a devpod the login of the account it is marked with
+	anew, err := m.startedAnew(ctx, p)
+	if anew {
+		return
+	}
+	if err == nil { // not known is no: a mark now would hide it for good
+		err = m.mark(ctx, p.owner, account) // first: adopt gives a devpod the login of the account it is marked with
+	}
 	if err == nil {
 		err = m.login(ctx, p.owner, account)
 	}
@@ -600,6 +631,25 @@ func (m *Manager) relogin(ctx context.Context, p *pod, account string) {
 	}
 }
 
+// startedAnew says that a devpod's container was stopped and started again since
+// it was made: its mark was in memory, and went with the login and all that
+// devpod-link had. The next step destroys such a one.
+func (m *Manager) startedAnew(ctx context.Context, p *pod) (bool, error) {
+	m.mu.Lock()
+	ran := p.state == devpods.Running // before the read: one that is being made has no mark yet
+	m.mu.Unlock()
+	account, err := m.marked(ctx, p.owner)
+	if err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if account == "" && ran {
+		p.anew = true
+	}
+	return p.anew, nil
+}
+
 // link keeps the broker's pipe to a devpod while there is one.
 func (m *Manager) link(ctx context.Context, p *pod) {
 	ctx, stop := context.WithCancel(context.WithoutCancel(ctx))
@@ -610,7 +660,23 @@ func (m *Manager) link(ctx context.Context, p *pod) {
 	p.stop = stop
 	m.mu.Unlock()
 	go func() {
-		for ctx.Err() == nil {
+		for first := true; ctx.Err() == nil; first = false {
+			if !first { // the pipe broke: perhaps with the container
+				anew, err := m.startedAnew(ctx, p)
+				if anew {
+					return
+				}
+				if err != nil {
+					if ctx.Err() == nil {
+						m.Log("devpod of %s: its link: %v", p.owner, err)
+					}
+					select {
+					case <-ctx.Done():
+					case <-time.After(2 * time.Second):
+					}
+					continue
+				}
+			}
 			in, toPod := io.Pipe()
 			fromPod, out := io.Pipe()
 			lctx, cancel := context.WithCancel(ctx)
@@ -798,16 +864,16 @@ func (m *Manager) sync(ctx context.Context) {
 			for chat := range p.chats {
 				m.why[chat] = fmt.Sprintf("its devpod had more than %d GB on disk", m.DiskGB)
 			}
-			m.do(p, func() { _ = m.destroy(ctx, p) })
+			m.finish(ctx, p, began)
 		} else if !ok && p.since.Before(began) {
 			m.Log("devpod of %s: it is not there any more", owner)
-			gone = append(gone, p.one())
+			gone = append(gone, owner)
 			m.forget(p, true)
 		}
 	}
 	m.mu.Unlock()
-	for _, chat := range gone {
-		m.wipe(chat)
+	for _, owner := range gone {
+		m.Broker.WipeOf(owner)
 	}
 	for _, owner := range stray {
 		if err := m.remove(ctx, owner); err != nil {
@@ -824,29 +890,18 @@ func (m *Manager) remove(ctx context.Context, owner string) error {
 	return nil
 }
 
-// one is any of the chats in a devpod, "" for none. m.mu is held.
-func (p *pod) one() string {
-	for chat, r := range p.chats {
-		if r.user != 0 {
-			return chat
-		}
-	}
-	return ""
-}
-
-// wipe takes back all that a person handed over, by any of their chats.
-func (m *Manager) wipe(chat string) {
-	if chat != "" {
-		m.Broker.Wipe(chat)
-	}
-}
-
-// destroy ends a devpod with all that is in it.
+// destroy ends a devpod with all that is in it. What fails is tried again by
+// step, whoever writes meanwhile: they wait for the next devpod.
 func (m *Manager) destroy(ctx context.Context, p *pod) error {
 	m.mu.Lock()
-	chat := p.one()
+	p.ending = true
 	m.mu.Unlock()
-	m.wipe(chat)
+	m.Broker.WipeOf(p.owner) // by its owner: its chats may all have ended
+	m.mu.Lock()
+	if p.stop != nil {
+		p.stop() // what still runs in it can ask for nothing after the wipe
+	}
+	m.mu.Unlock()
 	if err := m.remove(ctx, p.owner); err != nil {
 		return err
 	}
