@@ -48,7 +48,7 @@ func TestBackupHasWhatWasKeptWithoutItsCheckout(t *testing.T) {
 	export := `bash "$SCRIPT" chat-a "$S" 50000000 > /dev/null; rm -rf x; mkdir x; tar xzf .devpod/backup-*.tar.gz -C x; `
 	sh(`p=.claude/projects/$(echo ~/work | sed 's/[^A-Za-z0-9]/-/g'); mkdir -p "$p" work/r .devpod/kept
 		echo '{"type":"user","text":"hello"}' > "$p/$S.jsonl"
-		git init -q --bare origin.git; cd work/r; git init -q -b main; seq 100000 > large; git add large; git commit -qm first
+		git init -q --bare -b main origin.git; cd work/r; git init -q -b main; seq 100000 > large; git add large; git commit -qm first
 		git remote add origin ../../origin.git; git push -q origin main; git gc -q
 		echo more >> large; git commit -qam second; git gc -q`)
 	// As import.sh leaves it when the clone fails: the bundle, its entry, and no checkout.

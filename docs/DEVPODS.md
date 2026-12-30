@@ -21,6 +21,8 @@ and are refused the rest (403). The login is masked in the stream, the ledger an
   as well as the program that keeps it (`devpod-link serve`); the relay clears its buffer after each write. On the devpod's machine,
   docker's own programs (`docker exec`, the docker daemon, `containerd-shim`) copy it for a moment, and nothing here can clear their
   memory. So that machine must write no core files either.
+- **A text that had a value in it is masked in `devpod-link serve`, and leaves copies in its memory** until that is used again, also
+  after a wipe. No chat can read that memory; the devpod's end takes it away.
 - **Masking knows the usual ways to write a value**: as it is, URL-encoded, in base64 (also inside something longer) and in hex,
   also broken over lines where each line goes on with the value at once, cut over two pieces of a stream, or cut off at its end.
   It does not find one that was changed otherwise: with separators in between (the columns of `xxd`), reversed, in base32,

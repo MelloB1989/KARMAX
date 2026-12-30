@@ -54,7 +54,7 @@ carried() {
 paths() { git rev-list --stdin < "$1" | git diff-tree --stdin -r -m --root --no-renames --name-only -z; }
 # unpacked BUNDLE CHECKOUT: asked about a bundle that was made before: its header
 # and each object in its pack, also what no ref leads to. That needs nothing but
-# the bundle, as ours have no deltas: the checkout that it builds on is often not
+# the bundle, as ours have no delta to an object outside: the checkout that it builds on is often not
 # there, which is why it is kept. If it is, the whole paths are asked about too.
 unpacked() {
   local objects id size
@@ -129,7 +129,7 @@ while IFS= read -r -d '' g; do
   if [ -n "$(git rev-list -n 1 "${refs[@]}" --not "${not[@]}")" ]; then
     # Without deltas, so that the bundle can be read without what it builds on (unpacked).
     if git rev-parse --remotes | sed 's/^/^/' > "$o/not" &&
-      git -c pack.window=0 -c pack.depth=0 bundle create -q "$o/bundle" "${refs[@]}" --stdin < "$o/not"; then
+      git -c pack.window=0 -c pack.depth=0 -c pack.allowPackReuse=false bundle create -q "$o/bundle" "${refs[@]}" --stdin < "$o/not"; then
       is=0; carried "$o/bundle" || is=$?
       case $is in
         0) mv "$o/bundle" "$o/git/$n.bundle" ;;
