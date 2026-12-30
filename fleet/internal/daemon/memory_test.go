@@ -200,3 +200,28 @@ func TestAnApprovalFiledBeforeKarmaxOffNeverRuns(t *testing.T) {
 		t.Errorf("ran %v", g.ran)
 	}
 }
+
+// At fleetd's start a pending KARMAX approval of an agent on a kept host ends, though nobody waits on it; one of an
+// agent elsewhere stays pending.
+func TestKeptHostsPendingApprovalsEndAtStart(t *testing.T) {
+	t.Parallel()
+	f, _, _ := newFleet(t)
+	now := time.Now()
+	add := func(agent string) int64 {
+		id, err := f.db.AddApproval(ledger.Approval{Kind: ledger.ApprovalKarmax, Agent: agent, Task: "T", Tool: "comms.send", At: now, Expires: now.Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	kept, open, slot := add("agent-05"), add("agent-03"), add("agent-05:2")
+	h := f.cfg.Hosts["pc2"]
+	h.Karmax = ptr(false)
+	f.cfg.Hosts["pc2"] = h
+	f.EndKeptApprovals()
+	for id, want := range map[int64]string{kept: ledger.Denied, slot: ledger.Denied, open: ledger.Pending} {
+		if a, err := f.db.GetApproval(id); err != nil || a.State != want {
+			t.Errorf("approval %d (%s) = %s %v, want %s", id, a.Agent, a.State, err, want)
+		}
+	}
+}
