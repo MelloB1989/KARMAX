@@ -420,7 +420,8 @@ func run(cfgPath string, once bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	context.AfterFunc(ctx, f.StopJobs)
-	f.StartLinks(ctx) // hosts with link: ssh, before anything serves or ticks
+	f.StartLinks(ctx)    // hosts with link: ssh, before anything serves or ticks
+	f.EndKeptApprovals() // a write filed before its host's karmax became false is never asked about
 	if once {
 		tick(ctx)
 		f.Settle() // the passes the tick started end before the ledger closes

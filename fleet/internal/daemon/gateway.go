@@ -396,8 +396,25 @@ func (f *Fleet) approval(id int64) (ledger.Approval, error) {
 	return f.noted([]ledger.Approval{a})[0], err
 }
 
-// expire moves every request past its time to expired, each one an event.
+// EndKeptApprovals ends, as denied by fleetd with the reason, every pending KARMAX approval of an agent whose host now
+// keeps KARMAX's tools from it (hostKept), so that nobody is asked about one that could never run. fleetd runs it at
+// its start, and expire with every listing.
+func (f *Fleet) EndKeptApprovals() {
+	l, err := f.db.ApprovalsOf(ledger.ApprovalKarmax, ledger.Pending)
+	if err != nil {
+		f.Log("ledger: approvals of kept hosts: %v", err)
+		return
+	}
+	for _, a := range l {
+		if f.keptApproval(Requester{Agent: a.Agent}, a) != nil {
+			f.Log("approval %d of %s ended: its host keeps KARMAX's tools from it", a.ID, a.Agent)
+		}
+	}
+}
+
+// expire moves every request past its time to expired, each one an event, and ends those of kept hosts.
 func (f *Fleet) expire(now time.Time) {
+	f.EndKeptApprovals()
 	gone, err := f.db.ExpireApprovals(now)
 	if err != nil {
 		f.Log("ledger: expire approvals: %v", err)
