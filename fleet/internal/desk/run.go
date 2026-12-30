@@ -274,6 +274,11 @@ func (m *Manager) heldID(cli string, root int) string {
 func (m *Manager) follow(r *record, p *pane) bool {
 	line, shown, root, ok := m.look(*p, *r)
 	if !ok {
+		// Not seen for a moment (a child between fork and exec, or just ended): what was seen last stands,
+		// not the kept line it is leaving, or a Claude Code that has gone would show again, with its note.
+		if pd, seen := m.pending[r.Name]; seen {
+			p.line = pd.line
+		}
 		return false
 	}
 	p.line, p.shown = line, shown
