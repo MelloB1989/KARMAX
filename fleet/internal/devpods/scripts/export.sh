@@ -15,8 +15,12 @@ masked() {
   return $r
 }
 # clean FILE: a diff or a log has no value in it, also without the + or - or
-# space at the start of each line, which breaks a value that is over lines.
-clean() { masked "$1" /dev/null && masked <(cut -c2- "$1") /dev/null; }
+# space at the start of each line, which breaks a value that is over lines, and
+# without all the white space there: git log indents a message by four.
+clean() {
+  masked "$1" /dev/null && masked <(cut -c2- "$1") /dev/null &&
+    masked <(cut -c2- "$1" | LC_ALL=C sed 's/^[[:space:]]*//') /dev/null
+}
 [ -f "$p/$session.jsonl" ] || { echo "there is no such session" >&2; exit 1; }
 masked "$p/$session.jsonl" "$o/session.jsonl" || [ $? = 3 ]
 while IFS= read -r -d '' f; do # what its subagents wrote
@@ -59,7 +63,9 @@ while IFS= read -r -d '' g; do
   if [ -n "$(git rev-list -n 1 "${refs[@]}" --not "${not[@]}")" ]; then
     # A bundle is compressed, so the mask is asked about what is in it.
     # -m: what a merge or a stash changed itself is not shown without it.
-    if ! git log -p -m --root --binary --text "${plain[@]}" --format=raw "${refs[@]}" --not --remotes > "$o/log"; then
+    # --encoding=none: the bytes of the commit, not what the checkout's config or
+    # the commit's own header would have them turned into.
+    if ! git log -p -m --root --binary --text --encoding=none "${plain[@]}" --format=raw "${refs[@]}" --not --remotes > "$o/log"; then
       leave "$at" "its unpushed commits could not be read"
     elif clean "$o/log"; then
       git bundle create -q "$o/git/$n.bundle" "${refs[@]}" --not --remotes || leave "$at" "its commits could not be bundled"
