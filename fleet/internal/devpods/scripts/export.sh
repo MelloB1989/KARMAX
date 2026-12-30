@@ -52,28 +52,27 @@ carried() {
   asked paths "$o/tips"
 }
 paths() { git rev-list --stdin < "$1" | git diff-tree --stdin -r -m --root --no-renames --name-only -z; }
-# unpacked BUNDLE CHECKOUT: asked about a bundle that was made before, as carried
-# is about a new one, in an empty repository that borrows the checkout's objects.
-# All in its pack is asked about, also what no ref leads to, and with it the
-# objects of the checkout that the pack's deltas are based on.
+# unpacked BUNDLE CHECKOUT: asked about a bundle that was made before: its header
+# and each object in its pack, also what no ref leads to. That needs nothing but
+# the bundle, as ours have no deltas: the checkout that it builds on is often not
+# there, which is why it is kept. If it is, the whole paths are asked about too.
 unpacked() {
-  local objects id i=0
+  local objects id size
   rm -rf "$o/scratch"
   git init -q --bare "$o/scratch" || return 4
   if objects=$(git -C "$2" rev-parse --path-format=absolute --git-path objects 2>/dev/null); then
     printf '%s\n' "$objects" > "$o/scratch/objects/info/alternates"
   fi
   cd "$o/scratch"
-  LC_ALL=C sed -nE '/^$/q;s/^-([0-9a-f]{40,64}).*/^\1/p' "$1" > "$o/not" || return 4
-  # git unbundles only on top of commits that a ref leads to.
-  while IFS= read -r id; do
-    i=$((i + 1)); git update-ref "refs/devpod-base/$i" "${id#^}" 2>/dev/null || return 4
-  done < "$o/not"
-  git bundle unbundle "$1" > /dev/null 2>&1 || return 4
-  carried "$1" || return
-  for i in objects/pack/*.idx; do git show-index < "$i" || return 4; done | cut -d' ' -f2 > "$o/ids" || return 4
+  LC_ALL=C sed '/^$/q' "$1" > "$o/header" && size=$(stat -c %s "$o/header") || return 4
+  asked cat "$o/header" || return
+  tail -c "+$((size + 1))" "$1" | git index-pack --stdin --fix-thin > /dev/null 2>&1 || return 4
+  for id in objects/pack/*.idx; do git show-index < "$id" || return 4; done | cut -d' ' -f2 > "$o/ids" || return 4
   asked objects "$o/ids" || return
-  asked unspaced "$o/ids"
+  asked unspaced "$o/ids" || return
+  LC_ALL=C sed -nE '/^$/q;s/^-([0-9a-f]{40,64}).*/^\1/p' "$1" > "$o/not" || return 4
+  while IFS= read -r id; do git cat-file -e "${id#^}^{commit}" 2>/dev/null || return 0; done < "$o/not"
+  carried "$1"
 }
 # changed DIFF: asked about a diff of $o/index to $head, and about each file in it
 # as it was and as it is: a diff has a value over lines in pieces, or compressed.
@@ -128,8 +127,9 @@ while IFS= read -r -d '' g; do
     while IFS= read -r c; do i=$((i + 1)); git update-ref "refs/devpod-stash/$i" "$c"; done < <(git rev-list -g refs/stash -- 2>/dev/null)
   else refs=(HEAD) not=(--branches --remotes); fi # its branches are in the first one's
   if [ -n "$(git rev-list -n 1 "${refs[@]}" --not "${not[@]}")" ]; then
+    # Without deltas, so that the bundle can be read without what it builds on (unpacked).
     if git rev-parse --remotes | sed 's/^/^/' > "$o/not" &&
-      git bundle create -q "$o/bundle" "${refs[@]}" --stdin < "$o/not"; then
+      git -c pack.window=0 -c pack.depth=0 bundle create -q "$o/bundle" "${refs[@]}" --stdin < "$o/not"; then
       is=0; carried "$o/bundle" || is=$?
       case $is in
         0) mv "$o/bundle" "$o/git/$n.bundle" ;;
