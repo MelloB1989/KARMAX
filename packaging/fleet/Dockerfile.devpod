@@ -5,14 +5,20 @@
 # was handed over. There is no compiler for C, no browser and no database. It is not made from the agents' image: nothing of the fleet is in it, and
 # no name, key or token. Build it with packaging/fleet/devpod-image, which gives
 # it the agents' versions (the ARGs without a value).
-FROM golang:1.26-trixie AS build
+#
+# Every download is checked by its sha256, for amd64 and arm64, and the base
+# images are pinned by digest: a version that has no sum here fails the build,
+# and is added with its sum. Debian's packages are not pinned, for their security
+# updates. The npm packages are at fixed versions, but not their dependencies:
+# that would need a lockfile of their own, kept up to date with each version.
+FROM golang:1.26-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 AS build
 WORKDIR /src/fleet
 COPY fleet/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o /out/devpod-link ./cmd/devpod-link
 ARG GOPLS_VERSION
 RUN CGO_ENABLED=0 GOBIN=/out go install -trimpath -ldflags '-s -w' "golang.org/x/tools/gopls@${GOPLS_VERSION}"
 
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 ARG CLAUDE_VERSION
 ARG NODE_VERSION
 ARG GO_VERSION
@@ -20,26 +26,43 @@ ARG TYPESCRIPT_VERSION
 ARG TSSERVER_LS_VERSION
 ARG PYRIGHT_VERSION
 ARG AWS_VERSION=2.31.0
-# The one that comes with node 22.12 does not know the keys that pnpm is signed with now.
-ARG COREPACK_VERSION=0.34.0
+ARG GH_VERSION=2.108.0
 # nftables is for fleetd, which sets the machine's rules for devpods with it.
 RUN set -eux; \
     apt-get update; apt-get install -y --no-install-recommends \
       ca-certificates curl git jq ripgrep procps less unzip xz-utils \
       python3 python3-venv python3-pip nftables; \
-    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg; \
-    chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg; \
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list; \
-    apt-get update; apt-get install -y --no-install-recommends gh; \
     rm -rf /var/lib/apt/lists/*
+# The sums: node's from its SHASUMS256.txt, signed by its releaser; Go's from
+# go.dev/dl; gh's from its release's checksums; AWS has none, so these are of
+# the zips whose signature by the AWS CLI key (FB5DB77FD5C118B80511ADA8A6310ACC4672475C)
+# was checked. No corepack is enabled: it would fetch pnpm and yarn unchecked.
 RUN set -eux; arch=$(dpkg --print-architecture); \
+    fetch() { curl -fsSL -o "$1" "$2"; echo "$3  $1" | sha256sum -c -; }; \
     case "$arch" in amd64) node=x64; aws=x86_64 ;; arm64) node=arm64; aws=aarch64 ;; *) echo "unsupported $arch"; exit 1 ;; esac; \
-    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node}.tar.xz" | tar -xJ --no-same-owner -C /usr/local --strip-components=1; \
-    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" | tar -xz --no-same-owner -C /usr/local; \
-    curl -fsSL -o /tmp/aws.zip "https://awscli.amazonaws.com/awscli-exe-linux-${aws}-${AWS_VERSION}.zip"; \
-    unzip -q /tmp/aws.zip -d /tmp; /tmp/aws/install; rm -rf /usr/local/aws-cli/v2/current/dist/awscli/examples; rm -rf /tmp/aws /tmp/aws.zip; \
+    case "node-$NODE_VERSION-$arch go-$GO_VERSION-$arch aws-$AWS_VERSION-$arch gh-$GH_VERSION-$arch" in \
+      "node-22.12.0-amd64 go-1.26.3-amd64 aws-2.31.0-amd64 gh-2.108.0-amd64") \
+        node_sum=22982235e1b71fa8850f82edd09cdae7e3f32df1764a9ec298c72d25ef2c164f; \
+        go_sum=2b2cfc7148493da5e73981bffbf3353af381d5f93e789c82c79aff64962eb556; \
+        aws_sum=f5fbb3304307ce008756356fadf7855d377b4342da9911728669265ec1ec36dc; \
+        gh_sum=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e ;; \
+      "node-22.12.0-arm64 go-1.26.3-arm64 aws-2.31.0-arm64 gh-2.108.0-arm64") \
+        node_sum=8cfd5a8b9afae5a2e0bd86b0148ca31d2589c0ea669c2d0b11c132e35d90ed68; \
+        go_sum=9d89a3ea57d141c2b22d70083f2c8459ba3890f2d9e818e7e933b75614936565; \
+        aws_sum=daec73b304ffafa595172a6a598a85bd92bde145c25acf97270d44430e42bcd6; \
+        gh_sum=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02 ;; \
+      *) echo "no sums for node $NODE_VERSION, go $GO_VERSION, aws $AWS_VERSION, gh $GH_VERSION on $arch: add them here"; exit 1 ;; \
+    esac; \
+    fetch /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node}.tar.xz" "$node_sum"; \
+    tar -xJf /tmp/node.tar.xz --no-same-owner -C /usr/local --strip-components=1; \
+    fetch /tmp/go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" "$go_sum"; \
+    tar -xzf /tmp/go.tar.gz --no-same-owner -C /usr/local; \
+    fetch /tmp/aws.zip "https://awscli.amazonaws.com/awscli-exe-linux-${aws}-${AWS_VERSION}.zip" "$aws_sum"; \
+    unzip -q /tmp/aws.zip -d /tmp; /tmp/aws/install; rm -rf /usr/local/aws-cli/v2/current/dist/awscli/examples; \
+    fetch /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz" "$gh_sum"; \
+    tar -xzf /tmp/gh.tar.gz --no-same-owner -C /tmp; install -m 755 "/tmp/gh_${GH_VERSION}_linux_${arch}/bin/gh" /usr/bin/gh; \
     npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}" \
-      "typescript@${TYPESCRIPT_VERSION}" "typescript-language-server@${TSSERVER_LS_VERSION}" "pyright@${PYRIGHT_VERSION}" "corepack@${COREPACK_VERSION}"; npm cache clean --force; corepack enable; \
+      "typescript@${TYPESCRIPT_VERSION}" "typescript-language-server@${TSSERVER_LS_VERSION}" "pyright@${PYRIGHT_VERSION}"; npm cache clean --force; \
     rm -rf /root/.npm /tmp/*
 # gws, the Google Workspace CLI (@googleworkspace/cli 0.22.5): the binary that its npm
 # package fetches, from the same release, by its own checksum.
@@ -78,7 +101,7 @@ RUN set -eux; \
     rm -rf /tmp/* /root/.cache /root/.config /root/.local
 ENV PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/go/bin LANG=C.UTF-8 CGO_ENABLED=0 \
     GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
-    AWS_CONFIG_FILE=/run/devpod/aws-config AWS_EC2_METADATA_DISABLED=true AWS_PAGER= COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    AWS_CONFIG_FILE=/run/devpod/aws-config AWS_EC2_METADATA_DISABLED=true AWS_PAGER= \
     DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 WORKDIR /work
 USER 10001:10001
