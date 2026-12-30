@@ -23,7 +23,7 @@ func readSteps() []wstep {
 		{what: "Chat: a space's messages of the last 7 days, newest first",
 			args:  cmd(`{"parent":"`+space+`","filter":"createTime > \"`+since+`\"","orderBy":"createTime desc","pageSize":50}`, "chat", "spaces", "messages", "list"),
 			reach: []string{"chat.spaces.messages.list 200"}, out: `"text": "Thanks, reading it now."`, not: "Old news."},
-		{what: "Chat: the next page (pageToken from nextPageToken, the other params the same)",
+		{what: "Chat: a page gives nextPageToken; the next call adds \"pageToken\" with it and the same other params",
 			args:  cmd(`{"parent":"`+space+`","pageSize":1}`, "chat", "spaces", "messages", "list"),
 			reach: []string{"chat.spaces.messages.list 200"}, out: `"nextPageToken": "page-2-made-up"`},
 		{what: "Chat: every page at once (NDJSON, one line per page)",
