@@ -90,16 +90,17 @@ type Manager struct {
 	Broker  *access.Broker
 	Log     func(format string, args ...any)
 
-	mu      sync.Mutex
-	pods    map[string]*pod      // by their owner's login, as key has it
-	limited map[string]time.Time // account → no turn before
-	why     map[string]string    // chat → why its last devpod did not start
-	find    bool                 // somebody waits to know which run
-	adopted bool                 // those that ran before fleetd started are known
-	synced  time.Time
-	hub     hub
-	noQuota atomic.Bool
-	wg      sync.WaitGroup
+	mu       sync.Mutex
+	pods     map[string]*pod      // by their owner's login, as key has it
+	limited  map[string]time.Time // account → no turn before
+	why      map[string]string    // chat → why its last devpod did not start
+	find     bool                 // somebody waits to know which run
+	adopted  bool                 // those that ran before fleetd started are known
+	synced   time.Time
+	hub      hub
+	noQuota  atomic.Bool
+	adopting sync.Mutex // one adopt at a time: the starts after a wake or a restart all ask at once
+	wg       sync.WaitGroup
 }
 
 // pod is one person's devpod, with all their chats in it.
@@ -674,6 +675,8 @@ func gigabytes(s string) float64 {
 // them. One that is asked for meanwhile turns out to be one of them: nothing is
 // made before this is done.
 func (m *Manager) adopt(ctx context.Context) error {
+	m.adopting.Lock()
+	defer m.adopting.Unlock()
 	m.mu.Lock()
 	done := m.adopted
 	m.mu.Unlock()
