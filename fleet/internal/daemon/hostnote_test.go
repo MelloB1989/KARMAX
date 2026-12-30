@@ -136,7 +136,8 @@ func TestABuildHostsStateAndErrors(t *testing.T) {
 
 // observeSweep is tickJobs up to its errors, without the jobs.
 func (f *Fleet) observeSweep(now time.Time) {
-	f.sweepBuildHosts(context.Background(), f.observeBuildHosts(context.Background(), now))
+	f.sweepBuildHosts(f.observeBuildHosts(context.Background(), now))
+	f.sched.wg.Wait()
 	f.tickHostErrs(now)
 }
 

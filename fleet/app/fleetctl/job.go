@@ -35,7 +35,7 @@ const (
 	jobLogUse = "job log <id> [--follow]"
 )
 
-// jobCmd is `fleetctl job run|cancel|info|log`, `fleetctl jobs` and `fleetctl artifacts [add]`.
+// jobCmd is `fleetctl job run|ls|cancel|info|log`, `fleetctl jobs` and `fleetctl artifacts [add]`.
 func jobCmd(cmd string, args []string) error {
 	switch cmd {
 	case "jobs":
@@ -47,11 +47,13 @@ func jobCmd(cmd string, args []string) error {
 		return artifactsList(args)
 	}
 	if len(args) == 0 {
-		return fmt.Errorf("usage: fleetctl %s | job cancel <id> | job info <id> | %s", jobRunUse, jobLogUse)
+		return fmt.Errorf("usage: fleetctl %s | job ls | job cancel <id> | job info <id> | %s", jobRunUse, jobLogUse)
 	}
 	switch sub, args := args[0], args[1:]; sub {
 	case "run":
 		return jobRun(args)
+	case "ls":
+		return jobsList(args)
 	case "cancel":
 		_, pos, err := flags("job cancel", args, func(*flag.FlagSet) {})
 		if err != nil {
@@ -470,14 +472,14 @@ func jobsTable(w io.Writer, b *fleetapi.JobBoard, now time.Time) error {
 		}
 	}
 	fmt.Fprintln(tw)
-	fmt.Fprintln(tw, "JOB\tSTATE\tKIND\tAGENT\tTASK\tHOST\tAGE\tCMD")
+	fmt.Fprintln(tw, "JOB\tSTATE\tKIND\tAGENT\tTASK\tHOST\tAGE\tCMD\tWHY IT WAITS")
 	for _, j := range b.Jobs {
 		st := j.State
 		if j.ExitCode != nil && *j.ExitCode != 0 {
 			st += fmt.Sprintf(" (%d)", *j.ExitCode)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", j.ID, st, j.Kind, j.Agent, j.Task, j.Host,
-			now.Sub(j.Queued).Round(time.Second), clipLine(j.Cmd, 60))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", j.ID, st, j.Kind, j.Agent, j.Task, j.Host,
+			now.Sub(j.Queued).Round(time.Second), clipLine(j.Cmd, 60), j.Why)
 	}
 	if b.Waiting > 0 {
 		fmt.Fprintf(tw, "\nthe oldest queued job has waited %s\n", b.Waiting.Round(time.Second))

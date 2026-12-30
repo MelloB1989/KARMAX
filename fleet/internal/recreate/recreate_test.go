@@ -167,6 +167,22 @@ func TestPlanIsEmptyWhenNothingChanged(t *testing.T) {
 	}
 }
 
+// The render left agent-02 out: its container is as it was, and its env file is gone.
+func TestPlanLeavesAServiceWithAProfileAlone(t *testing.T) {
+	file := writeFleet(t)
+	d := current(file)
+	text := strings.Replace(composeFile, "    env_file: [agents/agent-02.env]\n", "    profiles: [left-out]\n", 1)
+	if err := errors.Join(os.WriteFile(file, []byte(text), 0o600), os.Remove(filepath.Join(filepath.Dir(file), "agents", "agent-02.env"))); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if cs := plan(t, d, file); len(cs) != 0 {
+			t.Errorf("%+v", cs)
+		}
+		delete(d.running, "agent-02") // nor is it made when it is not there
+	}
+}
+
 func TestPlanNamesTheReasonPerContainerAndNeverAValue(t *testing.T) {
 	f := writeFleet(t)
 	d := current(f)

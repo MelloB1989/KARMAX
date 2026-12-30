@@ -100,7 +100,17 @@ func (db *DB) closeProject(project string, at time.Time, outcome, reason string,
 			return false, err
 		}
 	}
-	return true, tx.Commit()
+	asked, err := withdrawRequests(tx, project, at)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if asked {
+		db.notes.fire()
+	}
+	return true, nil
 }
 
 // SetLeadSession records the Claude Code session a project's lead was seen in; true when it is another than before.

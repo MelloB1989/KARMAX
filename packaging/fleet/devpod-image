@@ -1,0 +1,38 @@
+#!/bin/sh
+# Builds the image of the devpods and says what to write into fleet.yaml.
+#
+#   packaging/fleet/devpod-image [--claude VERSION] [--host user@machine] [--name fleet-devpod]
+#
+# --claude is fleet.yaml's claude_version, if it has one; else, as for the agents,
+# the version in packaging/fleet/Dockerfile. --host builds with the docker of
+# another machine, by ssh: the image is then there, and nothing is pushed.
+set -eu
+cd "$(dirname "$0")/../.."
+agents=packaging/fleet/Dockerfile
+version() { sed -n "s/^ARG $1=//p" "$agents" | head -n 1; }
+claude=$(version CLAUDE_VERSION) name=fleet-devpod
+while [ $# -gt 0 ]; do
+  case "$1 ${2:+x}" in
+    "--claude x") claude=$2 ;;
+    "--name x") name=$2 ;;
+    "--host x") export DOCKER_HOST="ssh://$2" ;;
+    *) sed -n '2,/^set/{/^#/s/^# \{0,1\}//p}' "$0" >&2; exit 2 ;;
+  esac
+  shift 2
+done
+[ -n "$claude" ] || { echo "$agents has no version of Claude Code" >&2; exit 1; }
+set -- --build-arg CLAUDE_VERSION="$claude"
+for v in NODE GO GOPLS TYPESCRIPT TSSERVER_LS PYRIGHT; do
+  is=$(version "${v}_VERSION")
+  [ -n "$is" ] || { echo "$agents has no ${v}_VERSION" >&2; exit 1; }
+  set -- "$@" --build-arg "${v}_VERSION=$is"
+done
+# The tag names what is in it: Claude Code's version and the commit.
+commit=$(git rev-parse --short=8 HEAD)
+[ -z "$(git status --porcelain -- packaging/fleet fleet)" ] || commit=$commit-changed
+tag=$name:$claude-$commit
+docker build -f packaging/fleet/Dockerfile.devpod -t "$tag" "$@" .
+echo
+echo "In fleet.yaml:"
+echo "devpods:"
+echo "  image: $tag"

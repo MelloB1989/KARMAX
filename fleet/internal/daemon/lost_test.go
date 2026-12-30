@@ -17,6 +17,7 @@ func TestALostMessageEndsAndItsSenderIsTold(t *testing.T) {
 	t.Parallel()
 	for _, hooked := range []bool{true, false} {
 		f, boxes, out := newFleet(t)
+		f.cfg.Notifications.AgentQuestions = "people"
 		m := miscopying(f, "odd words", hooked)
 		ctx := context.Background()
 		// At once: the send says it.

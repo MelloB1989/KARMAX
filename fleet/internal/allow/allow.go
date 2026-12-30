@@ -109,6 +109,11 @@ const (
 	chatAnsw = chatOne + "/answer"
 	chatLive = chatOne + "/stream"
 	chatSets = chatOne + "/settings"
+	chatAcc  = chatOne + "/access"
+	chatBkp  = chatOne + "/backup"
+	chatStop = chatOne + "/stop"
+	chatCall = chatOne + "/tools/{call}"
+	chatRead = chatOne + "/read"
 	watched  = "/v1/agents/{slot}/chat"
 )
 
@@ -134,12 +139,13 @@ func with(routes []string, more ...[]string) []string {
 // Table is every API a group can be given.
 var Table = []API{
 	{Name: ChatView, Access: true, About: "list and read chat sessions on fleetd's host",
-		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, filesOpen)},
+		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "GET " + chatCall}, filesOpen)},
 	{Name: ChatCreate, Access: true, About: "start a chat session on fleetd's host", Routes: with([]string{"POST " + chats}, filesAttach)},
-	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: with([]string{"POST " + chatMsgs, "DELETE " + chatBack, "POST " + chatOut, "POST " + chatAnsw}, filesAttach)},
+	{Name: ChatSend, Access: true, About: "write to a chat session on fleetd's host", Routes: with([]string{"POST " + chatMsgs, "DELETE " + chatBack, "POST " + chatOut, "POST " + chatAnsw, "POST " + chatStop}, filesAttach)},
 	{Name: ChatDelete, Access: true, About: "end a chat session on fleetd's host", Routes: []string{"DELETE " + chatOne}},
 	{Name: AgentsChat, About: "chat with a fleet agent by a profile: list, start, read, write, end",
-		Routes: with([]string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets}, filesAttach, filesOpen),
+		Routes: with([]string{"GET /v1/chat/profiles", "GET " + chats, "POST " + chats, "GET " + chatOne, "DELETE " + chatOne, "PATCH " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "POST " + chatMsgs, "POST " + chatSets, "GET " + chatCall, "POST " + chatStop, "POST " + chatRead, "POST " + chatAnsw,
+			"GET " + chatAcc, "PUT " + chatAcc, "DELETE " + chatAcc, "POST " + chatAcc + "/{ask}", "GET " + chatBkp, "PUT " + chatBkp}, filesAttach, filesOpen),
 		Limits: []string{Profiles, Repos, Sessions, Models, Efforts, Open, Day, TurnsDay, PerSubject}, Needs: []string{Profiles}},
 	{Name: AgentsView, About: "the roster: which agents are free or at work, never on what",
 		Routes: []string{"GET /v1/status"}, Limits: []string{Agents}},
@@ -154,9 +160,9 @@ var Table = []API{
 	{Name: Projects, About: "projects and their plans' progress, without briefs",
 		Routes: []string{"GET /v1/projects", "GET /v1/projects/{id}", "GET /v1/projects/{id}/time"}, Limits: []string{ProjectN}, Needs: []string{ProjectN}},
 	{Name: DeskView, Named: true, About: "list and read the named sessions of the desk, a project's lead among them",
-		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive}, filesOpen), Limits: []string{Sessions, ProjectN}},
+		Routes: with([]string{"GET " + chats, "GET " + chatOne, "GET " + chatMsgs, "GET " + chatLive, "GET " + chatCall}, filesOpen), Limits: []string{Sessions, ProjectN}},
 	{Name: DeskSend, Named: true, About: "write to the named sessions of the desk: a shell as the OS user each runs as",
-		Routes: with([]string{"POST " + chatMsgs, "DELETE " + chatBack, "POST " + chatOut, "POST " + chatSets}, filesAttach), Limits: []string{Sessions, ProjectN, Models, Efforts}},
+		Routes: with([]string{"POST " + chatMsgs, "DELETE " + chatBack, "POST " + chatOut, "POST " + chatSets, "POST " + chatStop}, filesAttach), Limits: []string{Sessions, ProjectN, Models, Efforts}},
 	{Name: DeskAnswer, Named: true, About: "answer the questions of the named sessions of the desk, in one's own words too",
 		Routes: []string{"POST " + chatAnsw}, Limits: []string{Sessions, ProjectN}},
 	{Name: DeskCreate, Named: true, About: "start a session of the desk by one of these names: a shell as the group's OS user, or as fleetd's own with as_operator",
@@ -191,12 +197,13 @@ const (
 // Always says a route's pattern is one of those.
 func Always(pattern string) bool { return pattern == Whoami || pattern == Extensions }
 
-// Own says a route's pattern is about the caller's own notifications: everybody in a group may ask it, within the
+// Own says a route's pattern is about the caller's own notifications or their own Claude token: everybody in a group may ask it, within the
 // limits of a member's requests.
 func Own(pattern string) bool { return slices.Contains(own, pattern) }
 
 var own = []string{"GET /v1/devices", "POST /v1/devices", "DELETE /v1/devices", "DELETE /v1/devices/{id}", "GET /v1/notifications", "POST /v1/notifications/read",
-	"GET /v1/notifications/settings", "PUT /v1/notifications/settings", "GET /v1/requests", "GET /v1/requests/{id}", "POST /v1/requests/{id}/answer"}
+	"GET /v1/notifications/settings", "PUT /v1/notifications/settings", "GET /v1/requests", "GET /v1/requests/{id}", "POST /v1/requests/{id}/answer",
+	"GET /v1/claude-tokens/me", "PUT /v1/claude-tokens/me"}
 
 // Add puts an extension's APIs into the table. It is for a program's start
 // alone, before anything reads the table.

@@ -1,6 +1,10 @@
 package fleetapi
 
-import "time"
+import (
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/ext/devpods"
+)
 
 // PathChatStream: GET PathChat + "/{id}/stream?after=C" is a session as it
 // goes, text/event-stream: what is after cursor C, then what comes. An event's
@@ -58,14 +62,51 @@ type ChatStatus struct {
 	Since  time.Time `json:"since,omitzero"`
 	Why    string    `json:"why,omitempty"`
 	Place  int       `json:"place,omitempty"`
+	// Devpod is of a chat that runs in one; its change alone sends the event too.
+	Devpod *devpods.State `json:"devpod,omitempty"`
 }
 
 // ChatTool is a tool's use: Text is its input, as JSON, cut when long.
 type ChatTool struct {
-	ID    string `json:"id"`
-	Tool  string `json:"tool"`
-	Text  string `json:"text"`
-	State string `json:"state"` // ToolRunning or ToolDone
+	ID    string    `json:"id"`
+	Tool  string    `json:"tool"`
+	Text  string    `json:"text"`
+	State string    `json:"state"` // ToolRunning or ToolDone
+	Call  *ToolCall `json:"call,omitempty"`
+}
+
+// ToolCall is one call of a tool, the same in the stream and in what is read.
+type ToolCall struct {
+	ID    string    `json:"id"`
+	Name  string    `json:"name"`
+	Title string    `json:"title"` // what it is on, in one line: a path, a command, words looked for
+	State string    `json:"state"` // CallStarted, CallOK or CallFailed
+	At    time.Time `json:"at,omitzero"`
+	MS    int64     `json:"ms,omitempty"` // how long it took, once it is over
+}
+
+const (
+	CallStarted = "started"
+	CallOK      = "ok"
+	CallFailed  = "failed"
+)
+
+// PathChatTools, after PathChat + "/{id}" and before "/{call}": GET is a call with its input and output (ToolCallWhole).
+const PathChatTools = "/tools"
+
+// CallMost is how much of a call's input and output there is, in bytes, and CallsMost how many of an answer's calls are kept.
+const (
+	CallMost  = 8 << 10
+	CallsMost = 200
+)
+
+// ToolCallWhole is a call with what went in, JSON as text, and what came out.
+type ToolCallWhole struct {
+	ToolCall
+	Input     string `json:"input"`
+	Output    string `json:"output"`
+	InputCut  bool   `json:"input_cut"`
+	OutputCut bool   `json:"output_cut"`
 }
 
 const (
@@ -86,6 +127,7 @@ const (
 	CanSend   = "send"
 	CanAnswer = "answer"
 	CanEnd    = "end"
+	CanStop   = "stop"   // an answer is being written
 	CanRemove = "remove" // once it has ended: DELETE with ?remove=1
 )
 

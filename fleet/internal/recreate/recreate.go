@@ -46,6 +46,7 @@ type spec struct {
 	CPUs          string            `yaml:"cpus"`
 	MemLimit      string            `yaml:"mem_limit"`
 	Volumes       []string          `yaml:"volumes"`
+	Profiles      []string          `yaml:"profiles"`
 }
 
 // Planner inspects one host's containers through Prefix, e.g. [docker --context pc2].
@@ -85,8 +86,10 @@ func (p Planner) Plan(ctx context.Context) ([]Change, error) {
 	}
 	hashes := p.hashes(ctx, raw, doc.Services)
 	names := make([]string, 0, len(doc.Services))
-	for n := range doc.Services {
-		names = append(names, n)
+	for n, s := range doc.Services {
+		if len(s.Profiles) == 0 { // up leaves one with a profile alone
+			names = append(names, n)
+		}
 	}
 	sort.Strings(names)
 

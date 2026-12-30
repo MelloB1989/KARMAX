@@ -201,3 +201,167 @@ func TestACallerWhoseAnswerIsThereTakesIt(t *testing.T) {
 		}
 	}
 }
+
+// lineIDOf is the uuid a written line carries.
+func lineIDOf(t *testing.T, line string) string {
+	t.Helper()
+	var m struct {
+		UUID string `json:"uuid"`
+	}
+	if err := json.Unmarshal([]byte(line), &m); err != nil || m.UUID == "" {
+		t.Fatalf("the written line has no uuid: %s (%v)", line, err)
+	}
+	return m.UUID
+}
+
+func lifecycle(id, state string) string {
+	return `{"type":"command_lifecycle","command_uuid":"` + id + `","state":"` + state + `"}`
+}
+
+// namingSession is a heldSession whose process has said, in a first turn, which
+// written line it takes up, as Claude Code does for a line with a uuid.
+func namingSession(t *testing.T) (*Session, chan string, chan Turn) {
+	t.Helper()
+	s, wrote, turns := heldSession()
+	first := ask(t, context.Background(), s, wrote, nil)
+	id := lineIDOf(t, <-wrote)
+	says(t, s, lifecycle(id, "queued"), lifecycle(id, "started"), lineText, lineResult)
+	if got := <-first; got.err != nil || got.turn.Text != "mine" {
+		t.Fatalf("the first turn: %q (%v)", got.turn.Text, got.err)
+	}
+	return s, wrote, turns
+}
+
+// A turn the session starts by itself just after a line was written, before the
+// process takes that line up, is the session's own: nobody asked for it.
+func TestATurnRightAfterAWriteIsNotTheCallers(t *testing.T) {
+	const ownResult = `{"type":"result","subtype":"success","result":"bg","total_cost_usd":3}`
+	for name, folded := range map[string]bool{"the line gets a turn after it": false, "the line is taken up within it": true} {
+		t.Run(name, func(t *testing.T) {
+			s, wrote, turns := namingSession(t)
+			ctx := context.WithValue(context.Background(), writeKey{}, "caller")
+			answer := ask(t, ctx, s, wrote, nil)
+			id := lineIDOf(t, <-wrote)
+			says(t, s, `{"type":"system","subtype":"init"}`, lineOwn, lifecycle(id, "queued"))
+			if c := s.turnContext(); c != nil {
+				t.Error("the session's own turn runs as the caller's")
+			}
+			if !folded {
+				says(t, s, ownResult)
+			}
+			says(t, s, lifecycle(id, "started"))
+			if c := s.turnContext(); c == nil || c.Value(writeKey{}) != "caller" {
+				t.Error("the caller's turn does not run as the caller's")
+			}
+			says(t, s, lineText, `{"type":"result","subtype":"success","result":"mine","total_cost_usd":4,"user_message_uuids":["`+id+`"]}`)
+			got := <-answer
+			if got.err != nil || got.turn.Text != "mine" || len(got.turn.ToolCalls) != 0 {
+				t.Errorf("the caller got %q with %d calls (%v)", got.turn.Text, len(got.turn.ToolCalls), got.err)
+			}
+			select {
+			case bg := <-turns:
+				if bg.Text != "bg" || len(bg.ToolCalls) != 1 || bg.Late {
+					t.Errorf("reported %q with %d calls, late %v; want bg with 1", bg.Text, len(bg.ToolCalls), bg.Late)
+				}
+			case <-time.After(time.Second):
+				t.Error("the session's own turn was not reported")
+			}
+		})
+	}
+}
+
+type writeKey struct{}
+
+// A caller who leaves while the session's own turn runs before theirs still
+// hears their own answer, late, and the next caller waits for it.
+func TestWhoLeavesBeforeTheirLineIsTakenHearsTheirAnswerLate(t *testing.T) {
+	s, wrote, turns := namingSession(t)
+	late := make(chan Turn, 2)
+	s.onBackground = func(t Turn, claim func(Turn)) { // as the supervisor does
+		if claim != nil {
+			claim(t)
+			return
+		}
+		turns <- t
+	}
+	ctx, leave := context.WithCancel(context.WithValue(context.Background(), writeKey{}, "caller"))
+	left := make(chan error, 1)
+	go func() {
+		_, err := s.send(ctx, "hello", 5*time.Second, nil, func(t Turn) { late <- t }, nil)
+		left <- err
+	}()
+	id := lineIDOf(t, <-wrote)
+	says(t, s, lineOwn)
+	leave()
+	if err := <-left; err == nil {
+		t.Fatal("the caller did not leave")
+	}
+	next := ask(t, context.Background(), s, wrote, nil)
+	says(t, s, lineOwnEnd)
+	if own := <-turns; own.Text != "bg" || own.Late {
+		t.Errorf("own turn reported as %q, late %v", own.Text, own.Late)
+	}
+	select {
+	case <-wrote:
+		t.Fatal("the next line was written before the late answer")
+	case <-time.After(50 * time.Millisecond):
+	}
+	says(t, s, lifecycle(id, "started"))
+	if c := s.turnContext(); c == nil || c.Value(writeKey{}) != "caller" {
+		t.Error("the late turn does not run as its caller's")
+	}
+	says(t, s, lineText, lineResult)
+	select {
+	case l := <-late:
+		if l.Text != "mine" || !l.Late {
+			t.Errorf("late answer %q, late %v", l.Text, l.Late)
+		}
+	case <-time.After(time.Second):
+		t.Error("the late answer was lost")
+	}
+	id = lineIDOf(t, <-wrote)
+	says(t, s, lifecycle(id, "started"), lineText, lineResult)
+	if got := <-next; got.err != nil || got.turn.Text != "mine" {
+		t.Errorf("the next caller got %q (%v)", got.turn.Text, got.err)
+	}
+}
+
+// A caller has the whole time limit for their own turn, also when the session
+// ran one of its own first, and also with a context that is never cancelled.
+func TestTheTimeLimitStartsWhenTheLineIsTaken(t *testing.T) {
+	cancelable, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for name, ctx := range map[string]context.Context{"can be cancelled": cancelable, "never cancelled": context.Background()} {
+		t.Run(name, func(t *testing.T) {
+			const limit = time.Second
+			s, wrote, _ := namingSession(t)
+			answer := make(chan sent, 1)
+			go func() {
+				turn, err := s.Send(ctx, "hello", limit, nil)
+				answer <- sent{turn, err}
+			}()
+			id := lineIDOf(t, <-wrote)
+			says(t, s, lineOwn)
+			time.Sleep(limit * 6 / 10)
+			says(t, s, lineOwnEnd, lifecycle(id, "started"))
+			time.Sleep(limit * 6 / 10)
+			says(t, s, lineText, lineResult)
+			if got := <-answer; got.err != nil || got.turn.Text != "mine" {
+				t.Errorf("got %q (%v)", got.turn.Text, got.err)
+			}
+		})
+	}
+}
+
+// A process that never says which line it takes up is read as before.
+func TestAProcessThatNamesNoLineAnswersAsBefore(t *testing.T) {
+	s, wrote, _ := heldSession()
+	for range 2 {
+		answer := ask(t, context.Background(), s, wrote, nil)
+		<-wrote
+		says(t, s, lineText, lineResult)
+		if got := <-answer; got.err != nil || got.turn.Text != "mine" {
+			t.Fatalf("got %q (%v)", got.turn.Text, got.err)
+		}
+	}
+}

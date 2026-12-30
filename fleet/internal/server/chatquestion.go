@@ -25,6 +25,7 @@ func chatAnswerRoute(handle func(string, func(http.ResponseWriter, *http.Request
 		if err := chatBody(w, r, &in); err != nil {
 			return nil, err
 		}
+		in.Answers = in.Parts()
 		if in.Question == "" || len(in.Answers) == 0 {
 			return nil, badRequest{errors.New("question and answers are required")}
 		}

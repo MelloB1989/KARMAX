@@ -18,9 +18,26 @@ func TestRequestFlags(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(in, want) {
 		t.Errorf("%+v %v\nwant %+v", in, err, want)
 	}
-	for _, bad := range [][]string{{"owner", "no kind"}, {"owner", "--kind", "question"}, {"owner", "--kind", "question", "--reason", "x", "text"}, {"owner", "--kind", "question", "--danger", "x", "text"}} {
+	for _, bad := range [][]string{{"owner", "no kind"}, {"owner", "--kind", "question"}, {"owner", "--kind", "question", "--reason", "x", "text"}, {"owner", "--kind", "question", "--danger", "x", "text"},
+		{"owner", "--kind", "question", "--choice", "a", "--suggest", "x", "text"}, {"owner", "--kind", "question", "--choice", "a", "--why", "x", "text"}} {
 		if _, _, err := requestOf(bad, now); err == nil {
 			t.Errorf("%v is taken", bad)
 		}
+	}
+	in, _, err = requestOf([]string{"owner", "--kind", "question", "--choice", "a=A", "--choice", "b=B", "--suggest", "b", "--why", "it is nearer", "Which?"}, now)
+	if err != nil || in.Choices[0].Suggested || in.Choices[1] != (fleetapi.RequestChoice{ID: "b", Label: "B", Suggested: true, Why: "it is nearer"}) {
+		t.Errorf("a suggestion: %+v %v", in, err)
+	}
+}
+
+func TestARequestOfTheFleetNamesNobody(t *testing.T) {
+	for _, args := range [][]string{{"--kind", "fleet", "One more build host"}, {"operator", "--kind", "fleet", "One more build host"}} {
+		in, _, err := requestOf(args, time.Now())
+		if err != nil || in.To != "" || in.Title != "One more build host" || in.Kind != fleetapi.RequestFleet {
+			t.Errorf("%v: %+v %v", args, in, err)
+		}
+	}
+	if _, _, err := requestOf([]string{"--kind", "fleet"}, time.Now()); err == nil {
+		t.Error("no words are taken")
 	}
 }

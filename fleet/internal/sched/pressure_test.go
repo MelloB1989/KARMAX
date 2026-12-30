@@ -36,7 +36,7 @@ func TestPressure(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			as, _ := Pressure(Config{}, hosts, c.active, c.queue, t0, nil)
+			as, _ := Pressure(Config{}, hosts, c.active, c.queue, Past{}, t0, nil)
 			if got := kindsOf(as); got != c.want {
 				t.Errorf("alerts %q, want %q", got, c.want)
 			}
@@ -56,7 +56,7 @@ func TestPressureCaps(t *testing.T) {
 	q := []Job{job("a", 6, 100, time.Hour), job("b", 6, 100, time.Hour), job("c", 6, 100, time.Hour)}
 	q[0].Task = "t-a"
 	// a is held by its task cap, c by the agent cap: only b, which places, is left.
-	if as, _ := Pressure(cfg, hosts, act, q, t0, nil); len(as) != 0 {
+	if as, _ := Pressure(cfg, hosts, act, q, Past{}, t0, nil); len(as) != 0 {
 		t.Errorf("cap-held jobs raised %+v", as)
 	}
 }
@@ -65,15 +65,15 @@ func TestPressureUntracked(t *testing.T) {
 	hosts := []Host{host("build-1", 4, 0, 0)}
 	act := []Job{{ID: "r", Host: "build-1", State: Running, Ask: Ask{CPU: 2}}}
 	q := []Job{job("a", 2, 1<<20, 0), job("b", 2, 1<<20, 0)}
-	as, _ := Pressure(Config{}, hosts, act, q, t0, nil)
+	as, _ := Pressure(Config{}, hosts, act, q, Past{}, t0, nil)
 	if kindsOf(as) != "overloaded" || !strings.Contains(as[0].Msg, "1 queued jobs") {
 		t.Errorf("alerts %+v", as)
 	}
 	hosts[0].CPU = 0
-	if as, _ := Pressure(Config{}, hosts, act, q, t0, nil); len(as) != 0 {
+	if as, _ := Pressure(Config{}, hosts, act, q, Past{}, t0, nil); len(as) != 0 {
 		t.Errorf("untracked host alerted %+v", as)
 	}
-	if as, _ := Pressure(Config{}, nil, nil, []Job{job("a", 1, 1, time.Hour)}, t0, nil); kindsOf(as) != "never_fits" {
+	if as, _ := Pressure(Config{}, nil, nil, []Job{job("a", 1, 1, time.Hour)}, Past{}, t0, nil); kindsOf(as) != "never_fits" {
 		t.Errorf("no hosts: %+v", as)
 	}
 }
@@ -84,7 +84,7 @@ func TestPressureEpisodes(t *testing.T) {
 	full := []Job{{ID: "r", Host: "build-1", State: Running, Ask: Ask{CPU: 4}}}
 	q := []Job{job("a", 1, 100, 6*time.Minute)}
 
-	a1, ep := Pressure(cfg, hosts, full, q, t0, nil)
+	a1, ep := Pressure(cfg, hosts, full, q, Past{}, t0, nil)
 	if len(a1) == 2 {
 		a1 = a1[:1] // stuck comes first; overloaded rides along
 	}
@@ -101,16 +101,16 @@ func TestPressureEpisodes(t *testing.T) {
 	}
 	// A different oldest job in the same episode keeps the key.
 	q2 := []Job{job("b", 1, 100, 7*time.Minute)}
-	a2, ep := Pressure(cfg, hosts, full, q2, t0.Add(time.Minute), back)
+	a2, ep := Pressure(cfg, hosts, full, q2, Past{}, t0.Add(time.Minute), back)
 	if len(a2) != 2 || a2[0].Key != a1[0].Key {
 		t.Fatalf("second tick %+v, want key %s", a2, a1[0].Key)
 	}
 	// The episode ends, and a new one gets a new key.
-	_, ep = Pressure(cfg, hosts, full, nil, t0.Add(2*time.Minute), ep)
+	_, ep = Pressure(cfg, hosts, full, nil, Past{}, t0.Add(2*time.Minute), ep)
 	if len(ep) != 0 {
 		t.Fatalf("episodes left open: %v", ep)
 	}
-	a4, _ := Pressure(cfg, hosts, full, q2, t0.Add(3*time.Minute), ep)
+	a4, _ := Pressure(cfg, hosts, full, q2, Past{}, t0.Add(3*time.Minute), ep)
 	if len(a4) != 2 || a4[0].Key == a1[0].Key {
 		t.Fatalf("new episode %+v reused key %s", a4, a1[0].Key)
 	}

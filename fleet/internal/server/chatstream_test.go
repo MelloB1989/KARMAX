@@ -598,7 +598,7 @@ func TestTheListSaysMore(t *testing.T) {
 		by[s.ID] = s
 	}
 	out, desk := by["chat-out"], by["desk-1"]
-	if out.Kind != "chat" || desk.Kind != "desk" || out.Question || by["chat-friend"].Question || fmt.Sprint(out.Can) != "[send answer end]" {
+	if out.Kind != "chat" || desk.Kind != "desk" || out.Question || by["chat-friend"].Question || fmt.Sprint(out.Can) != "[send stop answer end]" {
 		t.Errorf("%+v", l)
 	}
 	// chat-friend waits on a permission, and the lead on nothing: neither is a question.
@@ -616,7 +616,7 @@ func TestTheListSaysMore(t *testing.T) {
 	m, _, _, path := newSayingRig(t)
 	var one fleetapi.ChatSession
 	json.Unmarshal(m.do(adaIP, "GET", strings.TrimSuffix(path, "/stream"), "").Body.Bytes(), &one)
-	if one.Kind != "agent" || one.Last == nil || one.Last.Text != "question" || fmt.Sprint(one.Can) != "[send end]" {
+	if one.Kind != "agent" || one.Last == nil || one.Last.Text != "question" || fmt.Sprint(one.Can) != "[send end stop]" {
 		t.Errorf("an agent's: %+v", one)
 	}
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/circle"
 	"github.com/MelloB1989/karmax/internal/memory"
+	"github.com/google/uuid"
 )
 
 // Session is one live conversation with a harness process.
@@ -119,8 +120,15 @@ type Session struct {
 	// was handed to the next caller as their reply.
 	route   sync.Mutex
 	waiting bool            // a Send's turn is on, and its result has not come
-	written bool            // that turn is written, or just about to be: what comes is its own
+	written bool            // that turn is written, or just about to be: what comes is its own, but see line
 	asked   context.Context // that Send's; see turnContext
+	// line is the id of the written line that the process has not said it took
+	// up, "" for none; names, that this process says so. Until it does, a turn it
+	// begins is its own. owed is the turn of a line whose caller left before that.
+	line      string
+	writtenAt time.Time
+	names     bool
+	owed      *bgTurn
 	// keepsApart reports that what a turn may be told depends on whom it is for,
 	// and left is who the turns were for that may have left something running in
 	// this process. See leftovers.
@@ -137,6 +145,10 @@ type Session struct {
 	// caller that gave up on it when it is the rest of one (nil otherwise).
 	// Set before spawn; nil drops background turns.
 	onBackground func(t Turn, claim func(Turn))
+	// onStep hears when a turn is written (sinceWrite 0, own false), and when the
+	// session begins one of its own: how long after a line it has not taken up
+	// yet, below 0 for none. Set before spawn; may be nil. It must not block.
+	onStep func(own bool, sinceWrite time.Duration)
 	// ended: the process's output is over, so no background turn can open.
 	ended bool
 
@@ -369,6 +381,7 @@ type bgTurn struct {
 	claim func(Turn)
 	// asked is the context of that caller, nil for a turn nobody asked for.
 	asked context.Context
+	line  string // owed: the id of the line it answers
 }
 
 // aftermath is what became known of a given-up turn after its caller left.
@@ -465,16 +478,17 @@ func opensTurn(ev event) bool {
 // dispatch hands one event to a waiting Send, or folds it into a background
 // turn. It reports false once the session is closed.
 func (s *Session) dispatch(ev event) bool {
+	s.takeUp(ev)
 	s.noteReads(ev)
 	s.noteLeft(ev)
 	s.route.Lock()
 	// A turn that opens before the Send has written is the session's own, and the
-	// Send waits for it.
-	if s.waiting && (s.written || s.bg == nil && !opensTurn(ev) && ev.Type != "result") {
+	// Send waits for it. So is one that opens before the process took the line up.
+	if s.waiting && (s.written && !s.untaken() || s.bg == nil && !opensTurn(ev) && ev.Type != "result") {
 		// Its result ends the turn here, not when the caller has read it: a
 		// line after it is a turn the session started by itself.
 		if s.written && ev.Type == "result" {
-			s.waiting = false
+			s.waiting, s.line = false, ""
 			ev.cost = s.turnCost(ev.TotalCostUSD) // before the next turn's
 		}
 		s.route.Unlock()
@@ -499,6 +513,13 @@ func (s *Session) dispatch(ev event) bool {
 			return true
 		}
 		s.bg = &bgTurn{done: make(chan struct{})}
+		if s.onStep != nil {
+			since := time.Duration(-1)
+			if s.line != "" || s.owed != nil {
+				since = time.Since(s.writtenAt)
+			}
+			s.onStep(true, since)
+		}
 		for _, p := range s.prelude {
 			s.bg.turn.absorb(p)
 		}
@@ -544,6 +565,41 @@ func (s *Session) dispatch(ev event) bool {
 	return true
 }
 
+// untaken reports, with route held, that a line is written and the process, which
+// says when it takes one up, has not said so.
+func (s *Session) untaken() bool { return s.names && s.line != "" }
+
+// takeUp notes that the process takes up the line that is written. A turn of its
+// own that is open then ends there: the rest of it answers the line, and what it
+// cost comes with that answer.
+func (s *Session) takeUp(ev event) {
+	s.route.Lock()
+	defer s.route.Unlock()
+	line := s.line
+	if s.owed != nil {
+		line = s.owed.line
+	}
+	if line == "" {
+		return
+	}
+	named, taken := ev.names(line)
+	s.names = s.names || named
+	if !taken {
+		return
+	}
+	s.line = ""
+	own := s.bg
+	s.bg, s.owed = s.owed, nil
+	if own == nil {
+		return
+	}
+	own.turn.Text = strings.TrimSpace(own.text.String())
+	close(own.done)
+	if s.onBackground != nil {
+		go s.onBackground(own.turn, own.claim)
+	}
+}
+
 // giveUp hands the turn in flight to the background path when its caller
 // stops waiting for it after it was written. The session goes on with it; what
 // it says from here — including lines already queued for the caller — is
@@ -561,9 +617,15 @@ func (s *Session) giveUp(onLate func(Turn)) bool {
 	}
 	s.waiting = false
 	// A process whose output has ended has nothing more to say about it.
-	if s.bg == nil && !s.ended {
-		s.bg = &bgTurn{done: make(chan struct{}), late: true, claim: onLate, asked: s.asked}
+	late := &bgTurn{done: make(chan struct{}), late: true, claim: onLate, asked: s.asked, line: s.line}
+	switch {
+	case s.ended:
+	case s.written && s.untaken():
+		s.owed = late
+	case s.bg == nil:
+		s.bg = late
 	}
+	s.line = ""
 	s.route.Unlock()
 	for {
 		select {
@@ -591,6 +653,10 @@ func (s *Session) endBackground() {
 		close(s.bg.done)
 		s.bg = nil
 	}
+	if s.owed != nil {
+		close(s.owed.done)
+		s.owed = nil
+	}
 }
 
 // turnContext is the context of whoever asked for the turn that runs now, also
@@ -601,6 +667,8 @@ func (s *Session) turnContext() context.Context {
 	switch {
 	case s.bg != nil:
 		return s.bg.asked
+	case s.untaken():
+		return nil // what the process does now, it does by itself
 	case s.waiting:
 		return s.asked
 	}
@@ -611,7 +679,7 @@ func (s *Session) turnContext() context.Context {
 func (s *Session) inBackground() bool {
 	s.route.Lock()
 	defer s.route.Unlock()
-	return s.bg != nil
+	return s.bg != nil || s.owed != nil
 }
 
 // launchArgv puts a kind's launch prefix before the binary, filling in
@@ -867,7 +935,8 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	s.busy.Store(true)
 	defer s.busy.Store(false)
 
-	line, err := userEvent(text)
+	id := uuid.NewString()
+	line, err := userEvent(id, text)
 	if err != nil {
 		return Turn{}, err
 	}
@@ -879,10 +948,14 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	free := func() error {
 		for {
 			s.route.Lock()
-			if s.bg == nil {
+			open := s.bg
+			if open == nil {
+				open = s.owed
+			}
+			if open == nil {
 				return nil
 			}
-			done := s.bg.done
+			done := open.done
 			s.route.Unlock()
 			select {
 			case <-done:
@@ -908,7 +981,7 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	s.route.Unlock()
 	defer func() {
 		s.route.Lock()
-		s.waiting = false
+		s.waiting, s.line = false, ""
 		s.route.Unlock()
 	}()
 	// Lines that reached the buffer after the last turn ended belong to no
@@ -940,8 +1013,11 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	if err := free(); err != nil {
 		return turn, err
 	}
-	s.written = true
+	s.written, s.line, s.writtenAt = true, id, time.Now()
 	s.route.Unlock()
+	if s.onStep != nil {
+		s.onStep(false, 0)
+	}
 	// The waits above are not this turn's own time.
 	if !deadline.Stop() {
 		<-deadline.C
@@ -965,6 +1041,7 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 	}
 
 	var sb strings.Builder
+	taken := false
 	gone, over := ctx.Done(), deadline.C
 	for {
 		select {
@@ -988,6 +1065,13 @@ func (s *Session) send(ctx context.Context, text string, timeout time.Duration, 
 		case ev, ok := <-s.events:
 			if !ok {
 				return turn, fmt.Errorf("harness exited mid-turn")
+			}
+			if _, now := ev.names(id); now && !taken {
+				// Neither is a turn of the session's own that ran before it.
+				taken = true
+				if over != nil && deadline.Stop() {
+					deadline.Reset(timeout)
+				}
 			}
 			emit(sink, ev)
 			turn.absorb(ev)

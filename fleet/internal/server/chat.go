@@ -22,7 +22,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/MelloB1989/karmax/fleet/ext/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
+	"github.com/MelloB1989/karmax/fleet/internal/agentwatch"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
@@ -342,6 +344,7 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			if queue != nil {
 				r = r.WithContext(context.WithValue(r.Context(), queueKey{}, queue))
 			}
+			r = withBlank(r, ops)
 			if v, done, err := ac.serve(w, r, c); done {
 				return v, chatErr(r, err)
 			}
@@ -371,7 +374,11 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		undone, err := queue.undone(c.login)
-		return fleetapi.ChatList{Sessions: ac.sessions(r.Context(), d, c, chatSeen(c, l.Sessions)...), Undone: undone}, err
+		if err != nil {
+			return nil, err
+		}
+		out := fleetapi.ChatList{Sessions: ac.sessions(r.Context(), d, c, chatSeen(c, l.Sessions)...), Undone: undone}
+		return out, listOrder(r, out.Sessions)
 	})
 	handle("GET "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		s, err := chatFind(r, d, c, custom.ChatView)
@@ -397,92 +404,97 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := chatBody(w, r, &in); err != nil {
 			return nil, err
 		}
-		if in.ID != "" { // it would be done twice: only a message to a session here has one
-			return nil, badRequest{errors.New("id is for chats with a fleet agent (profile): a session here takes none")}
-		}
-		if err := chatText(in.Text); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(in.Dir) == "" && in.Folder == "" {
-			return nil, badRequest{errors.New("dir is required, the folder Claude Code starts in; or profile, for a chat with a fleet agent")}
-		}
-		if (in.Name != "" || in.Folder != "") && (c.admin || c.given(allow.DeskCreate)) { // to anybody else it says nothing
-			return deskStart(r, d, in, files)
-		}
-		command := chatCommand
-		if in.Model != "" {
-			if !chatModel.MatchString(in.Model) {
-				return nil, badRequest{fmt.Errorf("model %q: want a model's name or alias: letters, digits, . _ and -", in.Model)}
+		return startOnce(r, d, files, c, in, func(r *http.Request, id string) (any, error) {
+			if err := chatText(in.Text); err != nil {
+				return nil, err
 			}
-			command += " --model " + in.Model
-		}
-		// The body took its time: who may do what is read again, here and right before the start and the message.
-		if c, err = chatNow(r); err != nil {
-			return nil, err
-		}
-		dir, user, by, err := c.start(in.Dir)
-		if err != nil {
-			return nil, err
-		}
-		with, err := files.take(r, attach.At{}, in.Files)
-		if err != nil {
-			return nil, err
-		}
-		still := func() error {
-			now, err := chatNow(r)
+			if strings.TrimSpace(in.Dir) == "" && in.Folder == "" {
+				return nil, badRequest{errors.New("dir is required, the folder Claude Code starts in; or profile, for a chat with a fleet agent")}
+			}
+			if (in.Name != "" || in.Folder != "") && (c.admin || c.given(allow.DeskCreate)) { // to anybody else it says nothing
+				return deskStart(r, d, in, files)
+			}
+			command := chatCommand
+			if in.Model != "" {
+				if !chatModel.MatchString(in.Model) {
+					return nil, badRequest{fmt.Errorf("model %q: want a model's name or alias: letters, digits, . _ and -", in.Model)}
+				}
+				command += " --model " + in.Model
+			}
+			// The body took its time: who may do what is read again, here and right before the start and the message.
+			if c, err = chatNow(r); err != nil {
+				return nil, err
+			}
+			dir, user, by, err := c.start(in.Dir)
 			if err != nil {
+				return nil, err
+			}
+			with, err := files.take(r, attach.At{}, in.Files)
+			if err != nil {
+				return nil, err
+			}
+			still := func() error {
+				now, err := chatNow(r)
+				if err != nil {
+					return err
+				}
+				d, u, _, err := now.start(in.Dir)
+				if err == nil && (d != dir || u != user || now.admin != c.admin) {
+					err = conflict{errors.New("dir, or what your groups say of it, changed meanwhile: try again")}
+				}
 				return err
 			}
-			d, u, _, err := now.start(in.Dir)
-			if err == nil && (d != dir || u != user || now.admin != c.admin) {
-				err = conflict{errors.New("dir, or what your groups say of it, changed meanwhile: try again")}
-			}
-			return err
-		}
-		s, err := func() (fleetapi.DeskSession, error) {
-			turn, _ := creating.LoadOrStore(strings.ToLower(c.login), make(chan struct{}, 1))
-			select {
-			case turn.(chan struct{}) <- struct{}{}:
-				defer func() { <-turn.(chan struct{}) }()
-			case <-r.Context().Done():
-				return fleetapi.DeskSession{}, because(r.Context(), r.Context().Err())
-			}
-			if !c.admin {
-				l, err := d.Changes(r.Context(), "", 0)
-				if err != nil {
-					return fleetapi.DeskSession{}, err
+			s, err := func() (fleetapi.DeskSession, error) {
+				turn, _ := creating.LoadOrStore(strings.ToLower(c.login), make(chan struct{}, 1))
+				select {
+				case turn.(chan struct{}) <- struct{}{}:
+					defer func() { <-turn.(chan struct{}) }()
+				case <-r.Context().Done():
+					return fleetapi.DeskSession{}, because(r.Context(), r.Context().Err())
 				}
-				open := 0
-				for _, s := range l.Sessions {
-					if strings.EqualFold(s.Owner, c.login) {
-						open++
+				if !c.admin {
+					l, err := d.Changes(r.Context(), "", 0)
+					if err != nil {
+						return fleetapi.DeskSession{}, err
+					}
+					open := 0
+					for _, s := range l.Sessions {
+						if strings.EqualFold(s.Owner, c.login) {
+							open++
+						}
+					}
+					if open >= fleetapi.ChatMaxOpen {
+						return fleetapi.DeskSession{}, tooMany{fmt.Errorf("%s has %d chat sessions, the most there may be: delete one first", c.login, open)}
 					}
 				}
-				if open >= fleetapi.ChatMaxOpen {
-					return fleetapi.DeskSession{}, tooMany{fmt.Errorf("%s has %d chat sessions, the most there may be: delete one first", c.login, open)}
+				// A name of its own, never used again, is the id: a folder's name would pass to the next session there.
+				return d.Create(context.WithoutCancel(r.Context()), fleetapi.DeskCreate{Name: "chat-" + id, Dir: dir, Command: command,
+					Label: in.Title, User: user, Owner: c.login, Device: callerOf(r).StableID, Groups: by, Ready: still})
+			}()
+			if err != nil {
+				return nil, err
+			}
+			chatLog("chat: %q started session %s", c.login, s.Name)
+			s.Owner = c.login
+			out := chatView(s)
+			out.Can = c.can(s)
+			if strings.TrimSpace(in.Text) != "" || len(with) > 0 {
+				if err := files.give(r, d, s, c.who, in.Text, with, still); err != nil {
+					chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
+					out.Warning = firstUnsaid(r, err)
+				} else {
+					out.Status, out.State = fleetapi.ChatWorking, fleetapi.ChatWorking
 				}
 			}
-			// A name of its own, never used again, is the id: a folder's name would pass to the next session there.
-			return d.Create(context.WithoutCancel(r.Context()), fleetapi.DeskCreate{Name: "chat-" + chatID(), Dir: dir, Command: command,
-				Label: in.Title, User: user, Owner: c.login, Device: callerOf(r).StableID, Groups: by, Ready: still})
-		}()
-		if err != nil {
-			return nil, err
-		}
-		chatLog("chat: %q started session %s", c.login, s.Name)
-		s.Owner = c.login
-		out := chatView(s)
-		out.Can = c.can(s)
-		if strings.TrimSpace(in.Text) != "" || len(with) > 0 {
-			if err := files.give(r, d, s, c.who, in.Text, with, still); err != nil {
-				chatLog("chat: %q's first message to session %s was not delivered: %v", c.login, s.Name, err)
-				out.Warning = firstUnsaid(r, err)
-			} else {
-				out.Status = fleetapi.ChatWorking
-			}
-		}
-		return out, nil
+			return out, nil
+		})
 	})
+	for _, p := range []string{"GET " + one + devpods.PathAccess, "PUT " + one + devpods.PathAccess, "DELETE " + one + devpods.PathAccess, "POST " + one + devpods.PathAccess + "/{ask}",
+		"GET " + one + devpods.PathBackup, "PUT " + one + devpods.PathBackup} {
+		handle(p, func(_ http.ResponseWriter, r *http.Request, _ chatRights) (any, error) {
+			return nil, noChat(r.PathValue("id")) // only a chat with an agent may have a devpod: agentChats.serve
+		})
+	}
 	handle("GET "+one+fleetapi.PathChatMessages, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
 		wait, err := intParam(r, "wait")
 		if err != nil {
@@ -554,6 +566,8 @@ func chatRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 	chatAnswerRoute(handle, d, memory, &writes, queue)
 	chatSettingsRoute(handle, d, &writes, ac.last.forget)
 	chatSubjectRoute(handle)
+	chatStopRoute(handle, d, &writes, queue)
+	chatCallRoute(handle, d)
 	chatQueueRoute(route, d, queue)
 	watchedRoutes(route, long, ops)
 	handle("DELETE "+one, func(_ http.ResponseWriter, r *http.Request, c chatRights) (any, error) {
@@ -625,6 +639,7 @@ func chatView(s fleetapi.DeskSession) fleetapi.ChatSession {
 			out.Model = f[i+1]
 		}
 	}
+	out.State = fleetapi.StateOf(out.Status)
 	return out
 }
 
@@ -691,7 +706,7 @@ func chatRead(r *http.Request, d ChatDesk, after string, page chatPage, wait tim
 		if first {
 			queued = out.Queue
 		}
-		if !reflect.DeepEqual(queued, out.Queue) || page.back() || out.Anew || len(out.Messages) > 0 || out.More || out.Status == fleetapi.ChatEnded || left <= 0 || ctx.Err() != nil {
+		if !reflect.DeepEqual(queued, out.Queue) || page.back() || out.Anew || len(out.Messages) > 0 || len(out.Ended) > 0 || out.More || out.Status == fleetapi.ChatEnded || left <= 0 || ctx.Err() != nil {
 			return out, nil
 		}
 		every := chatPoll
@@ -746,8 +761,11 @@ func chatAfter(ctx context.Context, d ChatDesk, s fleetapi.DeskSession, cursor s
 		return out, err
 	}
 	var used int
-	out.Messages, used = chatMessagesAs(b, from, deskSeen(ctx, d, s))
+	seen := deskSeen(ctx, d, s)
+	seen.ends = map[string]callEnd{}
+	out.Messages, used = chatMessagesAs(b, from, seen)
 	out.Messages = pos.after(b, out.Messages)
+	out.Ended = endedCalls(ctx, d, s, from, out.Messages, seen)
 	if used == 0 && len(b) == chatPiece {
 		used = len(b) // one line longer than a piece (an image): passed over
 	}
@@ -848,6 +866,7 @@ var (
 	commandIs  = regexp.MustCompile(`<command-name>\s*([^<]*?)\s*</command-name>`)
 	commandHas = regexp.MustCompile(`(?s)<command-args>(.*)</command-args>`)
 	shellInput = regexp.MustCompile(`(?s)^\s*<bash-input>(.*)</bash-input>\s*$`)
+	wasStopped = regexp.MustCompile(`^\s*\[Request interrupted by user(?: for tool use)?\]\s*$`)
 	notTyped   = regexp.MustCompile(`(?s)^\s*(?:<(?:local-command|bash)-(?:stdout|stderr)>.*</(?:local-command|bash)-(?:stdout|stderr)>|\[Request interrupted by user(?: for tool use)?\])\s*$`)
 )
 
@@ -887,18 +906,22 @@ type chatShow func(tool, text string) string
 // chatReader is how a transcript is read: show for who watches an agent, wrote
 // and files for what fleetd itself put into it. Each may be nil.
 type chatReader struct {
-	show  chatShow
-	wrote wroteBy
-	files chatFileOf
-	named func(id, text string, at time.Time) (string, *who.Person) // the id that a message had while it waited, and its writer
+	show    chatShow
+	wrote   wroteBy
+	files   chatFileOf
+	named   func(id, text string, at time.Time) (string, *who.Person) // the id that a message had while it waited, and its writer
+	blank   func(string) string                                       // takes secrets out of a call
+	ends    map[string]callEnd                                        // the calls that ended in what was read, nil when nobody asks
+	stopped func(at time.Time) *fleetapi.ChatStopped                  // who stopped an answer over this API, nil for nobody
 	// peer is a message of the fleet's to an agent, as the viewer may see it. cut takes the note of files off its whole text.
 	peer func(from, words string, at time.Time, m *fleetapi.ChatMessage, cut func(string) string) (*fleetapi.ChatBy, string)
 }
 
 func deskSeen(ctx context.Context, d ChatDesk, s fleetapi.DeskSession) chatReader {
-	seen := chatReader{wrote: wroteIn(d), files: filesIn(ctx, s.Name)}
+	seen := chatReader{wrote: wroteIn(d), files: filesIn(ctx, s.Name), blank: blankIn(ctx)}
 	if q := queueIn(ctx); q != nil {
 		seen.named = func(id, text string, at time.Time) (string, *who.Person) { return q.named(s.Name, id, text, at) }
+		seen.stopped = func(at time.Time) *fleetapi.ChatStopped { return q.stopper(s, at) }
 	}
 	return seen
 }
@@ -951,6 +974,12 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 			if show != nil && m.Role == fleetapi.TurnUser && shellTag.MatchString(m.Text) {
 				return
 			}
+			if seen.stopped != nil && l.Type == fleetapi.TurnUser && wasStopped.MatchString(m.Text) {
+				if by := seen.stopped(l.Timestamp); by != nil {
+					out = append(out, fleetapi.ChatMessage{ID: id + "-" + strconv.Itoa(n), Role: fleetapi.TurnAssistant, Text: fleetapi.ChatStoppedText, Time: l.Timestamp, Stopped: by})
+				}
+				return
+			}
 			if l.Type == fleetapi.TurnUser {
 				if m.Text = l.typed(m.Text); m.Text == "" {
 					return
@@ -988,8 +1017,10 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 			continue
 		}
 		var blocks []struct {
-			Type, Text, Name string
-			Input            json.RawMessage
+			Type, Text, Name, ID string
+			Of                   string `json:"tool_use_id"`
+			Failed               bool   `json:"is_error"`
+			Input                json.RawMessage
 		}
 		if json.Unmarshal(content, &blocks) != nil {
 			continue
@@ -1002,6 +1033,8 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 				whole := string(bl.Input)
 				if show != nil {
 					whole = show(cmp.Or(bl.Name, "?"), whole)
+				} else {
+					whole = agentwatch.Input(bl.Name, whole, seen.blanks())
 				}
 				in := []rune(whole)
 				if len(in) > toolRunes {
@@ -1011,7 +1044,15 @@ func chatMessagesAs(b []byte, from int64, seen chatReader) ([]fleetapi.ChatMessa
 				if deskMemoryUse.Match(bl.Input) {
 					text = agentchat.LookedInto
 				}
-				add(n, fleetapi.ChatMessage{Role: fleetapi.TurnTool, Tool: bl.Name, Text: text})
+				m := fleetapi.ChatMessage{Role: fleetapi.TurnTool, Tool: bl.Name, Text: text}
+				if show == nil && bl.ID != "" { // who watches an agent has what show lets through
+					m.Call = &deskCall(bl.ID, bl.Name, bl.Input, l.Timestamp, seen.blank).ToolCall
+				}
+				add(n, m)
+			case "tool_result":
+				if seen.ends != nil && bl.Of != "" {
+					seen.ends[bl.Of] = callEnd{at: l.Timestamp, failed: bl.Failed}
+				}
 			}
 		}
 	}

@@ -582,6 +582,9 @@ type DeadLogin struct {
 	// probe's login was refused, and because one of its containers' was.
 	Probe   time.Time `json:"probe,omitzero"`
 	Session time.Time `json:"session,omitzero"`
+	// Gone is since when the account's agent has no login at all: a person's token that it had was taken away. No
+	// answer of its container ends that, for a turn on the old login still works.
+	Gone time.Time `json:"gone,omitzero"`
 	// Began is when the refusals that led to the hold began.
 	Began time.Time `json:"began,omitzero"`
 	// ProbeTold and SessionTold outlive the hold: you were told, and that login has not worked since.
@@ -604,10 +607,13 @@ type DeadLogin struct {
 
 // Since is since when the account is held, or zero.
 func (d DeadLogin) Since() time.Time {
-	if d.Probe.IsZero() || !d.Session.IsZero() && d.Session.Before(d.Probe) {
-		return d.Session
+	since := d.Probe
+	for _, t := range []time.Time{d.Session, d.Gone} {
+		if since.IsZero() || !t.IsZero() && t.Before(since) {
+			since = t
+		}
 	}
-	return d.Probe
+	return since
 }
 
 // Told says you know of a login that has not worked since.

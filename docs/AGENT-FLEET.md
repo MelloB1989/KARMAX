@@ -328,6 +328,50 @@ Code runs carries the session's id in `CLAUDE_CODE_SESSION_ID`, and claude itsel
 
 All thresholds live in `fleet.yaml`.
 
+<a id="agent-questions"></a>
+### Who hears what an agent asks
+
+Sessions, and no person:
+
+1. The session that gave the task has the question at once. A project's lead at rest is woken, as for a report.
+2. After half of `thresholds.question_escalate` (10 min by default) it is told once more.
+3. After all of it the orchestrator gets the question, with who should have answered. It answers, or decides what is done. If a
+   person is really needed, it asks them itself, in its own words, with `fleetctl request`.
+
+Only an answer or a follow-up to the agent ends a question. What the agent writes next, a note to it or a reminder does not.
+
+A task that a person gave by hand has no session behind it: its questions go to the orchestrator at once, and the person sees them at the
+task. The same holds for a question held for an agent that is away: after `question_escalate` the orchestrator has it. A sandbox agent's
+question on a guest's task stays with the guest.
+
+An agent's message held for a receiver longer than `thresholds.held_alert_after` is told to the orchestrator, not to your phone.
+
+Nothing is lost while the orchestrator is off: its messages are held, over a restart of fleetd too, and the operators see one line in the app,
+without a push, until it is back. `notifications.agent_questions: people` in fleet.yaml brings back the notices to people and the alert to
+your phone ([FLEET-ACCESS.md](FLEET-ACCESS.md#agent-questions)).
+
+<a id="no-orchestrator"></a>
+#### A fleet without an orchestrator
+
+    orchestrator: {none: true}
+
+Set it when no session of the fleet is its orchestrator. Without it messages are kept for a session named `karmax`, and fleetd says so once
+when it starts, if the orchestrator is native and has no name. `none` goes with no `name`, `token_env` or `karmax_agent`. Then:
+
+1. Whoever gave the work has the question at once and at half of `question_escalate`, as above. At its end they are told "nobody else will
+   answer this: decide it, or ask a person by a request", and again each hour while it is open, at most 6 times. A lead at rest is woken for
+   each. The agent is told to go on by its own best judgement and to say what it assumed: a blocked `fleetctl ask` ends with that. The
+   question stays open, and a later answer reaches the agent as a message.
+2. When whoever gave the work is gone, the lead of the task's project has the question as well, and its token may then answer that question,
+   but not steer the task. Without a project it is one request to the
+   operators, in the app alone, without a push or a chat; their answer goes to the agent, and the request is withdrawn when the question is
+   answered elsewhere. Gone is: a person (no session is behind their task), a lead whose project is closed, an agent whose session of then
+   has ended or that is out of reach, a desk session that does not run, and any other session that for `question_escalate` has had no
+   `fleetctl wait` open, has not read its inbox, given a task or written anything. Its inbox has the question all the same.
+3. `fleetctl request --kind fleet` is a request of the kind `blocked` to the admins, with the push and the chat of any other, and says so.
+4. Nothing is kept for an orchestrator: a message to `karmax` is refused, and its sender hears so. What was held for one before stays as it is. Questions that were open before are told once anew.
+   An agent's KARMAX call that needs approval waits for an admin, and a memory suggestion is refused.
+
 ### An idle agent with a task open
 
 Its state is `waiting`, and `waits` says which of three it is, since when, and in plain words
@@ -366,7 +410,7 @@ A report is read as finished only when it has `needs: none` or ends in `done`, a
   after a stop in between finishes it, or closes the task as it was and says so in the thread.
 
 **One that asks** is reminded of once to the one it asked after the same time, and once more to the orchestrator
-after as long again. That is whoever gave the task, unless the agent wrote to somebody else: then the giver is told
+after as long again (its question goes there sooner, [below](#agent-questions)). That is whoever gave the task, unless the agent wrote to somebody else: then the giver is told
 nothing of it. Nothing about a guest's task is told to the orchestrator.
 
 Whom an agent asks, and whose message keeps its task open, only the operator's side sees, and the one it asks. Others who
@@ -1097,7 +1141,14 @@ A project's gates (a merge that touches risky paths, a change to the plan or
 the specs, a milestone's sign-off) are decided by the operator only, and by
 whom the operator gave `approvals.decide` for them (FLEET-ACCESS.md, Approvals):
 
-- by KARMAX's callback, when the operator answers the ask in a chat. It is
+- by KARMAX's callback, when the operator answers the ask in a chat. The ask
+  is in the app and the terminal at once, and follows `requests.chat_group` to
+  the chat: by default when nobody decided for an hour (`requests.next_after`,
+  not at night), at once with `now` or with one operator only, not at all with
+  `never`, unless the fleet knows no operator's login. One that would expire
+  before its turn is asked at once. With `requests.chat_to`, name the login of the operator whom KARMAX
+  asks as `karmax.asks.login`: if the list does not have it, approvals go out
+  as notices, as without `karmax.asks`. The callback is
   taken only on the listener `karmax.asks.callback_listen` names (`api`, the
   loopback `listen`, by default; or `relay`, or `tailnet`), with the
   approval's own one-time token, at most 10 a minute per address;
@@ -1675,6 +1726,7 @@ gives `skills`, up to five `core` lines and `checks`.
   minutes, and the task goes on by itself once a run gets through. `fleetctl
   project dispatch` runs it at once. If the lead gave the work out by another way meanwhile, `fleetctl project task
   <project> <plan-task> --by <task>` says so: the plan task takes that task as its own, and is not run again.
+  A hand-out that failed before fleetd counted them is not repeated by itself: it waits for one of these two commands.
 - **On the report** fleetd compares the rules with the real diff. A report
   that lacks something fails in the agent's `tell` with the reasons. After
   three times, or when it was queued while fleetd was away, it is delivered
@@ -1965,8 +2017,8 @@ operator's is in its container, so `fleetctl render` gives it, compared with an 
 
 Its brief and the fleet-agent skill tell it what it is: code comes in with `fleetctl sync` into
 `/work/code`, and results go back the same way. Picks pass a sandbox over unless the run is a guest's
-it is lent to; an admin may still name it with `--agent`. A question on a guest's task is told to the
-guest again after `question_escalate`, never to the orchestrator.
+it is lent to; an admin may still name it with `--agent`. A sandbox agent's question on a guest's task is
+told to the guest again after `question_escalate`, never to the orchestrator.
 
 ### The network rules — install once per host, with sudo
 

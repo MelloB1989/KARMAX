@@ -45,10 +45,20 @@ func Render(cfg *config.Config, out string, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("env file: %w", err)
 	}
-	if err := render.Render(cfg, env, out); err != nil {
+	given, env, err := withLogins(cfg, env)
+	if err != nil {
+		return err
+	}
+	if err := render.Render(given, env, out); err != nil {
 		return err
 	}
 	fmt.Fprintf(w, "rendered into %s:\n", out)
+	for _, n := range given.AgentNames() {
+		if given.Agents[n].LeftOut {
+			fmt.Fprintf(w, "  %s: LEFT OUT: the Claude token it logged in with was taken away, and %s is not set in %s. Its container stays as it is, and it gets no new tasks. Give it a login (fleetctl claude-tokens use, or %s), then render again\n",
+				n, cfg.Agents[n].TokenEnv, cfg.EnvFile, cfg.Agents[n].TokenEnv)
+		}
+	}
 	for _, h := range cfg.HostNames() {
 		if !render.Runs(cfg, h) {
 			fmt.Fprintf(w, "  %s: nothing to run, no compose file\n", h)
@@ -81,7 +91,8 @@ func Argv(cfg *config.Config, host string, up bool) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("no host %q", host)
 	}
-	args := []string{"down"}
+	// The service of an agent that was left out has a profile, and down leaves its container unless that is named.
+	args := []string{"--profile", render.LeftOutProfile, "down"}
 	if up {
 		args = []string{"up", "-d", "--remove-orphans"}
 	}

@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/MelloB1989/karmax/internal/agent"
 	"github.com/MelloB1989/karmax/internal/bus"
+	"github.com/MelloB1989/karmax/internal/comms"
+	"github.com/MelloB1989/karmax/internal/config"
 	"github.com/MelloB1989/karmax/internal/store"
 	"go.uber.org/zap"
 )
@@ -317,12 +320,437 @@ func TestATaskIsToldWhatWentOutInTheRequestsFirstSecond(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	f := restart(t, path)
-	task, found, err := f.db.GetTaskForRequest(req.ID)
-	if err != nil || !found {
-		t.Fatalf("no task: %v", err)
+
+	// What counts is what the round is given: the task's own row has the
+	// round's words in place of these as soon as the round ends.
+	given := filepath.Join(t.TempDir(), "given")
+	f := newLongWorkFlowWith(t, path, "", func(t *testing.T, deck string) string {
+		cli := longWorkCLI(t, deck)
+		body, err := os.ReadFile(cli)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const read = "while IFS= read -r line; do\n"
+		if !strings.Contains(string(body), read) {
+			t.Fatal("the fake CLI does not read its turns line by line")
+		}
+		keeps := strings.Replace(string(body), read, read+"  printf '%s\\n' \"$line\" >> '"+given+"'\n", 1)
+		if err := os.WriteFile(cli, []byte(keeps), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return cli
+	})
+	f.rt.resumeInterruptedTurns()
+
+	deadline := time.Now().Add(time.Minute)
+	for {
+		task, found, err := f.db.GetTaskForRequest(req.ID)
+		if err != nil || !found {
+			t.Fatalf("no task: %v", err)
+		}
+		if task.Status == store.TaskDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the task did not finish: %+v", task)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if !strings.Contains(fmt.Sprintf("%+v", task), "here is the invoice") {
-		t.Errorf("the task is not told of the invoice: %+v", task)
+	turns, err := os.ReadFile(given)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := ""
+	for _, line := range strings.Split(string(turns), "\n") {
+		if strings.Contains(line, "Continue this task") {
+			first = line
+			break
+		}
+	}
+	if !strings.Contains(first, "here is the invoice") {
+		t.Errorf("the task's first round is not told of the invoice: %q", first)
+	}
+}
+
+// interruptedRequest is a request whose turn died, begun a minute ago.
+func interruptedRequest(t *testing.T, rt *KarmaxRuntime, id, kind string) store.AgentTurn {
+	t.Helper()
+	req := agent.NewRequest(id, kind)
+	req.Text, req.Asked, req.AgentID, req.Started = "Send the client the invoice.", "send it", "nexus", time.Now().Add(-time.Minute)
+	row := store.AgentTurn{ID: "turn-" + id, AgentID: "nexus", EventID: id, EventKind: kind, EventJSON: req.JSON(), Attempt: 1, StartedAt: req.Started}
+	if _, err := rt.store.StartAgentTurn(row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// wentOut puts a message on record that went out, and under which turn.
+func wentOut(t *testing.T, rt *KarmaxRuntime, n int, producer, chat, text, turn string) {
+	t.Helper()
+	id := fmt.Sprintf("out-%03d", n)
+	if err := rt.store.SaveChannelMessage(store.StoredChannelMessage{ID: id, ChannelID: chat, ChannelType: "whatsapp",
+		SenderID: producer, Direction: "outbound", Content: text}); err != nil {
+		t.Fatal(err)
+	}
+	if turn == "" {
+		return
+	}
+	raw, err := json.Marshal(comms.SendRecord{Service: "whatsapp", Target: chat, Text: text, Turn: turn, State: comms.SendSent, At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.store.KVSet("comms.sends", id, string(raw), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The messages of others do not crowd out what a request had sent itself, and
+// are not told as its own. Of the loops' posts it is told the newest few, last.
+func TestATaskIsToldOfItsOwnRequestsSendsAmongManyOthers(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	for _, c := range []struct{ kind, turn string }{
+		{agent.RequestChat, "req-many"},
+		{agent.RequestAsk, agent.WorkflowTurn + "1"},
+	} {
+		t.Run(c.kind, func(t *testing.T) {
+			rt := sessionRuntime(t)
+			row := interruptedRequest(t, rt, "req-many", c.kind)
+			journalledTurn(t, rt, "evt-other", bus.EventCommsMessage, nil)
+			for i := range 15 {
+				wentOut(t, rt, i, comms.ProducerLoop, "a-list", fmt.Sprintf("loop post %d", i), "")
+				wentOut(t, rt, 100+i, "", "somebody", fmt.Sprintf("other answer %d", i), "evt-other")
+			}
+			wentOut(t, rt, 200, "", "a-client", "here is the invoice", c.turn)
+			wentOut(t, rt, 201, "", "a-client", "sent by nobody knows whom", "")
+			if !rt.recoverRequest(row) {
+				t.Fatal("no task goes on with the request")
+			}
+			task, _, err := rt.store.GetTaskForRequest("req-many")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"here is the invoice", "sent by nobody knows whom"} {
+				if !strings.Contains(task.Progress, want) {
+					t.Errorf("not told of %q: %s", want, task.Progress)
+				}
+			}
+			// A workflow's question sends under an id its request does not know.
+			if own := strings.Contains(task.Progress, "- sent to a-client: \"here is the invoice\""); own != (c.kind == agent.RequestChat) {
+				t.Errorf("told of the invoice as the request's own is %v: %s", own, task.Progress)
+			}
+			for _, text := range []string{"here is the invoice", "sent by nobody knows whom"} {
+				perhaps := strings.Contains(task.Progress, "- "+agent.MaybeSent+"sent to a-client: \""+text)
+				if want := c.kind == agent.RequestAsk || text != "here is the invoice"; perhaps != want {
+					t.Errorf("told that perhaps it sent %q is %v, want %v: %s", text, perhaps, want, task.Progress)
+				}
+			}
+			if strings.Contains(task.Progress, "other answer") {
+				t.Errorf("told of others' messages: %s", task.Progress)
+			}
+			if n := strings.Count(task.Progress, agent.MaybeSent+"sent to a-list: \"loop post"); n != maxPostsListed {
+				t.Errorf("told of %d loop posts, want %d: %s", n, maxPostsListed, task.Progress)
+			}
+			if strings.Index(task.Progress, "loop post") < strings.Index(task.Progress, "sent by nobody knows whom") {
+				t.Errorf("the loops' posts come before the rest: %s", task.Progress)
+			}
+			if !strings.Contains(handedOver(task.Progress), handedOverDoubt) {
+				t.Errorf("not told to check before it says so: %s", task.Progress)
+			}
+		})
+	}
+}
+
+// What a loop or the daemon posted is told as perhaps the request's, unless its
+// turn is shown to be about something else.
+func TestATaskIsToldOfAutomaticPosts(t *testing.T) {
+	for _, once := range []string{"1", "0"} {
+		t.Setenv("KARMAX_COMMS_SEND_ONCE", once)
+		for _, producer := range []string{comms.ProducerLoop, comms.ProducerNotice, comms.ProducerStatus, comms.ProducerSystem} {
+			t.Run(producer+once, func(t *testing.T) {
+				rt := sessionRuntime(t)
+				row := interruptedRequest(t, rt, "req-posts", agent.RequestChat)
+				journalledTurn(t, rt, "evt-other", bus.EventCommsMessage, nil)
+				wentOut(t, rt, 1, producer, "a-client", "the invoice of the job", "")
+				wentOut(t, rt, 2, producer, "a-client", "the answer to another", "evt-other")
+				if !rt.recoverRequest(row) {
+					t.Fatal("no task goes on with the request")
+				}
+				task, _, err := rt.store.GetTaskForRequest("req-posts")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(task.Progress, "- "+agent.MaybeSent+`sent to a-client: "the invoice of the job"`) {
+					t.Errorf("not told of the post: %s", task.Progress)
+				}
+				if once == "1" && strings.Contains(task.Progress, "the answer to another") {
+					t.Errorf("told of another's post: %s", task.Progress)
+				}
+			})
+		}
+	}
+}
+
+// journalledTurn journals the turn of an event.
+func journalledTurn(t *testing.T, rt *KarmaxRuntime, id string, kind bus.EventKind, payload map[string]any) {
+	t.Helper()
+	evt := bus.NewEvent(kind, "nexus", payload)
+	evt.ID = id
+	if !rt.openTurn(evt) {
+		t.Fatalf("the turn of %s is not journalled", id)
+	}
+}
+
+// What was sent by a turn that heard of the end of a delegation may be the
+// request's, whichever request the delegation is recorded under: that is a guess
+// when several are in flight. So may be what nothing shows to be another's.
+func TestATaskIsToldWhatItsRequestsDelegationsLedToSending(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	rt := sessionRuntime(t)
+	row := interruptedRequest(t, rt, "req-deleg", agent.RequestChat)
+	journalledTurn(t, rt, "evt-other", bus.EventCommsMessage, nil)
+	journalledTurn(t, rt, "delegation-done-1", bus.EventDelegationDone, map[string]any{"origin_request": "req-deleg"})
+	journalledTurn(t, rt, "delegation-done-2", bus.EventDelegationDone, map[string]any{"origin_request": "delegation-done-1"})
+	journalledTurn(t, rt, "delegation-done-3", bus.EventDelegationDone, map[string]any{"job_id": "3"})
+	journalledTurn(t, rt, "delegation-done-4", bus.EventDelegationDone, map[string]any{"origin_request": "evt-other"})
+	journalledTurn(t, rt, "delegation-done-5", bus.EventDelegationDone, map[string]any{"origin_request": "req-deleg"})
+	for id, events := range map[string][]string{"lane-own": {"evt-other", "delegation-done-5"}, "lane-other": {"evt-other", "delegation-done-4"}} {
+		if err := rt.store.StartTurnBatch(store.TurnBatch{ID: id, AgentID: "nexus", EventIDs: events, Lanes: []string{"x"}, StartedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sends := []struct {
+		turn, text string
+		told       bool
+	}{
+		{"delegation-done-1", "the report is ready", true},
+		{"delegation-done-2", "the second report is ready", true},
+		{"delegation-done-3", "a report of unknown origin", true},
+		{"lane-own", "a report from a turn of two events", true},
+		{"no-such-turn", "from a turn nothing is known of", true},
+		{"evt-other", "an answer to somebody else", false},
+		{"delegation-done-4", "a report for somebody else", true},
+		{"lane-other", "two things for somebody else", true},
+	}
+	for i, s := range sends {
+		wentOut(t, rt, i, "", "a-client", s.text, s.turn)
+	}
+	if !rt.recoverRequest(row) {
+		t.Fatal("no task goes on with the request")
+	}
+	task, _, err := rt.store.GetTaskForRequest("req-deleg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sends {
+		if strings.Contains(task.Progress, s.text) != s.told {
+			t.Errorf("sent by %s, told should be %v: %q", s.turn, s.told, s.text)
+		}
+	}
+}
+
+// What a request's turn started (a job, a reminder, a workflow) sends under an id
+// of its own, and nothing says who started it: the task is told of it as of one
+// that may be the request's. A message's turn and another request's are not.
+func TestATaskIsToldWhatItsRequestMayHaveStarted(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	for _, kind := range []string{agent.RequestChat, agent.RequestAsk} {
+		t.Run(kind, func(t *testing.T) {
+			rt := sessionRuntime(t)
+			row := interruptedRequest(t, rt, "req-started", kind)
+			interruptedRequest(t, rt, "req-other", agent.RequestChat)
+			for id, k := range map[string]bus.EventKind{"timer-1": bus.EventTimerFired, "job-1": bus.EventScheduledJob,
+				"hook-1": bus.EventWebhookFired, "evt-1": bus.EventCommsMessage, "evt-2": bus.EventCommsMessage} {
+				journalledTurn(t, rt, id, k, nil)
+			}
+			for id, events := range map[string][]string{"lane-job": {"evt-1", "job-1"}, "lane-messages": {"evt-1", "evt-2"}} {
+				if err := rt.store.StartTurnBatch(store.TurnBatch{ID: id, AgentID: "nexus", EventIDs: events, Lanes: []string{"x"}, StartedAt: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			told := map[string]bool{agent.WorkflowTurn + "1": true, "timer-1": true, "job-1": true, "hook-1": true, "lane-job": true,
+				"evt-1": false, "lane-messages": false, "req-other": false}
+			i := 0
+			for turn := range told {
+				wentOut(t, rt, i, "", "a-client", "sent by "+turn, turn)
+				i++
+			}
+			if !rt.recoverRequest(row) {
+				t.Fatal("no task goes on with the request")
+			}
+			task, _, err := rt.store.GetTaskForRequest("req-started")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for turn, want := range told {
+				if got := strings.Contains(task.Progress, "- "+agent.MaybeSent+`sent to a-client: "sent by `+turn+`"`); got != want {
+					t.Errorf("told that perhaps it sent what %s did is %v, want %v: %s", turn, got, want, task.Progress)
+				}
+				if !want && strings.Contains(task.Progress, "sent by "+turn) {
+					t.Errorf("told of what %s sent: %s", turn, task.Progress)
+				}
+			}
+		})
+	}
+}
+
+// onTheWire puts a send on the ledger alone, as a process leaves it that dies
+// before the message's row is stored.
+func onTheWire(t *testing.T, rt *KarmaxRuntime, text, turn string, state comms.SendState, wire bool) {
+	t.Helper()
+	rec := comms.SendRecord{Service: "whatsapp", Target: "a-client", Text: text, Turn: turn, State: state, Wire: wire, At: time.Now()}
+	if wire {
+		rec.WireAt = rec.At
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.store.KVSet("comms.sends", "wire "+text, string(raw), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A send that had reached its provider when KARMAX died, and has no row, is told
+// as one that may have been made.
+func TestATaskIsToldOfASendThatWasOnItsWay(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	for _, c := range []struct{ kind, turn, inDoubt string }{
+		{agent.RequestChat, "req-wire", "- may or may not have been sent, look there first: to a-client: "},
+		{agent.RequestAsk, agent.WorkflowTurn + "1", "- may or may not have been sent, by this turn or by something else, look there first: to a-client: "},
+	} {
+		t.Run(c.kind, func(t *testing.T) {
+			rt := sessionRuntime(t)
+			row := interruptedRequest(t, rt, "req-wire", c.kind)
+			journalledTurn(t, rt, "evt-other", bus.EventCommsMessage, nil)
+			onTheWire(t, rt, "the invoice", c.turn, comms.SendPending, true)
+			onTheWire(t, rt, "the reminder", c.turn, comms.SendUnknown, true)
+			onTheWire(t, rt, "never handed to the provider", c.turn, comms.SendPending, false)
+			onTheWire(t, rt, "for somebody else", "evt-other", comms.SendPending, true)
+			wentOut(t, rt, 1, "", "a-client", "the summary", c.turn)
+			if !rt.recoverRequest(row) {
+				t.Fatal("no task goes on with the request")
+			}
+			task, _, err := rt.store.GetTaskForRequest("req-wire")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, text := range []string{"the invoice", "the reminder"} {
+				if !strings.Contains(task.Progress, c.inDoubt+`"`+text+`"`) {
+					t.Errorf("not told that %q may have been sent: %s", text, task.Progress)
+				}
+			}
+			for _, text := range []string{"never handed to the provider", "for somebody else"} {
+				if strings.Contains(task.Progress, text) {
+					t.Errorf("told of %q: %s", text, task.Progress)
+				}
+			}
+			if n := strings.Count(task.Progress, "the summary"); n != 1 {
+				t.Errorf("told of the summary %d times: %s", n, task.Progress)
+			}
+		})
+	}
+}
+
+// A request that its turn hands over with task.create brings what the turn had
+// sent, as one that KARMAX hands over does.
+func TestATaskMadeByTheTurnIsToldWhatTheTurnHadSent(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	rt := sessionRuntime(t)
+	interruptedRequest(t, rt, "req-made", agent.RequestChat)
+	journalledTurn(t, rt, "evt-made", bus.EventCommsMessage, map[string]any{"channel_id": "op-1", "content": "send it"})
+	journalledTurn(t, rt, "evt-other", bus.EventCommsMessage, nil)
+	for i, id := range []string{"req-made", "evt-made"} {
+		wentOut(t, rt, 10*i, "", "a-client", "the invoice of "+id, id)
+		wentOut(t, rt, 10*i+1, "", "somebody", "an answer beside "+id, "evt-other")
+	}
+	for _, id := range []string{"req-made", "evt-made"} {
+		res, err := (&taskCreateTool{ref: &harnessRef{rt: rt}, agentID: "nexus"}).Execute(t.Context(), map[string]any{"goal": "send it all", "request": id})
+		if err != nil || res.IsError {
+			t.Fatalf("%v %v", err, res.Error)
+		}
+		task, found, err := rt.store.GetTaskForRequest(id)
+		if err != nil || !found {
+			t.Fatalf("no task owns %s: %v", id, err)
+		}
+		if !strings.Contains(handedOver(task.Progress), `- sent to a-client: "the invoice of `+id+`"`) {
+			t.Errorf("%s: the task is not told of the invoice: %q", id, task.Progress)
+		}
+		if strings.Contains(task.Progress, "an answer beside") {
+			t.Errorf("%s: told of others' messages: %q", id, task.Progress)
+		}
+	}
+}
+
+// A list that is cut keeps the newest and says that it was cut.
+func TestATaskIsToldWhenTheListOfSendsIsCut(t *testing.T) {
+	t.Setenv("KARMAX_COMMS_SEND_ONCE", "1")
+	rt := sessionRuntime(t)
+	row := interruptedRequest(t, rt, "req-long", agent.RequestChat)
+	for i := range maxSentListed + 3 {
+		wentOut(t, rt, i, "", "a-client", fmt.Sprintf("page %d.", i), "req-long")
+		if _, err := rt.store.DB().Exec(`UPDATE channel_messages SET created_at = ? WHERE id = ?`,
+			time.Now().Add(time.Duration(i-40)*time.Second).UTC().Format(time.DateTime), fmt.Sprintf("out-%03d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !rt.recoverRequest(row) {
+		t.Fatal("no task goes on with the request")
+	}
+	task, _, err := rt.store.GetTaskForRequest("req-long")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(task.Progress, "3 earlier sends that are not listed") || strings.Contains(task.Progress, "page 2.") ||
+		!strings.Contains(task.Progress, "page 3.") || !strings.Contains(task.Progress, "page 22.") {
+		t.Errorf("told: %s", task.Progress)
+	}
+}
+
+// What went out before the task began is told in every round, for a later one may
+// be in a new session.
+func TestEveryRoundOfATaskIsToldWhatWentOutBeforeIt(t *testing.T) {
+	rt := sessionRuntime(t)
+	home := t.TempDir()
+	script := `#!/bin/bash
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + home + `/given"
+  echo "$$" >> "` + home + `/sessions"
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"Wrote the summary.\nSTATUS: working","num_turns":1,"duration_ms":10,"usage":{}}'
+done
+`
+	if err := os.WriteFile(rt.cfg.Harness.Binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rt.cfg.Harness.Kinds = map[string]config.HarnessKindConfig{"task": {MaxTurns: 1}}
+	rt.harness = rt.startHarness()
+	t.Cleanup(func() { rt.harness.Shutdown() })
+	row := interruptedRequest(t, rt, "req-rounds", agent.RequestChat)
+	wentOut(t, rt, 1, "", "a-client", "here is the invoice", "req-rounds")
+	if !rt.recoverRequest(row) {
+		t.Fatal("no task goes on with the request")
+	}
+	for range 3 {
+		task, _, err := rt.store.GetTaskForRequest("req-rounds")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt.runTaskRound(t.Context(), task)
+	}
+	given, _ := os.ReadFile(home + "/given")
+	rounds := strings.Split(strings.TrimSpace(string(given)), "\n")
+	if len(rounds) != 3 {
+		t.Fatalf("%d rounds ran: %s", len(rounds), given)
+	}
+	pids, _ := os.ReadFile(home + "/sessions")
+	if p := strings.Fields(string(pids)); p[0] == p[1] {
+		t.Fatal("the second round was in the first one's session, the test proves nothing")
+	}
+	for i, r := range rounds {
+		if n := strings.Count(r, "here is the invoice"); n != 1 {
+			t.Errorf("round %d is told of the invoice %d times: %s", i+1, n, r)
+		}
+		if i > 0 && !strings.Contains(r, "Wrote the summary.") {
+			t.Errorf("round %d is not told what the last one did: %s", i+1, r)
+		}
 	}
 }

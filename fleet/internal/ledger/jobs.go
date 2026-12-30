@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -18,6 +19,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   log_path TEXT, error TEXT);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, queued);
 CREATE INDEX IF NOT EXISTS jobs_task ON jobs(task);
+CREATE INDEX IF NOT EXISTS jobs_project ON jobs(project, started);
+CREATE TABLE IF NOT EXISTS job_keeps (job TEXT PRIMARY KEY, host TEXT NOT NULL, since INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS job_specs (id TEXT PRIMARY KEY, dir TEXT, artifacts TEXT);
 CREATE TABLE IF NOT EXISTS artifacts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT, project TEXT, job TEXT, agent TEXT,
@@ -289,6 +292,95 @@ func (db *DB) GetJob(id string) (*Job, error) {
 		return nil, err
 	}
 	return &j, nil
+}
+
+// JobKeep is a build host kept for a queued job that has waited too long.
+type JobKeep struct {
+	Job, Host string
+	Since     time.Time
+}
+
+// JobKeeps lists the kept build hosts.
+func (db *DB) JobKeeps() ([]JobKeep, error) {
+	rows, err := db.sql.Query(`SELECT job, host, since FROM job_keeps ORDER BY since, job`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []JobKeep
+	for rows.Next() {
+		var k JobKeep
+		var since int64
+		if err := rows.Scan(&k.Job, &k.Host, &since); err != nil {
+			return nil, err
+		}
+		k.Since = time.Unix(since, 0)
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// SetJobKeeps replaces the kept build hosts.
+func (db *DB) SetJobKeeps(ks []JobKeep) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM job_keeps`); err != nil {
+		return err
+	}
+	for _, k := range ks {
+		if _, err := tx.Exec(`INSERT INTO job_keeps(job, host, since) VALUES(?,?,?)`, k.Job, k.Host, k.Since.Unix()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// LastJobStart is when a job of the project last started; zero when none has.
+func (db *DB) LastJobStart(project string) (time.Time, error) {
+	var at sql.NullInt64
+	err := db.sql.QueryRow(`SELECT MAX(started) FROM jobs WHERE project=?`, project).Scan(&at)
+	if err != nil || !at.Valid {
+		return time.Time{}, err
+	}
+	return time.Unix(at.Int64, 0), nil
+}
+
+// usualOf is how many of a job's last runs its usual time is taken from.
+const usualOf = 9
+
+// UsualJobTime is how long a job usually holds its host: the median of the last runs of the same command in its project
+// that succeeded; 0 when there is none. A job without a project is compared within its repo, and has no usual time
+// while that is not known: the same command says nothing of another repo.
+func (db *DB) UsualJobTime(j Job) (time.Duration, error) {
+	if j.Project == "" && j.Repo == "" {
+		return 0, nil
+	}
+	where, args := `project=?`, []any{j.Project}
+	if j.Project == "" {
+		where, args = `project IS NULL AND repo=?`, []any{j.Repo}
+	}
+	rows, err := db.sql.Query(`SELECT ended-started FROM jobs WHERE `+where+` AND kind=? AND cmd=? AND state=? AND started IS NOT NULL AND ended IS NOT NULL
+		ORDER BY started DESC LIMIT ?`, append(args, j.Kind, j.Cmd, JobDone, usualOf)...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var took []int64
+	for rows.Next() {
+		var s int64
+		if err := rows.Scan(&s); err != nil {
+			return 0, err
+		}
+		took = append(took, max(s, 1))
+	}
+	if err := rows.Err(); err != nil || len(took) == 0 {
+		return 0, err
+	}
+	slices.Sort(took)
+	return time.Duration(took[len(took)/2]) * time.Second, nil
 }
 
 // JobQuery picks jobs; an empty field matches all.

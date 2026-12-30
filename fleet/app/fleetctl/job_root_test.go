@@ -1,6 +1,8 @@
 package fleetctl
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,5 +57,30 @@ func TestTheJobsTableSaysWhichHostIsAsleepAndWhatIsWrong(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "build-1: ") {
 		t.Errorf("a sleeping host is an error:\n%s", out.String())
+	}
+}
+
+func TestTheJobsTableSaysWhyAJobWaits(t *testing.T) {
+	var out strings.Builder
+	const why = "needs 6 of 7 processors, build-1 is kept for it from 18:25"
+	b := &fleetapi.JobBoard{Jobs: []fleetapi.Job{{ID: "job-1", State: "queued", Cmd: "make", Why: why}}}
+	if err := jobsTable(&out, b, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "make  "+why+"\n") {
+		t.Errorf("no reason in\n%s", out.String())
+	}
+}
+
+func TestJobLsListsTheJobs(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		_, _ = w.Write([]byte(`{"hosts":[],"jobs":[]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("FLEETD_URL", srv.URL)
+	if err := jobCmd("job", []string{"ls"}); err != nil || path != fleetapi.PathJobs {
+		t.Errorf("asked for %q: %v", path, err)
 	}
 }

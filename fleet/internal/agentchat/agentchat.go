@@ -74,21 +74,24 @@ type written struct {
 
 // Chat is one chat.
 type Chat struct {
-	N       int64     `json:"-"`
-	ID      string    `json:"id"`
-	Profile string    `json:"profile"`
-	Title   string    `json:"title"`
-	Subject string    `json:"subject,omitempty"` // the app's own key, given once
-	Began   string    `json:"began,omitempty"`   // the request that made it, by its id
-	Owner   string    `json:"owner"`
-	Device  string    `json:"device"` // the StableID it was started from
-	Shared  bool      `json:"shared"` // that device is of another tailnet
-	Admin   bool      `json:"admin"`  // started with an admin's right
-	Created time.Time `json:"created"`
-	Last    time.Time `json:"last"` // the last word in it
-	Ended   time.Time `json:"ended,omitzero"`
-	HeldAt  time.Time `json:"held_at,omitzero"` // since when Hold keeps it from its answer
-	Quiet   time.Time `json:"quiet,omitzero"`   // Last, moved on by how long it was held after it
+	N       int64            `json:"-"`
+	ID      string           `json:"id"`
+	Profile string           `json:"profile"`
+	Title   string           `json:"title"`
+	Subject string           `json:"subject,omitempty"` // the app's own key, given once
+	Began   string           `json:"began,omitempty"`   // the request that made it, by its id
+	Asking  *asking          `json:"asking,omitempty"`  // a question of the last answer that nobody answered yet
+	Asked   *ledger.ChatOver `json:"asked,omitempty"`   // the last question that is over
+	Own     bool             `json:"own,omitempty"`     // without a subject it is one of its own, not the one that a start goes on in
+	Owner   string           `json:"owner"`
+	Device  string           `json:"device"` // the StableID it was started from
+	Shared  bool             `json:"shared"` // that device is of another tailnet
+	Admin   bool             `json:"admin"`  // started with an admin's right
+	Created time.Time        `json:"created"`
+	Last    time.Time        `json:"last"` // the last word in it
+	Ended   time.Time        `json:"ended,omitzero"`
+	HeldAt  time.Time        `json:"held_at,omitzero"` // since when Hold keeps it from its answer
+	Quiet   time.Time        `json:"quiet,omitzero"`   // Last, moved on by how long it was held after it
 	// Removed is when its owner removed it. Nobody sees it from then on; it is
 	// kept until the agents have let go of its files and its answers no longer
 	// count for the day.
@@ -116,6 +119,8 @@ type Chat struct {
 	Fresh  bool          `json:"fresh,omitempty"` // Session gave no answer: the next try goes on from what was said
 	Asleep time.Time     `json:"asleep,omitzero"` // when it went to sleep
 
+	Pod *PodNote `json:"pod,omitempty"` // of a chat that had a devpod (pods.go)
+
 	Set *Choice `json:"set,omitempty"` // what its owner switched it to (settings.go)
 
 	// Of a chat whose owner may not read every repo, or that opens some (repos.go).
@@ -123,10 +128,13 @@ type Chat struct {
 	// Others wrote those messages that had no answer yet when they came: a
 	// turn reads only what they may read as well.
 	Others []written `json:"others,omitempty"`
-	Had    []string  `json:"had"`           // the repos that its session may have read; nil is not known
-	Gen    int       `json:"gen,omitempty"` // how often all of it was dropped, for a repo its owner may not read any more
+	// Owned: up to this message it was looked at who wrote them, for a devpod (pods.go).
+	Owned int64    `json:"owned,omitempty"`
+	Had   []string `json:"had"`           // the repos that its session may have read; nil is not known
+	Gen   int      `json:"gen,omitempty"` // how often all of it was dropped, for a repo its owner may not read any more
 
 	By       who.Person `json:"-"` // for Create: who writes the first message
+	Filed    int64      `json:"-"` // of Create's answer: the id of the first message
 	Existing bool       `json:"-"` // of Create's answer: a start was answered with a chat that was there
 }
 
@@ -141,6 +149,9 @@ type running struct {
 	Seen    time.Time `json:"seen"`           // its host last answered
 	Set     *Choice   `json:"set,omitempty"`  // runs with this in place of the profile's model
 	Lent    []string  `json:"lent,omitempty"` // the names of the secrets it was given
+
+	Ask  *fleetapi.ChatQuestion `json:"ask,omitempty"`  // it asks the person this, once it is over
+	Stop *ledger.ChatStopped    `json:"stop,omitempty"` // somebody ends it: what it said until then is its answer
 }
 
 func (c Chat) waits() bool { return c.Ended.IsZero() && c.Turn == nil && c.Said > c.Answered }
@@ -163,8 +174,10 @@ type Manager struct {
 	// offered to keep something for one person.
 	SharedMemory bool
 	DB           *ledger.DB
-	Dir          string // where the briefs are: customize.yaml's folder
-	Config       func() custom.Config
+	// Pods has the containers of chats whose profile says devpod: true; nil when the fleet has none.
+	Pods   Pods
+	Dir    string // where the briefs are: customize.yaml's folder
+	Config func() custom.Config
 	// May says the chat's owner still has the right to it, asked before every turn.
 	May func(Chat) bool
 	// Turns is how many answers the chat's owner may have in a day: one of the counts must have room; none is no limit.
@@ -184,8 +197,8 @@ type Manager struct {
 	Sessions string
 	// Lend opens a secret for a command of a chat's turn, and writes down that it did.
 	Lend func(c Chat, secret string) ([]byte, error)
-	// Archive writes the files of a repo's default branch, as last fetched, as a tar, and says of when its commit is.
-	Archive func(ctx context.Context, repo string, w io.Writer) (time.Time, error)
+	// Archive writes the files of a repo's default branch, as last fetched, as a tar, and says which commit they are of.
+	Archive func(ctx context.Context, repo string, w io.Writer) (Commit, error)
 	// Here are the repos in the code folder that a "*" of more_repos takes.
 	Here func() []string
 	// Reads says which of repos a chat's owner may read. A nil map is all of
@@ -209,6 +222,8 @@ type Manager struct {
 	// FilesMost is how many bytes of files one chat has in its container at most.
 	FilesMost int64
 	Log       func(format string, args ...any)
+	// Mask takes the secrets that fleetd holds out of a text; nil: only what looks like one goes.
+	Mask func() (func(string) string, error)
 
 	mu      sync.Mutex
 	chats   map[string]*Chat
@@ -289,6 +304,9 @@ func (m *Manager) file(c Chat, add *ledger.ChatMessage, ask *ledger.ChatAsk) err
 				c.Others[n-1].ID = id
 			}
 		}
+		if add != nil && add.More.Asks != nil && c.Asking != nil {
+			c.Asking.Message = id
+		}
 		return c
 	}, add, ask); err != nil {
 		m.Log("chat %s: ledger: %v", c.ID, err)
@@ -349,6 +367,9 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(h
 	if c.Subject != "" {
 		what = append(what, c.Subject)
 	}
+	if c.Own {
+		what = append(what, "new")
+	}
 	what = append(what, idsOf(files)...)
 	filed, had, err := m.asked(c.Owner, "", ask, what...)
 	if err != nil {
@@ -360,10 +381,12 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(h
 			return Chat{}, ledger.ErrNoChat
 		}
 		again := *x
+		again.Filed = had.Message
 		again.Existing = x.Began != "" && x.Began != ask
 		return again, mine(*x)
 	}
 	c.Began = cmp.Or(ask, c.ID)
+	c.name(text)
 	var held, day []Chat
 	for _, x := range m.chats {
 		if !strings.EqualFold(x.Owner, c.Owner) {
@@ -395,7 +418,9 @@ func (m *Manager) Create(c Chat, text, ask string, now time.Time, allowed func(h
 	}
 	m.now(&c)
 	m.wake()
-	return c, nil
+	out := c
+	out.Filed = c.Said
+	return out, nil
 }
 
 // asked is a request's id as it is to be filed, and what came of it before;
@@ -604,6 +629,8 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 			why = m.held()
 		}
 		return status, 0, why
+	case c.Asking != nil && !c.waits():
+		return fleetapi.ChatAsking, 0, ""
 	case c.Sleeps():
 		return fleetapi.ChatAsleep, 0, ""
 	case !c.waits():
@@ -619,7 +646,7 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 	if why := m.held(); why != "" {
 		return fleetapi.ChatPaused, 0, why
 	}
-	if held := m.pausedFor(p, chosen, now); held != "" {
+	if held := m.pausedFor(p, chosen, now); held != "" && !p.Devpod {
 		return fleetapi.ChatPaused, 0, held
 	}
 	if err := m.spent(*c, now); err != nil {
@@ -627,6 +654,9 @@ func (m *Manager) Status(id string) (status string, place int, why string) {
 	}
 	if c.After.After(now) {
 		return fleetapi.ChatPaused, 0, "Claude's servers are busy: it is tried again in a moment"
+	}
+	if p.Devpod {
+		return m.podStatus(c)
 	}
 	for _, x := range m.queue(now) {
 		if x.Profile == c.Profile {
@@ -665,6 +695,9 @@ func (m *Manager) pausedFor(p custom.Profile, set *Choice, now time.Time) string
 }
 
 func (m *Manager) free(agent string, now time.Time) (string, bool) {
+	if agent == PodAgent {
+		return "", false // which account it has is Pods' to say
+	}
 	if m.limited[agent].After(now) {
 		return "the agent's account is at its limit", true
 	}
@@ -742,6 +775,10 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 		if x.hold(held, now) {
 			m.save(x)
 		}
+		if m.unowned(&x) {
+			m.ownersOnly(x, now)
+			continue
+		}
 		switch {
 		case !c.Ended.IsZero():
 			if len(c.Used) > 0 && !now.Before(m.cleanAt[c.ID]) {
@@ -772,11 +809,11 @@ func (m *Manager) Step(ctx context.Context, now time.Time) {
 			break
 		}
 		p, ok := conf.Profiles[c.Profile]
-		if !ok || !m.May(*c) || !c.begun() && m.spent(*c, now) != nil {
+		if !ok || m.unowned(c) || !m.May(*c) || !c.begun() && m.spent(*c, now) != nil {
 			continue
 		}
 		p, set := m.chosen(*c, p)
-		agent, last := "", ""
+		agent, last := m.podFor(c, p, now, whose[key(PodAgent, c)]), ""
 		for _, a := range m.agentsWith(p, set, true) { // the one that has the chat, else the one with the fewest turns
 			if why, _ := m.free(a, now); why != "" || runs[a] >= p.SlotsOf() {
 				continue
@@ -840,6 +877,9 @@ func (m *Manager) turnNow(c Chat, change func(*Chat) []ledger.ChatMessage) {
 	x, t := *is, *is.Turn
 	x.Turn = &t
 	add := change(&x)
+	if is.Turn.Stop != nil && x.Turn == nil && len(add) == 0 { // it would be tried again
+		add = cut(&x, *is.Turn, "", nil, false, time.Now())
+	}
 	m.save(x, add...)
 }
 
@@ -848,7 +888,7 @@ func (m *Manager) at(c Chat) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	is := m.chats[c.ID]
-	return is != nil && is.Turn != nil && is.Turn.ID == c.Turn.ID && is.Turn.Agent == c.Turn.Agent
+	return is != nil && is.Turn != nil && is.Turn.Stop == nil && is.Turn.ID == c.Turn.ID && is.Turn.Agent == c.Turn.Agent
 }
 
 // start gives a turn to its container; it is safe to do again.
@@ -856,10 +896,17 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 	run := ctx
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	p, h := m.withRecall(conf.Profiles[c.Profile]), m.Host(c.Turn.Agent)
+	p, h := m.withOwn(conf.Profiles[c.Profile]), m.Host(c.Turn.Agent)
 	if h == nil {
 		return
 	}
+	defer func() {
+		if !m.at(c) { // it was stopped while it was on its way
+			if err := m.halt(run, c); err != nil {
+				m.Log("chat %s: its turn on %s was stopped as it began, and may still run: %v", c.ID, c.Turn.Agent, err)
+			}
+		}
+	}()
 	if m.held() != "" {
 		return // follow asks again
 	}
@@ -915,7 +962,7 @@ func (m *Manager) start(ctx context.Context, c Chat, conf custom.Config) {
 		err = begin()
 	}
 	if errors.Is(err, ErrUnready) { // a new chat, one that moved, or a container made anew
-		if !m.stored(c.ID, t.Prev) {
+		if !m.stored(c.ID, t.Prev) && !m.podHas(c, err) {
 			t.Prev = ""
 		}
 		done := m.anew(c.ID)
@@ -995,7 +1042,7 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 	// In front of each message, so that no text of one can begin another: it is new for each turn.
 	mark := "=== " + rand.Text()[:16] + " "
 	var before, news []string
-	size := 0
+	size, last := 0, ledger.ChatMessage{}
 	for after := int64(0); ; {
 		ms, more, err := m.Messages(c.ID, after)
 		if err != nil {
@@ -1004,9 +1051,13 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 		for _, x := range ms {
 			after = x.ID
 			switch {
+			case m.inPod(&c) && c.foreign(x): // its writer is told (ownersOnly)
 			case x.Role == fleetapi.TurnUser && x.ID > c.Answered && x.ID <= c.Turn.Upto:
 				news = append(news, signed(x))
 			case x.ID <= c.Turn.Upto:
+				if x.Role == fleetapi.TurnAssistant {
+					last = x
+				}
 				before = append(before, mark+x.Role+": "+signed(x))
 				size += len(before[len(before)-1])
 			}
@@ -1022,6 +1073,9 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 		}
 		t.Prompt = lettered(t.Prompt)
 	}()
+	if last.More.Stopped != nil { // what it was saying is not in its session
+		t.Prompt = "The person stopped your last answer before it was whole. They saw this of it:\n" + plain(who.Quote(last.Text)) + "\n\nWhat they write now:\n\n" + t.Prompt
+	}
 	if t.Prev != "" || len(before) == 0 {
 		return nil
 	}
@@ -1039,10 +1093,13 @@ func (m *Manager) prompt(t *Turn, c Chat) error {
 func filesSum(brief string, p custom.Profile) string {
 	all := []any{brief, rules, guard, p.Repos, custom.DefaultExclude, p.Exclude}
 	if len(p.Commands) > 0 {
-		all = append(all, p.Commands, mcp)
+		all = append(all, p.Commands, mcp, askBrief)
 	}
 	if p.HasMore() {
 		all = append(all, openAbout, moreBrief, mcp)
+	}
+	if len(p.Repos) > 0 || p.HasMore() {
+		all = append(all, commitRule)
 	}
 	b, _ := json.Marshal(all)
 	sum := sha256.Sum256(b)
@@ -1051,6 +1108,9 @@ func filesSum(brief string, p custom.Profile) string {
 
 // prepare puts the profile's brief and checkouts into the container.
 func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile, brief string) error {
+	if p.Devpod {
+		return m.preparePod(ctx, h, t, brief)
+	}
 	f, err := os.CreateTemp("", "fleet-chat-*.tar")
 	if err != nil {
 		return err
@@ -1062,7 +1122,10 @@ func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile,
 		if err != nil {
 			return fmt.Errorf("repo %s: %w", r, err)
 		}
-		brief += fmt.Sprintf("\n\nThe folder %s has the repository %s as it was at its commit of %s.", r, r, at.UTC().Format("2006-01-02 15:04 UTC"))
+		brief += fmt.Sprintf("\n\nThe folder %s has the repository %s as it was at %s.", r, r, at.says())
+	}
+	if len(p.Repos) > 0 || p.HasMore() {
+		brief += commitRule
 	}
 	brief += rules
 	if len(p.Commands) > 0 || p.HasMore() {
@@ -1091,6 +1154,10 @@ func (m *Manager) prepare(ctx context.Context, h Host, t Turn, p custom.Profile,
 const rules = "\n\nYou talk with people over a chat. " + who.Rules + " Your last message of a turn is all they see. The folder you are in has what you may read; you have no other files, accounts, agents or tools. Files that may hold secrets are left out; say so instead of saying they do not exist.\n"
 
 func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
+	if c.Turn.Stop != nil {
+		m.stopped(ctx, c)
+		return
+	}
 	h := m.Host(c.Turn.Agent)
 	m.serveCalls(ctx, c)
 	var s Seen
@@ -1103,7 +1170,7 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 		took := time.Since(at)
 		now = now.Add(took)
 		if x, ok := m.Get(c.ID); err != nil || s.State != "running" || took < time.Second || !ok || x.Turn == nil ||
-			!c.Turn.Live || now.Sub(c.Turn.Seen) > time.Minute || !m.May(c) {
+			x.Turn.Stop != nil || !c.Turn.Live || now.Sub(c.Turn.Seen) > time.Minute || !m.May(c) {
 			break
 		}
 	}
@@ -1131,6 +1198,14 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 	}
 	if err == nil && s.State == "done" && m.keysOf(c.ID).in(s.Text+"\n"+s.Err) {
 		s = Seen{State: "done", Leak: true, Err: "the answer had a lent secret in it: it was kept back"}
+	}
+	x, ok := m.Get(c.ID)
+	if ok && x.Turn != nil && x.Turn.key() == c.Turn.key() && x.Turn.Ask != nil && s.Quiet { // the question is all it had to say
+		s.Err = ""
+	}
+	if ok && x.Turn != nil && x.Turn.key() == c.Turn.key() && x.Turn.Stop != nil && (err != nil || s.State != "done" || s.Err != "") {
+		m.stopped(ctx, x) // else its answer was whole before the stop
+		return
 	}
 	switch {
 	case err != nil:
@@ -1169,18 +1244,31 @@ func (m *Manager) follow(ctx context.Context, c Chat, now time.Time) {
 			use = m.keepSession(ctx, c, c.Turn.Agent, c.Turn.Session)
 			defer func() { m.dropOld(c.ID) }()
 		}
+		var did []fleetapi.ToolCallWhole
+		if r := m.turnRead(ctx, c, 10*time.Second); r != nil {
+			did = r.did(false)
+			if not := m.podAsk(c, r); not != "" {
+				s.Text = strings.TrimSpace(s.Text + "\n\n" + not)
+			}
+			if x, _ := m.Get(c.ID); x.Turn != nil && x.Turn.Ask != nil { // its words stand above the question, wherever it asked
+				s.Text = cmp.Or(clipTo(r.whole(), askWords), s.Text)
+			}
+		}
 		m.turnNow(c, func(x *Chat) []ledger.ChatMessage {
 			x.Agent, x.Session, x.Answered = x.Turn.Agent, x.Turn.Session, x.Turn.Upto
 			x.On, x.Moves, x.Fresh = x.Agent, 0, false
 			if !use {
 				x.Session, x.On = "", ""
 			}
+			said := ledger.ChatMessage{Role: fleetapi.TurnAssistant, Text: s.Text, At: now, More: ledger.ChatMore{Calls: did}}
+			x.asks(&said)
 			x.Turn, x.Tries, x.Last, x.Since, x.After = nil, 0, now.UTC(), now.UTC(), time.Time{}
-			return []ledger.ChatMessage{{Role: fleetapi.TurnAssistant, Text: s.Text, At: now}}
+			return []ledger.ChatMessage{said}
 		})
+		m.podBackup(ctx, c)
 	default: // done without an answer, or died
 		m.Log("chat %s: turn %s on %s: %s %q", c.ID, c.Turn.ID, c.Turn.Agent, s.State, s.Err)
-		if s.Limit {
+		if s.Limit && c.Turn.Agent != PodAgent {
 			m.mu.Lock()
 			m.limited[c.Turn.Agent] = now.Add(limitWait)
 			m.mu.Unlock()
@@ -1239,6 +1327,9 @@ func (m *Manager) clean(ctx context.Context, c Chat) {
 	}
 	if len(left) == len(c.Used) {
 		return
+	}
+	if m.Pods != nil && !c.Ended.IsZero() && slices.Contains(c.Used, PodAgent) && !slices.Contains(left, PodAgent) {
+		m.Pods.Forget(c.ID)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -102,7 +102,7 @@ func Brief(c *config.Config, name string) (string, error) {
 	var b strings.Builder
 	err := brief.Execute(&b, map[string]any{
 		"Agent": name, "Host": a.Host, "Code": c.Code, "Orchestrator": c.Orchestrator.Name,
-		"OrchestratorLocal": c.Orchestrator.Host == a.Host, "Local": local, "Remote": remote,
+		"OrchestratorLocal": !c.Orchestrator.None && c.Orchestrator.Host == a.Host, "Local": local, "Remote": remote,
 		"BuildHost": buildHost(c.Build.DockerHost), "GitHubOwners": c.GitHub.OwnerNames(),
 		"GitHubPackages": c.GitHub.PackagesTokenEnv != "", "Slots": max(a.Slots, 1), "Voice": a.Voice,
 	})
@@ -142,7 +142,9 @@ func Render(c *config.Config, env map[string]string, dir string) error {
 		need = append(need, c.Orchestrator.TokenEnv)
 	}
 	for _, n := range c.AgentNames() {
-		need = append(need, c.Agents[n].TokenEnv)
+		if !c.Agents[n].LeftOut {
+			need = append(need, c.Agents[n].TokenEnv)
+		}
 	}
 	if c.Build.DockerHost != "" {
 		need = append(need, c.Build.KeyEnv)
@@ -171,6 +173,12 @@ func Render(c *config.Config, env map[string]string, dir string) error {
 	}
 
 	for _, n := range c.AgentNames() {
+		if c.Agents[n].LeftOut { // the login it had is not kept
+			if err := os.Remove(filepath.Join(dir, "agents", n+".env")); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			continue
+		}
 		if c.Agents[n].Sandbox {
 			if err := writeEnv(filepath.Join(dir, "agents", n+".env"), sandboxEnv(c, env, n)); err != nil {
 				return err
@@ -255,6 +263,9 @@ func Render(c *config.Config, env map[string]string, dir string) error {
 	return os.WriteFile(filepath.Join(dir, StampFile), []byte(Stamp()+"\n"), 0o600)
 }
 
+// LeftOutProfile is the compose profile of an agent without a login (config.Agent.LeftOut).
+const LeftOutProfile = "left-out"
+
 // StampFile, in a render dir, holds the Stamp of the fleetctl that rendered it.
 const StampFile = "fleetctl.stamp"
 
@@ -338,6 +349,7 @@ type service struct {
 	MemLimit      string            `yaml:"mem_limit,omitempty"`
 	StopGrace     string            `yaml:"stop_grace_period,omitempty"`
 	Networks      []string          `yaml:"networks,omitempty"`
+	Profiles      []string          `yaml:"profiles,omitempty"`
 }
 
 type composeDoc struct {
@@ -402,6 +414,16 @@ func Compose(c *config.Config, host, dir string) ([]byte, error) {
 	}
 	for _, name := range c.AgentsOn(host) {
 		a := c.Agents[name]
+		if a.LeftOut {
+			// Named, under a profile that nothing asks for: up neither makes it nor
+			// takes its container for an orphan, which it would remove.
+			doc.Services[name] = service{Image: c.Image, ContainerName: a.Container, Restart: "unless-stopped", Profiles: []string{LeftOutProfile}}
+			doc.Volumes[name+"-home"], doc.Volumes[name+"-work"] = map[string]any{}, map[string]any{}
+			if a.Sandbox {
+				doc.Volumes[name+"-code"] = map[string]any{}
+			}
+			continue
+		}
 		b, err := Brief(c, name)
 		if err != nil {
 			return nil, err

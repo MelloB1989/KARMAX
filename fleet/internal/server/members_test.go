@@ -242,6 +242,12 @@ POST /v1/karmax/ask
 POST /v1/ask
 POST /v1/assign
 GET /v1/pick
+GET /v1/devpods
+DELETE /v1/devpods/{owner}
+GET /v1/claude-tokens
+DELETE /v1/claude-tokens/{login}
+PUT /v1/claude-tokens/{login}/agent
+DELETE /v1/claude-tokens/{login}/agent
 POST /v1/done
 POST /v1/tasks/{id}/brief
 PUT /v1/agents/{agent}/files
@@ -285,6 +291,7 @@ POST /v1/approvals/{id}/approve
 POST /v1/approvals/{id}/deny
 POST /v1/approvals/{id}/callback
 POST /v1/requests
+POST /v1/requests/{id}/change
 POST /v1/requests/{id}/withdraw
 POST /v1/requests/{id}/chat
 PUT /v1/projects/{id}/contacts

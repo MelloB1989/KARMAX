@@ -205,6 +205,7 @@ func TestAnUnansweredQuestionGoesToTheOrchestratorAfterTheWindowThenOneAlert(t *
 	f, boxes := newPool(t)
 	o := &outbox{}
 	f.notify = o
+	f.cfg.Notifications.AgentQuestions = "people"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	runT1(t, f, "review-1")
@@ -275,6 +276,7 @@ func TestTheOrchestratorsAnswerStopsTheEscalation(t *testing.T) {
 func TestQuestionsToAPeerOrAPersonAreNotEscalated(t *testing.T) {
 	t.Parallel()
 	f, boxes := newPool(t)
+	f.cfg.Notifications.AgentQuestions = "people"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	for task, c := range map[string]struct{ agent, from string }{"T1": {"agent-01", "karmax"}, "T2": {"agent-02", ram}} {

@@ -1649,6 +1649,9 @@ func (a *Agent) handleTurn(in turnInput) error {
 		// Bounded because a model that keeps asking instead of acting would
 		// otherwise loop; after the last round it continues with what it has.
 		sameTurn := memory.WithSource(run(), a.memorySource(evt)) // every further call answers whom the first did
+		if req != nil {
+			sameTurn = withCallersRequest(sameTurn, req) // and what it starts is for the same request
+		}
 		response, toolCalls = a.loadRequestedTools(in.work.watch(a.laneContext(sameTurn, in.batch)), set, response, toolCalls, nil)
 		if in.work.cut() && stillAsksForTools(toolCalls) {
 			return cutShort(toolCalls, errTurnCut)
@@ -2694,6 +2697,9 @@ func buildPromptFromEvent(evt bus.Event, recentMem []memory.MemoryEntry) string 
 				origin += fmt.Sprintf(" (channel %s, chat id %s)", ch, target)
 			}
 			origin += ". That is who is waiting: the outcome goes there now, with any file it made.\n"
+		} else if tool, _ := evt.Payload["tool"].(string); tool == "claude_code.call" && evt.Payload["origin_request"] == nil {
+			origin = "\nNo request from anybody is known to be waiting for it. Unless the task itself says who it is for, " +
+				"the outcome is for the operator and for nobody else.\n"
 		}
 		if status == "failed" {
 			reason, _ := evt.Payload["error"].(string)

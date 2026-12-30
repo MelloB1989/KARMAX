@@ -95,7 +95,7 @@ func TestPlace(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			p := Place(c.cfg, c.hosts, c.active, c.queue, t0)
+			p := Place(c.cfg, c.hosts, c.active, c.queue, Past{}, t0)
 			if got := placed(p); got != c.want {
 				t.Errorf("placed %q, want %q", got, c.want)
 			}
@@ -126,7 +126,7 @@ func TestPlaceCauses(t *testing.T) {
 	capped.Task = "t-r"
 	capped.Agent = "agent-05"
 	agentCapped := job("acap", 1, 100, 0)
-	p := Place(cfg, hosts, act, append(q, capped, agentCapped), t0)
+	p := Place(cfg, hosts, act, append(q, capped, agentCapped), Past{}, t0)
 	got := map[string]string{}
 	for _, u := range append(p.Waiting, p.NeverFits...) {
 		got[u.Job] = u.Cause
@@ -142,7 +142,7 @@ func TestPlaceCauses(t *testing.T) {
 	}
 }
 
-// TestPlaceStarvingHoldsOneHost: a starving job keeps only its best candidate
+// TestPlaceStarvingHoldsOneHost: a starving job keeps only the host free first
 // from the small jobs; the other 19 hosts take them.
 func TestPlaceStarvingHoldsOneHost(t *testing.T) {
 	var hosts []Host
@@ -150,18 +150,18 @@ func TestPlaceStarvingHoldsOneHost(t *testing.T) {
 	for i := range 20 {
 		h := host(fmt.Sprintf("build-%02d", i), 8, 16000, 100000)
 		hosts = append(hosts, h)
-		busy := 4.0
+		usual := 40 * time.Minute
 		if i == 7 {
-			busy = 3 // nearest to fitting the big job
+			usual = 20 * time.Minute // free for the big job first
 		}
-		active = append(active, Job{ID: fmt.Sprintf("r%02d", i), Task: "t-r", Host: h.Name, State: Running, Ask: Ask{CPU: busy}})
+		active = append(active, Job{ID: fmt.Sprintf("r%02d", i), Task: "t-r", Host: h.Name, State: Running, Started: t0, Usual: usual, Ask: Ask{CPU: 4}})
 	}
 	queue := []Job{job("big", 8, 1000, time.Hour)}
 	for i := range 80 {
 		queue = append(queue, job(fmt.Sprintf("s%02d", i), 1, 100, 0))
 	}
 	// 19 hosts with 4 free cpus each take 76 of the 80; build-07 takes none.
-	p := Place(Config{}, hosts, active, queue, t0)
+	p := Place(Config{}, hosts, active, queue, Past{}, t0)
 	used := map[string]int{}
 	for _, x := range p.Placed {
 		used[x.Host]++
@@ -173,14 +173,14 @@ func TestPlaceStarvingHoldsOneHost(t *testing.T) {
 		t.Errorf("waiting %v", p.Waiting)
 	}
 
-	// Two starving jobs hold two hosts, never more.
+	// A second starving job waits for the first: it keeps no other host.
 	queue = append(queue, job("big2", 8, 1000, 50*time.Minute))
-	p = Place(Config{}, hosts, active, queue, t0)
+	p = Place(Config{}, hosts, active, queue, Past{}, t0)
 	clear(used)
 	for _, x := range p.Placed {
 		used[x.Host]++
 	}
-	if len(p.Placed) != 72 || len(used) != 18 || used["build-07"] != 0 || used["build-00"] != 0 {
+	if len(p.Placed) != 76 || len(used) != 19 || used["build-07"] != 0 {
 		t.Errorf("placed %d on %d hosts: %v", len(p.Placed), len(used), used)
 	}
 }
@@ -197,18 +197,18 @@ func TestPlaceReasons(t *testing.T) {
 	cfg := Config{MaxPerTask: 1, MaxPerAgent: 1}
 	j := job("a", 64, 100, 0)
 	j.Ask.Labels = map[string]string{"gpu": "yes", "arch": "amd64"}
-	p := Place(cfg, []Host{host("build-1", 4, 1000, 1000)}, nil, []Job{j}, t0)
+	p := Place(cfg, []Host{host("build-1", 4, 1000, 1000)}, nil, []Job{j}, Past{}, t0)
 	if r := p.NeverFits[0].Reason; !strings.Contains(r, "cpu=64") || !strings.Contains(r, "labels=arch=amd64,gpu=yes") {
 		t.Errorf("reason %q", r)
 	}
 	act := []Job{{ID: "r", Task: "t-a", Agent: "agent-09", State: Running}}
-	p = Place(cfg, []Host{host("build-1", 4, 1000, 1000)}, act, []Job{job("a", 1, 1, 0)}, t0)
+	p = Place(cfg, []Host{host("build-1", 4, 1000, 1000)}, act, []Job{job("a", 1, 1, 0)}, Past{}, t0)
 	if r := p.Waiting[0].Reason; !strings.Contains(r, "task t-a") {
 		t.Errorf("reason %q", r)
 	}
 	act[0].Task = "other"
 	act[0].Agent = "agent-01"
-	p = Place(cfg, []Host{host("build-1", 4, 1000, 1000)}, act, []Job{job("a", 1, 1, 0)}, t0)
+	p = Place(cfg, []Host{host("build-1", 4, 1000, 1000)}, act, []Job{job("a", 1, 1, 0)}, Past{}, t0)
 	if r := p.Waiting[0].Reason; !strings.Contains(r, "agent agent-01") {
 		t.Errorf("reason %q", r)
 	}
@@ -216,9 +216,9 @@ func TestPlaceReasons(t *testing.T) {
 
 func TestPlaceDeterministic(t *testing.T) {
 	hosts, queue := benchInput()
-	a := Place(Config{}, hosts, nil, queue, t0)
+	a := Place(Config{}, hosts, nil, queue, Past{}, t0)
 	for range 5 {
-		if b := Place(Config{}, hosts, nil, queue, t0); fmt.Sprint(a) != fmt.Sprint(b) {
+		if b := Place(Config{}, hosts, nil, queue, Past{}, t0); fmt.Sprint(a) != fmt.Sprint(b) {
 			t.Fatal("placement differs between runs")
 		}
 	}
@@ -254,6 +254,6 @@ func BenchmarkPlace(b *testing.B) {
 	cfg := Config{MaxPerTask: 4}
 	b.ReportAllocs()
 	for b.Loop() {
-		Place(cfg, hosts, nil, queue, t0)
+		Place(cfg, hosts, nil, queue, Past{}, t0)
 	}
 }

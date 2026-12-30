@@ -56,7 +56,7 @@ profiles:
     agents: [agent-07]                 # sandboxes (fleet.yaml sandbox: true), unless trusted: true is written here
     brief: helpdesk.md                 # beside customize.yaml: the agent's instruction
     model: sonnet
-    repos: [web, api]                  # their default branch as last fetched, in folders of these names
+    repos: [web, api]                  # their default branch as last fetched, in folders of these names; each has .fleet-commit, which says the commit
     more_repos: {names: ["*"], except: [infra]}   # those a chat may open while it runs (below)
     exclude: ["payroll*", hr/private]  # files that stay out, beside those that always do (below)
     tools: [Read, Grep, Glob]          # the default
@@ -69,6 +69,36 @@ files:
 
 `domain` takes a login with exactly that domain, never a subdomain. A tagged device is in no group, a device shared from
 another tailnet is in none by its domain, and domains where anybody can have a login (`gmail.com`) are refused.
+
+## The names fleetd answers to
+
+fleetd answers only to its own names, on every listener and for every caller. A request's `Host` must be one of these:
+
+- any IP address, or `localhost`, with any port;
+- the machine's Tailscale name, short (`box-ts`) or in full (`box-ts.example.ts.net`), and its hostname;
+- a name in `fleet.yaml` itself: in a listen address, a host's `fleetd_url` and `otlp_url`, `ssh.bind`, `console.fleetd_url`
+  or `karmax.asks.callback_url`;
+- `host.docker.internal`, the containers' name for fleetd's host;
+- a name under `names:`, for one of your own in DNS or `/etc/hosts`, or that of a proxy in front of fleetd. A proxy that
+  passes the caller's `Host` on needs that name here; `X-Forwarded-Host` is not read. There are no wildcards.
+
+```yaml
+names: [fleet.example.com]
+```
+
+Letter case, the port and a dot at the end do not matter. Any other name gets 403, with a token too. fleetd logs it with
+the names that work, once for each name, and at most 50 names for each listener. A refusal has fleetd ask tailscaled
+again, at most once a second, so a new Tailscale name works from the second request. Until tailscaled has said the
+machine's name, a request waits for its answer, and an unknown name gets 503 instead; addresses and the other names work meanwhile.
+
+The install lines (`/install.sh`, `/install.ps1`) under another name get a fixed script instead of the 403, as
+`curl -f` would not show why: it says that nothing was installed and what to do, and fails. A folder of `files:`, as
+`/tool`, gives the 403; its address without `-f` shows the reason.
+
+`fleetd -check` prints the names of each listener. `fleetd -check -as box-ts:7878` also asks each listener's check by that
+name, says served or refused, and fails when one refuses; `-as` may be given more than once. It starts no fleetd and
+writes nothing. The chat API and the rights of groups are stricter: they take the tailnet
+address and the MagicDNS name alone.
 
 ## The APIs
 
@@ -86,7 +116,7 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 | `tasks.cancel` | `POST /v1/tasks/{id}/cancel`, on one's own task | |
 | `projects.view` | `GET /v1/projects`, `/v1/projects/{id}`: plans and how far they are, without briefs and messages | **`projects`** |
 | `desk.view` | `GET /v1/chat/sessions`, one, and its messages: the named sessions of fleetd's desk, tool calls and their input included | **`sessions`** (names or patterns) or **`projects`** (their leads), or both |
-| `desk.send` | `POST /v1/chat/sessions/{id}/messages` to the named ones, `DELETE …/messages/{message}`, one's own that waits, and `POST …/messages/{message}/out`, one's own that stands in the input box | the same, and `models`, `efforts` to switch to |
+| `desk.send` | `POST /v1/chat/sessions/{id}/messages` to the named ones, `DELETE …/messages/{message}`, one's own that waits, and `POST …/messages/{message}/out`, one's own that stands in the input box, and `POST …/stop` | the same, and `models`, `efforts` to switch to |
 | `desk.answer` | `POST /v1/chat/sessions/{id}/answer`: answer what the named ones ask, in one's own words too | the same |
 | `desk.create` | `GET /v1/chat/folders`, and `POST /v1/chat/sessions` with a `folder` or a `name`: start a session of the desk by such a name. The first of `sessions` that ends in `*` is the prefix of names made from a title | **`sessions`**, **`dirs`** (and below), `models`, `efforts`, `open` (2 of one's own at a time) |
 | `desk.end` | `DELETE /v1/chat/sessions/{id}` of the named ones | `sessions` or `projects` |
@@ -484,9 +514,18 @@ what one may read no more is gone from both.
 |---|---|
 | `message` | whom somebody wrote to. One sent with a token is from "The fleet's assistant", never from a person |
 | `approval` | who may decide on it (admins and `approvals.decide`; the assistant's only by a group that names the kind): a gate at once, an agent's tool call and what the assistant asks for when it has waited 30 seconds. It counts as read once it is decided. A push names the agent or the project, and for the usual tools what the agent wants to do ("agent-02 wants to send an email"); never the tool, a receiver, what is sent or a command, with `content: full` too |
-| `question` | an agent's: who gave the task, admins when that was the operator, and who may write to the agent about that task (`agents.steer` with `agents.watch`). A desk session's: who started it, else admins and who may answer it. A message that stands unsent in a session's input box, and words typed there that were put away for a message and lost when the session's Claude Code ended: admins who may write there |
+| `question` | not an agent's: that goes to sessions ([below](#agent-questions)). Admins, in the app alone and without a push, when such questions wait for an orchestrator that is off. A desk session's: who started it, else admins and who may answer it. A message that stands unsent in a session's input box, and words typed there that were put away for a message and lost when the session's Claude Code ended: admins who may write there |
 | `answer` | whose chat or session has answered, when they have not looked at it for 30 seconds |
 | `change` | whom an extension names ([FLEET-EXTENSIONS.md](FLEET-EXTENSIONS.md)); who wrote a message that waited for a session and did not go in |
+
+<a id="agent-questions"></a>
+**What an agent asks or reports makes no notice for any person.** It goes to the session that gave it the task, then to the orchestrator
+([AGENT-FLEET.md](AGENT-FLEET.md#agent-questions)). Whoever may see the agent or the task sees the question there, and may answer it there
+with `agents.steer`. With `notifications: {agent_questions: people}` in fleet.yaml it is as it was before: who gave the task, admins when that
+was the operator, and who may write to the agent about that task are told at once. When a fleet goes back to `session`, the notices of
+questions that are still open are closed without a push. A fleet that has no orchestrator says so with
+`orchestrator: {none: true}` ([AGENT-FLEET.md](AGENT-FLEET.md#no-orchestrator)): only a question that no session is left for is then a
+request to the admins, without a push.
 
 <a id="requests"></a>
 **Requests** are items of the same inbox that ask for an answer, or tell something of a project. A project's lead (for its own project), the
@@ -494,28 +533,41 @@ full token, an admin and an extension make them; only a person who was asked ans
 a token. The first valid answer is everybody's: the others see who gave it and where. The kinds are `question`, `approval`, `uat`,
 `review` and `blocked`, which wait, and `update`, `deploy` and `live`, which only tell.
 
+What a lead needs of the fleet itself (one more build host, a test sign-in, a broken agent) has the kind `fleet`: `fleetctl request --kind fleet
+"<text>"`. It is no item of anybody's inbox but a message to the orchestrator, which answers with a message and asks a person itself when one
+is needed. It has a title, a body and a link alone, and is not in the list of requests. In a fleet without an orchestrator it is a
+request of the kind `blocked` to the admins, and the answer to `fleetctl request` says so.
+
 | Route | |
 |---|---|
-| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason, danger}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent, except}`. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for all admins. The same `key` of the same asker is one request. When it says something else while the first waits, or has another `about.version` after it ended, it takes the first one's place under a new id, and people are asked again. What cannot be undone (delete, deploy, send, pay, merge) is asked with the kind `approval`, never as a `question`, which a plain "yes" in a chat answers: a question is a 400 when a choice has `danger: true`, or an id that decides something: `approve`, `reject`, `deny`, `pass`, `fail`, `override`, `sign_off`, `deploy`, `merge`, `delete`, `pay` or `send`, in any case, with `-` or `_`; or a label (the id, when it has none) that says so in any form of the words approve, sign off, pass, override, deploy, release, merge, delete, reject, pay or send ("Deploy now", "Approved"). The title and the body may have these words. The same holds for the kind `blocked`: it asks for help, not for a decision |
+| `POST /v1/requests` | `{to, project, kind, title, body, choices: [{id, label, needs_reason, danger, suggested, why}], link, about: {type, ref, version}, key, topic, authority, deadline, urgent, production, holds, except}`. `holds` are the plan tasks of the project that wait for the answer; `production` is for what is `urgent` too: its reminders come at night as well. `to` is a role of the project's contacts, one of them by login, email or name, or `operator` for the operators: all admins, or those whom `requests.operators` names. The same `key` of the same asker is one request. When it says something else while the first waits, or has another `about.version` after it ended, it takes the first one's place under a new id, and people are asked again. What cannot be undone (delete, deploy, send, pay, merge) is asked with the kind `approval`, never as a `question`, which a plain "yes" in a chat answers: a question is a 400 when a choice has `danger: true`, or an id that decides something: `approve`, `reject`, `deny`, `pass`, `fail`, `override`, `sign_off`, `deploy`, `merge`, `delete`, `pay` or `send`, in any case, with `-` or `_`; or a label (the id, when it has none) that says so in any form of the words approve, sign off, pass, override, deploy, release, merge, delete, reject, pay or send ("Deploy now", "Approved"). The title and the body may have these words. The same holds for the kind `blocked`: it asks for help, not for a decision. `suggested: true` marks the choice that who asks would take, at most one, and `why` says why in one line of at most 160 characters: people see it in the app's data and in their chat, and nothing is ever chosen for it |
 | `GET /v1/requests` | `{items}`: `state=open` or `closed`, `project`; the 200 newest. A person sees those they were asked, a lead its project's, a token of the operator's side all |
 | `GET /v1/requests/{id}` | one; 404 for somebody else's too |
-| `POST /v1/requests/{id}/answer` | `{choice, text, surface, version}`: the item. 409 with `{error, item}` when somebody was first or `version` is not the item's any more; the same answer again is 200. 403 for who is not asked, and for all with the `authority` `github` or `karmax`: that is decided there |
+| `POST /v1/requests/{id}/answer` | `{choice, text, surface, version}`: the item. With `words: true` in the item `text` alone is an answer, in the person's own words, beside the choices: so for a `question` and for `blocked`. An `approval`, `uat` or `review` takes one of its choices, and `text` only as the reason (400). 409 with `{error, item}` when somebody was first or `version` is not the item's any more; the same answer again is 200. 403 for who is not asked, and for all with the `authority` `github` or `karmax`: that is decided there. But one with `github` (not an extension's) has the one choice `answered_there`, "Already answered on GitHub": it ends the request, and whoever asked is told to look there |
 | `POST /v1/requests/{id}/withdraw` | nobody has to answer any more: whoever may ask |
+| `POST /v1/requests/{id}/change` | `{to, title, body, holds}`: what is given is another now, the rest stays. It is a new request in the place of the open one, under a new id, and people are asked anew. A lead changes its own; 409 when it is over |
 | `POST /v1/requests/{id}/chat` | KARMAX's, on `karmax.asks.callback_listen`: an answer from one person's own chat, with the token of that message |
 | `PUT /v1/projects/{id}/contacts` | `[{role, name, login, github, email, ask_about, order}]`, all of them anew: the full token and admins |
 
-In the inbox such an item has the request's `kind`, and `request`, `version`, `urgent`, `choices`, `about`, `authority`, `state` (`open`, `answered`, `withdrawn`, `expired`, or `told` for what waits for no answer), `answerable` (whether who reads it may answer it now; always there), `answer` and `next` (who is
+In the inbox such an item has the request's `kind`, and `request`, `version`, `urgent`, `choices`, `words` (own words alone are an answer), `about`, `authority`, `state` (`open`, `answered`, `withdrawn`, `expired`, or `told` for what waits for no answer), `answerable` (whether who reads it may answer it now; always there), `answer` and `next` (who is
 asked too, and when). The item of an approval has `about` too: `{type: "approval", ref: <its number>}`. Each kind can be switched off by its name; only
 what is `urgent` passes a person's quiet hours, and an `approval` for whoever lets approvals through. A push for several names the `blocked` one.
 Who is no contact any more reads and answers nothing of the project's.
 
 fleetd asks the first contact of the role; after `next_after` the next one: of the same role, its `_backup`, then whoever is asked about the
-topic or the kind; after `operators_after` every admin. Somebody who has no way into the
-fleet, nor a chat, is passed over at once, and whoever asked is told; so they are when there is no admin to ask. Whoever is in `except` (logins or emails) is never asked, at no step: who may not decide
+topic or the kind; after `operators_after` every operator. Somebody who has no way into the
+fleet, nor a chat, is passed over at once, and whoever asked is told; so they are when there is no operator to ask. Whoever is in `except` (logins or emails) is never asked, at no step: who may not decide
 it, as the author of a change its approval. With nobody else to ask, the request is refused. A deadline before anybody is
 asked is refused. At night the clock stands still, and no request goes to a chat, but for `urgent` ones: keep `urgent` for
 problems in production. `blocked` waits for the morning like the rest, and is then the first to go out.
 Updates are in the inbox at once, and go to phones and chats once a day, all in one.
+
+**Reminders.** When everybody was asked who can be and nobody answered, all of them are asked again by the same ways, every `remind`
+(3 hours; what is `urgent` every hour), and only outside the quiet hours, but for `production`. So it is with what holds work: `question`,
+`blocked`, `approval` and `uat`, and a `review` that names what it `holds`. A person gets one message for all of theirs that are due (what is due
+within half of its pause goes along): what waits, since when, and what stands still by it. A request is brought to mind 4 times in a day at most, and once it was, only each
+morning. An agent's question that no session is left for only stands in the list: nobody is reminded of it, and no reminder counts it. A request that is older than the reminders themselves (fleetd was updated) is brought to mind the next morning first, and people hear of these one after the other, within two hours. Nor is anybody reminded of a request whose project is not active; a project that is closed withdraws its open requests, but an extension's. An answer anywhere, a withdrawal or the deadline ends it for everybody; what a reminder in the inbox has of it goes too. An inbox has one
+reminder at a time. What is decided on GitHub is answered there: whoever did so says it with one choice, in the reminder or in the app.
 
 ```yaml
 requests:                   # all optional
@@ -525,11 +577,31 @@ requests:                   # all optional
   quiet_to: "08:00"
   zone: Asia/Kolkata        # fleetd's own unless set
   digest_at: "09:00"
+  remind: 3h                # between the reminders of what holds work and nobody answered; 1h to 168h
   expire: 336h              # of a request that names no deadline; at most 696h
   chat: true                # to people's own chats too, through KARMAX (needs karmax.asks); off unless set
+  chat_to: [ada@example.com]  # logins of the only people whose chats get requests; everybody unless set
+  operators: [ada@example.com, bob@example.com]  # the admins whom requests to the operators go to; every admin unless set
+  chat_group: later         # what is asked of all operators, in their chats: later (default) | never | now
 projects:
   require_contacts: true    # no project without a contact with the role owner; off unless set
 ```
+
+With `requests.operators` only the admins it names (by login or email) are asked, told and reminded of what goes to the operators, and only they
+answer it: another admin gets a 403 that says so. Nothing else of an admin's rights changes, and a project's contact is asked as before. Whoever was
+asked as an operator and is not named any more is taken off the open requests, and their unread items of these go; nobody tells them. An
+answer they gave stands. Somebody named who is no admin is not asked: `fleetd -check` and fleetd's log at the start say so. When none of them is one,
+`fleetd -check` fails; fleetd starts, logs an error, refuses requests to the operators, and tells whoever asked one that nobody can answer any more. A change of the list needs a restart.
+The list is for requests alone: approvals, and agents' questions with `notifications.agent_questions: people`, still go to everybody who may decide or answer them.
+
+To a chat comes only what waits for that very person: a question, a blocker, an approval, a test or a review asked of them. What is asked of all
+operators is in their inboxes at once, but in a chat, with `chat_group: later`, only when nobody answered for `next_after`, or at once when it is
+`urgent`; then one operator gets it after the other, each after another `next_after` (15 minutes when urgent), until somebody answers. With one
+operator only, it is asked of them. `update`, `deploy` and `live` stay in the inbox, unless they are urgent or the person has no way into the fleet: their
+updates come once a day. What is decided elsewhere (`authority: github`) comes as its title and link, and is marked done in the chat when it is
+settled. A question for one's own words is answered by its code, by quoting it or in its thread; any other message in that chat goes to the
+assistant as always. fleetd reads `fleet.yaml` when it starts: a longer `chat_to` needs a restart. `chat_to` and `chat_group`
+hold for project approvals too (AGENT-FLEET.md, Project approvals).
 
 Phones are reached only when `fleet.yaml` says so:
 
@@ -538,6 +610,7 @@ notifications:
   expo: true                    # through Expo's push service, and from there Apple's
   expo_token_env: EXPO_TOKEN    # the env var with the Expo account's access token; leave out for none
   content: title                # title (default) | full | none
+  agent_questions: session      # session (default) | people: who is told of what agents ask
 ```
 
 - Expo and Apple can read what a push carries. With `title` that is the title and, for a message, who sent it; with `none` only that there is news. The

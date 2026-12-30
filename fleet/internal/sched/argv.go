@@ -217,6 +217,12 @@ func (c Config) RsyncFrom(h Host, jobID, dest string) ([]string, error) {
 		"env:" + art + "/", strings.TrimSuffix(dest, "/") + "/"}, nil
 }
 
+// clearScript removes the job dir $1 and the env file $2. A dir its owner may not write, as in Go's module cache, is
+// made writable first. Only dirs are: a file needs no more to be removed, and may be a hard link into the shared
+// cache. find and rm follow no link.
+const clearScript = `[ -L "$1" ] || [ ! -d "$1" ] || find "$1" -type d \( ! -perm -u=rx -exec chmod u+rwx {} \; -o ! -perm -u=w -exec chmod u+w {} + \) 2>/dev/null
+rm -rf -- "$1" "$2"`
+
 // CleanupArgs are the argvs, run in order, that stop and remove the job's
 // container and remove its job dir and env file.
 func (c Config) CleanupArgs(h Host, jobID string) ([][]string, error) {
@@ -227,7 +233,7 @@ func (c Config) CleanupArgs(h Host, jobID string) ([][]string, error) {
 	// The secret dir's parent is mounted, so a host whose tmpfs dir is gone (a reboot) still cleans up.
 	sp := path.Dir(c.secretDir())
 	del := c.helper(h, false, bind(c.jobRoot(), c.jobRoot(), false), bind(sp, sp, false))
-	del = append(del, "rm", "-rf", "--", c.JobDir(jobID), c.EnvFile(jobID))
+	del = append(del, "sh", "-c", clearScript, "sh", c.JobDir(jobID), c.EnvFile(jobID))
 	return [][]string{rm, del}, nil
 }
 

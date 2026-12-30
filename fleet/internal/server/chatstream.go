@@ -100,7 +100,7 @@ func (e *events) flush() error {
 
 // is sends a status that is another than the last.
 func (e *events) is(s fleetapi.ChatStatus) error {
-	if was := e.status; s.Status == was.Status && s.Why == was.Why && s.Place == was.Place {
+	if was := e.status; s.Status == was.Status && s.Why == was.Why && s.Place == was.Place && samePod(s.Devpod, was.Devpod) {
 		return nil
 	}
 	e.status = s
@@ -226,6 +226,8 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 	defer leave()
 	said, stop := m.Watch(x.ID)
 	defer stop()
+	pod := a.podStream(r, c, x)
+	defer pod.stop()
 	may := func() error {
 		if _, err := chatStill(r); err != nil {
 			return err
@@ -252,6 +254,7 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 		return streamed{}, nil
 	}
 	thinks := false // as last told
+	asked := ""     // the question that was told of, and is open
 	look := time.NewTicker(streamLook)
 	defer look.Stop()
 	for {
@@ -286,7 +289,21 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 		if !there { // it was removed
 			return streamed{}, nil
 		}
-		if e.is(fleetapi.ChatStatus{Status: status, Since: is.StatusSince(status), Why: why, Place: place}) != nil {
+		if asked != "" && (is.Asking == nil || is.Asking.ID != asked || !is.Ended.IsZero()) {
+			over := fleetapi.ChatQuestionOver{ID: asked, Closed: true}
+			if o := is.Asked; o != nil && o.ID == asked && o.Answered {
+				over = fleetapi.ChatQuestionOver{ID: asked, Answered: true, By: chatBy(o.By), Answer: o.Answer}
+			}
+			if asked = ""; e.send(fleetapi.EventQuestion, "", over) != nil {
+				return streamed{}, nil
+			}
+		}
+		if q := openQuestion(is); q != nil && q.ID != asked {
+			if asked = q.ID; e.send(fleetapi.EventQuestion, "", q) != nil {
+				return streamed{}, nil
+			}
+		}
+		if e.is(fleetapi.ChatStatus{Status: status, Since: is.StatusSince(status), Why: why, Place: place, Devpod: m.PodState(x.ID)}) != nil || pod.tell(e, is) != nil {
 			return streamed{}, nil
 		}
 		if set.now = a.settings(callerOf(r), m, is); set.now != nil && set.tell(e, set.now.May) != nil {
@@ -308,6 +325,7 @@ func (a agentChats) stream(w http.ResponseWriter, r *http.Request, m *agentchat.
 		}
 		select {
 		case <-changed:
+		case <-pod.more:
 		case <-grew:
 			select {
 			case <-time.After(streamPace):
@@ -410,6 +428,7 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, seen ch
 	var blocks []struct {
 		Type, ID string
 		Of       string `json:"tool_use_id"`
+		Failed   bool   `json:"is_error"`
 	}
 	var l chatLine
 	if json.Unmarshal(line, &l) == nil && l.Message != nil {
@@ -421,7 +440,7 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, seen ch
 			out = append(out, deskEvent{msg: &m})
 			continue
 		}
-		t := fleetapi.ChatTool{ID: m.ID, Tool: m.Tool, Text: m.Text, State: fleetapi.ToolRunning}
+		t := fleetapi.ChatTool{ID: m.ID, Tool: m.Tool, Text: m.Text, State: fleetapi.ToolRunning, Call: m.Call}
 		out = append(out, deskEvent{tool: &t})
 		if n, err := strconv.Atoi(m.ID[strings.LastIndexByte(m.ID, '-')+1:]); err == nil && n < len(blocks) && blocks[n].ID != "" {
 			tools[blocks[n].ID] = t
@@ -434,6 +453,10 @@ func deskLine(line []byte, at int64, tools map[string]fleetapi.ChatTool, seen ch
 		if t, ok := tools[bl.Of]; ok && bl.Type == "tool_result" {
 			delete(tools, bl.Of)
 			t.State = fleetapi.ToolDone
+			if t.Call != nil {
+				c := agentchat.EndCall(*t.Call, bl.Failed, l.Timestamp)
+				t.Call = &c
+			}
 			out = append(out, deskEvent{tool: &t})
 			if t.Tool == "AskUserQuestion" {
 				out = append(out, deskEvent{over: questionOver(line, bl.Of)})
@@ -686,6 +709,9 @@ func (c chatRights) can(s fleetapi.DeskSession) []string {
 	out, open := []string{}, s.Running || s.Unseen
 	if open && c.may(custom.ChatSend, s) == nil {
 		out = append(out, fleetapi.CanSend)
+		if chatStatus(s) == fleetapi.ChatWorking {
+			out = append(out, fleetapi.CanStop)
+		}
 	}
 	if open && c.may(chatAnswer, s) == nil {
 		out = append(out, fleetapi.CanAnswer)
@@ -709,6 +735,15 @@ func agentMessage(x agentchat.Chat, y ledger.ChatMessage) fleetapi.ChatMessage {
 	msg := fleetapi.ChatMessage{ID: strconv.FormatInt(y.ID, 10), Role: y.Role, Text: y.Text, Time: y.At, By: chatBy(y.By), Files: y.Files}
 	if x.Waiting(y) {
 		msg.State = fleetapi.ChatWaiting
+	}
+	msg.Stopped, msg.Calls, msg.Answers = stoppedOf(y.More.Stopped), y.More.Did, y.More.Answers
+	if q := y.More.Asks; q != nil {
+		msg.Said, msg.Question = y.More.Said, &fleetapi.ChatAsked{ChatQuestion: *q}
+		if o := y.More.Over; o != nil {
+			msg.Question.Answered, msg.Question.Closed, msg.Question.By, msg.Question.Answer = o.Answered, !o.Answered, chatBy(o.By), o.Answer
+		} else {
+			msg.Question.Closed = !x.Ended.IsZero()
+		}
 	}
 	return msg
 }

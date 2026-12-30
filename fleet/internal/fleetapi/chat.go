@@ -1,6 +1,10 @@
 package fleetapi
 
-import "time"
+import (
+	"time"
+
+	"github.com/MelloB1989/karmax/fleet/ext/devpods"
+)
 
 // The chat API: Claude Code sessions on fleetd's machine, for people on the
 // tailnet. Who may do what is Tailscale's word and customize.yaml's groups;
@@ -60,6 +64,8 @@ type ChatSession struct {
 	// Existing, of a start's answer: per_subject lets no other be, and this one was there.
 	Existing bool `json:"existing,omitempty"`
 
+	Devpod *devpods.State `json:"devpod,omitempty"` // of a chat that runs in one (docs/DEVPODS.md)
+
 	Kind     string        `json:"kind,omitempty"`     // Kind*
 	Settings *ChatSettings `json:"settings,omitempty"` // left out while they are not known
 	Project  string        `json:"project,omitempty"`  // a lead's
@@ -69,6 +75,32 @@ type ChatSession struct {
 	Question  bool           `json:"question,omitempty"` // it asks something
 	// Can is what the caller may do now (Can*), [] for nothing: a client reads a missing one as an older fleetd's.
 	Can []string `json:"can"`
+	// State is Status for a person who looks at a list: ChatWorking, ChatAsking,
+	// ChatWaits (for them), ChatSleeping or ChatEnded.
+	State string `json:"state,omitempty"`
+	// Unread is how many answers came after what the caller has read, nil when that is not known.
+	Unread *int `json:"unread,omitempty"`
+	// Message, of a start, is the id of the first message.
+	Message string `json:"message,omitempty"`
+}
+
+// ChatSession.State, beside ChatWorking, ChatAsking and ChatEnded.
+const (
+	ChatWaits    = "waiting"
+	ChatSleeping = "sleeping"
+)
+
+// StateOf is the state that a status is.
+func StateOf(status string) string {
+	switch status {
+	case ChatIdle:
+		return ChatWaits
+	case ChatAsleep:
+		return ChatSleeping
+	case ChatAsking, ChatEnded:
+		return status
+	}
+	return ChatWorking
 }
 
 // ChatWorkspace is a workspace of the desk; Order is its place there.
@@ -105,9 +137,11 @@ type ChatCreate struct {
 	// Subject, of a chat with a fleet agent, is the app's own key for what it
 	// is about ([a-z0-9._:/-], at most 80); a group's per_subject counts by it.
 	Subject string `json:"subject,omitempty"`
-	// ID, of a chat with a fleet agent, is the client's own for this request
-	// ([a-z0-9-], 8 to 64): sent again with the same text, it answers with what the first made.
+	// ID is the client's own for this request ([a-z0-9-], 8 to 64): sent again
+	// with the same text, it answers with what the first made.
 	ID string `json:"id,omitempty"`
+	// New, of a chat with a fleet agent without a Subject, starts one of its own beside those there are.
+	New bool `json:"new,omitempty"`
 }
 
 // ChatProfiles is GET PathChatProfiles.
@@ -123,17 +157,30 @@ type ChatProfile struct {
 	About string `json:"about"`
 	Open  int    `json:"open"`
 	Limit int    `json:"limit"`
+	// Devpod says that each of its chats runs in a container of its own (docs/DEVPODS.md).
+	Devpod bool `json:"devpod,omitempty"`
 }
 
-// ChatPatch is PATCH PathChat + "/{id}"'s body: a subject for a chat with a fleet agent that has none.
+// ChatPatch is PATCH PathChat + "/{id}"'s body, one of the two: a subject for a
+// chat with a fleet agent that has none, or a title for one.
 type ChatPatch struct {
-	Subject string `json:"subject"`
+	Subject string  `json:"subject,omitempty"`
+	Title   *string `json:"title,omitempty"`
+}
+
+// PathChatRead, after PathChat + "/{id}": POST says how far the caller has read (ChatRead).
+const PathChatRead = "/read"
+
+// ChatRead is PathChatRead's body: the id of the last message that was read.
+type ChatRead struct {
+	Upto string `json:"upto"`
 }
 
 // ChatSend is a message to a session.
 type ChatSend struct {
 	Text  string   `json:"text"`
 	Files []string `json:"files,omitempty"` // ids of files (PathFiles); Text may then be empty
+	Fresh bool     `json:"fresh,omitempty"` // of a chat whose devpod is gone: go on from its messages alone
 	ID    string   `json:"id,omitempty"`    // as ChatCreate's, for a session of any kind; one on the host has it in fleetd's memory alone, until that restarts
 	// Queue says that the client knows of messages that wait (ChatSent.Queued). Without it the request
 	// is held for a while, and refused when the message could not go in by then: it goes no more.
@@ -157,8 +204,47 @@ type ChatMessage struct {
 	By *ChatBy `json:"by,omitempty"`
 	// State is ChatWaiting, or "", in a chat with a fleet agent.
 	State string `json:"state,omitempty"`
+	// Stopped, of an answer that a person ended before it was whole: Text is what was said until then, or ChatStoppedText.
+	Stopped *ChatStopped `json:"stopped,omitempty"`
+	// Call, of a tool's use in a session, is that call as it is known here.
+	Call *ToolCall `json:"call,omitempty"`
+	// Question, of an agent's message, is what it asks there, and Said its words
+	// without it: Text has both. Answers, of a person's, is the id of the question it answers.
+	Question *ChatAsked `json:"question,omitempty"`
+	Said     string     `json:"said,omitempty"`
+	Answers  string     `json:"answers,omitempty"`
+	// Calls are what an agent did for this answer, in order.
+	Calls []ToolCall `json:"calls,omitempty"`
 	// Cursor is where one goes on after it, in a page from the end (last, before).
 	Cursor string `json:"cursor,omitempty"`
+}
+
+// ChatAsked is a question in a chat's history, with what became of it.
+type ChatAsked struct {
+	ChatQuestion
+	Answered bool    `json:"answered,omitempty"`
+	Closed   bool    `json:"closed,omitempty"`
+	By       *ChatBy `json:"by,omitempty"`
+	Answer   string  `json:"answer,omitempty"`
+}
+
+// PathChatStop, after PathChat + "/{id}": POST ends the answer that is being
+// written, and nothing else (ChatStop).
+const PathChatStop = "/stop"
+
+// ChatStop answers PathChatStop: Stopped is false when no answer was being written.
+type ChatStop struct {
+	OK      bool `json:"ok"`
+	Stopped bool `json:"stopped"`
+}
+
+// ChatStoppedText is the text of a stopped answer that has no words of its own.
+const ChatStoppedText = "(Stopped.)"
+
+// ChatStopped is who stopped an answer, and when.
+type ChatStopped struct {
+	By *ChatBy   `json:"by,omitempty"`
+	At time.Time `json:"at"`
 }
 
 // ChatBy is a person as a chat names them; Email is absent when fleetd knows none.
@@ -185,4 +271,6 @@ type ChatMessages struct {
 	Anew bool `json:"anew,omitempty"`
 	// Queue is what waits for a session on fleetd's host, as it is now.
 	Queue []QueuedMessage `json:"queue,omitempty"`
+	// Ended are calls of messages before these that are over now.
+	Ended []ToolCall `json:"ended,omitempty"`
 }

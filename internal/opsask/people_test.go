@@ -733,30 +733,43 @@ func TestTwoCodesInOneMessageSettleNothing(t *testing.T) {
 	}
 }
 
-func TestAPlainWordToAFreeQuestionIsHintedOnce(t *testing.T) {
-	r := newPeopleRig(t)
-	st, kv := watchState{}, map[string]string{}
-	q := r.message("q", "asha@example.com")
-	q.Text, q.Choices, q.Reply, q.Harmless = "Which colour?", nil, true, true
-	a := r.send(q)
-	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "blue"})
-	r.sweep()
-	if want := `answer to "Which colour?", please send: ` + a.Code + " blue"; len(r.got) != 0 || !strings.Contains(r.last("spaces/2"), want) {
-		t.Fatalf("%v, told %q", r.got, r.last("spaces/2"))
-	}
-	n := len(r.chat.texts("spaces/2"))
-	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: "and lunch?"})
-	r.sweep()
-	if len(r.chat.texts("spaces/2")) != n {
-		t.Fatalf("hinted twice: %q", r.last("spaces/2"))
-	}
-	if got := r.watch(st, kv); got != "and lunch?" {
-		t.Errorf("the agents got %q", got)
-	}
-	r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: a.Code + " blue\nor green"})
-	r.sweep()
-	if len(r.got) != 1 || r.got[0]["text"] != "blue\nor green" {
-		t.Fatalf("%v", r.got)
+// A question for the person's own words takes nothing that does not name it: the assistant gets what they write.
+func TestAnOrdinaryMessageIsNoAnswerInWords(t *testing.T) {
+	for how, answer := range map[string]func(a store.PeopleAsk) gchat.Message{
+		"by its code": func(a store.PeopleAsk) gchat.Message { return gchat.Message{Text: a.Code + " blue\nor green"} },
+		"by a quote": func(a store.PeopleAsk) gchat.Message {
+			return gchat.Message{Text: "blue\nor green", QuotedMessage: a.Message}
+		},
+		"in its thread": func(a store.PeopleAsk) gchat.Message {
+			return gchat.Message{Text: "blue\nor green", Thread: a.Thread, ThreadReply: true}
+		},
+	} {
+		r := newPeopleRig(t)
+		st, kv := watchState{}, map[string]string{}
+		q := r.message("q", "asha@example.com")
+		q.Text, q.Choices, q.Reply, q.Harmless = "Which colour?", nil, true, true
+		a := r.send(q)
+		n := len(r.chat.texts("spaces/2"))
+		for _, text := range []string{"blue", "yes", "and lunch?"} {
+			r.chat.says("spaces/2", gchat.Message{Sender: "users/2", Text: text})
+			r.sweep()
+			if got := r.watch(st, kv); got != text {
+				t.Errorf("%s: of %q the assistant got %q", how, text, got)
+			}
+		}
+		if len(r.got) != 0 || len(r.chat.texts("spaces/2")) != n {
+			t.Fatalf("%s: taken as the answer %v, or told %q", how, r.got, r.last("spaces/2"))
+		}
+		m := answer(a)
+		m.Sender = "users/2"
+		r.chat.says("spaces/2", m)
+		r.sweep()
+		if len(r.got) != 1 || r.got[0]["text"] != "blue\nor green" {
+			t.Fatalf("%s: %v", how, r.got)
+		}
+		if got := r.watch(st, kv); got != "" {
+			t.Errorf("%s: the assistant got the answer too: %q", how, got)
+		}
 	}
 }
 

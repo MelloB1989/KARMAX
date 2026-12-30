@@ -1,0 +1,18 @@
+# What a devpod may reach: the internet, and no address of a private network,
+# of its host or of another devpod. A table of its own, before docker's rules:
+# a drop in it is final, whatever they say.
+table inet devpods
+delete table inet devpods
+table inet devpods {
+	chain forward {
+		type filter hook forward priority -10; policy accept;
+		iifname != "devpods0" return
+		meta nfproto ipv6 drop
+		oifname "devpods0" drop
+		ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } drop
+	}
+	chain input {
+		type filter hook input priority -10; policy accept;
+		iifname "devpods0" drop
+	}
+}

@@ -249,6 +249,8 @@ func (n *Notifier) shows(ctx context.Context, c *Caller, l []ledger.Notification
 		}
 		switch kind := x.Kind; {
 		case id != 0:
+		case ledger.IsReminder(x.Key):
+			ok, err = n.showsReminder(ctx, c, &x, people)
 		case kind == fleetapi.NotifyMessage:
 			ok = true
 		case kind == fleetapi.NotifyApproval:
@@ -344,9 +346,12 @@ func (n *Notifier) showsQuestion(c *Caller, key string, now time.Time) (bool, er
 		}
 		return there && asksThem(c, s), nil
 	}
+	if strings.HasPrefix(key, adriftKeys) {
+		return ofAdmin(c), nil
+	}
 	id, ok := numbered(key, "question:")
 	of, err := opsAs[NoticeSources](n.Ops)
-	if !ok || err != nil {
+	if !ok || err != nil || !of.AgentQuestionsToPeople() {
 		return false, err
 	}
 	q, err := of.Question(id)
@@ -818,6 +823,10 @@ type NoticeSources interface {
 	ApprovalOps
 	Unanswered() ([]ledger.Question, error)
 	Question(id int64) (ledger.Question, error)
+	// AgentQuestionsToPeople says that people are told of agents' questions (notifications.agent_questions); else
+	// sessions alone are, and QuestionsAdrift are those that no session can take now.
+	AgentQuestionsToPeople() bool
+	QuestionsAdrift(now time.Time) ([]ledger.Question, error)
 }
 
 // ChatAnswers is one chat of a person's with an agent: how many messages of theirs have an answer.
@@ -840,6 +849,7 @@ type Notices struct {
 	answered map[string]int64     // by chat
 	done     map[string]time.Time // by session of the desk
 	told     map[string]bool      // by login and key
+	adrift   string               // the key of the notice that the orchestrator is off, "" for none
 }
 
 const (
@@ -969,10 +979,51 @@ func (x *Notices) approvals(all map[string]known, now time.Time) error {
 	return errors.Join(err, x.settle("approval:", open))
 }
 
+// adriftKeys are the keys of the notice that questions wait for an orchestrator that is off: "adrift:<the first one>".
+const adriftKeys = "adrift:"
+
+// lostSight tells the operators, once and without a push, that agents' questions reach no session.
+func (x *Notices) lostSight(all map[string]known, now time.Time) error {
+	var l []ledger.Question
+	if !x.Of.AgentQuestionsToPeople() {
+		var err error
+		if l, err = x.Of.QuestionsAdrift(now); err != nil {
+			return err
+		}
+	}
+	if len(l) == 0 {
+		x.adrift = ""
+		return x.settle(adriftKeys, nil)
+	}
+	if x.adrift == "" { // the same notice while it lasts, after a restart too
+		keys, err := x.N.svc.DB.WaitingKeys(adriftKeys)
+		if err != nil {
+			return err
+		}
+		x.adrift = fmt.Sprint(adriftKeys, l[0].ID)
+		if len(keys) > 0 {
+			x.adrift = keys[0]
+		}
+	}
+	var err error
+	for login, p := range all {
+		if p.any(ofAdmin) {
+			err = errors.Join(err, x.tell(login, notify.Note{Kind: fleetapi.NotifyQuestion, Key: x.adrift, Quiet: true,
+				Title: "The orchestrator is off, and messages wait for it", Body: "Agents asked or reported something that no session has taken. It is delivered once the orchestrator is back."}))
+		}
+	}
+	return err
+}
+
 func (x *Notices) questions(ctx context.Context, all map[string]known, now time.Time) error {
-	qs, err := x.Of.Unanswered()
-	if err != nil {
-		return err
+	var qs []ledger.Question
+	err := x.lostSight(all, now)
+	if x.Of.AgentQuestionsToPeople() { // else those told before are settled below
+		l, e := x.Of.Unanswered()
+		if e != nil {
+			return errors.Join(err, e)
+		}
+		qs = l
 	}
 	open := map[string]bool{}
 	for _, q := range qs {

@@ -79,6 +79,8 @@ type RequestChoice struct {
 	Label       string `json:"label"`
 	NeedsReason bool   `json:"needs_reason,omitempty"`
 	Danger      bool   `json:"danger,omitempty"`
+	Suggested   bool   `json:"suggested,omitempty"`
+	Why         string `json:"why,omitempty"`
 }
 
 // RequestAbout is what a request is about.
@@ -106,9 +108,15 @@ type Request struct {
 	Step                               int       // how often more people were asked
 	State                              string
 	Answer                             RequestAnswer
-	Tell                               int // what its asker is still to be told: TellEnd, TellUnheard or nothing
+	Tell                               int  // what its asker is still to be told: TellEnd, TellUnheard or nothing
+	Quiet                              bool // the inbox alone has it: no push. AddRequest reads it, and nothing keeps it
 	People                             []RequestPerson
-	Except                             []string // logins or emails, in lower case, of those who are never asked
+	Holds                              []string  // the plan tasks of its project that wait for the answer
+	Production                         bool      // an urgent one about production: it is brought to mind at night too
+	Remind, Reminded                   time.Time // when it is brought to mind next and was last, zero for never; AddRequest leaves both
+	Reminds                            int       // how often on that day; below 0 for one of before there were reminders, until its first
+	Changes                            bool      // it takes the place of an open one only, else ErrRequestOver. AddRequest reads it, and nothing keeps it
+	Except                             []string  // logins or emails, in lower case, of those who are never asked
 }
 
 // RequestPerson is somebody who was asked.
@@ -156,6 +164,9 @@ func RequestOf(key string) (id int64) {
 // ErrNoRequest is a request the ledger does not have.
 var ErrNoRequest = errors.New("no such request")
 
+// ErrRequestOver is a change of a request that ended meanwhile.
+var ErrRequestOver = errors.New("this request is over")
+
 func unixOr0(t time.Time) int64 {
 	if t.IsZero() {
 		return 0
@@ -201,15 +212,17 @@ func (db *DB) AddRequest(r Request, replaces int64, class string, push time.Time
 			}
 			if closed, err := closeRequest(tx, replaces, RequestWithdrawn, RequestAnswer{}, false, r.Created); err != nil {
 				return err
+			} else if !closed && r.Changes {
+				return ErrRequestOver
 			} else if closed {
 				if _, err := tx.Exec(`DELETE FROM notifications WHERE key=?`, RequestKey(replaces)); err != nil {
 					return err
 				}
 			}
 		}
-		res, err := tx.Exec(`INSERT INTO requests(key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, tell, except_people)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) WHERE key <> '' DO NOTHING`, r.Key, r.Asker, r.Project, r.Role, r.Topic, r.Kind, r.Title, r.Body, r.Link,
-			string(choices), string(about), r.Authority, r.Urgent, r.Created.Unix(), unixOr0(r.Deadline), r.Step, unixOr0(r.Next), r.State, r.Tell, strings.Join(r.Except, "\n"))
+		res, err := tx.Exec(`INSERT INTO requests(key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, tell, except_people, holds, production, remind)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,-1) ON CONFLICT(key) WHERE key <> '' DO NOTHING`, r.Key, r.Asker, r.Project, r.Role, r.Topic, r.Kind, r.Title, r.Body, r.Link,
+			string(choices), string(about), r.Authority, r.Urgent, r.Created.Unix(), unixOr0(r.Deadline), r.Step, unixOr0(r.Next), r.State, r.Tell, strings.Join(r.Except, "\n"), strings.Join(r.Holds, "\n"), r.Production)
 		if err != nil {
 			return err
 		}
@@ -235,6 +248,10 @@ func (db *DB) AddRequest(r Request, replaces int64, class string, push time.Time
 
 // ask files people of a request and their notifications.
 func ask(tx *sql.Tx, r Request, people []RequestPerson, class string, push time.Time) error {
+	state := PushWaits
+	if r.Quiet {
+		state = PushNone
+	}
 	for _, p := range people {
 		login := strings.ToLower(p.Login)
 		res, err := tx.Exec(`INSERT INTO request_people(request, login, email, name, role, at, chat, chat_key, token, due, error) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
@@ -249,7 +266,7 @@ func ask(tx *sql.Tx, r Request, people []RequestPerson, class string, push time.
 			continue
 		}
 		if _, err := tx.Exec(`INSERT INTO notifications(login, kind, key, title, body, link, sender, at, push, due) VALUES(?,?,?,?,?,?,'',?,?,?)
-			ON CONFLICT(login, key) WHERE key <> '' DO NOTHING`, login, class, RequestKey(r.ID), r.Title, r.Body, r.Link, p.At.Unix(), PushWaits, push.Unix()); err != nil {
+			ON CONFLICT(login, key) WHERE key <> '' DO NOTHING`, login, class, RequestKey(r.ID), r.Title, r.Body, r.Link, p.At.Unix(), state, push.Unix()); err != nil {
 			return err
 		}
 	}
@@ -282,6 +299,40 @@ func (db *DB) AskMore(r Request, people []RequestPerson, next time.Time, class s
 		db.notes.fire()
 	}
 	return moved, nil
+}
+
+// OpenAsked are those whom the open requests were asked of as a role.
+func (db *DB) OpenAsked(role string) ([]RequestPerson, error) {
+	return db.requestPeople(`role=? AND request IN (SELECT id FROM requests WHERE state=?) ORDER BY request, rowid`, role, RequestOpen)
+}
+
+// TakeOff takes logins who were asked as a role off an open request, with what is unread of it in their inboxes and what
+// their reminders have of it. Nothing tells them. The next people are asked at next, unless it is zero.
+func (db *DB) TakeOff(id int64, role string, logins []string, next time.Time) error {
+	return db.inTx(func(tx *sql.Tx) error {
+		for _, login := range logins {
+			res, err := tx.Exec(`DELETE FROM request_people WHERE request=? AND login=? AND role=? AND EXISTS (SELECT 1 FROM requests WHERE id=? AND state=?)`, id, login, role, id, RequestOpen)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n == 0 { // it ended meanwhile
+				continue
+			}
+			if _, err := tx.Exec(`DELETE FROM notifications WHERE login=? AND key=? AND read IS NULL`, login, RequestKey(id)); err != nil {
+				return err
+			}
+			if err := dropReminded(tx, id, login); err != nil {
+				return err
+			}
+		}
+		if next.IsZero() {
+			return nil
+		}
+		_, err := tx.Exec(`UPDATE requests SET next=? WHERE id=? AND state=?`, next.Unix(), id, RequestOpen)
+		return err
+	})
 }
 
 // HurryRequest lets the next people of an open request be asked now.
@@ -321,10 +372,13 @@ func closeRequest(tx *sql.Tx, id int64, state string, a RequestAnswer, tell bool
 		return false, err
 	}
 	_, err = tx.Exec(`UPDATE notifications SET read=?, push=CASE push WHEN 'waits' THEN 'none' ELSE push END WHERE key=? AND read IS NULL`, now.Unix(), RequestKey(id))
+	if err == nil {
+		err = settleReminders(tx, id, now)
+	}
 	return err == nil, err
 }
 
-const requestCols = `id, key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, choice, words, by, surface, closed, tell, except_people`
+const requestCols = `id, key, asker, project, role, topic, kind, title, body, link, choices, about, authority, urgent, created, deadline, step, next, state, choice, words, by, surface, closed, tell, except_people, holds, production, MAX(COALESCE(remind,0),0), CASE WHEN remind IS NULL THEN -1 ELSE reminds END, reminded`
 
 func (db *DB) requests(where string, args ...any) ([]Request, error) {
 	rows, err := db.sql.Query(`SELECT `+requestCols+` FROM requests WHERE `+where, args...)
@@ -336,16 +390,20 @@ func (db *DB) requests(where string, args ...any) ([]Request, error) {
 	at := map[int64]int{}
 	for rows.Next() {
 		var r Request
-		var choices, about, except string
-		var created, deadline, next, closed int64
+		var choices, about, except, holds string
+		var created, deadline, next, closed, remind, reminded int64
 		if err := rows.Scan(&r.ID, &r.Key, &r.Asker, &r.Project, &r.Role, &r.Topic, &r.Kind, &r.Title, &r.Body, &r.Link, &choices, &about, &r.Authority, &r.Urgent,
-			&created, &deadline, &r.Step, &next, &r.State, &r.Answer.Choice, &r.Answer.Words, &r.Answer.By, &r.Answer.Surface, &closed, &r.Tell, &except); err != nil {
+			&created, &deadline, &r.Step, &next, &r.State, &r.Answer.Choice, &r.Answer.Words, &r.Answer.By, &r.Answer.Surface, &closed, &r.Tell, &except, &holds, &r.Production, &remind, &r.Reminds, &reminded); err != nil {
 			return nil, err
 		}
 		if err := errors.Join(json.Unmarshal([]byte(choices), &r.Choices), json.Unmarshal([]byte(about), &r.About)); err != nil {
 			return nil, fmt.Errorf("request %d: %w", r.ID, err)
 		}
 		r.Created, r.Deadline, r.Next, r.Answer.At = time.Unix(created, 0), timeOr0(deadline), timeOr0(next), timeOr0(closed)
+		r.Remind, r.Reminded = timeOr0(remind), timeOr0(reminded)
+		if holds != "" {
+			r.Holds = strings.Split(holds, "\n")
+		}
 		if except != "" {
 			r.Except = strings.Split(except, "\n")
 		}
@@ -458,6 +516,11 @@ func (db *DB) DueRequests(now time.Time) ([]Request, error) {
 	return db.requests(`state='open' AND (next>0 AND next<=? OR deadline>0 AND deadline<=?)`, now.Unix(), now.Unix())
 }
 
+// OpenRequestsKeyed are the open requests whose key begins with prefix, which has no wildcard of LIKE.
+func (db *DB) OpenRequestsKeyed(prefix string) ([]Request, error) {
+	return db.requests(`state=? AND key LIKE ?||'%'`, RequestOpen, prefix)
+}
+
 // UntoldRequests are those whose asker is still to be told something.
 func (db *DB) UntoldRequests() ([]Request, error) { return db.requests(`tell<>0`) }
 
@@ -538,4 +601,30 @@ func (db *DB) ProjectPeople(project string) (out ProjectPeople, err error) {
 		return out, err
 	}
 	return out, json.Unmarshal([]byte(s), &out.Contacts)
+}
+
+// withdrawRequests ends what a project that closes still asks people. An extension's requests are the extension's to end.
+func withdrawRequests(tx *sql.Tx, project string, now time.Time) (bool, error) {
+	rows, err := tx.Query(`SELECT id FROM requests WHERE project=? AND state=? AND key NOT LIKE 'x:%'`, project, RequestOpen)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return false, err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		if _, err := closeRequest(tx, id, RequestWithdrawn, RequestAnswer{}, true, now); err != nil {
+			return false, err
+		}
+	}
+	return len(ids) > 0, nil
 }

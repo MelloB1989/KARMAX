@@ -122,7 +122,7 @@ func (m *Manager) tail(ctx context.Context, chat string, l *live) {
 					_ = panics.Caught("chat "+chat+": its turn's end", m.Log, func() error { m.turnOver(tctx, chat, t.ID); return nil })
 					cancel()
 				}()
-				r := &reader{turn: t.ID, tell: l.set, end: cancel, lent: func() keys { return m.keysOf(chat) }}
+				r := &reader{turn: t.ID, tell: l.set, end: cancel, lent: func() keys { return m.keysOf(chat) }, mask: m.masker()}
 				err := h.Tail(tctx, chat, t.ID, r)
 				cancel()
 				if err == nil || r.leak {
@@ -176,10 +176,16 @@ type reader struct {
 
 	leak bool
 	now  Live
-	text string // the latest message's, all of it
-	past string // the end of all words, as long as the longest key, over the messages' borders
-	from string // past, as the latest message began
+	text string   // the latest message's, all of it
+	gone []string // the words of those before it
+	past string   // the end of all words, as long as the longest key, over the messages' borders
+	from string   // past, as the latest message began
 	open map[string]fleetapi.ChatTool
+
+	keep  bool                // calls are kept whole
+	mask  func(string) string // takes secrets out of a call, agentwatch.Blank when nil
+	calls []fleetapi.ToolCallWhole
+	asks  []askCall // to ask the person, for a chat whose model cannot reach fleetd
 }
 
 func (r *reader) Write(p []byte) (int, error) {
@@ -218,8 +224,9 @@ func (r *reader) line(b []byte) {
 		return
 	}
 	var l struct {
-		Type   string  `json:"type"`
-		Parent *string `json:"parent_tool_use_id"`
+		Type   string    `json:"type"`
+		At     time.Time `json:"timestamp"`
+		Parent *string   `json:"parent_tool_use_id"`
 		Event  struct {
 			Type  string `json:"type"`
 			Block struct {
@@ -242,6 +249,9 @@ func (r *reader) line(b []byte) {
 		switch {
 		case l.Event.Type == "message_start":
 			r.now.Said++
+			if strings.TrimSpace(r.text) != "" {
+				r.gone = append(r.gone, r.text)
+			}
 			r.text, r.now.Text, r.from = "", "", r.past
 		case l.Event.Type == "content_block_start":
 			r.thinks(l.Event.Block.Type == "thinking" || l.Event.Block.Type == "redacted_thinking")
@@ -254,6 +264,8 @@ func (r *reader) line(b []byte) {
 			Type, ID, Name string
 			Of             string `json:"tool_use_id"`
 			Input          json.RawMessage
+			Content        json.RawMessage
+			Failed         bool `json:"is_error"`
 		}
 		if json.Unmarshal(l.Message.Content, &blocks) != nil {
 			return
@@ -261,9 +273,9 @@ func (r *reader) line(b []byte) {
 		for _, bl := range blocks {
 			switch was, known := r.open[cmp.Or(bl.Of, bl.ID)]; {
 			case bl.Type == "tool_use" && !known:
-				r.tool(fleetapi.ChatTool{ID: bl.ID, Tool: bl.Name, Text: toolSays(bl.Name, bl.Input), State: fleetapi.ToolRunning})
+				r.tool(fleetapi.ChatTool{ID: bl.ID, Tool: bl.Name, Text: toolSays(bl.Name, bl.Input, r.blank), State: fleetapi.ToolRunning, Call: r.begins(bl.ID, bl.Name, bl.Input, l.At)})
 			case bl.Type == "tool_result" && known && was.State == fleetapi.ToolRunning:
-				was.State = fleetapi.ToolDone
+				was.State, was.Call = fleetapi.ToolDone, r.ends(was.Call, bl.Failed, bl.Content, l.At)
 				r.tool(was)
 				// Some models say that they think only once they have, or not at all.
 				r.thinks(!slices.ContainsFunc(slices.Collect(maps.Values(r.open)), func(t fleetapi.ChatTool) bool { return t.State == fleetapi.ToolRunning }))
@@ -332,12 +344,12 @@ func (r *reader) told() {
 	r.tell(r.now)
 }
 
-// ToolText is a tool's input as a chat shows it.
-func ToolText(in json.RawMessage) string {
-	if r := []rune(string(in)); len(r) > toolRunes {
+// ToolText is a tool's input, without its secrets, as a chat shows it.
+func ToolText(in string) string {
+	if r := []rune(in); len(r) > toolRunes {
 		return string(r[:toolRunes]) + "…"
 	}
-	return string(in)
+	return in
 }
 
 // TurnID is the turn a chat is in, "" for none.

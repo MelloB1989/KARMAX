@@ -178,7 +178,7 @@ func TestTheToolHookMarksATurnOnceAndNotASubagents(t *testing.T) {
 	}
 	hs := settingsOf(t, d.HookSettings)
 	tool, ok := hs["PreToolUse"]
-	if !ok || !strings.HasSuffix(tool[0], " tool") || tool[1] != "*" {
+	if !ok || !strings.HasSuffix(tool[0], " tool"+neverFails) || tool[1] != "*" {
 		t.Fatalf("PreToolUse hook %q in %v", tool, hs)
 	}
 	note := filepath.Join(d.notesDir(), "b")

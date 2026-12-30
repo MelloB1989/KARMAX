@@ -22,6 +22,7 @@ func TestAGuestsQuestionDoesNotEscalateToTheOrchestrator(t *testing.T) {
 	for _, from := range []string{ram, ram + "/laptop"} {
 		t.Run(from, func(t *testing.T) {
 			f, boxes := newPool(t)
+			f.cfg.Notifications.AgentQuestions = "people"
 			o := &outbox{}
 			f.notify = o
 			ctx, cancel := context.WithCancel(context.Background())

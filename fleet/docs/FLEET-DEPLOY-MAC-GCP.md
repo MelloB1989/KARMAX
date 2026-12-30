@@ -408,6 +408,16 @@ The repo states no prices; check the GCP pricing calculator for your region. Wha
 - **Static IPs:** `fleet-ip-runner-1` and `fleet-ip-build-1` are reserved, and a reserved address costs more while its VM is stopped. `--ephemeral-ip` avoids that, but the address then changes, breaking `ssh.target` and the builder's ssh config.
 - **Network:** egress from GCP to the Mac (image ships, sync back, job artifacts and logs).
 
+### The job queue: which job starts next
+
+- **Projects take turns**, the one served longest ago first; a project's own jobs keep their order. A job of a task
+  without a project comes after the projects' jobs that have waited as long.
+- **A job that fits nowhere now does not hold up the others.** Later ones that fit start before it. Once it has waited 30
+  minutes, the host that will be free for it first is kept for it: nothing new starts there unless it usually ends before
+  that. A job's usual time is the median of the last runs of the same command in its project that succeeded; a job
+  without one does not start on a kept host. One job at a time has a host kept for it, unless another cannot use that host.
+- `fleetctl job ls` says why a job waits: `needs 6 of 7 processors, build-1 is kept for it from 18:25`.
+
 ### The spot builder: stop and start
 
     fleet/scripts/fleet-gcp stop build-1      # by hand: jobs on it fail; new ones queue

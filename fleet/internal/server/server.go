@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	api "github.com/MelloB1989/karmax/fleet/ext/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
@@ -280,6 +281,11 @@ func answer(w http.ResponseWriter, v any, err error) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "queued": true, "why": held.Error()})
 		return
 	}
+	var token *daemon.ClaudeTokenError
+	if errors.As(err, &token) {
+		writeCoded(w, token)
+		return
+	}
 	if err != nil {
 		code := http.StatusInternalServerError
 		if be, ok := err.(badRequest); ok {
@@ -506,7 +512,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if _, ok := leadOf(r); ok {
 			s, name = lead, leadName(r)
 		}
-		out := map[string]string{"scope": string(s), "name": name}
+		out := map[string]any{"scope": string(s), "name": name}
 		if (s == full || s == relay || s == operator) && karmaxOff(ops) != nil {
 			out["karmax"] = "off" // fleetctl mcp offers no karmax tool then
 		}
@@ -524,6 +530,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			if g := groupsOf(ops); s == full && g.Warning() != "" {
 				out["warning"] = g.Warning()
 			}
+			claudeTokenAsks(out, r, ops)
 			if r.URL.Query().Get("detail") == "1" && c.Named { // a key of its own type, for whoever asks for it
 				more := map[string]any{"allow": c.detail()}
 				for k, v := range out {
@@ -828,7 +835,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			return nil, badRequest{fmt.Errorf("answer needs text")}
 		}
 		id := r.PathValue("id")
-		if err := mayAct(r, ops, steer, subject{Task: id}); err != nil {
+		if err := mayAct(r, ops, steer, subject{Task: id}); err != nil && !leadHanded(r, ops, id) {
 			return nil, err
 		}
 		if in.From == "" && scopeOf(r) != relay {
@@ -1125,6 +1132,36 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	route("POST "+fleetapi.PathQuotaRefresh, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return map[string]bool{"ok": true}, ops.RefreshQuota(r.Context())
 	}, readers...)
+	route("GET "+api.PathList, func(http.ResponseWriter, *http.Request) (any, error) {
+		o, err := opsAs[interface{ DevpodList() (api.List, error) }](ops)
+		if err != nil {
+			return nil, err
+		}
+		l, err := o.DevpodList()
+		if err != nil {
+			return nil, notFound{err}
+		}
+		return l, nil
+	}, full)
+	claudeTokenRoutes(route, ops)
+	route("DELETE "+api.PathList+"/{owner}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		o, err := opsAs[interface {
+			EndDevpod(ctx context.Context, owner, by string) error
+		}](ops)
+		if err != nil {
+			return nil, err
+		}
+		by := "operator"
+		if c := callerOf(r); c != nil && c.Login != "" {
+			by = c.Login
+		}
+		if err := o.EndDevpod(r.Context(), r.PathValue("owner"), by); errors.Is(err, daemon.ErrNoDevpod) {
+			return nil, notFound{err}
+		} else if err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+	}, full)
 	route("GET /v1/quota", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		qs, err := ops.Quota()
 		if all, lent := lentAgents(r); !all && err == nil {
@@ -1854,6 +1891,19 @@ func leadOwns(r *http.Request, ops Ops, task string) error {
 	return nil
 }
 
+// leadHanded says that fleetd gave the caller, a project's lead, the open question on a task of its project that somebody
+// else gave and is not there to answer (daemon.Fleet.HandedToLead): it may answer that, and steers the task no further.
+func leadHanded(r *http.Request, ops Ops, task string) bool {
+	p, ok := leadOf(r)
+	if !ok || maySee(r, ops, subject{Task: task}) != nil {
+		return false
+	}
+	of, err := opsAs[interface {
+		HandedToLead(project, task string) bool
+	}](ops)
+	return err == nil && of.HandedToLead(p, task)
+}
+
 // leadCloses refuses a project lead's token the end of a task outside its project. A task filed under the project is
 // its own whoever gave it, except fleetd's; one filed under none is its own only if the lead gave it (leadWork).
 func leadCloses(r *http.Request, ops Ops, task string) error {
@@ -1894,7 +1944,7 @@ var leadWrites = map[string]bool{
 	"POST " + fleetapi.PathMerges: true, "POST " + fleetapi.PathProject + "{id}/import": true,
 	"POST " + fleetapi.PathProject + "{id}/dispatch": true, "POST " + fleetapi.PathProject + "{id}/task": true, "POST " + fleetapi.PathThreads: true,
 	"POST " + fleetapi.PathBlock: true, "POST " + fleetapi.PathPark: true,
-	"POST " + fleetapi.PathRequests: true, "POST " + fleetapi.PathRequest + "{id}/withdraw": true,
+	"POST " + fleetapi.PathRequests: true, "POST " + fleetapi.PathRequest + "{id}/withdraw": true, "POST " + fleetapi.PathRequest + "{id}/change": true,
 	"POST " + fleetapi.PathJobs: true, "POST " + fleetapi.PathJob + "{id}/cancel": true,
 }
 

@@ -148,8 +148,8 @@ func (r *rig) boot(db *ledger.DB, dir string) {
 			}
 			return nil
 		},
-		Archive: func(_ context.Context, _ string, w io.Writer) (time.Time, error) {
-			return time.Unix(1700000000, 0), oneFile(w, "x", "the-code")
+		Archive: func(_ context.Context, _ string, w io.Writer) (Commit, error) {
+			return Commit{SHA: testSHA, Branch: "main", At: time.Unix(1700000000, 0)}, oneFile(w, "x", "the-code")
 		}}
 	if err := r.Load(); err != nil {
 		r.t.Fatal(err)
@@ -716,7 +716,7 @@ func TestACheckoutHasNoSecrets(t *testing.T) {
 	r := newRig(t)
 	var logged string
 	r.Log = func(f string, a ...any) { logged += fmt.Sprintf(f, a...) }
-	r.Archive = func(_ context.Context, _ string, w io.Writer) (time.Time, error) {
+	r.Archive = func(_ context.Context, _ string, w io.Writer) (Commit, error) {
 		tw := tar.NewWriter(w)
 		for name, text := range map[string]string{"main.go": "ok", "a/b.pem": "s", "ID_RSA_old": "s", ".env.local": "s", "aws-Credentials.txt": "s", "x/my-service-account-1.json": "s",
 			"notes.txt": "see\n-----BEGIN OPENSSH PRIVATE KEY-----\ns", "wide.txt": strings.Join(strings.Split("-----BEGIN PRIVATE KEY-----", ""), "\x00"),
@@ -725,7 +725,7 @@ func TestACheckoutHasNoSecrets(t *testing.T) {
 			io.WriteString(tw, text)
 		}
 		tw.WriteHeader(&tar.Header{Name: "link", Linkname: "/etc/passwd", Typeflag: tar.TypeSymlink})
-		return time.Time{}, tw.Close()
+		return Commit{}, tw.Close()
 	}
 	var b bytes.Buffer
 	if _, err := r.checkout(t.Context(), "team/web", nil, &b); err != nil {
@@ -740,7 +740,7 @@ func TestACheckoutHasNoSecrets(t *testing.T) {
 		got = append(got, h.Name)
 	}
 	slices.Sort(got)
-	if strings.Join(got, " ") != "cwd/team/web/main.go cwd/team/web/public.txt" {
+	if strings.Join(got, " ") != "cwd/team/web/.fleet-commit cwd/team/web/main.go cwd/team/web/public.txt" {
 		t.Errorf("checked out %q", got)
 	}
 	if !strings.Contains(logged, "notes.txt") || !strings.Contains(logged, "wide.txt") {

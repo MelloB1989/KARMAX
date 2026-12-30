@@ -495,7 +495,7 @@ func (f *Fleet) remind(ctx context.Context, name string, s *standing, asked time
 	to, skip := whom, question && f.guest(whom)
 	if up {
 		to, asked = orch, s.Reminded
-		skip = orch == "" || orch == whom || f.guest(whom) || f.guest(t.Assigner) || question && f.escalates(t.Assigner)
+		skip = orch == "" || orch == whom || f.guest(whom) || f.guest(t.Assigner) || question && (!f.AgentQuestionsToPeople() || f.escalates(t.Assigner))
 	}
 	w := f.waitsOf(s).For(f.reader(to))
 	skip = skip || w.Of == "" // not theirs to know

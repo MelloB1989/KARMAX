@@ -68,9 +68,17 @@ func Main() {
 	cfgPath := flag.String("config", defaultConfig(), "fleet.yaml")
 	once := flag.Bool("once", false, "run one tick and exit")
 	check := flag.Bool("check", false, "check the config and its tokens, then exit")
+	var as []string
+	flag.Func("as", "with -check: also ask each listener's check by this `NAME[:PORT]`, and fail when one refuses it; may be given more than once", func(s string) error {
+		as = append(as, s)
+		return nil
+	})
 	flag.Parse()
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("fleetd: ")
+	if len(as) > 0 && !*check {
+		log.Fatal("-as goes with -check")
+	}
 	if *check {
 		cfg, env, _, err := configure(*cfgPath, false)
 		if err != nil {
@@ -107,12 +115,89 @@ func Main() {
 		} else if says != "" {
 			fmt.Println(says)
 		}
+		if file := filepath.Join(cfg.StateDir, "fleet.db"); len(cfg.Requests.Operators) > 0 {
+			if _, err := os.Stat(file); err != nil {
+				fmt.Printf("%s: warning: requests.operators is not checked: %v\n", *cfgPath, err)
+			} else if l, err := ledger.ReadDevices(file); err != nil {
+				fmt.Printf("%s: warning: requests.operators is not checked: %v\n", *cfgPath, err)
+			} else {
+				says, err := namedOperators(cfg, l)
+				if err != nil {
+					log.Fatalf("%s: %v", *cfgPath, err)
+				}
+				if says != "" {
+					fmt.Printf("%s: warning: %s\n", *cfgPath, says)
+				}
+			}
+		}
 		fmt.Println(cfg.KarmaxSays(env["KARMAX_API_TOKEN"] != ""))
+		names, refused := server.NewNames(cfg, tailnetSelf(cfg)), false
+		for _, l := range names.Says(context.Background()) {
+			fmt.Println(l)
+		}
+		for _, name := range as {
+			says, ok, err := names.Try(name)
+			for _, l := range says {
+				fmt.Println(l)
+			}
+			if err != nil {
+				log.Fatalf("-as %v", err)
+			}
+			refused = refused || !ok
+		}
+		if refused {
+			log.Fatalf("%s: a listener refuses a name given with -as", *cfgPath)
+		}
 		fmt.Printf("%s: ok\n", *cfgPath)
 		return
 	}
 	if err := run(*cfgPath, *once); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// namedOperators holds requests.operators against the fleet's admins: what to say of those who are none, and an error
+// when nobody is left to ask.
+func namedOperators(cfg *config.Config, devices []fleetapi.Device) (says string, err error) {
+	var admins []string
+	for _, d := range devices {
+		if d.Role == fleetapi.RoleAdmin {
+			admins = append(admins, d.Login)
+		}
+	}
+	l, err := cfg.Requests.NoAdmins(admins)
+	if err != nil || len(l) == 0 {
+		return "", err
+	}
+	return "requests.operators: no admin, and so not asked: " + strings.Join(l, ", "), nil
+}
+
+// localAPI is the tailscaled of t.
+func localAPI(t *config.Tailnet) *tailnet.Local {
+	if t.Socket == config.TailscaleApp {
+		return tailnet.MacApp()
+	}
+	return &tailnet.Local{Socket: t.Socket}
+}
+
+// tailnetSelf asks tailscaled for this machine's own names: the tailnet listener's, else the one that is found, as
+// another listener can be reached by those names too.
+func tailnetSelf(cfg *config.Config) func(context.Context) (tailnet.Peer, error) {
+	find := tailnet.Find
+	if cfg.Tailnet != nil {
+		lapi := localAPI(cfg.Tailnet)
+		find = func() (tailnet.Statuser, error) { return lapi, nil }
+	}
+	return func(ctx context.Context) (tailnet.Peer, error) {
+		ts, err := find()
+		if err != nil {
+			return tailnet.Peer{}, err
+		}
+		s, err := ts.Status(ctx, false)
+		if err != nil {
+			return tailnet.Peer{}, err
+		}
+		return s.Self, nil
 	}
 }
 
@@ -179,6 +264,14 @@ func run(cfgPath string, once bool) error {
 		return err
 	}
 	defer db.Close()
+	// fleetd starts all the same: it takes a running one to make somebody an admin.
+	if l, err := db.Devices(); err != nil {
+		return err
+	} else if says, err := namedOperators(cfg, l); err != nil {
+		log.Printf("%s: ERROR: %v", cfgPath, err)
+	} else if says != "" {
+		log.Printf("%s: warning: %s", cfgPath, says)
+	}
 
 	boxes := map[string]daemon.Box{}
 	reads := map[string]*agent.Reads{} // by agent: its slots share its container
@@ -239,6 +332,9 @@ func run(cfgPath string, once bool) error {
 		} else {
 			log.Printf("karmax.asks: %s is not set in %s; approvals go out through notify", a.TokenEnv, cfg.EnvFile)
 		}
+		if !cfg.Requests.InChat(a.Login, "") {
+			log.Printf("karmax.asks: requests.chat_to does not name karmax.asks.login (%q); project approvals go out through notify", a.Login)
+		}
 	}
 	if m := cfg.Memory; m.Reads() {
 		if key := env[m.KeyEnv]; key != "" {
@@ -254,12 +350,13 @@ func run(cfgPath string, once bool) error {
 			CostEvery: a.CostEvery, CLI: awsdash.FindCLI(a.CLI, cfg.Home),
 			CacheFile: filepath.Join(cfg.StateDir, "aws-cache.json")})
 	}
+	f.SetClaudeTokens(quotaprobe.Prober{})
 	if cfg.QuotaProbe > 0 {
 		tokens := map[string]func() string{}
 		for _, n := range cfg.AgentNames() {
-			if a := cfg.Agents[n]; env[a.TokenEnv] != "" && tokens[a.Account] == nil {
+			if a := cfg.Agents[n]; (env[a.TokenEnv] != "" || cfg.ClaudeTokens != nil) && tokens[a.Account] == nil {
 				tok := env[a.TokenEnv]
-				tokens[a.Account] = func() string { return tok }
+				tokens[a.Account] = func() string { return f.AgentLogin(n, tok) }
 			}
 		}
 		if o := cfg.Orchestrator; o.Native {
@@ -438,6 +535,9 @@ func run(cfgPath string, once bool) error {
 		}); err != nil {
 			return err
 		}
+		if err := f.SetDevpods(chats, func(tokenEnv string) string { return loadEnv(cfg.EnvFile)[tokenEnv] }); err != nil {
+			return err
+		}
 		if attached != nil {
 			f.AttachToChats(chats, attached)
 		}
@@ -502,7 +602,7 @@ func run(cfgPath string, once bool) error {
 		if dk != nil {
 			notices.Desk, notices.Queue = dk, f.DB()
 		}
-		requests := &server.Requests{N: notifier, Clock: cfg.Requests, Tell: f, Log: log.Printf}
+		requests := &server.Requests{N: notifier, Clock: cfg.Requests, Tell: f, Questions: f, Log: log.Printf}
 		if a := cfg.Karmax.Asks; a != nil && cfg.Requests.Chat {
 			if tok := env[a.TokenEnv]; tok != "" {
 				requests.Chat, requests.Callback = outbound.KarmaxPeople{URL: a.URL, Token: tok}, a.CallbackURL
@@ -539,15 +639,17 @@ func run(cfgPath string, once bool) error {
 		rights.Started(conf.RepoRights, err == nil)
 	}
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
+	self := tailnetSelf(cfg)
+	names := server.NewNames(cfg, self)
 	var servers []*http.Server
 	serve := func(addr string, h http.Handler, what string, lc net.ListenConfig) {
 		if addr == "" {
 			return
 		}
-		s := newServer(h)
-		s.Addr = addr
 		// Which listener a request came in on: KARMAX's callback is taken on one only.
-		name := map[string]string{"api": "api", "relay api": "relay", "tailnet api": "tailnet"}[what]
+		name := map[string]string{"api": "api", "relay api": "relay", "tailnet api": "tailnet", "otlp": "otlp"}[what]
+		s := newServer(names.Only(name, h))
+		s.Addr = addr
 		s.BaseContext = func(net.Listener) context.Context { return server.OnListener(context.Background(), name) }
 		servers = append(servers, s)
 		go func() {
@@ -573,22 +675,12 @@ func run(cfgPath string, once bool) error {
 	if t := cfg.Tailnet; t != nil {
 		// Who calls is who tailscaled says. The address is tailscale0's,
 		// which a boot may not have given it yet: bound regardless.
-		lapi := &tailnet.Local{Socket: t.Socket}
-		if t.Socket == config.TailscaleApp {
-			lapi = tailnet.MacApp()
-		}
+		lapi := localAPI(t)
 		log.Print(localAPILine(t.Socket, lapi.Where()))
 		// The chat API's groups, read again when their file changes.
 		go groups.Run(ctx)
 		if dk != nil {
 			go groups.EndOrphans(ctx, dk)
-		}
-		self := func(ctx context.Context) (tailnet.Peer, error) {
-			s, err := lapi.Status(ctx, false)
-			if err != nil {
-				return tailnet.Peer{}, err
-			}
-			return s.Self, nil
 		}
 		client := func() (custom.Client, error) {
 			c, err := custom.Load(customFile(cfgPath))
@@ -600,7 +692,7 @@ func run(cfgPath string, once bool) error {
 	}
 
 	if lan != nil {
-		s := newServer(lan.Handler(ops))
+		s := newServer(names.Only("files", lan.Handler(ops)))
 		s.TLSConfig = lan.TLS()
 		servers = append(servers, s)
 		go func() {
@@ -630,6 +722,9 @@ func run(cfgPath string, once bool) error {
 	}
 	tick(ctx)
 	go f.RunLeadWakes(ctx) // what a restart left untold goes out now
+	if m := f.Devpods(); m != nil {
+		go m.Run(ctx)
+	}
 	if m := f.AgentChats(); m != nil {
 		go m.Run(ctx) // once the first look has said which agents are up
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -47,7 +48,7 @@ func inTar(r io.Reader) map[string]string {
 func reposIn(files map[string]string) map[string]string {
 	out := map[string]string{}
 	for n, text := range files {
-		if rest, ok := strings.CutPrefix(n, "cwd/"); ok {
+		if rest, ok := strings.CutPrefix(n, "cwd/"); ok && path.Base(n) != commitFile {
 			repo, _, _ := strings.Cut(rest, "/")
 			out[repo] += text
 		}
@@ -165,8 +166,8 @@ func (r *repoRig) arm() {
 		}
 		return may, !r.away
 	}
-	r.Archive = func(_ context.Context, repo string, w io.Writer) (time.Time, error) {
-		return time.Unix(1700000000, 0), oneFile(w, "x", "text of "+repo)
+	r.Archive = func(_ context.Context, repo string, w io.Writer) (Commit, error) {
+		return Commit{SHA: testSHA, Branch: "main", At: time.Unix(1700000000, 0)}, oneFile(w, "x", "text of "+repo)
 	}
 }
 
@@ -205,7 +206,7 @@ func TestAChatOpensARepo(t *testing.T) {
 	if got := r.ask(id); got != "The repositories that this chat can open:\napi: The interface\ndocs\n" {
 		t.Errorf("the list: %q", got)
 	}
-	if got := r.ask(id, "api"); !strings.HasPrefix(got, "The folder api now has the repository api as it was at its commit of 2023-11-14") {
+	if got := r.ask(id, "api"); !strings.HasPrefix(got, "The folder api now has the repository api as it was at its commit 0123456789ab of 2023-11-14") {
 		t.Error(got)
 	}
 	r.has("a1", id, "api", "web")
@@ -516,12 +517,12 @@ func TestTheLimitsOfOpenRepos(t *testing.T) {
 		t.Error(got)
 	}
 	archive := r.Archive
-	r.Archive = func(_ context.Context, _ string, w io.Writer) (time.Time, error) {
+	r.Archive = func(_ context.Context, _ string, w io.Writer) (Commit, error) {
 		t := tar.NewWriter(w)
 		for i := range maxRepoFiles + 1 {
 			t.WriteHeader(&tar.Header{Name: strconv.Itoa(i), Mode: 0o644})
 		}
-		return time.Now(), t.Close()
+		return Commit{At: time.Now()}, t.Close()
 	}
 	if got := r.ask(id, "api", "r2"); !strings.HasPrefix(got, "Refused: api is too big") {
 		t.Error(got)

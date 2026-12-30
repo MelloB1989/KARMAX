@@ -144,7 +144,8 @@ type Manager struct {
 	server   string                // the tmux server panes last saw, as "pid.start", "" for none (m.mu)
 	optsSet  bool                  // the server's options are set (serverOptions)
 	models   modelList
-	saying   sayLocks // one message at a time into a session (say.go)
+	saying   sayLocks             // one message at a time into a session (say.go)
+	stopped  map[string]time.Time // when a stop of a session's answer was last done (stop.go; m.mu)
 	draftMu  sync.Mutex
 	drafts   map[string]draft     // what stands in input boxes, by session (stash.go)
 	stashAt  map[string]time.Time // when a ctrl+s was last pressed there, or was to be (stash.go)

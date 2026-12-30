@@ -262,9 +262,10 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `PUT /v1/notifications/settings` | full, guest, group | your own client | set them |
 | `GET /v1/requests` | full, console, guest, group | `fleetctl request ls` | what people are asked ([FLEET-ACCESS.md](FLEET-ACCESS.md#requests)): all of it for the operator's side, else the caller's own |
 | `GET /v1/requests/{id}` | full, console, guest, group | your own client | one of them |
-| `POST /v1/requests` | full | `fleetctl request` | ask a contact of a project, or a person; a lead for its own project |
+| `POST /v1/requests` | full | `fleetctl request` | ask a contact of a project, or a person; a lead for its own project. The kind `fleet` goes to the orchestrator alone; [without one](AGENT-FLEET.md#no-orchestrator), to the admins as `blocked` |
 | `POST /v1/requests/{id}/answer` | full, guest, group | `fleetctl request answer`, your own client | answer one: only who was asked |
 | `POST /v1/requests/{id}/withdraw` | full | `fleetctl request withdraw` | nobody has to answer it any more |
+| `POST /v1/requests/{id}/change` | full | `fleetctl request change` | an open one with other words, or for somebody else: a new request in its place |
 | `POST /v1/requests/{id}/chat` | callback | KARMAX | an answer from a person's own chat |
 | `PUT /v1/projects/{id}/contacts` | full | `fleetctl project contacts` | who is asked about a project |
 | `POST /v1/notifications/send` | full, group | `app.notify` of KARMAX | send a message to a person (`to`: login, email or name) or a `group`; says for each whether it went to devices or is in the inbox alone, and sends nothing when nobody or several people fit |
@@ -317,6 +318,23 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/chat/sessions/{id}/messages/{message}/out` | tailscale | your own client | take a message that stands unsent in the input box out of it: its writer, or an admin |
 | `POST /v1/chat/sessions/{id}/answer` | tailscale | your own client | answer the question it asks |
 | `POST /v1/chat/sessions/{id}/settings` | tailscale | your own client | switch its model or effort, from its next turn on |
+| `GET /v1/claude-tokens/me` | full, group | your own client | the state of your own Claude token, never its value ([CLAUDE-TOKENS.md](CLAUDE-TOKENS.md)) |
+| `PUT /v1/claude-tokens/me` | full, group | your own client | give one, in place of the one before |
+| `GET /v1/claude-tokens` | full | `fleetctl claude-tokens` | everybody's, without values: an admin's own machine only, not the token |
+| `DELETE /v1/claude-tokens/{login}` | full | your own client | end the use of a person's token, and the devpod that has it; the same |
+| `PUT /v1/claude-tokens/{login}/agent` | full | `fleetctl claude-tokens use` | make a person's token the login of one agent, from the next render and up on; the same |
+| `DELETE /v1/claude-tokens/{login}/agent` | full | `fleetctl claude-tokens free` | take it back; the same |
+| `GET /v1/chat/sessions/{id}/access` | tailscale | your own client | what its devpod may ask for and was given: names, never a value ([DEVPODS.md](DEVPODS.md)) |
+| `PUT /v1/chat/sessions/{id}/access` | tailscale | your own client | say what its devpod may ask for |
+| `DELETE /v1/chat/sessions/{id}/access` | tailscale | your own client | wipe what its devpod was given |
+| `POST /v1/chat/sessions/{id}/access/{ask}` | tailscale | your own client | answer a request of its devpod |
+| `GET /v1/chat/sessions/{id}/backup` | tailscale | your own client | its session and unpushed work, `.tar.gz` |
+| `PUT /v1/chat/sessions/{id}/backup` | tailscale | your own client | a new devpod from a backup, when the last is gone |
+| `GET /v1/devpods` | full | `fleetctl devpods ls` | every devpod, its owner, account and number of chats |
+| `DELETE /v1/devpods/{owner}` | full | `fleetctl devpods end` | destroy a person's devpod; their chats stay |
+| `POST /v1/chat/sessions/{id}/stop` | tailscale | your own client | end the answer that is being written, and not the session |
+| `POST /v1/chat/sessions/{id}/read` | tailscale | your own client | how far the caller has read a chat with an agent |
+| `GET /v1/chat/sessions/{id}/tools/{call}` | tailscale | your own client | one call of a tool, with what went in and out |
 | `GET /v1/agents/{slot}/chat` | tailscale | your own client | what a slot is at, for `agents.watch` |
 | `GET /v1/agents/{slot}/chat/messages` | tailscale | your own client | its session's messages, held open for new ones |
 | `GET /v1/agents/{slot}/chat/stream` | tailscale | your own client | it as it goes, `text/event-stream`, from one task to the next |
@@ -360,7 +378,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/hosts` | full | `fleetctl host ls` | the build hosts (`[]fleetapi.BuildHost`): fleet.yaml's and the temporary ones |
 | `POST /v1/hosts` | full | `fleetctl host add` | a temporary build host until its time, once it has answered (`fleetapi.HostRequest`) |
 | `DELETE /v1/hosts/{name}` | full | `fleetctl host rm` | no new job there, wait up to `drain` for its jobs, then forget it; 0s stops them and queues them again; 409 while some still run |
-| `GET /v1/jobs` | full, console, relay | `fleetctl jobs` | compute jobs and build host load (`fleetapi.JobBoard`) |
+| `GET /v1/jobs` | full, console, relay | `fleetctl jobs`, `fleetctl job ls` | compute jobs, why each queued one waits (`why`), and build host load (`fleetapi.JobBoard`) |
 | `POST /v1/jobs` | full, relay | `fleetctl job run` | a compute job on a build host |
 | `GET /v1/jobs/{id}` | full, console, relay | `fleetctl job` | one job |
 | `POST /v1/jobs/{id}/cancel` | full, relay | `fleetctl job cancel` | stop a job and clean up after it |
@@ -497,10 +515,16 @@ with `fleetctl result`.
 
 Nothing is said while the lead works, while a build of its own or a merge's checks run, or while the project is paused.
 A command it left running keeps it from being told for 2 hours at most; then it is told once that the command still
-runs. An unanswered question of the lead to a person holds back what waits for the answer (the task it names, or what
-had come in when it asked) for 4 hours, not counting the quiet hours. What the lead was told in the last 10 minutes is
+runs. An unanswered question of the lead to a person holds back what waits for the answer (the task it names, the plan tasks
+that its request `holds`, and what depends on these; one that names nothing holds back nothing) for 4 hours, not counting the quiet hours. What the lead was told in the last 10 minutes is
 left out. The lead is told at any hour; the operator outside the quiet hours of `requests` (21:00 to 08:00 in its
-`zone`), else in the morning. This is a lead's only reminder; `tasks: {remind_leads: false}` switches it off.
+`zone`), else in the morning. `tasks: {remind_leads: false}` switches it off, with the two that follow.
+
+A lead at rest for a minute whose project has open work that no agent, no job and no person has is asked "what is the next
+step?", with what is open, and once more 15 minutes later; about the same state again after 12 hours at the earliest. One
+that waits for a person is told in the same way which parts do not wait. When everything hangs on people it hears nothing
+of this, but once a day at most, by day, when its oldest request is 4 hours old: which of its requests are not answered,
+since when, and how to end, change or re-address them.
 
 From the friction log (`superpowers/fleet-friction.md`), the commands that make delegating cheap:
 

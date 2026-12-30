@@ -94,7 +94,7 @@ func TestShellCommandExtraction(t *testing.T) {
 }
 
 func TestUserEventShape(t *testing.T) {
-	b, err := userEvent("hello")
+	b, err := userEvent("made-up-id", "hello")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +104,9 @@ func TestUserEventShape(t *testing.T) {
 	var m map[string]any
 	if err := json.Unmarshal(b[:len(b)-1], &m); err != nil {
 		t.Fatal(err)
+	}
+	if m["uuid"] != "made-up-id" {
+		t.Errorf("uuid = %v", m["uuid"])
 	}
 	if m["type"] != "user" {
 		t.Errorf("type = %v", m["type"])

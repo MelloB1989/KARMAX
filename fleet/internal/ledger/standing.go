@@ -90,7 +90,7 @@ const (
 // that is still to be delivered, and one whose sender waits for the agent's
 // answer or work. A progress note or a question back is no answer, nor is a
 // reply to an earlier message; a sender whose own task has closed waits no more.
-const (
+var (
 	taskPending = `FROM relays r WHERE r.recipient=? AND (r.error=? AND NOT COALESCE(r.delivered,0) OR (` + pendingWhere + `))`
 	taskAwaited = `FROM relays r JOIN tasks t ON t.id=? WHERE r.recipient=? AND r.kind=? AND COALESCE(r.delivered,0) AND r.sender<>r.recipient
 		AND (r.task=t.id OR r.to_task=t.id OR (r.task IS NULL AND r.to_task IS NULL AND r.at>=t.assigned))

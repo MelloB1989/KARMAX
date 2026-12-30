@@ -153,6 +153,9 @@ func (f *Fleet) wakeLeads(now time.Time) {
 	f.proj.mu.Lock()
 	busy := maps.Clone(f.proj.waking) // before the ledger is read: what a pass has on its way is not cut off
 	f.proj.mu.Unlock()
+	if f.alone() {
+		f.logErr("ledger: words of questions that are over", f.db.DropOverMail(now))
+	}
 	all, err := f.db.UntoldLeads()
 	if err != nil {
 		f.Log("ledger: what the leads are to be told: %v", err)

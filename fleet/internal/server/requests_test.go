@@ -398,7 +398,8 @@ func TestAChatThatIsAwayLosesNothing(t *testing.T) {
 func TestUpdatesAreOneMessageADay(t *testing.T) {
 	m := newRequestRig(t)
 	for i := range 3 {
-		m.ask(fmt.Sprintf(`{"to":"owner","kind":"update","title":"Part %d is done"}`, i))
+		m.ask(fmt.Sprintf(`{"to":"owner","kind":"update","title":"Part %d is done"}`, i)) // Ada has the app: none in her chat
+		m.ask(fmt.Sprintf(`{"to":"uat","kind":"update","title":"Part %d is done"}`, i))
 	}
 	m.step()
 	if in := m.inbox(adaIP); len(in.Items) != 3 || in.Items[0].State != "told" || len(m.chat.sent) != 0 {
@@ -411,12 +412,12 @@ func TestUpdatesAreOneMessageADay(t *testing.T) {
 	m.at = m.q.Clock.Digest(m.at)
 	m.chat.fail = errors.New("away")
 	m.step()
-	m.ask(`{"to":"owner","kind":"update","title":"Part 3 is done"}`)
+	m.ask(`{"to":"uat","kind":"update","title":"Part 3 is done"}`)
 	m.chat.fail = nil
 	m.at = m.at.Add(5 * time.Minute)
 	m.step()
 	m.step()
-	if len(m.chat.sent) != 2 || m.chat.sent[0].Key != m.chat.sent[1].Key || m.chat.sent[0].Text != m.chat.sent[1].Text || strings.Count(m.chat.sent[1].Text, "is done") != 3 || m.chat.sent[1].CallbackToken != "" {
+	if len(m.chat.sent) != 2 || m.chat.sent[0].Email != "cy@example.net" || m.chat.sent[0].Key != m.chat.sent[1].Key || m.chat.sent[0].Text != m.chat.sent[1].Text || strings.Count(m.chat.sent[1].Text, "is done") != 3 || m.chat.sent[1].CallbackToken != "" {
 		t.Errorf("sent %+v", m.chat.sent)
 	}
 }
@@ -887,7 +888,7 @@ func TestAPlainWordAnswersAQuestionOnly(t *testing.T) {
 	}
 	m.ask(`{"to":"owner","kind":"question","title":"github","authority":"github"}`)
 	m.step()
-	if len(m.chat.sent) != 8 {
+	if len(m.chat.sent) != 6 { // deploy and live wait for no answer
 		t.Fatalf("sent %d", len(m.chat.sent))
 	}
 	for _, x := range m.chat.sent {
@@ -998,8 +999,8 @@ func TestAnItemSaysWhetherItsReaderMayAnswer(t *testing.T) {
 			t.Errorf("%s: %s", kind, got)
 		}
 	}
-	if got := said(adaIP, m.ask(`{"to":"owner","kind":"review","title":"x","authority":"github"}`).Request); got != "open false" {
-		t.Errorf("decided in GitHub: %s", got)
+	if got := said(adaIP, m.ask(`{"to":"owner","kind":"review","title":"x","authority":"github"}`).Request); got != "open true" {
+		t.Errorf("decided in GitHub, where it can be said that it was: %s", got)
 	}
 	r := m.ask(approve)
 	if r.Answerable == nil || *r.Answerable {

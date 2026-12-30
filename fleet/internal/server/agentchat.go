@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/internal/agentchat"
 	"github.com/MelloB1989/karmax/fleet/internal/allow"
@@ -76,7 +75,8 @@ type profileRight struct {
 }
 
 func (a agentChats) rights(c *Caller, m *agentchat.Manager) (out []profileRight) {
-	names := slices.Sorted(maps.Keys(m.Config().Profiles))
+	conf := m.Config()
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(conf.Profiles)), func(n string) bool { return !conf.Profiles[n].For(c.Login) })
 	if c.Role == string(fleetapi.RoleAdmin) && !c.Own {
 		return []profileRight{{ruled{Rule: allow.Rule{API: allow.AgentsChat, Sessions: "all", Open: fleetapi.ChatMaxOpen, Day: 1000}}, names}}
 	}
@@ -93,9 +93,14 @@ func (a agentChats) rights(c *Caller, m *agentchat.Manager) (out []profileRight)
 }
 
 // may says the caller may use a chat: their own of a profile they still have,
-// or anybody's of a profile an entry gives with sessions: all.
+// or anybody's of a profile an entry gives with sessions: all. A profile's
+// people bound an admin too, and when the file has the profile no more, or cannot
+// be read, nobody knows whom it named: then a chat is its owner's alone.
 func (a agentChats) may(c *Caller, m *agentchat.Manager, x agentchat.Chat) bool {
 	mine := strings.EqualFold(x.Owner, c.Login)
+	if p, there := m.Config().Profiles[x.Profile]; !p.For(c.Login) || !there && !mine {
+		return false
+	}
 	return slices.ContainsFunc(a.rights(c, m), func(r profileRight) bool {
 		return (mine || r.All()) && (slices.Contains(r.names, x.Profile) || c.Role == string(fleetapi.RoleAdmin))
 	})
@@ -104,8 +109,16 @@ func (a agentChats) may(c *Caller, m *agentchat.Manager, x agentchat.Chat) bool 
 func (a agentChats) view(m *agentchat.Manager, x agentchat.Chat) fleetapi.ChatSession {
 	s := fleetapi.ChatSession{ID: x.ID, Title: x.Title, Profile: x.Profile, Subject: x.Subject, Created: x.Created, Owner: x.Owner}
 	s.Status, s.Place, s.Why = m.Status(x.ID)
+	s.Devpod = m.PodState(x.ID)
 	if s.Can = []string{fleetapi.CanSend, fleetapi.CanEnd}; s.Status == fleetapi.ChatEnded {
 		s.Can = []string{fleetapi.CanRemove}
+	}
+	if x.Ended.IsZero() && x.TurnID() != "" {
+		s.Can = append(s.Can, fleetapi.CanStop)
+	}
+	s.State = fleetapi.StateOf(s.Status)
+	if s.Question = openQuestion(x) != nil; s.Question {
+		s.Can = append(s.Can, fleetapi.CanAnswer)
 	}
 	return s
 }
@@ -177,7 +190,10 @@ func (a agentChats) serve(w http.ResponseWriter, r *http.Request, _ chatRights) 
 				out.Sessions = append(out.Sessions, a.kind(c, m, x))
 			}
 		}
-		return out, true, nil
+		if err := a.unread(c, m, out.Sessions); err != nil {
+			return nil, true, err
+		}
+		return out, true, listOrder(r, out.Sessions)
 	}
 	// A new one: its body says which kind.
 	if len(rights) == 0 {
@@ -218,7 +234,7 @@ func (a agentChats) profiles(c *Caller, m *agentchat.Manager, rights []profileRi
 	}
 	out := fleetapi.ChatProfiles{Profiles: []fleetapi.ChatProfile{}, IDs: true}
 	for _, name := range slices.Sorted(maps.Keys(conf.Profiles)) {
-		p := fleetapi.ChatProfile{Name: name, About: conf.Profiles[name].About}
+		p := fleetapi.ChatProfile{Name: name, About: conf.Profiles[name].About, Devpod: conf.Profiles[name].Devpod}
 		for _, r := range rights { // the best entry's count: entries are not summed
 			if slices.Contains(r.names, name) && r.MaxOpen() > p.Limit {
 				p.Limit, p.Open = r.MaxOpen(), 0
@@ -238,8 +254,9 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 	switch {
 	case in.Dir != "" || in.Model != "":
 		return nil, badRequest{errors.New("a chat with a profile has no dir and no model of its own")}
-	case len(in.Title) > 200 || strings.ContainsFunc(in.Title, func(r rune) bool { return !unicode.IsPrint(r) }):
-		return nil, badRequest{errors.New("title: at most 200 bytes of one line")}
+	}
+	if err := agentchat.CheckTitle(in.Title); err != nil {
+		return nil, badRequest{err}
 	}
 	if in.Subject != "" {
 		if err := agentchat.CheckSubject(in.Subject); err != nil {
@@ -257,7 +274,7 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 		return nil, err
 	}
 	who, _ := r.Context().Value(whoKey{}).(tailnet.Who)
-	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Subject: in.Subject, Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin), By: c.Person}
+	x := agentchat.Chat{Profile: in.Profile, Title: in.Title, Subject: in.Subject, Own: in.New && in.Subject == "", Owner: c.Login, Device: c.StableID, Shared: who.Shared, Admin: c.Role == string(fleetapi.RoleAdmin), By: c.Person}
 	if x.Title == "" {
 		x.Title = in.Profile
 	}
@@ -284,7 +301,7 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 	bound := slices.ContainsFunc(with, func(f ledger.File) bool { return f.Chat != "" })
 	x, err = m.Create(x, in.Text, in.ID, time.Now(), func(held, day []agentchat.Chat) error {
 		open, ps := awake(held), a.starts(c, m, in.Profile)
-		if t := taken(ps, in.Profile, x.About(), held); t != nil {
+		if t := taken(ps, in.Profile, x.About(), held); t != nil && !x.Own {
 			return t
 		}
 		var why error = c.refuses(allow.AgentsChat, fmt.Sprintf("profile %q is not one of theirs", in.Profile))
@@ -298,7 +315,7 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 				return n
 			}
 			switch {
-			case p.full(x.About(), held): // another entry has room on the subject, and must have the rest too
+			case !x.Own && p.full(x.About(), held): // another entry has room on the subject, and must have the rest too
 			case of(open) >= p.MaxOpen():
 				why = tooMany{fmt.Errorf("%s has %d chats open, the most there may be: end one first", c.Login, of(open))}
 			case of(day) >= p.MaxDay():
@@ -333,6 +350,9 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 	chatLog("chat: %q %s %s with profile %s", c.Login, did, x.ID, x.Profile)
 	s := a.view(m, x)
 	s.Existing = x.Existing
+	if x.Filed > 0 {
+		s.Message = strconv.FormatInt(x.Filed, 10)
+	}
 	return s, nil
 }
 
@@ -349,9 +369,9 @@ func askID(id string) error {
 func agentErr(err error) error {
 	many := agentchat.ErrTooMany{}
 	switch {
-	case errors.Is(err, agentchat.ErrEnded), errors.Is(err, agentchat.ErrOtherAsk), errors.Is(err, agentchat.ErrSubject), errors.As(err, new(*agentchat.TakenError)), errors.As(err, new(agentchat.ErrNoAgentFor)):
+	case errors.Is(err, agentchat.ErrEnded), errors.Is(err, agentchat.ErrOtherAsk), errors.Is(err, agentchat.ErrSubject), errors.As(err, new(*agentchat.TakenError)), errors.As(err, new(agentchat.ErrNoAgentFor)), errors.As(err, new(agentchat.ErrAnswered)):
 		return conflict{err}
-	case errors.As(err, new(agentchat.ErrSwitch)):
+	case errors.As(err, new(agentchat.ErrSwitch)), errors.As(err, new(agentchat.ErrAnswer)):
 		return badRequest{err}
 	case errors.As(err, &many):
 		return tooMany{many}
@@ -362,14 +382,28 @@ func agentErr(err error) error {
 }
 
 func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Manager) (any, error) {
+	if v, done, err := a.devpod(w, r, m); done {
+		return v, err
+	}
 	c, x, err := a.find(r, m)
 	if err != nil {
 		return nil, err
 	}
 	messages := strings.HasSuffix(r.URL.Path, fleetapi.PathChatMessages)
+	if r.Method != http.MethodGet && r.Method != http.MethodDelete && !strings.HasSuffix(r.URL.Path, fleetapi.PathChatRead) {
+		if err := a.maySteer(c, m, x); err != nil {
+			return nil, err
+		}
+	}
 	switch {
+	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatRead):
+		return a.readUpto(w, r, m)
+	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatStop):
+		return a.stop(r, m)
+	case r.PathValue("call") != "":
+		return a.call(r, m, x)
 	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatAnswer):
-		return nil, conflict{errors.New("an agent asks in its text, and has no question open: answer with a message")}
+		return a.answer(w, r, m, x)
 	case r.Method == http.MethodDelete && r.URL.Query().Get("remove") == "1":
 		if err := m.Remove(x.ID, time.Now()); errors.Is(err, agentchat.ErrGoesOn) {
 			return nil, conflict{err}
@@ -391,7 +425,7 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	case strings.HasSuffix(r.URL.Path, fleetapi.PathChatStream):
 		return a.stream(w, r, m, c, x)
 	case !messages:
-		return a.kind(c, m, x), nil
+		return fleetapi.ChatSessionOne{ChatSession: a.kind(c, m, x), Question: openQuestion(x)}, nil
 	case r.Method == http.MethodGet:
 		leave, err := agentReads.enter(c.Login, "reads")
 		if err != nil {
@@ -418,11 +452,19 @@ func (a agentChats) one(w http.ResponseWriter, r *http.Request, m *agentchat.Man
 	if err := askID(in.ID); err != nil {
 		return nil, err
 	}
+	if in.Fresh {
+		if err := m.PodFresh(x.ID); err != nil {
+			return nil, err
+		}
+	}
 	// The right is asked again as the message is filed.
 	still := func() error {
 		c, err := a.now(r)
 		if err == nil && !a.may(c, m, x) {
 			err = noChat(x.ID)
+		}
+		if err == nil {
+			err = a.maySteer(c, m, x)
 		}
 		return err
 	}
@@ -563,6 +605,9 @@ func (a agentChats) read(r *http.Request, m *agentchat.Manager) (any, error) {
 
 // chatRules are the entries that give a chat's owner its profile, from the device it was started on.
 func (g *Groups) chatRules(x agentchat.Chat) (out []allow.Rule) {
+	if !g.Config().Profiles[x.Profile].For(x.Owner) {
+		return nil
+	}
 	for _, gr := range g.Of(tailnet.Who{Login: x.Owner, StableID: x.Device, Shared: x.Shared}) {
 		for _, r := range gr.Allow {
 			if r.API == allow.AgentsChat && allow.Has(r.Profiles, x.Profile) {
@@ -574,10 +619,10 @@ func (g *Groups) chatRules(x agentchat.Chat) (out []allow.Rule) {
 }
 
 // MayChat says a chat's owner still has the right to it by the groups; an
-// admin's is asked of admin.
+// admin's is asked of admin. Neither is enough when the profile names its people without them.
 func (g *Groups) MayChat(x agentchat.Chat, admin func(stableID string) bool) bool {
 	if x.Admin {
-		return admin(x.Device)
+		return admin(x.Device) && g.Config().Profiles[x.Profile].For(x.Owner)
 	}
 	return len(g.chatRules(x)) > 0
 }

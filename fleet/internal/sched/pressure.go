@@ -30,7 +30,7 @@ type Episodes map[string]time.Time
 // Pressure reports capacity alerts. prev is the previous call's Episodes; the
 // returned Episodes replaces it. Only jobs Place leaves waiting for room
 // count: a job held by MaxPerTask or MaxPerAgent never raises an alert.
-func Pressure(cfg Config, hosts []Host, active, queue []Job, now time.Time, prev Episodes) ([]Alert, Episodes) {
+func Pressure(cfg Config, hosts []Host, active, queue []Job, past Past, now time.Time, prev Episodes) ([]Alert, Episodes) {
 	next := Episodes{}
 	var alerts []Alert
 	open := func(id, kind, job, msg string) {
@@ -48,7 +48,7 @@ func Pressure(cfg Config, hosts []Host, active, queue []Job, now time.Time, prev
 	for _, j := range queue {
 		byID[j.ID] = j
 	}
-	plan := Place(cfg, hosts, active, queue, now)
+	plan := Place(cfg, hosts, active, queue, past, now)
 	for _, u := range plan.NeverFits {
 		j := byID[u.Job]
 		open(AlertNeverFits+":"+j.ID, AlertNeverFits, j.ID,

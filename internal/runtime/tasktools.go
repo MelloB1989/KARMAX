@@ -81,10 +81,15 @@ func (t *taskCreateTool) Execute(ctx context.Context, in map[string]any) (tools.
 	}
 
 	// The request this turn is answering: the one named, or the one the
-	// agent is on. Its origin is where the task reports, unless told
-	// otherwise — which is what "defaults to this conversation" means.
+	// calling turn is on. Its origin is where the task reports, unless told
+	// otherwise — which is what "defaults to this conversation" means. A call
+	// that shows no request reports to the operator, never to whichever chat
+	// the agent happens to be answering.
 	requestID, _ := in["request"].(string)
-	req := rt.requestNamed(t.agentID, strings.TrimSpace(requestID))
+	req := agent.CallersRequest(ctx)
+	if id := strings.TrimSpace(requestID); id != "" {
+		req = rt.requestNamed(t.agentID, id)
+	}
 	if req != nil {
 		if task.ChannelID == "" && task.Target == "" {
 			task.ChannelID, task.Target = req.ChannelID, req.Target
@@ -107,7 +112,11 @@ func (t *taskCreateTool) Execute(ctx context.Context, in map[string]any) (tools.
 		if task.Title == "" {
 			task.Title = requestTitle(req)
 		}
-		created, _, err = rt.store.TakeOverRequest(task, "the turn handed it over with task.create")
+		const why = "the turn handed it over with task.create"
+		if done := rt.sentBefore(rt.turnOfRequest(req)); len(done) > 0 {
+			task.Progress = handoffProgress(agent.Handoff{Why: why, Done: done})
+		}
+		created, _, err = rt.store.TakeOverRequest(task, why)
 		if err == nil {
 			req.TakenBy(created.ID)
 			rt.kickTasks()
@@ -144,8 +153,8 @@ func (t *taskCreateTool) Execute(ctx context.Context, in map[string]any) (tools.
 	return tools.SuccessResult(out), nil
 }
 
-// requestNamed is the request id names — read from the turn journal — or,
-// with no id, the request the agent is working on right now.
+// requestNamed is the request id names: the one the agent is working on right
+// now, or one read from the turn journal.
 func (rt *KarmaxRuntime) requestNamed(agentID, id string) *agent.Request {
 	var current *agent.Request
 	if rt.agents != nil {
@@ -160,7 +169,7 @@ func (rt *KarmaxRuntime) requestNamed(agentID, id string) *agent.Request {
 			}
 		}
 	}
-	if id == "" || (current != nil && current.ID == id) {
+	if current != nil && current.ID == id {
 		return current
 	}
 	row, found, err := rt.store.AgentTurnByEvent(id)
@@ -186,6 +195,19 @@ func (rt *KarmaxRuntime) requestNamed(agentID, id string) *agent.Request {
 	req.Text = req.Asked
 	req.Where = "the operator's own chat"
 	return req
+}
+
+// turnOfRequest is the journalled turn of a request and when it began. A message's
+// request that was read back does not know when (requestNamed); its row does.
+func (rt *KarmaxRuntime) turnOfRequest(req *agent.Request) (store.AgentTurn, time.Time) {
+	row, found, err := rt.store.AgentTurnByEvent(req.ID)
+	if err != nil || !found {
+		return store.AgentTurn{EventID: req.ID, EventKind: req.Kind, AgentID: req.AgentID}, req.Started
+	}
+	if req.Started.IsZero() || row.StartedAt.Before(req.Started) {
+		return row, row.StartedAt
+	}
+	return row, req.Started
 }
 
 type taskListTool struct{ ref *harnessRef }
@@ -285,17 +307,23 @@ func (t *taskUpdateTool) Execute(ctx context.Context, in map[string]any) (tools.
 		return tools.ErrorResult(fmt.Errorf("no task with id %s", id)), nil
 	}
 
-	u := store.TaskUpdate{Status: status}
-	if strings.TrimSpace(note) != "" {
-		u.Progress = strings.TrimSpace(task.Progress + "\n\n[operator] " + note)
-		u.Source = memory.AddTold(task.Source, ctx)
-	}
-	if status == store.TaskWorking {
-		// Due now: the point of unblocking is that it carries on.
-		now := time.Now()
-		u.NextActionAt = &now
-	}
-	if err := rt.store.UpdateTask(task.ID, u); err != nil {
+	if err := rt.store.ReviseTask(task.ID, func(task store.Task) (store.TaskUpdate, []store.Delivery) {
+		u := store.TaskUpdate{Status: status}
+		if strings.TrimSpace(note) != "" {
+			u.Progress = strings.TrimSpace(task.Progress + "\n\n[operator] " + note)
+			u.Source = memory.AddTold(task.Source, ctx)
+		}
+		if status == store.TaskWorking {
+			// Due now: the point of unblocking is that it carries on.
+			now := time.Now()
+			u.NextActionAt = &now
+			// The same question after an answer is a new one (roundOwes).
+			if task.Reported != "" && !strings.HasSuffix(task.Reported, answeredMark) {
+				u.Reported = task.Reported + answeredMark
+			}
+		}
+		return u, nil
+	}); err != nil {
 		return tools.ErrorResult(err), nil
 	}
 	return tools.SuccessResult(map[string]any{

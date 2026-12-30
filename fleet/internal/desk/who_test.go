@@ -146,6 +146,16 @@ func TestWhoTypesAtTheHost(t *testing.T) {
 	if got := r.prompt(t, "app", "hi"); got != "" {
 		t.Errorf("a client of fleetd's: %q", got)
 	}
+	// A ps that says nothing, or not in time, names nobody.
+	for name, script := range map[string]string{"fails": "exit 1", "is silent": "exit 0", "is too slow": "echo 'tmux attach'; exec sleep 5"} {
+		if _, err := exec.LookPath("timeout"); err != nil && name == "is too slow" {
+			continue
+		}
+		testexec.WriteScript(t, filepath.Join(r.bin, "ps"), "#!/bin/sh\n"+script+"\n")
+		if got := r.prompt(t, "app", "hi"); got != "" {
+			t.Errorf("a ps that %s: %q", name, got)
+		}
+	}
 }
 
 // The hook asks nobody, so it is as quick with fleetd away, and a tmux that hangs costs it a moment only.

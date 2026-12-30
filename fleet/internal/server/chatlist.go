@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -169,10 +171,47 @@ func (a agentChats) sessions(ctx context.Context, d ChatDesk, c chatRights, ss .
 func (a agentChats) kind(c *Caller, m *agentchat.Manager, x agentchat.Chat) fleetapi.ChatSession {
 	v := a.view(m, x)
 	v.Kind, v.Settings = fleetapi.KindAgent, a.settings(c, m, x)
+	if a.maySteer(c, m, x) != nil {
+		v.Can = slices.DeleteFunc(v.Can, func(can string) bool {
+			return can == fleetapi.CanSend || can == fleetapi.CanAnswer || can == fleetapi.CanStop
+		})
+	}
 	if y, err := m.LastMessage(v.ID); err == nil && y.Role != "" {
 		v.Last = lastWords(fleetapi.ChatMessage{Role: y.Role, Text: y.Text, Time: y.At})
 	}
 	return v
+}
+
+// unread puts into ss how many answers c has not read, where that is known.
+func (a agentChats) unread(c *Caller, m *agentchat.Manager, ss []fleetapi.ChatSession) error {
+	n, err := m.DB.ChatUnread(c.Login)
+	if err != nil {
+		return err
+	}
+	for i := range ss {
+		if u, ok := n[ss[i].ID]; ok {
+			ss[i].Unread = &u
+		}
+	}
+	return nil
+}
+
+// listOrder sorts a list as ?order= has it: newest has the last spoken in first.
+func listOrder(r *http.Request, ss []fleetapi.ChatSession) error {
+	switch r.URL.Query().Get("order") {
+	case "":
+		return nil
+	case "newest":
+		when := func(s fleetapi.ChatSession) time.Time {
+			if s.Last != nil && !s.Last.Time.IsZero() {
+				return s.Last.Time
+			}
+			return s.Created
+		}
+		slices.SortStableFunc(ss, func(a, b fleetapi.ChatSession) int { return when(b).Compare(when(a)) })
+		return nil
+	}
+	return badRequest{errors.New("order: want newest, or none")}
 }
 
 // chatSeen are the chat sessions of ss that c may see.

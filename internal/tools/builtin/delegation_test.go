@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -38,7 +39,7 @@ func TestABackgroundDelegationIsJournalledAndAnnouncedWithItsOrigin(t *testing.T
 	_, logPath := fakeClaudeHarness(t)
 	tool, wd := newSessionKeyTestTool(t)
 	events := published(tool)
-	tool.Origin = func() DelegationOrigin {
+	tool.Origin = func(context.Context) DelegationOrigin {
 		return DelegationOrigin{RequestID: "ev-1", ChannelID: "whatsapp-main", Target: "chat-7", Where: "the operator's own chat"}
 	}
 

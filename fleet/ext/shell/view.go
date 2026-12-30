@@ -3,7 +3,6 @@ package shell
 import (
 	"errors"
 	"fmt"
-	"image/color"
 	"net/http"
 	"net/url"
 	"slices"
@@ -46,7 +45,7 @@ func (a *app) render() string {
 	bw, bh := w-4, h-frameRows
 
 	out := []string{a.top(w), row(a.bar(bw)), rule("├", "┤")}
-	if a.err != nil {
+	if a.away() || refused(a.err) != nil {
 		out = append(out, row(a.trouble(bw)))
 		bh--
 	}
@@ -146,15 +145,6 @@ func number(i int) string {
 // the counts stay whole.
 func (a *app) bar(w int) string {
 	t := a.theme
-	dot, word, c := "●", "live", color.Color(t.Green)
-	switch {
-	case a.away():
-		word, c = "offline", t.Alert
-	case a.err != nil:
-		word, c = "refused", t.Alert
-	case !a.known:
-		dot, word, c = "○", "connecting", t.Dim
-	}
 	tabs := func(short int) string {
 		var b strings.Builder
 		for i, x := range a.visible() {
@@ -182,11 +172,8 @@ func (a *app) bar(w int) string {
 		}
 		return b.String()
 	}
-	state := kit.Paint(c, dot) + t.Muted.Render(" "+word)
 	bar := tabs(-1)
-	if kit.Width(bar)+kit.Width(state)+1 > w {
-		state = kit.Paint(c, dot)
-	}
+	state := a.state(kit.Width(bar), w)
 	for _, short := range []int{3, 0} {
 		if kit.Width(bar)+kit.Width(state)+1 > w {
 			bar = tabs(short)

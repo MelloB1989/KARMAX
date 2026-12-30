@@ -240,6 +240,7 @@ func TestAHeldEscalationStillAlertsOnce(t *testing.T) {
 	f, _ := newPool(t)
 	o := &outbox{}
 	f.notify = o
+	f.cfg.Notifications.AgentQuestions = "people"
 	m, at := escalatedTo(t, f)
 	for i := range 4 {
 		f.escalate(context.Background(), at.Add(time.Duration(i+1)*f.cfg.Thresholds.QuestionEscalate))
@@ -295,6 +296,7 @@ func TestTheHeldNoticeSaysWhyAndHowManyWait(t *testing.T) {
 func TestAMessageThatWentToTheWrongSessionIsNotSentAgain(t *testing.T) {
 	t.Parallel()
 	f, boxes, out := newFleet(t)
+	f.cfg.Notifications.AgentQuestions = "people"
 	m := onMachine(f, similar, "karmax")
 	m.stubborn = true
 	ctx := context.Background()

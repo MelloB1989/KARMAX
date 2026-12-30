@@ -45,6 +45,16 @@ type Profile struct {
 	// Lend names secrets of fleetd that Commands may be given, for one turn at a time.
 	Lend     []string           `yaml:"lend,omitempty"`
 	Commands map[string]Command `yaml:"commands,omitempty"`
+	// Devpod runs each chat in a temporary container of its own (docs/DEVPODS.md), in place of Agents.
+	Devpod bool `yaml:"devpod,omitempty"`
+	// People are the only logins that may use the profile, admins too, beside
+	// the right that a group gives; everybody who has that right when it is not set.
+	People []string `yaml:"people,omitempty"`
+}
+
+// For says that the profile's People leave a login in.
+func (p Profile) For(login string) bool {
+	return len(p.People) == 0 || slices.ContainsFunc(p.People, func(l string) bool { return strings.EqualFold(l, login) })
 }
 
 // Folder is a folder of files served read-only.
@@ -70,6 +80,7 @@ var ChatTools = []string{"Read", "Grep", "Glob", "WebSearch", "WebFetch", "Bash"
 
 const (
 	DefaultIdle = 12 * time.Hour
+	devpodIdle  = 30 * time.Minute
 	MaxBrief    = 64 << 10 // bytes of a brief
 	maxSlots    = 8
 )
@@ -86,6 +97,9 @@ var taken = []string{"/v1", "/dl", "/healthz", "/install", "/desk"}
 
 // ToolsOf, IdleOf and SlotsOf are a profile's settings with their defaults.
 func (p Profile) ToolsOf() []string {
+	if p.Devpod {
+		return nil // all of Claude Code's: the devpod is the bound
+	}
 	if p.Tools == nil {
 		return DefaultTools
 	}
@@ -95,6 +109,9 @@ func (p Profile) ToolsOf() []string {
 func (p Profile) IdleOf() time.Duration {
 	if d, err := time.ParseDuration(p.Idle); err == nil && d > 0 {
 		return d
+	}
+	if p.Devpod {
+		return devpodIdle
 	}
 	return DefaultIdle
 }
@@ -163,7 +180,13 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 				bad(k, "%s is empty", k)
 			}
 		}
-		if len(p.Agents) == 0 && !c.written(at+".agents") {
+		if p.Devpod {
+			for _, k := range []string{"agents", "trusted", "repos", "more_repos", "exclude", "tools", "slots", "lend", "commands"} {
+				if c.written(at + "." + k) {
+					bad(k, "%s: a profile with devpod: true has none: each chat has a container of its own, with the access of its person", k)
+				}
+			}
+		} else if len(p.Agents) == 0 && !c.written(at+".agents") {
 			bad("agents", "no agents")
 		}
 		if c.written(at+".model") && !plainModel.MatchString(p.Model) {
@@ -179,6 +202,14 @@ func (c Config) checkProfiles(dir string) (errs []error) {
 		for _, t := range p.Tools {
 			if !slices.Contains(ChatTools, t) {
 				bad("tools", "tool %q: want some of %s", t, strings.Join(ChatTools, ", "))
+			}
+		}
+		if c.written(at+".people") && len(p.People) == 0 { // a null entry is written, and is none
+			bad("people", "people is empty: name a login, or leave people out for everybody who has the right")
+		}
+		for _, l := range p.People {
+			if l == "" || strings.ContainsAny(l, " \t\n*,") {
+				bad("people", "people: %q is no login", l)
 			}
 		}
 		for _, x := range p.Exclude {

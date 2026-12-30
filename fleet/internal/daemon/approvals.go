@@ -224,7 +224,7 @@ func (f *Fleet) askedBy(a ledger.Approval, login string) string {
 // decides is who with the name of the full token's holder, who gives none: the orchestrator.
 func (f *Fleet) decides(who Decider) Decider {
 	if who.Login == "" && !who.Operator {
-		who.Login = f.cfg.Orchestrator.Name
+		who.Login = f.fullTokenName()
 	}
 	return who
 }

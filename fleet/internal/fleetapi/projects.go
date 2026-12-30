@@ -302,6 +302,7 @@ type Job struct {
 	Ended     time.Time `json:"ended,omitzero"`
 	CacheHit  bool      `json:"cache_hit,omitempty"`
 	Error     string    `json:"error,omitempty"`
+	Why       string    `json:"why,omitempty"` // why a queued job waits, as fleetd last looked
 	Artifacts []int64   `json:"artifacts,omitempty"`
 	// What fleetd shipped, by its own look: the worktree's repo and commit, and whether the files were exactly that
 	// commit's (Held aside). Each is absent until then, and when fleetd cannot tell.

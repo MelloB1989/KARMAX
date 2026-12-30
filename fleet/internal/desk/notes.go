@@ -61,11 +61,15 @@ mkdir -p "$d/.who" 2>/dev/null
 exit 0
 `
 
+// neverFails ends a hook's command with 0 whatever its script does: Claude Code
+// takes exit 2 for "block this prompt", and a shell ends with 2 on a script it cannot parse.
+const neverFails = " || :"
+
 // hookSettings is HookSettings for the note script and the continue script at their paths; without a note script (a
 // session of another OS user, who cannot write the desk's notes) it has only the hooks that keep a session going.
 func hookSettings(script, cont, typed string, memory bool) []byte {
 	cmd := func(ev string) []map[string]any {
-		return []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": shq(script) + " " + ev, "timeout": 10}}}}
+		return []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": shq(script) + " " + ev + neverFails, "timeout": 10}}}}
 	}
 	tool := cmd("tool") // a turn begun without a prompt; sessions started before it never get it
 	tool[0]["matcher"] = "*"
@@ -79,7 +83,7 @@ func hookSettings(script, cont, typed string, memory bool) []byte {
 		hooks["Notification"], hooks["Stop"], hooks["UserPromptSubmit"] = cmd("notification"), cmd("stop"), cmd("prompt")
 		hooks["PreToolUse"] = tool
 	} else if typed != "" {
-		hooks["UserPromptSubmit"] = []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": shq(typed), "timeout": 1}}}}
+		hooks["UserPromptSubmit"] = []map[string]any{{"hooks": []map[string]any{{"type": "command", "command": shq(typed) + neverFails, "timeout": 1}}}}
 	}
 	if memory { // an entry of its own: Claude Code runs each, and adds what it prints
 		had, _ := hooks["UserPromptSubmit"].([]map[string]any)

@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
@@ -131,8 +130,9 @@ func Excluded(list []string, name string) bool {
 }
 
 // checkout writes a repo's plain files under cwd/<repo>: no links, no .git,
-// nothing the profile excludes, and no file with a secret in it.
-func (m *Manager) checkout(ctx context.Context, repo string, exclude []string, w io.Writer) (time.Time, error) {
+// nothing the profile excludes, and no file with a secret in it. commitFile is
+// there beside them.
+func (m *Manager) checkout(ctx context.Context, repo string, exclude []string, w io.Writer) (Commit, error) {
 	return m.checkoutIn(ctx, repo, exclude, w, nil)
 }
 
@@ -143,10 +143,10 @@ type bounds struct {
 }
 
 // checkoutIn is a checkout within bounds, nil for none, or ErrTooBig.
-func (m *Manager) checkoutIn(ctx context.Context, repo string, exclude []string, w io.Writer, left *bounds) (time.Time, error) {
+func (m *Manager) checkoutIn(ctx context.Context, repo string, exclude []string, w io.Writer, left *bounds) (Commit, error) {
 	f, err := os.CreateTemp("", "fleet-repo-*.tar")
 	if err != nil {
-		return time.Time{}, err
+		return Commit{}, err
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
@@ -158,6 +158,13 @@ func (m *Manager) checkoutIn(ctx context.Context, repo string, exclude []string,
 		return at, err
 	}
 	in, out := tar.NewReader(f), tar.NewWriter(w)
+	about := at.file(repo)
+	if err := out.WriteHeader(&tar.Header{Name: path.Join("cwd", repo, commitFile), Mode: 0o644, Size: int64(len(about)), ModTime: at.At}); err != nil {
+		return at, err
+	}
+	if _, err := io.WriteString(out, about); err != nil {
+		return at, err
+	}
 	for {
 		h, err := in.Next()
 		if errors.Is(err, io.EOF) {
@@ -168,7 +175,7 @@ func (m *Manager) checkoutIn(ctx context.Context, repo string, exclude []string,
 		}
 		name := path.Clean(h.Name)
 		if h.Typeflag != tar.TypeReg || h.Size > maxFile || path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") ||
-			leftOut(exclude, name) {
+			isCommitFile(name) || leftOut(exclude, name) {
 			continue
 		}
 		b, err := io.ReadAll(in)

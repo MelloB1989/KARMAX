@@ -31,6 +31,7 @@ var unmarkedReads = map[string]string{
 	"Manager.ReplaceFact":         "what became of a write",
 	"Manager.SaveInPlaceOf":       "what became of a write",
 	"Reader.Sees":                 "yes or no, without a word of the memory",
+	"Reader.Filed":                "when rows the caller already read were told, and the tag they are filed under",
 	"Manager.AddNote":             "the note just written, for the work record",
 	"Manager.SourceOfFacts":       "where facts came from, not what they say",
 	"Manager.SourceOfFactsIn":     "the same",

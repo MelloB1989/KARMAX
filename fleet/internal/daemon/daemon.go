@@ -28,6 +28,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/archive"
 	"github.com/MelloB1989/karmax/fleet/internal/cleanup"
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/devpods"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/hostctl"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
@@ -235,6 +236,8 @@ type Fleet struct {
 	refusals refusalState // gitrefusals.go: refused repos not told yet
 
 	chats       *agentchat.Manager // agentchats.go; nil without a tailnet
+	devpods     *devpods.Manager   // nil when the fleet has none
+	ctokens     claudeTokens       // claudetokens.go
 	chatLines   repoLines          // chatrepos.go
 	chatFetches chatFetches        // chatfetch.go
 
@@ -418,7 +421,9 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	}
 	defer func() { f.tickEnded(now, max(time.Since(began)-last, 0)) }() // the waiting is no work
 	f.probeDue(now)
-	f.checkLogins(now) // signedout.go
+	f.checkLogins(now)       // signedout.go
+	f.checkClaudeTokens(now) // claudetokens.go
+	f.checkLeftOut(now)      // claudelogins.go
 	var wg sync.WaitGroup
 	for i, name := range names {
 		wg.Add(1)
@@ -480,6 +485,7 @@ func (f *Fleet) Tick(ctx context.Context, now time.Time) {
 	f.tendShared(now)        // projectnotes.go
 	f.tendStanding(ctx, now) // standing.go
 	f.alertHeld(ctx, now)
+	f.sendHeldAsks(ctx, now) // heldasks.go
 	f.probeSandboxes(ctx, now)
 	if now.Sub(f.lastRetain) > 24*time.Hour {
 		th := f.cfg.Thresholds
@@ -816,6 +822,10 @@ func (f *Fleet) deliverOutbox(ctx context.Context, name string, b Box, msgs []re
 			f.tellLost(ctx, name, m.To, "", err, now)
 			gone = append(gone, m.File)
 			delete(f.outboxAlerted, key)
+		case errors.Is(err, errNoOrchestrator): // the agent's to put right, and no person's
+			gone = append(gone, m.File)
+			delete(f.outboxAlerted, key)
+			f.logErr("telling "+name, f.send(ctx, fleetdAgent, name, own(fmt.Sprintf("[fleetd] Your message to %s was not delivered: %v. It said: %s", m.To, err, clip(m.Text, 600))), noTask, now))
 		case m.To != f.cfg.Orchestrator.Name && !f.inbox(m.To) && f.known(m.To) != nil:
 			gone = append(gone, m.File)
 			delete(f.outboxAlerted, key)
@@ -909,14 +919,39 @@ func (f *Fleet) alertHeld(ctx context.Context, now time.Time) {
 		f.Log("ledger: held relays: %v", err)
 		return
 	}
+	orch, asked := f.cfg.Orchestrator.Name, map[int64]bool{} // the questions that escalate gives the orchestrator (ask.go)
+	if !f.AgentQuestionsToPeople() {
+		qs, err := f.db.HeldQuestions(orch)
+		if err != nil {
+			f.Log("ledger: questions held for an agent: %v", err)
+			return
+		}
+		for _, q := range qs {
+			asked[q.ID] = true
+		}
+	}
 	for _, r := range long {
+		if f.cfg.Orchestrator.None && f.known(r.To) != nil {
+			continue // kept for an orchestrator of before
+		}
+		_, agent := f.cfg.Worker(r.From)
+		agent = agent && !f.AgentQuestionsToPeople() // no person hears of an agent's message
+		if agent && (asked[r.ID] || r.About != 0 || r.To == orch) {
+			continue // the orchestrator is told, and when it is off the app says so (QuestionsAdrift)
+		}
 		what := "a message from " + r.From
 		if r.Task != "" {
 			what = "the message on task " + r.Task + " from " + r.From
 		}
 		why, waiting := f.heldFor(r.To)
-		f.alert(ctx, r.To, fmt.Sprintf("%s to %s has been held %s: %s. %s for %s and will be delivered, in order, once it can take messages",
-			what, r.To, Dur(now.Sub(r.At)), why, waiting, r.To))
+		text := fmt.Sprintf("%s to %s has been held %s: %s. %s for %s and will be delivered, in order, once it can take messages",
+			what, r.To, Dur(now.Sub(r.At)), why, waiting, r.To)
+		if !agent {
+			f.alert(ctx, r.To, text)
+		} else if e := f.noteOrchestrator(ctx, r.From, text, now); e != nil {
+			f.Log("tell %s of held relay %d: %v; trying again next tick", orch, r.ID, e)
+			continue
+		}
 		if e := f.db.AlertedRelay(r.ID); e != nil {
 			f.Log("ledger: alerted relay %d: %v", r.ID, e)
 		}
@@ -952,18 +987,51 @@ func lost(err error) bool {
 // than its receiver's (agent.ErrWrongSession) and could land there again, or
 // its words are none that a relay's model copies (agent.ErrOtherWords).
 func (f *Fleet) wentAstray(ctx context.Context, from, to string, err error) {
+	text := fmt.Sprintf("a message from %s to %s went to another session and is not sent again: %v", from, to, err)
 	if errors.Is(err, agent.ErrOtherWords) {
-		f.alert(ctx, to, fmt.Sprintf("a message from %s to %s could not be delivered as it was written and is not sent again: %v", from, to, err))
+		text = fmt.Sprintf("a message from %s to %s could not be delivered as it was written and is not sent again: %v", from, to, err)
+	}
+	if _, agent := f.cfg.Worker(from); !agent || f.AgentQuestionsToPeople() {
+		f.alert(ctx, to, text)
 		return
 	}
-	f.alert(ctx, to, fmt.Sprintf("a message from %s to %s went to another session and is not sent again: %v", from, to, err))
+	f.Log("%s", text)
+	f.event(to, "fleet.astray", "", map[string]string{"text": text})
+	if to == f.cfg.Orchestrator.Name {
+		return // a note to it could go the same way: its sender is told (tellLost)
+	}
+	// Kept for the next tick (resend) and not sent here: the caller may hold the lock of the orchestrator's session.
+	if orch := f.cfg.Orchestrator.Name; orch != "" {
+		id, e := f.db.BeginRelay(ledger.Relay{From: from, To: orch, Text: "fleetd: " + f.redactSecrets(text), Kind: ledger.KindProgress, At: time.Now()})
+		if e == nil {
+			e = f.db.HoldRelay(id)
+		}
+		f.logErr("ledger: what went astray, for the orchestrator", e)
+	}
+}
+
+// noteOrchestrator tells the orchestrator what became of an agent's message, in the agent's name: so it rings no phone
+// either while it is held for an orchestrator that is off.
+func (f *Fleet) noteOrchestrator(ctx context.Context, from, text string, now time.Time) error {
+	orch := f.cfg.Orchestrator.Name
+	if orch == "" {
+		f.Log("no orchestrator to tell: %s", text)
+		return nil
+	}
+	err := f.deliverMsg(ctx, from, orch, "fleetd: "+text, noTask, ledger.KindProgress, now, true)
+	var held *Held
+	if errors.As(err, &held) || lost(err) {
+		return nil
+	}
+	return err
 }
 
 // tellLost tells the sender of a message that is lost, when nobody waits for
 // the answer of the send. It only files that: the caller may hold a send lock.
 func (f *Fleet) tellLost(ctx context.Context, from, to, task string, err error, now time.Time) {
-	if from == fleetdAgent || from == ledger.Operator || !errors.Is(err, agent.ErrOtherWords) {
-		return // you were alerted
+	unheard := to == f.cfg.Orchestrator.Name && !f.AgentQuestionsToPeople() // wentAstray tells nobody else of it
+	if from == fleetdAgent || from == ledger.Operator || !errors.Is(err, agent.ErrOtherWords) && !unheard {
+		return // you were alerted, or the orchestrator is told
 	}
 	text := own(fmt.Sprintf("[fleetd] Your message to %s could not be delivered as you wrote it and is not sent again: %v. Write it again in plainer or fewer words, or as a file.", to, err))
 	if f.inbox(from) {
@@ -1666,12 +1734,12 @@ func (f *Fleet) inbox(name string) bool {
 	if _, ok := f.cfg.Worker(name); ok || name == f.cfg.Orchestrator.Name {
 		return false
 	}
-	return f.db.IsSession(f.addressee(name))
+	return f.db.IsSession(f.addressee(name)) || f.cfg.Orchestrator.None && f.leads(name)
 }
 
 // CanAnswer says a reply can reach a name: an agent, the orchestrator, a person or a session with an inbox.
 func (f *Fleet) CanAnswer(name string) bool {
-	return name == f.cfg.Orchestrator.Name || f.inbox(name) || f.known(name) == nil
+	return name != "" && name == f.cfg.Orchestrator.Name || f.inbox(name) || f.known(name) == nil
 }
 
 // noTask files a message under no task, whoever sent it: what fleetd says on
@@ -1762,6 +1830,9 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	if !who.OneLine(from) {
 		return 0, fmt.Errorf("%w: nobody writes as %q", ErrBadInput, from)
 	}
+	if f.toNobody(from, to, now) {
+		return 0, errNoOrchestrator // noorch.go
+	}
 	to = f.addressee(to)
 	msg := f.seal(text)
 	if from != fleetdAgent && from != ledger.Operator {
@@ -1803,8 +1874,8 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 		if f.inbox(from) && ledger.IsPerson(from) && ledger.IsPerson(to) {
 			return 0, fmt.Errorf("%s does not message %s through the fleet: people read the ledger", from, to)
 		}
-		mail := f.leadMail(from, to, task, kind, string(msg), now) // leadwake.go; a lead's is delivered once its session has it
-		if _, err := f.db.AddRelayMail(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, Delivered: mail == nil || !mail.Own, Writer: line}, mail); err != nil {
+		mail := f.leadMailOf(ctx, from, to, task, kind, string(msg), now) // leadwake.go; a lead's is delivered once its session has it
+		if _, err := f.db.AddRelayMail(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, Delivered: mail == nil || !mail.Own, Writer: line, About: aboutOf(ctx)}, mail); err != nil {
 			return 0, err
 		}
 		f.event(from, "fleet.report", "", map[string]any{"to": to, "task": task, "size": len(msg)})
@@ -1818,7 +1889,7 @@ func (f *Fleet) deliverRelay(ctx context.Context, from, to, text, task, kind str
 	// On the ledger before it is sent: a fleetd that dies sending it leaves it
 	// there, and the next one sends it again (resend).
 	r, peer := f.threadMeta(ledger.Relay{From: from, To: to, Task: task, Text: string(msg), Kind: kind, At: now, ReplyTo: replyTo, Writer: line, About: aboutOf(ctx)}, now) // threads.go
-	id, berr := f.db.BeginRelayMail(r, f.leadMail(from, to, task, kind, string(msg), now))
+	id, berr := f.db.BeginRelayMail(r, f.leadMailOf(ctx, from, to, task, kind, string(msg), now))
 	if berr != nil {
 		f.Log("ledger: relay to %s: %v", to, berr)
 	} else {
@@ -1930,6 +2001,7 @@ func (f *Fleet) Inbox(after int64) ([]ledger.Relay, error) { return f.db.Inbox(a
 
 // InboxOf is Inbox of a session's, or a person's: what was sent to them.
 func (f *Fleet) InboxOf(to string, after int64) ([]ledger.Relay, error) {
+	f.sees(to) // noorch.go
 	return f.db.InboxOf(f.addressee(to), after)
 }
 
@@ -1995,12 +2067,19 @@ func (f *Fleet) wait(ctx context.Context, agent, task string, after int64, reade
 			return WaitResult{}, err
 		}
 	}
+	var signed time.Time
+	who := f.waiter(task, reader) // noorch.go
+	defer func() { f.sees(who) }()
 	lead := LeadWaiting(ctx) // leadwake.go
 	var met int64            // the message found on its way to the lead's session
 	t := time.NewTicker(f.waitEvery)
 	defer t.Stop()
 look:
 	for {
+		if time.Since(signed) >= seenEvery {
+			f.sees(who)
+			signed = time.Now()
+		}
 		var msgs []ledger.Relay
 		var err error
 		if task != "" {

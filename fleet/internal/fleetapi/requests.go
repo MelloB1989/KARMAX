@@ -12,7 +12,7 @@ import (
 const (
 	PathRequests = "/v1/requests" // GET [?state=open|closed&project=<id>]: RequestList; POST RequestAdd: Request
 	PathRequest  = "/v1/requests/"
-	// {id}: GET Request; {id}/answer: POST RequestReply: Request, or 409 with RequestConflict; {id}/withdraw: POST; {id}/chat: POST RequestReply, KARMAX's, with the token of one
+	// {id}: GET Request; {id}/answer: POST RequestReply: Request, or 409 with RequestConflict; {id}/withdraw: POST; {id}/change: POST RequestChange: Request, under a new id; {id}/chat: POST RequestReply, KARMAX's, with the token of one
 	// person's message
 )
 
@@ -26,6 +26,10 @@ const (
 	RequestUpdate   = "update" // told once a day, all in one
 	RequestDeploy   = "deploy"
 	RequestLive     = "live"
+	// RequestFleet is about the fleet itself (a build host, a sign-in, a broken agent). It goes to the orchestrator as a
+	// message and to no person; the answer is a message too, so it is not in the list of requests. In a fleet without one
+	// (orchestrator.none) it is a request of the kind blocked to the admins.
+	RequestFleet = "fleet"
 )
 
 // Where a request is decided. Anywhere but in the fleet, what people see here follows it and takes no answer.
@@ -60,6 +64,9 @@ type RequestChoice struct {
 	Label       string `json:"label"`
 	NeedsReason bool   `json:"needs_reason,omitempty"`
 	Danger      bool   `json:"danger,omitempty"` // it cannot be undone: refused in a question
+	// Suggested is what who asks would take, at most one, and Why in a line. Nothing is chosen for it.
+	Suggested bool   `json:"suggested,omitempty"`
+	Why       string `json:"why,omitempty"`
 }
 
 // Deciding are the ids of choices that decide something. A question, or who is blocked, may not offer them: clients take a question's answer
@@ -109,7 +116,18 @@ type RequestAdd struct {
 	Authority string          `json:"authority,omitempty"` // default fleet
 	Deadline  time.Time       `json:"deadline,omitzero"`
 	Urgent    bool            `json:"urgent,omitempty"` // its clock runs at night too
-	Except    []string        `json:"except,omitempty"` // logins or emails of those who are never asked, now or later
+	// Holds are the plan tasks of the project that wait for the answer; a review holds work only when it names some.
+	Holds      []string `json:"holds,omitempty"`
+	Production bool     `json:"production,omitempty"` // of an urgent one: people are reminded at night too
+	Except     []string `json:"except,omitempty"`     // logins or emails of those who are never asked, now or later
+}
+
+// RequestChange says an open request otherwise, or asks somebody else instead (POST {id}/change): what is empty stays.
+type RequestChange struct {
+	To    string   `json:"to,omitempty"`
+	Title string   `json:"title,omitempty"`
+	Body  string   `json:"body,omitempty"`
+	Holds []string `json:"holds,omitempty"`
 }
 
 // RequestAnswer is how a request ended.
@@ -157,9 +175,11 @@ type RequestInfo struct {
 	Authority string          `json:"authority,omitempty"`
 	State     string          `json:"state,omitempty"` // open, answered, withdrawn, expired, or told: it waits for no answer
 	// Answerable says that who reads it may answer it now, with {id}/answer. Every request has it, also when false.
-	Answerable *bool          `json:"answerable,omitempty"`
-	Answer     *RequestAnswer `json:"answer,omitempty"`
-	Next       *RequestNext   `json:"next,omitempty"`
+	Answerable *bool `json:"answerable,omitempty"`
+	// Words says that an answer may be the person's own words alone, beside the choices.
+	Words  bool           `json:"words,omitempty"`
+	Answer *RequestAnswer `json:"answer,omitempty"`
+	Next   *RequestNext   `json:"next,omitempty"`
 }
 
 // RequestAsked is somebody a request went to.
@@ -182,4 +202,7 @@ type Request struct {
 	Created  time.Time      `json:"created"`
 	Deadline time.Time      `json:"deadline,omitzero"`
 	Existing bool           `json:"existing,omitempty"` // its key was there already: nothing new was sent
+	Holds    []string       `json:"holds,omitempty"`    // the plan tasks that wait for it
+	Remind   time.Time      `json:"remind,omitzero"`    // when everybody who was asked is reminded
+	Note     string         `json:"note,omitempty"`     // what became of it otherwise than asked
 }

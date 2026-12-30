@@ -106,6 +106,7 @@ type Note struct {
 	Kind, Title, Body, Link string
 	Sender                  string // the login of whoever sends a message
 	Key                     string // the same key is told to a person once
+	Quiet                   bool   // the inbox alone has it: no push
 }
 
 // ErrBad is a note or a setting that is not right.
@@ -199,6 +200,10 @@ func (s *Service) file(to []string, n Note, due time.Time) (map[string]int64, er
 	if err != nil {
 		return nil, err
 	}
+	push := ledger.PushWaits
+	if n.Quiet {
+		push = ledger.PushNone
+	}
 	out := map[string]int64{}
 	for _, login := range to {
 		login = strings.ToLower(login)
@@ -206,7 +211,7 @@ func (s *Service) file(to []string, n Note, due time.Time) (map[string]int64, er
 			continue
 		}
 		id, err := s.DB.AddNotification(ledger.Notification{Login: login, Kind: n.Kind, Key: n.Key, Title: n.Title, Body: n.Body, Link: n.Link, Sender: n.Sender,
-			At: s.now(), Push: ledger.PushWaits, Due: due})
+			At: s.now(), Push: push, Due: due})
 		if err != nil {
 			return out, err
 		}
@@ -365,6 +370,7 @@ func (s *Service) flush(ctx context.Context, login string, id int64) (reached in
 	}
 	loud := map[int64]bool{} // no quiet hours hold it back
 	for i, n := range due {
+		loud[n.ID] = ledger.IsLoudReminder(n.Key)
 		if r, ok := requests[ledger.RequestOf(n.Key)]; ok {
 			due[i].Kind, loud[n.ID] = r.Kind, r.Urgent
 		}

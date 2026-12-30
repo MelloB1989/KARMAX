@@ -23,6 +23,8 @@ const (
 	leadAskFor = 4 * time.Hour
 	// shellsNudge is what the key begins with under which the ledger has that a lead was told its command still runs.
 	shellsNudge = "shells:"
+	// closeNudge is what the key of a done project that only the operator closes begins with.
+	closeNudge = "close:"
 	// leadIdleMost is how many things one message names.
 	leadIdleMost = 20
 	// leadUpAgain is how long after a notice to the operator that did not go out the next try is.
@@ -40,8 +42,10 @@ type leadItem struct {
 	since time.Time
 	text  string // fleetd's own words: an agent's could forge a line
 	how   string
-	quiet bool // not to be told now: the lead has just been told, or can do nothing about it yet
-	up    bool // the orchestrator was told of it already (ask.go)
+	plan  string // the plan task it is, or that its task is a run of
+	open  bool   // its task is not closed
+	quiet bool   // not to be told now: the lead has just been told, or can do nothing about it yet
+	up    bool   // the orchestrator was told of it already (ask.go)
 }
 
 // nudgeLead tells a project's lead of what waits for it while its session stands idle. Each thing has rounds of its own
@@ -76,15 +80,24 @@ func (f *Fleet) nudgeLead(ctx context.Context, p ledger.Project, now time.Time) 
 		f.Log("ledger: what the lead of %s asked: %v", p.ID, err)
 		return
 	}
+	hangs, err := f.hangs(p, asks, now)
+	if err != nil {
+		f.Log("ledger: what of %s hangs on people: %v", p.ID, err)
+		return
+	}
 	awake := f.cfg.Requests.Awake(now)
 	due := slices.DeleteFunc(all, func(i leadItem) bool {
 		n := told[i.key]
 		if n.Told == len(leadIdlePauses)-1 && !awake {
 			return true // a person hears of it in the morning
 		}
-		return i.quiet || slices.ContainsFunc(asks, func(q ledger.LeadAsk) bool { return f.waitsForAnswer(i, q, now) }) || n.Told >= len(leadIdlePauses) || n.Told > 0 && now.Sub(n.At) < leadIdlePauses[n.Told]
+		if strings.HasPrefix(i.key, closeNudge) && !awake {
+			return true // only a person can answer what it is told to ask
+		}
+		return i.quiet || hangs(i) || n.Told >= len(leadIdlePauses) || n.Told > 0 && now.Sub(n.At) < leadIdlePauses[n.Told]
 	})
 	if len(due) == 0 {
+		f.askNextStep(ctx, d, p, all, told, asks, hangs, now) // leadnext.go
 		return
 	}
 	since, runs := f.leadIdleSince(ctx, p, now)
@@ -144,16 +157,27 @@ func (f *Fleet) nudgeLead(ctx context.Context, p ledger.Project, now time.Time) 
 	f.event(p.Lead, "fleet.lead_idle", "", map[string]any{"project": p.ID, "waits": len(lead)})
 }
 
-// waitsForAnswer says that the lead can do nothing about i for now, since it asked a person: about that task, or, when the
-// question names none, after the thing came in.
-func (f *Fleet) waitsForAnswer(i leadItem, q ledger.LeadAsk, now time.Time) bool {
-	if !now.Before(f.cfg.Requests.After(q.At, leadAskFor, false)) {
-		return false
+// hangs says of a thing that the lead can do nothing about it for now, since it asked a person: about that task, or something
+// that the task's plan task waits for. A question that names no task holds up nothing but itself.
+func (f *Fleet) hangs(p ledger.Project, asks []ledger.LeadAsk, now time.Time) (func(leadItem) bool, error) {
+	asks = slices.DeleteFunc(slices.Clone(asks), func(q ledger.LeadAsk) bool {
+		return !now.Before(f.cfg.Requests.After(q.At, leadAskFor, false))
+	})
+	plan, err := f.db.PlanTasks(p.ID, "")
+	if err != nil {
+		return nil, err
 	}
-	if q.Task != "" {
-		return q.Task == i.task
+	links, err := f.db.Links(p.ID, true)
+	if err != nil {
+		return nil, err
 	}
-	return !i.since.After(q.At)
+	held := heldPlan(asks, plan, links)
+	return func(i leadItem) bool {
+		if i.task != "" && slices.ContainsFunc(asks, func(q ledger.LeadAsk) bool { return q.Task == i.task }) {
+			return true
+		}
+		return held[i.plan] || i.task != "" && slices.ContainsFunc(plan, func(pt ledger.PlanTask) bool { return pt.Task == i.task && held[pt.ID] })
+	}, nil
 }
 
 func itemLines(is []leadItem, how bool, now time.Time) string {
@@ -252,6 +276,10 @@ func (f *Fleet) waitsForLead(p ledger.Project, now time.Time) (out []leadItem, g
 	if err != nil {
 		return nil, nil, err
 	}
+	runs, err := f.db.ProjectTasks(p.ID)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, pt := range plan {
 		if pt.Task != "" {
 			given = append(given, "ready:"+pt.ID)
@@ -268,13 +296,13 @@ func (f *Fleet) waitsForLead(p ledger.Project, now time.Time) (out []leadItem, g
 			if err := reported(t); err != nil {
 				return nil, nil, err
 			}
-		case pt.State == ledger.PlanReady && pt.Task == "" && (!f.cfg.Projects.Dispatch() || pt.Tries >= maxTries): // else fleetd gives it
+		case pt.State == ledger.PlanReady && pt.Task == "" && (!f.cfg.Projects.Dispatch() || pt.Tries >= maxTries || heldBack(pt, runs)): // else fleetd gives it
 			text, how := fmt.Sprintf("plan task %s is ready and given to nobody, and an agent is free", pt.ID), fmt.Sprintf("give it: fleetctl project dispatch %s %s", p.ID, pt.ID)
-			if pt.Undelivered > 0 { // the lead may have given the work out by another way
+			if couldNotGive(pt, runs) { // the lead may have given the work out by another way
 				text = fmt.Sprintf("plan task %s could not be handed out (%s)", pt.ID, clip(oneLine(firstNonEmpty(pt.Note, "no reason noted")), 300))
 				how = fmt.Sprintf("Is its work done or running as another task? Then: fleetctl project task %s %s --by <task>. Else: fleetctl project dispatch %s %s", p.ID, pt.ID, p.ID, pt.ID)
 			}
-			out = append(out, leadItem{key: "ready:" + pt.ID, since: pt.Updated, text: text, how: how,
+			out = append(out, leadItem{key: "ready:" + pt.ID, plan: pt.ID, since: pt.Updated, text: text, how: how,
 				quiet: now.Sub(pt.Updated) < leadIdleFor || f.PickFor(firstNonEmpty(pt.Repo, p.Repo), leadOf(p), "", now).Agent == ""})
 		}
 	}
@@ -284,7 +312,7 @@ func (f *Fleet) waitsForLead(p ledger.Project, now time.Time) (out []leadItem, g
 			for _, pt := range plan {
 				at = later(at, pt.Updated)
 			}
-			out = append(out, leadItem{key: fmt.Sprintf("close:%d", at.Unix()), since: at, text: "everything is done and the project is still open",
+			out = append(out, leadItem{key: fmt.Sprintf("%s%d", closeNudge, at.Unix()), since: at, text: "everything is done and the project is still open",
 				how: fmt.Sprintf("only the operator closes it (fleetctl project close %s --now): ask with fleetctl tell operator \"<text>\" --kind question, or add work", p.ID)})
 		}
 	}
@@ -323,7 +351,7 @@ func (f *Fleet) taskForLead(p ledger.Project, t *ledger.Task, merges []ledger.Me
 			merge = max(merge, m.ID)
 		}
 	}
-	i := &leadItem{task: t.ID, since: last.At}
+	i := &leadItem{task: t.ID, open: t.Closed.IsZero(), since: last.At}
 	if last.Kind == ledger.KindQuestion {
 		i.key, i.text = fmt.Sprintf("question:%s:%d", t.ID, act), fmt.Sprintf("a question of %s on task %s is not answered", t.Agent, t.ID)
 		i.how = fmt.Sprintf("read it: fleetctl threads --task %s, and answer: fleetctl answer %s \"<text>\"", t.ID, t.ID)
@@ -345,7 +373,7 @@ func (f *Fleet) taskForLead(p ledger.Project, t *ledger.Task, merges []ledger.Me
 	if err != nil {
 		return nil, err
 	}
-	i.up = !at.IsZero()
+	i.up = !at.IsZero() || last.Kind == ledger.KindQuestion && f.alone() // no person is told of a question
 	lately, err := f.db.LeadToldLately(p.ID, last.ID, now.Add(-leadIdleFor))
 	i.quiet = i.quiet || lately
 	return i, err

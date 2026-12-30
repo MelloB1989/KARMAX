@@ -3,6 +3,7 @@ package ledger
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -42,6 +43,16 @@ func (db *DB) Device(stableID string) (fleetapi.Device, bool, error) {
 
 // Devices is every tagged device, by name.
 func (db *DB) Devices() ([]fleetapi.Device, error) { return db.devices(`ORDER BY name, stable_id`) }
+
+// ReadDevices reads the devices of a ledger that a running fleetd may hold, and changes nothing in it.
+func ReadDevices(path string) ([]fleetapi.Device, error) {
+	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(%d)", path, busyTimeout.Milliseconds()))
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return (&DB{sql: db}).Devices()
+}
 
 func (db *DB) devices(where string, args ...any) ([]fleetapi.Device, error) {
 	rows, err := db.sql.Query(`SELECT stable_id, name, login, role, tagged_at, tagged_by, last_seen,

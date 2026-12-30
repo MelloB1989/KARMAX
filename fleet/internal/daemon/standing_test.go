@@ -585,7 +585,11 @@ func TestOneWhoAsksIsRemindedOfOnceEach(t *testing.T) {
 			for m := time.Duration(121); m < 1400; m += 60 {
 				tick(f, m*time.Minute)
 			}
-			if giver() != 1 || orch() != 1 {
+			want := 1
+			if c.kind == ledger.KindQuestion {
+				want = 0 // it was told of the question itself (escalate)
+			}
+			if giver() != 1 || orch() != want {
 				t.Fatalf("giver %d, orchestrator %d", giver(), orch())
 			}
 			if r := rowOf(f, "agent-03", t0.Add(1400*time.Minute)); !taskOpen(t, f, "T1") || r.Waits == nil || r.Waits.Why != "asks" || r.Waits.Of != "agent-05" {
@@ -666,7 +670,7 @@ func TestALateEscalationIsTheOrchestratorsOnlyWord(t *testing.T) {
 	if tick(f, 500*time.Minute); about() != 1 {
 		t.Fatalf("told %d times", about())
 	}
-	if in, _ := f.InboxOf("review-1", 0); len(in) != 2 {
+	if in, _ := f.InboxOf("review-1", 0); len(in) != 3 { // the question, the reminder, and the question once more
 		t.Fatalf("inbox = %+v", in)
 	}
 }

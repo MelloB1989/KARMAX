@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -24,6 +25,9 @@ func (f *Fleet) SetAgentChats(m *agentchat.Manager, host func(agent string) agen
 	m.Allows = f.chatAllows
 	m.Here, m.About = func() []string { return ChatRepos(f.cfg.Code) }, f.chatAbout
 	m.Stale = f.staleFrom
+	if m.Mask == nil {
+		m.Mask = f.AgentWatch().Masker
+	}
 	m.Fetch, m.Floor = f.chatFetch, f.cfg.ChatFetch.FloorBytes()
 	m.Pool, m.Lend, m.Sessions = f.chatPool, f.chatLend, filepath.Join(f.cfg.StateDir, "chat-sessions")
 	if m.Log == nil {
@@ -60,55 +64,88 @@ const maxCheckout = 512 << 20
 // chatSource is where a repo's files are read from for a chat: the code
 // folder, else fleetd's own clone. still says that it was the same repo all
 // along, and done that it is not needed any more.
-func (f *Fleet) chatSource(ctx context.Context, repo string) (dir, sha string, at time.Time, still func() error, done func(), err error) {
+func (f *Fleet) chatSource(ctx context.Context, repo string) (dir string, at agentchat.Commit, still func() error, done func(), err error) {
 	still, done = func() error { return nil }, func() {}
 	if f.inCode(repo) {
 		r, err := openChatRepo(f.cfg.Code, repo)
 		if err != nil {
-			return "", "", at, still, done, err
+			return "", at, still, done, err
 		}
 		if err := r.noLinks(repo); err != nil {
-			return "", "", at, still, done, err
+			return "", at, still, done, err
 		}
 		still = func() error { return r.still(f.cfg.Code, repo) }
-		sha, at, err = headOf(ctx, r.dir, "refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main")
-		return r.dir, sha, at, still, done, err
+		at, err = headOf(ctx, r.dir, "refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main")
+		if err == nil {
+			at.Fetched = fetchedInCode(r.dir, at)
+		}
+		return r.dir, at, still, done, err
 	}
 	if dir, done = f.useFetched(repo); dir == "" {
-		return "", "", at, still, done, fmt.Errorf("repo %q is not here", repo)
+		return "", at, still, done, fmt.Errorf("repo %q is not here", repo)
 	}
-	sha, at, err = headOf(ctx, dir, "refs/heads/main")
-	return dir, sha, at, still, done, err
+	fi, serr := os.Stat(filepath.Join(dir, fetchedAt)) // before the commit is read: a fetch meanwhile never makes it look newer
+	if at, err = headOf(ctx, dir, "refs/heads/main"); serr == nil {
+		at.Fetched = fi.ModTime()
+	}
+	at.Branch = "" // the clone calls it main, whatever its source does
+	return dir, at, still, done, err
+}
+
+// fetchedInCode is when git last fetched, if it fetched this very commit of this
+// very branch then; else the zero time: another branch's fetch says nothing of
+// this one, also when both are at the same commit.
+func fetchedInCode(dir string, at agentchat.Commit) time.Time {
+	name := filepath.Join(dir, ".git", "FETCH_HEAD")
+	fi, err := os.Lstat(name)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 4<<20 {
+		return time.Time{}
+	}
+	b, err := os.ReadFile(name)
+	if err != nil {
+		return time.Time{}
+	}
+	for l := range strings.Lines(string(b)) { // <commit> TAB [not-for-merge] TAB branch '<name>' of <source>
+		if p := strings.SplitN(l, "\t", 3); len(p) == 3 && p[0] == at.SHA && strings.HasPrefix(p[2], "branch '"+at.Branch+"' of ") {
+			return fi.ModTime()
+		}
+	}
+	return time.Time{}
 }
 
 // headOf is the commit of the first of refs that is there.
-func headOf(ctx context.Context, dir string, refs ...string) (sha string, at time.Time, err error) {
-	var when string
-	for _, ref := range refs {
+func headOf(ctx context.Context, dir string, refs ...string) (at agentchat.Commit, err error) {
+	var when, ref string
+	for _, ref = range refs {
 		if when, err = runGit(ctx, dir, "log", "-1", "--format=%ct %H", "--end-of-options", ref); err == nil {
 			break
 		}
 	}
 	if err != nil {
-		return "", at, err
+		return at, err
 	}
-	when, sha, _ = strings.Cut(strings.TrimSpace(when), " ")
+	when, at.SHA, _ = strings.Cut(strings.TrimSpace(when), " ")
 	s, err := strconv.ParseInt(when, 10, 64)
 	if err != nil {
-		return "", at, fmt.Errorf("git log: %w", err)
+		return at, fmt.Errorf("git log: %w", err)
 	}
-	return sha, time.Unix(s, 0), nil
+	at.At = time.Unix(s, 0)
+	if full, err := runGit(ctx, dir, "rev-parse", "--symbolic-full-name", ref); err == nil {
+		full = strings.TrimPrefix(strings.TrimSpace(full), "refs/heads/")
+		at.Branch = strings.TrimPrefix(full, "refs/remotes/origin/")
+	}
+	return at, nil
 }
 
 // chatArchive writes the files of a repo's default branch as it was last
 // fetched, as git has them: no history, nothing that is not committed.
-func (f *Fleet) chatArchive(ctx context.Context, repo string, w io.Writer) (at time.Time, err error) {
-	dir, sha, at, still, done, err := f.chatSource(ctx, repo)
+func (f *Fleet) chatArchive(ctx context.Context, repo string, w io.Writer) (at agentchat.Commit, err error) {
+	dir, at, still, done, err := f.chatSource(ctx, repo)
 	defer done()
 	if err != nil {
 		return at, err
 	}
-	if err := gitArchive(ctx, dir, sha, w); err != nil {
+	if err := gitArchive(ctx, dir, at.SHA, w); err != nil {
 		return at, err
 	}
 	return at, still()

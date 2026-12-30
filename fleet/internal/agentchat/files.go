@@ -61,7 +61,7 @@ func (m *Manager) layFiles(ctx context.Context, h Host, c Chat) (waited bool, _ 
 			return false, err
 		}
 		for _, x := range ms {
-			if after = x.ID; x.ID > c.Turn.Upto {
+			if after = x.ID; x.ID > c.Turn.Upto || m.inPod(&c) && c.foreign(x) {
 				continue
 			}
 			for _, f := range x.Files {

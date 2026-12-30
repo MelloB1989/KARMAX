@@ -316,8 +316,10 @@ func (rt *KarmaxRuntime) finishRun(parent context.Context, l loopkit.Loop, r que
 	}
 	if row, ok := rt.actedTrigger(l.Name, trigger); ok {
 		// A session of another circle acted for the run: the same rule.
-		rt.finishTrigger(l.Name, trigger)
+		// Told before it is done: a trigger that is done is not looked at again
+		// after a crash, and the telling is once for a trigger.
 		rt.tellLoopActed(l.Name, row.Key, row.Conversation, row.Asked)
+		rt.finishTrigger(l.Name, trigger)
 		rt.log.Error("loop failed after it may have acted; NOT retried", zap.String("loop", l.Name), zap.Error(runErr))
 		if err := rt.store.FinishLoopRun(runID, l.Name, "failed", msg, attempt, nil); err != nil {
 			rt.log.Warn("could not record loop failure", zap.String("loop", l.Name), zap.Error(err))

@@ -97,7 +97,7 @@ drop() {
 		d=${g%/.git}
 		gd=$(sgit -C "$d" rev-parse --path-format=absolute --git-dir 2>/dev/null) || continue
 		common=$(sgit -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
-		case $gd in "$common"/worktrees/*) ;; *) continue ;; esac # a submodule's .git file: not a worktree
+		case $gd in ("$common"/worktrees/*) ;; (*) continue ;; esac # a submodule's .git file: not a worktree
 		sgit --git-dir="$common" worktree unlock "$d" >/dev/null 2>&1
 		if ! sgit --git-dir="$common" worktree remove "$d" >/dev/null 2>&1; then
 			sgit --git-dir="$common" worktree lock --reason fleet "$d" >/dev/null 2>&1

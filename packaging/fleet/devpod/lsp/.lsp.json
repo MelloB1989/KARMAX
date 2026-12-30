@@ -1,0 +1,49 @@
+{
+  "go": {
+    "command": "gopls",
+    "args": [
+      "serve"
+    ],
+    "extensionToLanguage": {
+      ".go": "go",
+      ".mod": "go.mod",
+      ".sum": "go.sum"
+    },
+    "env": {
+      "GOMEMLIMIT": "600MiB"
+    }
+  },
+  "typescript": {
+    "command": "typescript-language-server",
+    "args": [
+      "--stdio"
+    ],
+    "extensionToLanguage": {
+      ".ts": "typescript",
+      ".tsx": "typescriptreact",
+      ".mts": "typescript",
+      ".cts": "typescript",
+      ".js": "javascript",
+      ".jsx": "javascriptreact",
+      ".mjs": "javascript",
+      ".cjs": "javascript"
+    },
+    "initializationOptions": {
+      "maxTsServerMemory": 768,
+      "disableAutomaticTypingAcquisition": true
+    }
+  },
+  "python": {
+    "command": "pyright-langserver",
+    "args": [
+      "--stdio"
+    ],
+    "extensionToLanguage": {
+      ".py": "python",
+      ".pyi": "python"
+    },
+    "env": {
+      "NODE_OPTIONS": "--max-old-space-size=768"
+    }
+  }
+}

@@ -16,6 +16,7 @@ package harness
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -50,6 +51,13 @@ type event struct {
 			Thinking string `json:"thinking"`
 		} `json:"delta"`
 	} `json:"event"`
+
+	// Which written lines (userEvent) this is about: the ones a turn answers, and
+	// in a command_lifecycle what became of one. Absent from an older CLI.
+	UserMessageUUID  string   `json:"user_message_uuid"`
+	UserMessageUUIDs []string `json:"user_message_uuids"`
+	CommandUUID      string   `json:"command_uuid"`
+	State            string   `json:"state"`
 
 	// rate_limit_event
 	RateLimitInfo *RateLimit `json:"rate_limit_info"`
@@ -190,10 +198,20 @@ type Turn struct {
 	Unsure bool
 }
 
-// userEvent is the single line written to stdin to ask a question.
-func userEvent(text string) ([]byte, error) {
+// names reports whether the event says something of a written line, and whether
+// that is that the process has taken it up: what follows answers it.
+func (ev event) names(line string) (named, taken bool) {
+	taken = ev.UserMessageUUID == line || slices.Contains(ev.UserMessageUUIDs, line) ||
+		ev.CommandUUID == line && ev.State == "started"
+	return taken || ev.CommandUUID == line, taken
+}
+
+// userEvent is the single line written to stdin to ask a question. The process
+// says by its id when it takes the line up.
+func userEvent(id, text string) ([]byte, error) {
 	msg := map[string]any{
 		"type": "user",
+		"uuid": id,
 		"message": map[string]any{
 			"role":    "user",
 			"content": []map[string]any{{"type": "text", "text": text}},

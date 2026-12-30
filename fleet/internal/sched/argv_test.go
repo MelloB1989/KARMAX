@@ -341,7 +341,7 @@ func TestEnvFileAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(cl) != 2 || strings.Join(cl[0], " ") != "docker --context build-1 rm -f fleet-job-j1" ||
-		!strings.HasSuffix(strings.Join(cl[1], " "), "rm -rf -- /var/lib/fleet/jobs/j1 /dev/shm/fleet/j1.env") {
+		!strings.HasSuffix(strings.Join(cl[1], " "), " sh /var/lib/fleet/jobs/j1 /dev/shm/fleet/j1.env") {
 		t.Errorf("cleanup %q", cl)
 	}
 	if _, err := cfg.CleanupArgs(h, "a/b"); err == nil {
@@ -480,5 +480,76 @@ func TestHostFileHelpers(t *testing.T) {
 	}
 	if _, _, err := ParseInspect("garbage"); err == nil {
 		t.Error("bad inspect output taken")
+	}
+}
+
+// A job's module cache is read-only, and its links and hard links lead to what must stay as it is.
+func TestCleanupRemovesAReadOnlyModuleCacheAndNothingElse(t *testing.T) {
+	root := t.TempDir()
+	c := Config{Image: "fleet-agent:1", JobRoot: filepath.Join(root, "jobs"), SecretDir: filepath.Join(root, "shm", "fleet")}
+	outside := filepath.Join(root, "outside")
+	mod := filepath.Join(c.JobRoot, "j1", "cache", "gomod", "example.com@v1", "pkg")
+	other := filepath.Join(c.JobRoot, "j2")
+	for _, d := range []string{outside, mod, filepath.Join(mod, "shut"), other} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := filepath.Join(outside, "kept.go")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.WriteFile(kept, []byte("package kept"), 0o444))
+	must(os.WriteFile(filepath.Join(mod, "a.go"), []byte("package a"), 0o444))
+	must(os.WriteFile(filepath.Join(mod, "shut", "b.go"), nil, 0o444))
+	must(os.Link(kept, filepath.Join(mod, "hard.go")))
+	must(os.Symlink(outside, filepath.Join(mod, "dir")))
+	must(os.Symlink(kept, filepath.Join(mod, "file")))
+	must(os.Symlink(outside, filepath.Join(c.JobRoot, "j3")))
+	must(os.Chmod(filepath.Join(mod, "shut"), 0))
+	for _, d := range []string{mod, filepath.Dir(mod), outside} {
+		must(os.Chmod(d, 0o555))
+	}
+	t.Cleanup(func() { _ = os.Chmod(outside, 0o755) })
+	for _, id := range []string{"j1", "j3"} {
+		cl, err := c.CleanupArgs(host("build-1", 8, 8000, 1000), id)
+		must(err)
+		if out, err := script(t, cl[1]).CombinedOutput(); err != nil || len(out) != 0 {
+			t.Errorf("%s: %v %s", id, err, out)
+		}
+		if _, err := os.Lstat(c.JobDir(id)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is still there: %v", id, err)
+		}
+	}
+	for p, want := range map[string]fs.FileMode{outside: 0o555, kept: 0o444, other: 0o755} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want mode %o", p, fi, err, want)
+		}
+	}
+}
+
+// What cannot be removed is an error that says why.
+func TestCleanupSaysWhatItCannotRemove(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root may remove anything")
+	}
+	root := t.TempDir()
+	c := Config{Image: "fleet-agent:1", JobRoot: filepath.Join(root, "jobs"), SecretDir: filepath.Join(root, "shm", "fleet")}
+	if err := os.MkdirAll(c.JobDir("j1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(c.JobRoot, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(c.JobRoot, 0o755) })
+	cl, err := c.CleanupArgs(host("build-1", 8, 8000, 1000), "j1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := script(t, cl[1]).CombinedOutput(); err == nil || !strings.Contains(string(out), "Permission denied") {
+		t.Errorf("%v %s", err, out)
 	}
 }

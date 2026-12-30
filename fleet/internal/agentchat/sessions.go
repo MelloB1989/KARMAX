@@ -176,7 +176,7 @@ func (m *Manager) sweepSessions() {
 // bring gives a turn's agent the session it goes on from. One that is gone or
 // refused leaves the turn to go on from what was said.
 func (m *Manager) bring(ctx context.Context, h Host, t *Turn, c Chat) error {
-	if t.Prev == "" {
+	if t.Prev == "" || c.Turn.Agent == PodAgent { // a devpod has its session, or gets it with its backup
 		return nil
 	}
 	f, err := os.Open(m.sessionPath(c.ID, t.Prev))

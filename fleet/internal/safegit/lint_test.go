@@ -19,6 +19,10 @@ import (
 var inContainer = []string{"internal/agent/agent.go", "internal/daemon/snapshots.go", "internal/cleanup/container.go",
 	"internal/mirror/container.go", "internal/daemon/packscript.go"}
 
+// inDevpod runs in a devpod alone (cmd/devpod-link), and starts no git: "git" is
+// a command of its own there, for git's credential helper.
+const inDevpod = "internal/devpods/access/link/commands.go"
+
 // gitNames are the identifiers taken to hold git's path.
 var gitNames = regexp.MustCompile(`(?i)^git(path|bin)?$`)
 
@@ -41,7 +45,7 @@ func TestNoGitOutsideSafegit(t *testing.T) {
 			return err
 		}
 		rel, _ := filepath.Rel(root, p)
-		if filepath.Dir(rel) == filepath.Join("internal", "safegit") {
+		if filepath.Dir(rel) == filepath.Join("internal", "safegit") || filepath.ToSlash(rel) == inDevpod {
 			return nil
 		}
 		for _, f := range lintGit(t, p, !slices.Contains(inContainer, filepath.ToSlash(rel))) {

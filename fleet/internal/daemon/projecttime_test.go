@@ -294,8 +294,11 @@ func TestAPlanTaskThatCannotBeHandedOutIsItsOwnPart(t *testing.T) {
 		tries, undelivered                int
 		queued, notGiven, worked, reworks int
 		open                              bool
+		what                              string
 	}{
-		"twice":                {runs: failed[:2], undelivered: 2, queued: 100},
+		"twice":                {runs: failed[:2], undelivered: 2, queued: 21, notGiven: 79, open: true, what: "failed: the pane is taken"},
+		"once, not counted":    {runs: failed[:1], queued: 11, notGiven: 89, open: true, what: "failed: the pane is taken"},
+		"often, not counted":   {runs: failed, queued: 31, notGiven: 69, open: true},
 		"three times":          {runs: failed, undelivered: 3, queued: 31, notGiven: 69, open: true},
 		"then dropped":         {runs: failed, undelivered: 3, dropped: 60, queued: 31, notGiven: 29},
 		"then given":           {runs: append(failed[:3:3], handOut{50, 0, ""}), queued: 31, notGiven: 19, worked: 50},
@@ -337,7 +340,7 @@ func TestAPlanTaskThatCannotBeHandedOutIsItsOwnPart(t *testing.T) {
 			if (w >= 0) != (c.notGiven > 0) {
 				t.Fatalf("%+v", pt.Waits)
 			}
-			if w >= 0 && (pt.Waits[w].Open != c.open || c.open && pt.Waits[w].What != "failed 3 times: the pane is taken") {
+			if w >= 0 && (pt.Waits[w].Open != c.open || c.open && pt.Waits[w].What != firstNonEmpty(c.what, "failed 3 times: the pane is taken")) {
 				t.Errorf("%+v", pt.Waits[w])
 			}
 		})

@@ -54,6 +54,10 @@ type Config struct {
 	Listen      string `yaml:"listen"`
 	RelayListen string `yaml:"relay_listen"`
 	OTLPListen  string `yaml:"otlp_listen"`
+	// Names are further names fleetd is called by, no wildcard: one of your
+	// own in DNS or /etc/hosts, or a proxy's. It answers only to its own
+	// names; those in fleet.yaml's addresses and URLs it knows (names.go).
+	Names []string `yaml:"names"`
 	// TokenEnv names the full-scope API token (you, the orchestrator);
 	// RelayTokenEnv the one agents get, good for tell and status only.
 	TokenEnv      string `yaml:"token_env"`
@@ -121,14 +125,17 @@ type Config struct {
 	// Big projects (projects.go): build hosts and their jobs, plans, merges, snapshots, views.
 	BuildHosts map[string]BuildHost `yaml:"build_hosts"`
 	Compute    Compute              `yaml:"compute"`
+	Devpods    Devpods              `yaml:"devpods"`
 	Cache      Cache                `yaml:"cache"`
-	Projects   Projects             `yaml:"projects"`
-	Tasks      Tasks                `yaml:"tasks"`
-	Merge      Merge                `yaml:"merge"`
-	Leads      Leads                `yaml:"leads"`
-	Snapshots  Snapshots            `yaml:"snapshots"`
-	Views      Views                `yaml:"views"`
-	Sync       Sync                 `yaml:"sync"` // links.go
+	// ClaudeTokens are people's own Claude tokens (claudetokens.go); nil means none.
+	ClaudeTokens *ClaudeTokens `yaml:"claude_tokens"`
+	Projects     Projects      `yaml:"projects"`
+	Tasks        Tasks         `yaml:"tasks"`
+	Merge        Merge         `yaml:"merge"`
+	Leads        Leads         `yaml:"leads"`
+	Snapshots    Snapshots     `yaml:"snapshots"`
+	Views        Views         `yaml:"views"`
+	Sync         Sync          `yaml:"sync"` // links.go
 	// ChatFetch gets the repos that a chat opens and that are not under Code (chatfetch.go).
 	ChatFetch ChatFetch `yaml:"chat_fetch"`
 }
@@ -328,9 +335,19 @@ type Notifications struct {
 	// Content is what a push carries: title (default; the body stays with
 	// fleetd, where the app gets it), full, or none (only that there is news).
 	Content string `yaml:"content"`
+	// AgentQuestions is who is told of what agents ask: session (default),
+	// the session that gave the task and then the orchestrator, or people:
+	// whoever may answer too, in the app and on their phones.
+	AgentQuestions string `yaml:"agent_questions"`
 }
 
+// QuestionsToPeople says that people are told of agents' questions.
+func (n Notifications) QuestionsToPeople() bool { return n.AgentQuestions == "people" }
+
 func (n Notifications) check() error {
+	if !slices.Contains([]string{"", "session", "people"}, n.AgentQuestions) {
+		return fmt.Errorf("notifications.agent_questions %q: want session or people", n.AgentQuestions)
+	}
 	if !slices.Contains([]string{"", "full", "title", "none"}, n.Content) {
 		return fmt.Errorf("notifications.content %q: want full, title or none", n.Content)
 	}
@@ -398,9 +415,15 @@ type Host struct {
 	HostLink `yaml:",inline"` // links.go
 }
 
+// DefaultOrchestrator is orchestrator.name where it is not set.
+const DefaultOrchestrator = "karmax"
+
 // Orchestrator is KARMAX's own harness session, run inside karmax-brain —
 // or, with Native, on fleetd's host itself under that host's Claude login.
 type Orchestrator struct {
+	// None says that this fleet has no orchestrator's session: nothing is kept for one, and Name is "". What an agent asks
+	// stays with whoever gave the work (daemon/noorch.go).
+	None      bool   `yaml:"none"`
 	Name      string `yaml:"name"`
 	Host      string `yaml:"host"`
 	Container string `yaml:"container"`
@@ -437,6 +460,8 @@ type Agent struct {
 	// of the operator's code, accounts or credentials in its container
 	// (docs/superpowers/specs/2026-10-25-fleetctl-tui-access-design.md, 2).
 	Sandbox bool `yaml:"sandbox"`
+	// LeftOut is for the render alone: the agent's login was a person's token, which was taken away, and it has no other (hostctl.LeftOut).
+	LeftOut bool `yaml:"-"`
 }
 
 // The voices of an agent's own terminal text. What leaves a session (messages,
@@ -643,6 +668,9 @@ type KarmaxAsks struct {
 	// CallbackListen is the listener that takes the callback, the one KARMAX reaches: api (listen, the default), relay
 	// or tailnet; every other refuses it.
 	CallbackListen string `yaml:"callback_listen"`
+	// Login is the fleet's login of the operator whose chats KARMAX asks in. With requests.chat_to they get project
+	// approvals there only when it names them.
+	Login string `yaml:"login"`
 }
 
 // Thresholds is everything the reconciler decides on.
@@ -660,9 +688,10 @@ type Thresholds struct {
 	Low5h                float64       `yaml:"low_5h"`
 	Reserved7d           float64       `yaml:"reserved_7d"`
 	CoolingDefault       time.Duration `yaml:"cooling_default"`
-	// QuestionEscalate is how long a question asked of the operator or a
-	// session may go unanswered before the orchestrator is asked, and how
-	// much longer before you get an alert.
+	// QuestionEscalate is how long a question asked of a session may go
+	// unanswered before the orchestrator is asked; the session is told once
+	// more at half of it. With notifications.agent_questions: people it is
+	// also how much longer before you get an alert.
 	QuestionEscalate time.Duration `yaml:"question_escalate"`
 	// HeldAlertAfter is how long a message may be held for a receiver that
 	// cannot take it before you are told, once. Default 1h.
@@ -805,8 +834,13 @@ func (c *Config) defaults() {
 		or(&a.URL, c.Karmax.APIURL)
 		or(&a.TokenEnv, "KARMAX_FLEET_APPROVALS_TOKEN")
 	}
-	if c.Orchestrator.Name == "" {
-		c.Orchestrator.Name = "karmax"
+	if o := &c.Orchestrator; o.None {
+		o.Native = true // no container and no token of its own
+	} else if o.Name == "" {
+		if o.Native {
+			c.Warnings = append(c.Warnings, `no orchestrator is set up: messages for one are kept for a session named "karmax". Name its session in orchestrator.name, or set orchestrator.none: true if this fleet has none`)
+		}
+		o.Name = DefaultOrchestrator
 	}
 	if c.Orchestrator.Container == "" {
 		c.Orchestrator.Container = "karmax-brain"
@@ -922,6 +956,9 @@ func (c *Config) validate() error {
 	if p := c.Git.AllowProtocols; p != "" && !gitProtocols.MatchString(p) {
 		return fmt.Errorf("git.allow_protocols %q: want protocol names joined by colons, e.g. ssh:https", p)
 	}
+	if o := c.Orchestrator; o.None && (o.Name != "" || o.TokenEnv != "" || o.KarmaxAgent != "") {
+		return fmt.Errorf("orchestrator: none: true, and yet a name, token_env or karmax_agent: want one or the other")
+	}
 	// A native orchestrator needs no host: its fleetd may start before its runners are declared.
 	if len(c.Hosts) == 0 {
 		if !c.Orchestrator.Native {
@@ -934,7 +971,10 @@ func (c *Config) validate() error {
 			return fmt.Errorf("host %q: exec is empty (want e.g. [docker] or [docker, --context, %s])", name, name)
 		}
 	}
-	if _, ok := c.Hosts[c.Orchestrator.Host]; !ok && len(c.Hosts) > 0 {
+	if _, ok := c.Hosts[c.Orchestrator.Host]; !ok && len(c.Hosts) > 0 && !(c.Orchestrator.None && c.Orchestrator.Host == "") {
+		if c.Orchestrator.Host == "" {
+			return fmt.Errorf("orchestrator: unknown host %q: name the host of its session, or set orchestrator.none: true if this fleet has none", "")
+		}
 		return fmt.Errorf("orchestrator: unknown host %q", c.Orchestrator.Host)
 	}
 	if !c.Orchestrator.Native {
@@ -1068,6 +1108,9 @@ func (c *Config) validate() error {
 		if !strings.HasPrefix(k.FleetdURL, "http://") && !strings.HasPrefix(k.FleetdURL, "https://") {
 			return fmt.Errorf("console: fleetd_url %q is not an http(s) URL", k.FleetdURL)
 		}
+	}
+	if err := c.namesValidate(); err != nil {
+		return err
 	}
 	if t := c.Tailnet; t != nil {
 		if _, port, err := net.SplitHostPort(t.Listen); err != nil || port == "" {

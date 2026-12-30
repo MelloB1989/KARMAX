@@ -68,6 +68,7 @@ func (f *Fleet) Shutdown() {
 	f.bg.cancel()
 	f.bg.mu.Unlock()
 	f.refusals.wg.Wait()
+	f.ctokens.wg.Wait()
 	f.Settle()
 }
 

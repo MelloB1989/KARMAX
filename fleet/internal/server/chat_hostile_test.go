@@ -149,7 +149,6 @@ func TestFleetdsOwnMachineMayNotChat(t *testing.T) {
 				continue
 			}
 			as(h, ip)
-			h.next = time.Time{}
 			if !h.made(r, who) {
 				t.Errorf("%s: %s is another machine", name, ip)
 			}

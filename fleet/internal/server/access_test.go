@@ -60,7 +60,7 @@ var guestAllowed = []string{
 	"GET /v1/devices", "POST /v1/devices", "DELETE /v1/devices", "DELETE /v1/devices/{id}", "GET /v1/notifications", "POST /v1/notifications/read",
 	"GET /v1/notifications/settings", "PUT /v1/notifications/settings",
 	// What the caller was asked, by login: requests_test.go.
-	"GET /v1/requests", "GET /v1/requests/{id}", "POST /v1/requests/{id}/answer",
+	"GET /v1/requests", "GET /v1/requests/{id}", "POST /v1/requests/{id}/answer", "GET /v1/claude-tokens/me", "PUT /v1/claude-tokens/me",
 }
 
 // noLendsIP is a guest device with nothing lent.

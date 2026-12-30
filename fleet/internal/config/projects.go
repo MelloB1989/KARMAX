@@ -514,6 +514,12 @@ func (c *Config) projectValidate() error {
 			return fmt.Errorf("build_hosts: %w", err)
 		}
 	}
+	if err := c.devpodsValidate(); err != nil {
+		return err
+	}
+	if err := c.claudeTokensValidate(); err != nil {
+		return err
+	}
 	cp := c.Compute
 	if cp.Default.CPU <= 0 || cp.Default.MemGB <= 0 || cp.Default.DiskGB <= 0 {
 		return fmt.Errorf("compute: default needs cpu, mem_gb and disk_gb above 0")

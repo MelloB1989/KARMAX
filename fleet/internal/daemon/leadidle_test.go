@@ -126,8 +126,8 @@ func TestALeadThatWorksOrWaitsIsNotTold(t *testing.T) {
 			d.is(fleetapi.StatusIdle, after(95))
 		},
 		"paused": func(_ *testing.T, _ *Fleet, _ *idleDesk, p *ledger.Project) { p.State = ledger.ProjectPaused },
-		"asked the operator": func(t *testing.T, f *Fleet, _ *idleDesk, p *ledger.Project) {
-			if err := f.db.AddRelay(ledger.Relay{From: p.Lead, To: ledger.Operator, Kind: ledger.KindQuestion, Text: "ship?", At: after(3), Delivered: true}); err != nil {
+		"asked the operator about it": func(t *testing.T, f *Fleet, _ *idleDesk, p *ledger.Project) {
+			if err := f.db.AddRelay(ledger.Relay{From: p.Lead, To: ledger.Operator, Task: "T1", Kind: ledger.KindQuestion, Text: "ship?", At: after(3), Delivered: true}); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -429,7 +429,7 @@ func TestAnOldQuestionToAPersonDoesNotSilenceTheRest(t *testing.T) {
 	}{
 		"about this task":             {"T1", 3, []int{243, 273}}, // 4 hours later
 		"about another task":          {"T2", 3, []int{12, 42, 162}},
-		"about nothing in particular": {"", 3, []int{243, 273}},
+		"about nothing in particular": {"", 3, []int{12, 42, 162}}, // it holds up nothing but itself
 		"from before the report":      {"", 0, []int{12, 42, 162}},
 		"about this task, 3 days old": {"T1", -3 * 24 * 60, []int{12, 42, 162}},
 	} {

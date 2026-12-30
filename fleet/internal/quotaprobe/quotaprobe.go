@@ -23,6 +23,9 @@ type Reading struct {
 	// NoFive and NoSeven: the answer did not say this window, so its use is
 	// not known, rather than 0.
 	NoFive, NoSeven bool
+	// Status is the answer's, and Org the organization id it names, "" for none.
+	Status int
+	Org    string
 }
 
 // Prober asks the API.
@@ -104,7 +107,7 @@ func (p Prober) Read(ctx context.Context, token string) (Reading, error) {
 
 // parse reads the unified rate-limit headers; a 429 carries them too.
 func parse(h http.Header, status int) (Reading, error) {
-	var r Reading
+	r := Reading{Status: status, Org: h.Get("anthropic-organization-id")}
 	var got int
 	pct := func(k string) (float64, bool) {
 		v, err := strconv.ParseFloat(h.Get("anthropic-ratelimit-unified-"+k+"-utilization"), 64)

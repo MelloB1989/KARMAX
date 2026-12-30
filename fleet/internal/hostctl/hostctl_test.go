@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/config"
+	"github.com/MelloB1989/karmax/fleet/internal/render"
 )
 
 func cfgFor(t *testing.T, extra string) *config.Config {
@@ -182,5 +183,18 @@ func TestUpAndPlanCallComposeAlike(t *testing.T) {
 	u, h := slices.Index(up, "up"), slices.Index(hash, "config")
 	if u < 0 || h < 0 || !slices.Equal(up[:u], hash[:h]) {
 		t.Errorf("up calls %q, the plan %q", up, hash)
+	}
+}
+
+// The service of an agent left out of the render is under a profile, and compose's down leaves such a container unless the profile is named.
+func TestDownStopsALeftOutAgentToo(t *testing.T) {
+	cfg := cfgFor(t, "state_dir: "+t.TempDir()+"\n")
+	down, err := Argv(cfg, "pc2", false)
+	if n := len(down) - 3; err != nil || n < 0 || !slices.Equal(down[n:], []string{"--profile", render.LeftOutProfile, "down"}) {
+		t.Errorf("down: %q %v", down, err)
+	}
+	up, err := Argv(cfg, "pc2", true)
+	if err != nil || slices.Contains(up, "--profile") {
+		t.Errorf("up would start it: %q %v", up, err)
 	}
 }

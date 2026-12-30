@@ -114,8 +114,11 @@ func TestWhatATurnSays(t *testing.T) {
 		t.Fatalf("%v %+v", leak, shown)
 	}
 	last := shown[6]
+	for i := range last.Tools { // TestTheStreamTellsOfCalls has these
+		last.Tools[i].Call = nil
+	}
 	if shown[1].Text != "Let me look." || shown[1].Said != 1 || last.Text != "It is é." || last.Said != 2 || last.Turn != "1-1" || !shown[4].Thinks || last.Thinks ||
-		fmt.Sprint(last.Tools) != `[{t1 Read {"file_path":"x"} running} {t1 Read {"file_path":"x"} done}]` {
+		fmt.Sprint(last.Tools) != `[{t1 Read {"file_path":"x"} running <nil>} {t1 Read {"file_path":"x"} done <nil>}]` {
 		t.Errorf("%+v", shown)
 	}
 }
