@@ -182,7 +182,10 @@ A VM as above for containers that hold people's own access, with no agents and n
   `compute.instances.setMetadata`: who may set the startup script is root on the host.
 - **Types:** `start` tries the types of the label `fleet-types`, the one of `fleet-preferred` first, every time: a stopped
   host on its second type (n2d-highmem-8 and e2-highmem-8, say) goes back to the first at a start once it has room, with
-  `--wake` as without. `start --types` holds for that start only; the next wake reads the labels again. A type under 32 GB is never chosen, by `up` or `start`: it is skipped with "fleet-gcp: <type> has <n> MB, under 32768 MB
+  `--wake` as without. `start --types` holds for that start only; the next wake reads the labels again. Prefer n2d and
+  keep e2 for when n2d has no room: all devpods together use far less memory than their limits, but an e2 machine has a
+  balloon driver by which Google takes back part of its memory for a while (`balloon_inflate` in `/proc/vmstat`). A
+  type under 32 GB is never chosen, by `up` or `start`: it is skipped with "fleet-gcp: <type> has <n> MB, under 32768 MB
   (FLEET_GCP_MIN_MEM_MB); skipping it", and when no type is left, the command ends with "no capacity in <zone> for any of:
   <types>".
 - **`--idle-stop`** counts from the last container's end, so it comes on top of the time after which fleetd ends one.

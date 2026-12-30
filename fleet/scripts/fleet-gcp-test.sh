@@ -832,6 +832,9 @@ has pod-types-small "$out" "no capacity in asia-south1-a for any of: n2d-highmem
 doc=$(tr '\n' ' ' <"$here/fleet-gcp.md" | tr -s ' ')
 has doc-small "$doc" '"fleet-gcp: <type> has <n> MB, under 32768 MB (FLEET_GCP_MIN_MEM_MB); skipping it"'
 has doc-small "$doc" '"no capacity in <zone> for any of: <types>"'
+# n2d is the type to prefer, e2 the way out, for the balloon of e2
+has doc-types "$doc" "Prefer n2d and keep e2 for when n2d has no room"
+has doc-types "$doc" "balloon driver"
 # the first devpods example is for 25, the larger host is confirmed and fleetd kept from new devpods first
 has doc-example "$doc" "--ssh-from <orchestrator egress>/32 --types n2d-highmem-8,e2-highmem-8 --devpods 25 --disk 170"
 has doc-larger "$doc" "Confirm the host: \`fleet-gcp ls --project <project>\` shows its name, role and zone"
