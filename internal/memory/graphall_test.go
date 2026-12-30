@@ -175,7 +175,9 @@ func TestTheGraphWithoutTheStoresGraph(t *testing.T) {
 	t.Cleanup(func() { graphTiesWait = was })
 	waitFor(t, 50*time.Millisecond)
 	for name, graph := range map[string]http.HandlerFunc{
-		"failing": func(w http.ResponseWriter, _ *http.Request) { http.Error(w, `{"error":"down"}`, http.StatusInternalServerError) },
+		"failing": func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, `{"error":"down"}`, http.StatusInternalServerError)
+		},
 		"slow": func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-r.Context().Done():
