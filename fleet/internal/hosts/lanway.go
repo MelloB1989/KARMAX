@@ -413,16 +413,22 @@ func (w *lanWay) RoundTrip(req *http.Request) (*http.Response, error) {
 	if at == "" || tr == nil {
 		return w.tailscale.RoundTrip(req)
 	}
-	// The host has lanHeaders to answer once the request is out: an address
-	// that went silent is dropped then, not after the caller's whole timeout.
+	// A read has lanHeaders to be answered once it is out (and a long poll its
+	// hold besides): an address that went silent is dropped then, and the read
+	// goes over Tailscale. A write keeps the caller's own timeout, as the host
+	// may take its time to do it; a dead peer ends it by the write stall and
+	// keep-alive.
 	ctx, cancel := context.WithCancelCause(req.Context())
 	var wrote, late atomic.Bool
 	var timer atomic.Pointer[time.Timer]
-	wait := lanHeaders.get() + time.Duration(waitParam(req))*time.Second
+	read := req.Method == http.MethodGet || req.Method == http.MethodHead
+	wait := lanHeaders.get() + held(req)
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteHeaders: func() { wrote.Store(true) },
 		WroteRequest: func(httptrace.WroteRequestInfo) {
-			timer.Store(time.AfterFunc(wait, func() { late.Store(true); cancel(errLANSilent) }))
+			if read {
+				timer.Store(time.AfterFunc(wait, func() { late.Store(true); cancel(errLANSilent) }))
+			}
 		},
 	})
 	out := req.Clone(ctx)
@@ -454,7 +460,6 @@ func (w *lanWay) RoundTrip(req *http.Request) (*http.Response, error) {
 		if late.Load() {
 			err = errLANSilent
 		}
-		read := req.Method == http.MethodGet || req.Method == http.MethodHead
 		if wrote.Load() && !read {
 			if body != nil {
 				_ = body.r.Close()
@@ -524,14 +529,32 @@ func overTailscale(resp *http.Response) bool {
 	return false
 }
 
-// waitParam is a long poll's wait=<seconds>, 0 when none.
-func waitParam(req *http.Request) int {
-	n, err := strconv.Atoi(req.URL.Query().Get("wait"))
-	if err != nil || n < 0 {
-		return 0
+// held is how long the host may hold a read's answer by its meaning: a
+// long poll's wait= (seconds, or a duration such as 50s), or the hold of a
+// route that waits without one (fleetd's server: watch.go, gateway.go,
+// screens.go). At most lanMostHeld.
+func held(req *http.Request) time.Duration {
+	q := req.URL.Query().Get("wait")
+	var d time.Duration
+	if n, err := strconv.Atoi(q); err == nil && n > 0 {
+		d = time.Duration(n) * time.Second
+	} else if v, err := time.ParseDuration(q); err == nil && v > 0 {
+		d = v
 	}
-	return min(n, 300)
+	p := req.URL.Path
+	switch {
+	case p == fleetapi.PathWatch:
+		d = max(d, 25*time.Second) // GET /v1/watch holds 25 s without wait=
+	case strings.HasPrefix(p, "/v1/approvals/") && q == "":
+		d = 5 * time.Minute // GET /v1/approvals/{id} waits 5 minutes for a decision without wait=
+	case p == fleetapi.PathScreens:
+		d = max(d, 20*time.Second) // GET /v1/screens answers within 20 s
+	}
+	return min(d, lanMostHeld)
 }
+
+// lanMostHeld is the longest hold that held grants.
+const lanMostHeld = 10 * time.Minute
 
 // countedBody is a request's body that says how much of it was read, and
 // that the local way does not close: Tailscale may still send it.

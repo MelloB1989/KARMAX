@@ -1,6 +1,7 @@
 package hosts
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"io"
@@ -235,15 +236,20 @@ func TestLANSilentAddressIsDropped(t *testing.T) {
 	if d := time.Since(start); d > 3*time.Second || lt.tsSaw(fleetapi.PathDesk) != 1 {
 		t.Fatalf("a read took %v, Tailscale %d", d, lt.tsSaw(fleetapi.PathDesk))
 	}
-	// A write: the pick is new, the address answers the pick and is silent on the request.
+	// A write keeps the caller's own timeout (the host may take its time); cut by it, it is not sent again.
 	start = time.Now()
-	err := c.Do(http.MethodPost, "/v1/tell", map[string]string{"text": "once"}, nil)
-	t.Logf("write: %v ts %d", err, lt.tsSaw("/v1/tell"))
+	wctx, wcancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
+	defer wcancel()
+	wreq, _ := http.NewRequestWithContext(wctx, http.MethodPost, c.Base+"/v1/tell", strings.NewReader(`{"text":"once"}`))
+	wresp, err := c.HTTP().Do(wreq)
+	if err == nil {
+		_ = wresp.Body.Close()
+	}
 	if err == nil || lt.tsSaw("/v1/tell") != 0 {
 		t.Fatalf("a write that may have arrived: %v, sent over Tailscale %d times", err, lt.tsSaw("/v1/tell"))
 	}
-	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("a silent write took %v", d)
+	if d := time.Since(start); d < 600*time.Millisecond || d > 3*time.Second {
+		t.Fatalf("a write to a silent address ended after %v, not at the caller's timeout", d)
 	}
 	// A big upload to a silent address ends within lanStall of its last write.
 	network.Store("10.0.0.7/24") // pick anew
@@ -326,6 +332,54 @@ func TestLANTerminalRefusedLocallyIsDialledOverTailscale(t *testing.T) {
 			if h.Get(k) != "" {
 				t.Errorf("%s went the local way", k)
 			}
+		}
+	}
+}
+
+// Slow answers of the host over the local way: GET /v1/watch holds 25 s
+// without wait=, and a write such as a quota refresh may take long. Neither
+// is cut by the read limit, sent again over Tailscale, or drops the address.
+func TestLANSlowAnswersAreNotCut(t *testing.T) {
+	for k, d := range map[*lanKnob]time.Duration{lanHeaders: 300 * time.Millisecond, lanContinue: 50 * time.Millisecond} {
+		was := k.get()
+		k.set(d)
+		t.Cleanup(func() { k.set(was) })
+	}
+	var network atomic.Value
+	fixedNet(t, &network)
+	var held atomic.Int32
+	l := newLANBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == fleetapi.PathWatch || r.URL.Path == fleetapi.PathQuotaRefresh {
+			held.Add(1)
+			time.Sleep(900 * time.Millisecond) // a long poll, a slow refresh: three times the read limit
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	})
+	lt := newLANTailnet(t, func() string { return l.keyID }, func() []string { return []string{l.addr} }, l)
+	c := lt.conn(t)
+	if err := c.Do("GET", fleetapi.PathDesk, nil, nil); err != nil || c.Way() != WayLAN {
+		t.Fatal(err, c.Way())
+	}
+	if err := c.Do("GET", fleetapi.PathWatch+"?since=1", nil, nil); err != nil || lt.tsSaw(fleetapi.PathWatch) != 0 || c.Way() != WayLAN {
+		t.Fatalf("watch: %v, over Tailscale %d, way %q", err, lt.tsSaw(fleetapi.PathWatch), c.Way())
+	}
+	if err := c.Do("POST", fleetapi.PathQuotaRefresh, struct{}{}, nil); err != nil || lt.tsSaw(fleetapi.PathQuotaRefresh) != 0 || c.Way() != WayLAN {
+		t.Fatalf("quota refresh: %v, over Tailscale %d, way %q", err, lt.tsSaw(fleetapi.PathQuotaRefresh), c.Way())
+	}
+	if held.Load() != 2 {
+		t.Fatalf("held %d times", held.Load())
+	}
+}
+
+func TestLANHeldReads(t *testing.T) {
+	for u, want := range map[string]time.Duration{
+		"/v1/desk": 0, "/v1/desk?wait=30": 30 * time.Second, "/v1/notifications?wait=50s": 50 * time.Second,
+		"/v1/watch?since=4": 25 * time.Second, "/v1/watch?wait=40": 40 * time.Second, "/v1/approvals/7": 5 * time.Minute,
+		"/v1/approvals/7?wait=10s": 10 * time.Second, "/v1/screens?workers=a": 20 * time.Second, "/v1/desk?wait=99999": lanMostHeld,
+	} {
+		req, _ := http.NewRequest("GET", "http://box-a.example.ts.net:7878"+u, nil)
+		if got := held(req); got != want {
+			t.Errorf("%s: %v, want %v", u, got, want)
 		}
 	}
 }

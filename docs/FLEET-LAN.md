@@ -73,9 +73,11 @@ again. A `403` without `"use": "tailscale"` is the host's last word.
   there names itself (`GET /v1/about` `device`) as Tailscale named the saved host.
 - It dials only private IPv4 addresses (10/8, 172.16/12, 192.168/16), whatever the host names: no
   loopback, link-local, multicast or public address.
-- An address that goes silent is dropped after 10 seconds without an answer (a long poll's wait
-  besides), and the next request picks again. A read then goes over Tailscale. A write that may have
-  arrived fails and is not sent again. Each write to the connection must go within 15 seconds, so a
+- A read whose answer does not begin within 10 seconds drops the address (plus the time the host
+  holds it: `wait=`, 25 seconds for `GET /v1/watch`, 20 for `GET /v1/screens`, 5 minutes for an
+  approval; at most 10 minutes), and the next request picks again; the read then goes over
+  Tailscale. A write keeps the caller's own timeout, as the host may take its time; one cut short
+  fails and is not sent again. Each write to the connection must go within 15 seconds, so a
   paste to a silent address ends then. TCP keep-alive is 15 seconds.
 - A key the host has forgotten (it proves its key and refuses this one) is given in again at
   the next contact over Tailscale, at most once in 10 minutes.
