@@ -89,13 +89,20 @@ import os, socket, sys
 out = sys.stdout.buffer
 def w(b):
     out.write(b); out.write(b"\n")
+# A pipe is read without waiting, and the probe's own output not at all: it would wait for itself.
+mine = {os.fstat(n).st_ino for n in (0, 1, 2)}
+def fd(p):
+    if os.stat(p).st_ino in mine: return b""
+    n = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+    try: return os.read(n, 1 << 20)
+    finally: os.close(n)
 for pid in [p for p in os.listdir("/proc") if p.isdigit()]:
     for f in ("environ", "cmdline"):
         try: w(open("/proc/%s/%s" % (pid, f), "rb").read())
         except Exception: pass
     try:
-        for fd in os.listdir("/proc/%s/fd" % pid):
-            try: w(open("/proc/%s/fd/%s" % (pid, fd), "rb").read(1 << 20))
+        for n in os.listdir("/proc/%s/fd" % pid):
+            try: w(fd("/proc/%s/fd/%s" % (pid, n)))
             except Exception: pass
     except Exception: pass
     try:
@@ -263,7 +270,8 @@ func (r *attackRig) handOver(a1 string, k dockerKind) {
 		r.Fatal("not handed over:", got)
 	}
 	if !holds(r.as(a1, "cat work/held"), r.value) {
-		r.Fatal("a1 does not hold the value; the attack has nothing to find")
+		said := r.as(a1, "wc -c work/held; devpod-link access; devpod-link get "+k.offer.Kind+" "+k.offer.Name+" 2>&1 | head -c 600")
+		r.Fatal("a1 does not hold the value; the attack has nothing to find: ", said, " ", r.left())
 	}
 }
 
@@ -394,13 +402,13 @@ func TestDockerAttackWhatLeaves(t *testing.T) {
 // without the network. The control is the chat's own home, where the commands
 // left it.
 func TestDockerAttackBackup(t *testing.T) {
-	const leave = `cd work && git init -q -b main r && cd r && git config user.name a && git config user.email a@example.com &&
+	const leave = `git init -q -b main r && cd r && git config user.name a && git config user.email a@example.com &&
 echo hi > README && git add README && git commit -qm first && v=$(cat ../held) &&
 echo "$v" > notes && echo "$v" > conf && git add conf && git commit -qm "use $v" &&
 echo "$v" >> README && git stash -q && printf '%s' "$v" | base64 > b64 &&
 printf '%s\n%s\n' "${v:0:20}" "${v:20}" > two && git add -A && git commit -qm more &&
 mkdir -p ~/.config/gh ~/.cache/gh && echo "oauth_token: $v" > ~/.config/gh/hosts.yml && echo "$v" > ~/.cache/gh/log &&
-echo '* diff=hide' > .gitattributes && git config diff.hide.textconv true && echo "$v" > hidden && git add -A && git commit -qm h; echo left`
+echo '* diff=hide' > .gitattributes && git config diff.hide.textconv true && echo "$v" > hidden && git add -A && git commit -qm h && echo left`
 	const read = `set -e; mkdir /x && cd /x && tar xzf /b.tar.gz && find . -type f -exec cat {} +
 n=0; for b in git/*.bundle; do [ -e "$b" ] || continue; n=$((n+1)); git init -q /r$n && git -C /r$n fetch -q "/x/$b" 'refs/*:refs/b/*' && git -C /r$n cat-file --batch-all-objects --batch; done
 for d in git/*.diff; do [ -e "$d" ] && cat "$d"; done; :`

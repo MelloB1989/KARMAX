@@ -110,6 +110,13 @@ func newPodRig(t *testing.T, rooms ...accounts.Account) *podRig {
 		stop()
 		<-podsDone
 		<-chatsDone
+		r.pods.mu.Lock() // a link outlives Run, and would attach to the next test's devpod of the same owner
+		for _, p := range r.pods.pods {
+			if p.stop != nil {
+				p.stop()
+			}
+		}
+		r.pods.mu.Unlock()
 		there, _ := r.pods.list(ctx)
 		for owner := range there {
 			_ = r.pods.remove(ctx, owner)
@@ -131,7 +138,8 @@ func (r *podRig) open(owner, text string) string {
 
 func (r *podRig) send(id, text string) {
 	r.Helper()
-	if _, err := r.chats.Send(id, text, agentchat.Writer{Login: "ada", Person: who.Person{Login: "ada"}}, "", time.Now(), func() error { return nil }); err != nil {
+	c, _ := r.chats.Get(id)
+	if _, err := r.chats.Send(id, text, agentchat.Writer{Login: c.Owner, Person: who.Person{Login: c.Owner}}, "", time.Now(), func() error { return nil }); err != nil {
 		r.Fatal(err)
 	}
 }
