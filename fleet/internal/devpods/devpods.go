@@ -47,6 +47,9 @@ const (
 	limitWait = 5 * time.Minute
 )
 
+// adoptLoginMost is how long a devpod taken on after a restart has for its login, as relogin gives one.
+var adoptLoginMost = time.Minute
+
 //go:embed scripts/net.nft
 var netRules string
 
@@ -676,7 +679,12 @@ func gigabytes(s string) float64 {
 // made before this is done.
 func (m *Manager) adopt(ctx context.Context) error {
 	m.adopting.Lock()
-	defer m.adopting.Unlock()
+	held := true
+	defer func() {
+		if held {
+			m.adopting.Unlock()
+		}
+	}()
 	m.mu.Lock()
 	done := m.adopted
 	m.mu.Unlock()
@@ -743,9 +751,15 @@ func (m *Manager) adopt(ctx context.Context) error {
 		linked = append(linked, p)
 	}
 	m.mu.Unlock()
+	// Known now: the starts that wait go on, and one devpod's docker that does not answer holds none of them.
+	m.adopting.Unlock()
+	held = false
 	for _, p := range linked {
 		m.link(ctx, p)
-		if err := m.login(ctx, p.owner, on[p.owner].account); err != nil {
+		lctx, cancel := context.WithTimeout(ctx, adoptLoginMost)
+		err := m.login(lctx, p.owner, on[p.owner].account)
+		cancel()
+		if err != nil {
 			m.Log("devpod of %s: the login of %s: %v", p.owner, on[p.owner].account, err)
 		}
 	}
