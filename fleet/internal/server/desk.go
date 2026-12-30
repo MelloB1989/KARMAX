@@ -122,6 +122,8 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			return nil, err
 		}
 		cmd := strings.TrimSpace(in.Command)
+		// What the gate judged is what runs.
+		in.Command = cmd
 		if !fleetapi.IsTerminal(cmd) || cmd == "" { // "" is Claude Code, the desk's default
 			return d.Create(r.Context(), in)
 		}
@@ -179,10 +181,7 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if w, err := opsAs[writes](ops); err == nil && strings.TrimSpace(in.Text) != "" {
 			in.Text = w.Writer(r.Context(), in.From, time.Now()) + "\n" + who.Quote(in.Text)
 		}
-		if err := gateSession(r, ops, d, r.PathValue("name")); err != nil {
-			return nil, err
-		}
-		if err := d.Tell(r.Context(), r.PathValue("name"), in.From, in.Text); err != nil {
+		if err := tellGated(r, ops, d, r.PathValue("name"), in.From, in.Text); err != nil { // the gate, of the session it finds
 			return nil, err
 		}
 		out.OK = true

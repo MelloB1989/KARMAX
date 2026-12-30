@@ -1,12 +1,40 @@
 # Terminals through the Fleet Desk API
 
 A terminal is a desk session whose command is not plainly Claude Code: `shell` (a login shell),
-`bash`, `htop`, `claude; bash`, `claude $(id)`. It runs as the account that fleetd runs as, so
-whoever has one can read every file and token of that account. The desk and the API decide it with
-one function, `fleetapi.IsTerminal`: `claude` followed by nothing but plain words and flags
-(letters, digits and `-_.,:=@/+%`, one space between them) is Claude Code; everything else is a
-terminal. Sessions kept in `desk.json` from before are judged by the same function. A session's
-`kind` in the API is `"terminal"` for one.
+`bash`, `htop`, `claude; bash`, `claude $(id)`, `claude --version`, `claude doctor`. It runs as the
+account that fleetd runs as, so whoever has one can read every file and token of that account. The
+desk and the API decide it with one function, `fleetapi.IsTerminal`: `claude` followed by nothing
+but the flags of a conversation (`--model`, `--effort`, `--resume`, `--continue`, `--session-id`,
+`--name`, `--permission-mode`, `--allowedTools`, `--disallowedTools` and a few more), each with one
+plain word as its value, is Claude Code; everything else is a terminal. So is every form of claude
+that ends at once or is no conversation (`--version`, `--help`, `-p`, `doctor`, `update`, `mcp`, any
+other word after `claude`) and every flag that names a file or program of the caller's
+(`--settings`, `--mcp-config`, `--plugin-dir`, `--add-dir`). Sessions kept in `desk.json` from
+before are judged by the same function. A session's `kind` in the API is `"terminal"` for one.
+
+A Claude Code session is a terminal too while something else runs in its pane: once its Claude Code
+has ended (`/exit`), the shell after it, or what was typed there. The desk sees it at once (the
+pane's own process is no longer the line it started with) and `run` says what runs (`shell`, `vim`):
+the gate counts `run` as well as the command. Back in Claude Code (a restart of the session brings
+it back), it is Claude Code again.
+
+### When Claude Code ends
+
+- `desk.terminals` absent or `true`: the shell after Claude Code stays, as before, and the session is
+  a terminal from that moment: the list, watch, type, paste, tell, chat, rename and end ask the gate
+  of it. A connection to it that somebody without the right to terminals has open (they could type
+  into Claude Code) is cut as soon as the desk shows the change, and for such a caller the pane is
+  looked at right before each write: once Claude Code's line no longer holds the pane, no more of
+  their keys go to it. A caller with the right is asked nothing more.
+- `desk.terminals: false`: a Claude Code session started from then on has no shell after Claude Code.
+  Its pane says that Claude Code ended and waits, reading no keys; end the session, or start a new
+  one. A restart brings Claude Code back, also in a session that was left at its shell before the
+  setting. A pane that exists from before the setting still has its shell after Claude Code: it is a
+  terminal as soon as that shell runs, so nobody reaches it.
+
+A request never sets a session's environment, OS user or owner (`env`, `user`, `owner` are not read
+from `POST /v1/desk`); its command is started as the gate judged it, trimmed. A tell finds its
+session by name or by a label, and the gate is asked of the very session found, in the same step.
 
 ## The setting
 
@@ -62,8 +90,16 @@ the admins' devices (its key is the device's, so it comes once).
 
 ## Limits
 
-- A Claude Code session can run commands as well. `false` closes terminals; it does not make the desk
-  harmless.
+- A Claude Code session can run commands itself, as the account it runs as: a prompt is enough, and
+  so are the settings, hooks and MCP servers that Claude Code reads from the folder it starts in and
+  from that account's own files. `--settings` and `--mcp-config` on the command line make a session
+  a terminal, but the files Claude Code reads anyway do not. `false` closes terminals; it does not
+  make the desk harmless.
+- Keys that a caller without the right sent the moment before Claude Code ended may still reach the
+  shell after it: the pane is looked at before each write, but tmux hands the keys on a moment later,
+  and Claude Code may end in between. With `false` there is no shell to reach.
+- Claude Code may hand its terminal to a program for a while (an editor): the session is then a
+  terminal to the gate, and such a connection of a caller without the right is cut.
 - A lead that runs under the operator's own OS account has a shell of that account anyway. Only an
   OS user of its own (`leads.user`) stops that.
 - A process under fleetd's own account passes the proof on the host: it is that account.

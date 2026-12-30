@@ -58,6 +58,9 @@ type terminals struct {
 // terminals be used over Tailscale and on the host itself, false on no
 // route, true also over the local network. Without this layer it is nil.
 func WithTerminals(ops Ops, set *bool) Ops {
+	if d, ok := deskOf(ops).(interface{ NoTerminals() }); ok && set != nil && !*set {
+		d.NoTerminals() // no shell after Claude Code either (desk.Manager)
+	}
 	return withTerminals{layer: layer{ops}, set: set, t: &terminals{open: map[string]int{}}}
 }
 
@@ -73,9 +76,10 @@ func terminalsOf(ops Ops) withTerminals {
 var errNoTerminals = forbidden{errors.New("terminals are off on this host (fleet.yaml desk.terminals: false)")}
 
 // isTerminal is a session that only the terminal gate lets through. Its
-// command decides, also for a desk that did not set its Kind.
+// command decides, also for a desk that did not set its Kind, and so does
+// what runs in it now (Run): a shell after Claude Code, or anything else.
 func isTerminal(s fleetapi.DeskSession) bool {
-	return s.Kind == fleetapi.DeskKindTerminal || fleetapi.IsTerminal(s.Command)
+	return s.Kind == fleetapi.DeskKindTerminal || fleetapi.IsTerminal(s.Command) || fleetapi.IsTerminalRun(s.Run)
 }
 
 // ownerOfConn and ownUID are the system's word on a loopback connection's
@@ -336,4 +340,138 @@ func whileTerminal(ctx context.Context, r *http.Request, ops Ops) (context.Conte
 		}
 	}()
 	return ctx, func() { cancel(nil) }
+}
+
+// mayTell is the gate as a tell asks it, of the very session that the name
+// or label (asked) finds: a terminal only for a caller who may use one.
+func mayTell(r *http.Request, ops Ops, asked string) func(fleetapi.DeskSession) error {
+	return func(s fleetapi.DeskSession) error {
+		if !isTerminal(s) {
+			return nil
+		}
+		if err := mayTerminal(r, ops); err != nil {
+			if err == errNoTerminals {
+				return err
+			}
+			return notFound{fmt.Errorf("no session %q", asked)}
+		}
+		return nil
+	}
+}
+
+// gatedTeller is a desk whose Tell asks the gate of the session it finds,
+// in the same step (desk.Manager.TellIf): a label cannot go round it.
+type gatedTeller interface {
+	TellIf(ctx context.Context, name, from, text string, may func(fleetapi.DeskSession) error) error
+}
+
+// tellGated tells the desk session that name (a name or a label) finds,
+// behind the gate.
+func tellGated(r *http.Request, ops Ops, d DeskOps, name, from, text string) error {
+	may := mayTell(r, ops, name)
+	if g, ok := d.(gatedTeller); ok {
+		return g.TellIf(r.Context(), name, from, text, may)
+	}
+	// A desk that cannot ask in one step: every session the words may find
+	// (its name, or a label no chat owns, as desk.Manager.Tell finds them).
+	l, err := d.Changes(r.Context(), "", 0)
+	if err != nil {
+		return err
+	}
+	for _, s := range l.Sessions {
+		if s.Name == name || s.Label != "" && s.Owner == "" && strings.EqualFold(s.Label, name) {
+			if err := may(s); err != nil {
+				return err
+			}
+		}
+	}
+	return d.Tell(r.Context(), name, from, text)
+}
+
+// claudeHolds is a desk that checks, cheaply enough for every key, that a
+// session is still the Claude Code it was started as (desk.Manager).
+type claudeHolds interface {
+	ClaudeHolds(ctx context.Context, name string) (func() error, error)
+}
+
+// noTerminalAsk is how long whileNoTerminal waits at most between looks
+// at the desk when nothing changes.
+var noTerminalAsk = 5 * time.Second
+
+// whileNoTerminal keeps an open connection to desk session name, by a
+// caller who may not use terminals, from going on once the session is one:
+// a Claude Code session whose Claude Code ended, and whose shell holds the
+// pane. ctx ends when the desk shows the change; keys is asked before each
+// write of the caller's keys, so that none reaches the shell in between.
+// A caller who may use terminals is not asked for it.
+func whileNoTerminal(ctx context.Context, r *http.Request, ops Ops, d DeskOps, name string) (_ context.Context, cancel context.CancelCauseFunc, keys func() error, _ error) {
+	refused := func() error {
+		why := mayTerminal(r, ops)
+		if why == nil {
+			why = errors.New("a terminal")
+		}
+		return lostRights{fmt.Errorf("Claude Code has ended in %s and a shell holds it now: %w", name, why)}
+	}
+	keys = func() error {
+		if s, ok := deskSession(ctx, d, name); ok && isTerminal(s) {
+			return refused()
+		}
+		return nil
+	}
+	if h, ok := d.(claudeHolds); ok {
+		holds, err := h.ClaudeHolds(ctx, name)
+		if err != nil {
+			return nil, nil, nil, refused()
+		}
+		keys = func() error {
+			if holds() != nil {
+				return refused()
+			}
+			return nil
+		}
+	}
+	ctx, cancel = context.WithCancelCause(ctx)
+	go func() {
+		since := ""
+		for {
+			l, err := d.Changes(ctx, since, noTerminalAsk)
+			if ctx.Err() != nil {
+				return
+			}
+			i := slices.IndexFunc(l.Sessions, func(s fleetapi.DeskSession) bool { return s.Name == name })
+			if err == nil && i >= 0 && isTerminal(l.Sessions[i]) {
+				cancel(refused())
+				return
+			}
+			if err := keys(); err != nil {
+				cancel(err)
+				return
+			}
+			if err != nil || l.Version == "" || l.Version == since { // a desk that does not wait
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
+			}
+			since = l.Version
+		}
+	}()
+	return ctx, cancel, keys, nil
+}
+
+// guardKeys is typed, asked first whether the keys may go: once keys says
+// no, the connection is ended (cancel) and the keys are held until the
+// session's pty is closed (done), so that the write after them fails.
+func guardKeys(typed func([]byte), keys func() error, cancel context.CancelCauseFunc, done <-chan struct{}) func([]byte) {
+	return func(b []byte) {
+		if err := keys(); err != nil {
+			cancel(err)
+			<-done
+			return
+		}
+		if typed != nil {
+			typed(b)
+		}
+	}
 }
