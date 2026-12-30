@@ -420,7 +420,7 @@ func googlePost(ctx context.Context, address string, body []byte) ([]byte, int, 
 	_, err = read.ReadFrom(io.LimitReader(resp.Body, mostOut))
 	out := read.Bytes()
 	if err != nil {
-		return nil, resp.StatusCode, errors.New("Google's answer broke off: is this computer offline?")
+		return nil, resp.StatusCode, errors.New("Google's answer broke off: is this computer offline? Try again when it is online")
 	}
 	return out, resp.StatusCode, nil
 }

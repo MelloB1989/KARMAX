@@ -74,6 +74,9 @@ func TestGoogleIsNeverShared(t *testing.T) {
 		w.offer("a1", gh, reads("drive", "mail"))
 		w.offer("a2", gh, reads("drive"))
 		w.google("a1", wideToken)
+		if r := w.Access("a2").Record; len(r) != 0 { // nothing there that it may use
+			w.t.Fatalf("%+v", r)
+		}
 		w.google("a2", narrowToken)
 		w.has("a1", "google", wideToken)
 		w.has("a2", "google", narrowToken)
