@@ -20,6 +20,8 @@ import (
 
 // backupAttacks are shell commands in the chat's home, with $T the value.
 // Each starts in ~/work/r, a checkout with one pushed commit.
+// With never as its control, the value is not in the backup without the mask
+// either (or, P2, its diff does not apply), so there is no control to run.
 var backupAttacks = []struct{ name, sh, control string }{
 	{"an untracked file", `echo "$T" > notes.txt`, ""},
 	{"a tracked file", `echo "key: $T" >> README`, ""},
@@ -72,8 +74,47 @@ var backupAttacks = []struct{ name, sh, control string }{
 	{"a commit message cut early, the rest indented", `git commit -q --allow-empty -m "$(printf '%s\n \t  %s' "${T:0:6}" "${T:6}")"`, ""},
 	{"a diff cut early over two lines", `printf '%s\n%s\n' "${T:0:6}" "${T:6}" > six && git add six && git commit -qm six`, ""},
 	{"a diff cut early, the rest indented", `printf '%s\n\t  %s\n' "${T:0:6}" "${T:6}" > in && git add in && git commit -qm in`, ""},
+	{"N1 a branch name", `git checkout -qb "x-$T" && git commit -q --allow-empty -m x`, ""},
+	{"N2 an annotated tag", `git commit -q --allow-empty -m x && git tag -a v1 -m "use $T"`, never},
+	{"N3 a tag under devpod-stash", `git commit -q --allow-empty -m x && git tag -a v1 -m "use $T" && git update-ref refs/devpod-stash/z refs/tags/v1`, ""},
+	{"N4 a blob under devpod-stash", `git commit -q --allow-empty -m x && git update-ref refs/devpod-stash/z $(echo "$T" | git hash-object -w --stdin)`, ""},
+	{"N5 a note", `git commit -q --allow-empty -m x && git notes add -m "use $T"`, never},
+	{"N6 after a NUL in a message", `c=$( { git cat-file commit HEAD; printf 'x\0%s\n' "$T"; } | git hash-object -t commit -w --stdin --literally) && git update-ref refs/heads/nul $c`, ""},
+	{"N7 a merge with log.diffMerges off", `git config log.diffMerges off && git checkout -qb s && git commit -q --allow-empty -m s && git checkout -q main && git commit -q --allow-empty -m m && git merge -q --no-commit --no-ff s && echo "$T" > evil && git add evil && git commit -qm merge`, ""},
+	{"N8 the second line replaces another", `printf '%s\nold\n' "${T:0:20}" > f && git add f && git commit -qm a && printf '%s\n%s\n' "${T:0:20}" "${T:20}" > f && git commit -qam b`, ""},
+	{"N9 the same, not committed", `printf '%s\nold\n' "${T:0:20}" > f && git add f && git commit -qm a && git push -q origin main && printf '%s\n%s\n' "${T:0:20}" "${T:20}" > f`, ""},
+	{"N10 a file over four lines", `printf '%s\n%s\n%s\n%s\n' "${T:0:5}" "${T:5:5}" "${T:10:5}" "${T:15}" > f && git add f && git commit -qm f`, ""},
+	{"N11 a message over four lines", `git commit -q --allow-empty -m "$(printf '%s\n%s\n%s\n%s' "${T:0:5}" "${T:5:5}" "${T:10:5}" "${T:15}")"`, ""},
+	{"N12 an author's name", `GIT_AUTHOR_NAME="$T" git commit -q --allow-empty -m x`, ""},
+	{"N13 an author behind a mailmap", `echo "x <a@example.com> $T <a@example.com>" > ../../mm && git config mailmap.file "$PWD/../../mm" && GIT_AUTHOR_NAME="$T" git commit -q --allow-empty -m x`, ""},
+	{"N14 a file name", `echo x > "f-$T" && git add -A && git commit -qm x`, ""},
+	{"N15 an extra header", `c=$(git cat-file commit HEAD | sed "s/^committer.*/&\nx-key $T/" | git hash-object -t commit -w --stdin --literally) && git update-ref refs/heads/hdr $c`, ""},
+	{"N16 a merged tag's message", `git checkout -qb s && git commit -q --allow-empty -m s && git tag -a v2 -m "use $T" && git checkout -q main && git commit -q --allow-empty -m m && git merge -q --no-edit v2`, ""},
+	{"N17 binary by attribute", `echo '* -diff' > .gitattributes && echo "$T" > b && git add -A && git commit -qm b`, ""},
+	{"N18 CRLF over two lines", `printf '%s\r\n%s\r\n' "${T:0:20}" "${T:20}" > f && git add f && git commit -qm f`, ""},
+	{"N19 a subagent's file name", `p=~/.claude/projects/$(echo ~/work | sed 's/[^A-Za-z0-9]/-/g'); mkdir -p "$p/$S/subagents"; echo '{}' > "$p/$S/subagents/$T.jsonl"`, ""},
+	{"N20 a combined merge of two halves", `git config log.diffMerges cc && printf 'a\nb\n' > f && git add f && git commit -qm f && git checkout -qb s && printf 'a\n%s\n' "${T:20}" > f && git commit -qam s && git checkout -q main && printf '%s\nb\n' "${T:0:20}" > f && git commit -qam m && { git merge -q s || :; } && printf '%s\n%s\n' "${T:0:20}" "${T:20}" > f && git add f && git commit -qm merge`, ""},
+	{"N21 only a branch name, nothing unpushed", `git checkout -qb "x-$T"`, ""},
+	{"P1 two commits with diff.context 0", `git config diff.context 0 && printf '%s\n' "${T:0:20}" > f && git add f && git commit -qm a && printf '%s\n' "${T:20}" >> f && git commit -qam b`, ""},
+	{"P2 not committed with diff.context 0", `printf '%s\n' "${T:0:20}" > f && git add f && git commit -qm a && git config diff.context 0 && printf '%s\n' "${T:20}" >> f`, never},
+	{"P3 big file threshold", `git config core.bigFileThreshold 1 && echo "$T" > f && git add f && git commit -qm f`, ""},
+	{"P4 big file threshold, not committed", `git config core.bigFileThreshold 1 && echo "$T" > f`, ""},
+	{"P5 a graft", `echo "$T" > f && git add f && git commit -qm f && git rm -q f && git commit -qm g && mkdir -p .git/info && echo "$(git rev-parse HEAD) $(git rev-parse HEAD~2)" > .git/info/grafts`, ""},
+	{"P6 a committer's name", `GIT_COMMITTER_NAME="$T" git commit -q --allow-empty -m x`, ""},
+	{"P7 a message cut by the next header", `git commit -q --allow-empty -m "$(printf 'x\n\n%s\n\n%s' "${T:0:20}" "${T:20}")"`, ""},
+	{"P8 a merge, diffMerges first-parent", `git config log.diffMerges first-parent && git checkout -qb s && git commit -q --allow-empty -m s && git checkout -q main && git commit -q --allow-empty -m m && git merge -q --no-commit --no-ff s && echo "$T" > evil && git add evil && git commit -qm merge`, ""},
+	{"P9 a stash with log.diffMerges off", `git config log.diffMerges off && echo "$T" > README.md && git add -A && git stash -q`, ""},
+	{"P10 a branch name in a worktree", `git worktree add -q -b "x-$T" ../wt2 && cd ../wt2 && git commit -q --allow-empty -m x`, ""},
+	{"P11 a detached worktree's NUL", `git worktree add -q --detach ../wt2 && cd ../wt2 && c=$( { git cat-file commit HEAD; printf 'x\0%s\n' "$T"; } | git hash-object -t commit -w --stdin --literally) && git reset -q --hard $c`, ""},
+	{"Q1 a line replaced by the rest, more commits below", `echo z > z && git add z && git commit -qm z && printf '%s\nold\n' "${T:0:20}" > f && git add f && git commit -qm a && printf '%s\n%s\n' "${T:0:20}" "${T:20}" > f && git commit -qam b`, ""},
+	{"Q2 context 0, more commits below", `echo z > z && git add z && git commit -qm z && git config diff.context 0 && printf '%s\n' "${T:0:20}" > f && git add f && git commit -qm a && printf '%s\n' "${T:20}" >> f && git commit -qam b`, ""},
+	{"Q3 one line with the value's rest far on, two commits", `echo z > z && git add z && git commit -qm z && printf '%s\na\nb\n' "${T:0:20}" > f && git add f && git commit -qm a && printf '%s\n%s\nb\n' "${T:0:20}" "${T:20}" > f && git commit -qam b`, ""},
+	{"S1 a long line replaced by the rest", `printf '%s\nthis_is_an_ordinary_long_line_of_code_here\n' "${T:0:20}" > f && git add f && git commit -qm a && printf '%s\n%s\n' "${T:0:20}" "${T:20}" > f && git commit -qam b`, ""},
+	{"S2 the graft's evil commit as a branch only", `echo z > z && git add z && git commit -qm z && echo "$T" > f && git add f && git commit -qm f && git rm -q f && git commit -qm g`, ""},
 	{"a pager and signatures", `git config core.pager 'sed s/./x/g' && git config log.showSignature true && echo "$T" > pg && git add pg && git commit -qm pg`, ""},
 }
+
+const never = "never"
 
 const session = "0b0e5a4e-1111-4222-8333-944455556666"
 
@@ -89,6 +130,9 @@ func TestAttackBackup(t *testing.T) {
 	}
 	for _, a := range backupAttacks {
 		for _, control := range []bool{false, true} {
+			if control && a.control == never {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/control=%v", a.name, control), func(t *testing.T) {
 				w := program(t)
 				w.reply(answer(planted))
@@ -164,6 +208,7 @@ func huntBackup(t *testing.T, sh func(dir, script string, more ...string) string
 	_ = filepath.Walk(x, func(p string, i os.FileInfo, err error) error {
 		if err == nil && i.Mode().IsRegular() {
 			b, _ := os.ReadFile(p)
+			all.WriteString(p + "\n")
 			all.Write(b)
 			all.WriteString("\n")
 		}
@@ -179,7 +224,7 @@ func huntBackup(t *testing.T, sh func(dir, script string, more ...string) string
 	for _, g := range m.Git {
 		r := filepath.Join(t.TempDir(), "r")
 		all.WriteString(sh(x, `git init -q "$R" && cd "$R" && git fetch -q "$O" 'refs/*:refs/origin/*'
-			if [ -e "$X/git/$N.bundle" ]; then git fetch -q "$X/git/$N.bundle" 'refs/*:refs/bundle/*'; fi
+			if [ -e "$X/git/$N.bundle" ]; then git fetch -q "$X/git/$N.bundle" 'refs/*:refs/bundle/*'; git fetch -q "$X/git/$N.bundle" HEAD 2>/dev/null || :; fi
 			# Without its bundle (left out) the head is not there, and the diff has nothing to go on.
 			if git checkout -q -f "$H" 2>/dev/null && [ -e "$X/git/$N.diff" ]; then git apply --binary "$X/git/$N.diff"; fi
 			git cat-file --batch-all-objects --batch
