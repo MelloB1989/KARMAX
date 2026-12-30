@@ -266,3 +266,26 @@ func TestProverCancelledAskNotKept(t *testing.T) {
 		t.Fatalf("asked %d times, want 2: a cancelled ask was kept", n)
 	}
 }
+
+// A proof written while the clock was ahead is no proof: it does not count
+// past the 7 days, and the next proof replaces it.
+func TestProverProofInTheFutureIsStale(t *testing.T) {
+	p, f, c, d, _ := proverFor(t)
+	if err := p.Store.Proved(d.ID, c.now().Add(365*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = p.Store.Get(d.ID)
+	f.set("", false, errors.New("tailscaled does not answer"))
+	c.add(8 * 24 * time.Hour)
+	if err := p.Check(context.Background(), d); err == nil {
+		t.Errorf("let in on a proof dated %v at %v, Tailscale silent", d.Proved, c.now())
+	}
+	f.set("alice@example.com", false, nil)
+	c.add(AskEvery + time.Second)
+	if err := p.Check(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.Store.Get(d.ID); !got.Proved.Equal(c.now()) {
+		t.Errorf("the new proof %v did not replace the future one: %v", c.now(), got.Proved)
+	}
+}

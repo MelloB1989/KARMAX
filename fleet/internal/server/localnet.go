@@ -72,8 +72,10 @@ func NewLocalNet(listen string, key *ecdsa.PrivateKey, store *lan.Store, ask fun
 }
 
 // TailscaleAsk is the Prover's question of tailscaled: the device's person,
-// and whether it is tagged. A device Tailscale does not list is
-// lan.ErrNoDevice; one shared in from another tailnet counts as gone.
+// and whether it is tagged. Only a running Tailscale that lists peers and not
+// this device says it is gone (lan.ErrNoDevice), as does one that lists it
+// shared in from another tailnet. Tailscale stopped, logged out or with no
+// peers at all says nothing: an error, so the last proof counts.
 func TailscaleAsk(status func(ctx context.Context) (*tailnet.Status, error)) func(ctx context.Context, device string) (string, bool, error) {
 	return func(ctx context.Context, device string) (string, bool, error) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -81,6 +83,9 @@ func TailscaleAsk(status func(ctx context.Context) (*tailnet.Status, error)) fun
 		st, err := status(ctx)
 		if err != nil {
 			return "", false, err
+		}
+		if !st.Running || len(st.Peers) == 0 {
+			return "", false, errTailscaleSilent
 		}
 		for _, w := range st.People() {
 			if w.StableID == device {
@@ -98,6 +103,9 @@ func TailscaleAsk(status func(ctx context.Context) (*tailnet.Status, error)) fun
 		return "", false, lan.ErrNoDevice
 	}
 }
+
+// errTailscaleSilent: tailscaled answers, but is not up or lists no peer.
+var errTailscaleSilent = errors.New("Tailscale is not running, or lists no device")
 
 // Listener is fleetd's local listener on inner: TLS 1.3 with a client key
 // given in, handshakes limited per address and in time. Each connection is
@@ -188,6 +196,8 @@ func localClosed(r *http.Request) bool {
 	p := r.URL.Path
 	switch {
 	case p == fleetapi.PathLAN || strings.HasPrefix(p, fleetapi.PathLAN+"/"):
+		return true
+	case p == fleetapi.PathFilesLAN: // hands out a bearer token: none goes over the local network
 		return true
 	case strings.HasPrefix(p, fleetapi.PathAccess) && r.Method != http.MethodGet:
 		return true

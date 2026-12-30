@@ -74,9 +74,34 @@ func inside(ip netip.Addr) bool {
 	case ip.IsLoopback(), ip.IsLinkLocalUnicast():
 		return true
 	case ip.Is4():
-		return ip.IsPrivate() || tailnet4.Contains(ip)
+		return ip.IsPrivate() || tailnet4.Contains(ip) && onTailscale(ip)
 	}
 	return tailnet6.Contains(ip)
+}
+
+// onTailscale tells whether a 100.64/10 address is on Tailscale's own
+// interface (tailscale0 on Linux): the same range is an ISP's carrier-grade
+// NAT too, which other customers reach. Tests replace it.
+var onTailscale = func(ip netip.Addr) bool {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, i := range ifs {
+		if !strings.HasPrefix(i.Name, "tailscale") {
+			continue
+		}
+		as, err := i.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range as {
+			if got, ok := ipOf(a); ok && got.Unmap() == ip {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ipOf is the address of an interface's address.

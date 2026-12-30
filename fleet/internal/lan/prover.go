@@ -59,6 +59,10 @@ type answer struct {
 }
 
 // maxAsks is how many answers the prover keeps before it forgets old ones.
+// clockSlack is how far ahead of now a proof may be and still count: a
+// proof later than that was written by a clock that was wrong, and is stale.
+const clockSlack = time.Minute
+
 const maxAsks = 1024
 
 // Check tells whether d may come in: nil, or an error that wraps
@@ -90,6 +94,9 @@ func (p *Prover) Check(ctx context.Context, d Device) error {
 	}
 	if cur.Proved.After(d.Proved) {
 		d.Proved = cur.Proved
+	}
+	if d.Proved.After(p.now().Add(clockSlack)) { // written while the clock was ahead: no proof at all
+		return fmt.Errorf("%w: the device's last proof is later than now", ErrRefused)
 	}
 	if p.now().Sub(d.Proved) < ProofLasts {
 		return nil

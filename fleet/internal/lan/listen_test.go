@@ -3,6 +3,7 @@ package lan
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -21,6 +22,9 @@ func addrs(t *testing.T, cidrs ...string) func() ([]net.Addr, error) {
 }
 
 func TestCheckListen(t *testing.T) {
+	was := onTailscale
+	onTailscale = func(ip netip.Addr) bool { return ip == netip.MustParseAddr("100.64.0.7") } // tailscale0's
+	t.Cleanup(func() { onTailscale = was })
 	inside := addrs(t, "127.0.0.1/8", "::1/128", "10.1.2.3/24", "192.168.1.20/24", "172.17.0.1/16",
 		"100.64.0.7/32", "fd7a:115c:a1e0::7/128", "fe80::1/64", "169.254.3.4/16")
 	public := addrs(t, "127.0.0.1/8", "192.168.1.20/24", "203.0.113.5/24")
@@ -67,5 +71,19 @@ func TestCheckListen(t *testing.T) {
 		case c.want != "" && !strings.Contains(err.Error(), c.want):
 			t.Errorf("%s: %v, want %q", c.addr, err, c.want)
 		}
+	}
+}
+
+// An ISP's carrier-grade NAT is 100.64/10 too: on an interface that is not
+// Tailscale's it does not count as private for an all-addresses listener.
+func TestCGNATOnAnotherInterfaceIsNotPrivate(t *testing.T) {
+	was := onTailscale
+	onTailscale = func(ip netip.Addr) bool { return ip == netip.MustParseAddr("100.101.0.4") }
+	t.Cleanup(func() { onTailscale = was })
+	if err := CheckListen(":7879", addrs(t, "127.0.0.1/8", "192.168.1.10/24", "100.72.13.9/10")); err == nil {
+		t.Error("an all-addresses listener taken beside an uplink in 100.64/10")
+	}
+	if err := CheckListen(":7879", addrs(t, "127.0.0.1/8", "192.168.1.10/24", "100.101.0.4/32")); err != nil {
+		t.Errorf("Tailscale's own address: %v", err)
 	}
 }

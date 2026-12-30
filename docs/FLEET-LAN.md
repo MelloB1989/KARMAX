@@ -12,7 +12,9 @@ lan:
 
 It needs `tailnet:`. fleetd refuses to start this part, and says why in its log, when the address
 is not a private IPv4 address (10/8, 172.16/12, 192.168/16), or when it is all addresses and an
-interface of the machine has a public one. The rest of fleetd starts as before. The file listener
+interface of the machine has a public one. A 100.64/10 address counts as private only on
+Tailscale's own interface (`tailscale0`): elsewhere it is an ISP's carrier-grade NAT, which other
+customers reach. The rest of fleetd starts as before. The file listener
 (`host_files.lan_listen`) stays as it is.
 
 ## What is trusted
@@ -28,8 +30,10 @@ interface of the machine has a public one. The rest of fleetd starts as before. 
   rights that the device's tag has now, through the same code as the Tailscale listener; only
   admin devices may use the local way. Tailscale is asked about the device at most every 30
   seconds: a device that is gone, tagged or another person's is refused at once and its key
-  dropped. While Tailscale does not answer, the last proof counts for 7 days, kept across
-  restarts.
+  dropped. Only a running Tailscale that lists peers and not this device says it is gone. Tailscale
+  not answering, stopped, logged out or listing no peer at all says nothing: the last proof counts
+  for 7 days, kept across restarts, and no key is dropped. A proof dated more than a minute after
+  now was written by a clock that was ahead: it counts as none, and the next proof replaces it.
 
 ## Routes
 
@@ -40,8 +44,8 @@ interface of the machine has a public one. The rest of fleetd starts as before. 
 | `DELETE /v1/lan/key` | admin device, over Tailscale | takes it out |
 | `GET /v1/about` | | `"lan": 1` for an admin device over Tailscale when it is on |
 
-Over the local network fleetd refuses `/v1/lan*`, changes of access, the install scripts and
-downloads of builds. Terminals go over it only with `desk.terminals: true`
+Over the local network fleetd refuses `/v1/lan*`, `/v1/files/lan` (it hands out a token), changes
+of access, the install scripts and downloads of builds. Terminals go over it only with `desk.terminals: true`
 ([FLEET-DESK-TERMINALS.md](FLEET-DESK-TERMINALS.md)).
 
 Over the local network `GET /v1/about` also has `"device"`: fleetd's own Tailscale device id, so
@@ -93,4 +97,8 @@ certificate names the host.
   start a session.
 - An older fleetctl rewrites the saved hosts without the `lan` record. After that, `fleetctl hosts
   lan <host> off` is forgotten, and the next contact gives the key in again.
+- A browser that holds client certificates of its own may show a chooser when a page sends it to
+  the local address (spec C3 test 12): fleetd's certificate request names no authority, as the
+  device's key is self-signed and Go clients would not show it otherwise. Nothing passes the
+  handshake but a key that was given in.
 - A host without Tailscale has no trusted first exchange yet (pairing by QR code is a later step).

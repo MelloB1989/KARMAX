@@ -190,10 +190,14 @@ func (s *Store) Proved(device string, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, ok := s.devs[device]
-	if !ok || !at.After(d.Proved) {
+	future := d.Proved.After(at.Add(clockSlack)) // written by a clock that was ahead: replaced
+	if !ok || !at.After(d.Proved) && !future {
 		return nil
 	}
 	d.Proved = at
+	if future {
+		delete(s.written, device) // written at once
+	}
 	s.devs[device] = d
 	if w := s.written[device]; !w.IsZero() && at.Sub(w) < provedEvery {
 		return nil

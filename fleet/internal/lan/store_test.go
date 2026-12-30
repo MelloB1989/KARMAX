@@ -142,11 +142,17 @@ func TestStoreProvedWrittenOnceAMinute(t *testing.T) {
 			t.Fatalf("at %v: on disk %v, want %v", st.at, got, t0.Add(st.disk))
 		}
 	}
-	if err := s.Proved("nA", t0); err != nil {
+	if err := s.Proved("nA", t0.Add(90*time.Second)); err != nil { // within clockSlack: two proofs out of order
 		t.Fatal(err)
 	}
 	if d, _ := s.Get("nA"); !d.Proved.Equal(t0.Add(125 * time.Second)) {
 		t.Fatal("an older proof replaced a newer one")
+	}
+	if err := s.Proved("nA", t0); err != nil { // the newer one is more than clockSlack ahead: its clock was wrong
+		t.Fatal(err)
+	}
+	if d, _ := s.Get("nA"); !d.Proved.Equal(t0) || !onDisk().Equal(t0) {
+		t.Fatal("a proof from a clock that was ahead was not replaced, in memory and on disk")
 	}
 	if err := s.Proved("nobody", t0); err != nil {
 		t.Fatal(err)

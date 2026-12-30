@@ -356,3 +356,39 @@ func TestAboutSaysLANToAdminsWhenOn(t *testing.T) {
 		t.Errorf("admin %s, guest %s", req(opIP), req(ramIP))
 	}
 }
+
+// Tailscale stopped, logged out or with no peers says nothing of a device:
+// the last proof counts and no key is dropped. Only a running Tailscale that
+// lists peers and not the device says it is gone.
+func TestTailscaleStoppedIsNoWordOfTheDevice(t *testing.T) {
+	t.Parallel()
+	for _, st := range []*tailnet.Status{
+		{Running: false, Self: tailnet.Peer{ID: "nHOST"}},
+		{Running: false, Self: tailnet.Peer{ID: "nHOST"}, Peers: []tailnet.Peer{{ID: "nOTHER", Login: "op@example.com"}}},
+		{Running: true, Self: tailnet.Peer{ID: "nHOST"}},
+	} {
+		ask := TailscaleAsk(func(context.Context) (*tailnet.Status, error) { return st, nil })
+		if _, _, err := ask(context.Background(), "nOP"); err == nil || errors.Is(err, lan.ErrNoDevice) {
+			t.Errorf("running %v, %d peers: %v", st.Running, len(st.Peers), err)
+		}
+	}
+	running := &tailnet.Status{Running: true, Self: tailnet.Peer{ID: "nHOST"}, Peers: []tailnet.Peer{{ID: "nOTHER", Login: "op@example.com"}}}
+	ask := TailscaleAsk(func(context.Context) (*tailnet.Status, error) { return running, nil })
+	if _, _, err := ask(context.Background(), "nOP"); !errors.Is(err, lan.ErrNoDevice) {
+		t.Errorf("running, the device not listed: %v", err)
+	}
+}
+
+// GET /v1/files/lan hands out a bearer token: closed over the local network.
+func TestNoTokenIsHandedOutOverTheLocalNetwork(t *testing.T) {
+	t.Parallel()
+	g := newLANRig(t, nil)
+	k, b64 := deviceKey(t)
+	if code := g.give(opIP, b64); code != 200 {
+		t.Fatal(code)
+	}
+	before := g.hits.Load()
+	if code, _, err := g.do(g.client(k, g.ln.keyID), "GET", fleetapi.PathFilesLAN, ""); err != nil || code != 404 || g.hits.Load() != before {
+		t.Errorf("GET %s over the local network: %d %v, reached the API %v", fleetapi.PathFilesLAN, code, err, g.hits.Load() != before)
+	}
+}
