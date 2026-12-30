@@ -21,12 +21,12 @@ and are refused the rest (403). The login is masked in the stream, the ledger an
   as well as the program that keeps it (`devpod-link serve`); the relay clears its buffer after each write. On the devpod's machine,
   docker's own programs (`docker exec`, the docker daemon, `containerd-shim`) copy it for a moment, and nothing here can clear their
   memory. So that machine must write no core files either.
-- **Masking knows the usual ways to write a value**: as it is, URL-encoded, in base64 (also inside something longer) and in hex, also
-  broken over lines where each line goes on with the value at once, cut over two pieces of a stream, or cut off at its end. It does
-  not find one that was changed otherwise: with separators in between (the columns of `xxd`), reversed, in base32, compressed or
-  encrypted, written as UTF-16, nor one whose first characters are cut off. Where something stands before the rest of a value on its next line, as an
-  indent or the `+` of a diff, what a turn says can show that rest; a backup leaves such a diff or bundle out. A value under 16
-  characters is refused (400), as masking it would hide ordinary words.
+- **Masking knows the usual ways to write a value**: as it is, URL-encoded, in base64 (also inside something longer) and in hex,
+  also broken over lines where each line goes on with the value at once, cut over two pieces of a stream, or cut off at its end.
+  It does not find one that was changed otherwise: with separators in between (the columns of `xxd`), reversed, in base32,
+  compressed or encrypted, written as UTF-16, nor one whose first characters are cut off. Where something stands before the rest
+  of a value on its next line, as an indent or the `+` of a diff, what a turn says can show that rest; a backup leaves such a diff
+  or bundle out. A value under 16 characters is refused (400), as masking it would hide ordinary words.
 - **Chats of one person are apart, but on one machine**: they share the devpod's memory, CPUs and disk, and each sees the names and
   arguments of the others' processes. So a value does not belong on a command line.
 - **Language servers are not shared between chats**, as each chat has files and a user of its own. One starts when a turn first
