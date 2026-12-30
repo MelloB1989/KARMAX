@@ -83,8 +83,7 @@ func newPod(t *testing.T, more ...string) *pod {
 	id := make([]byte, 4)
 	_, _ = rand.Read(id)
 	name := "devpod-test-" + hex.EncodeToString(id)
-	// Containers on it reach each other, whatever the host's default is.
-	must(t, "network", "create", "-o", "com.docker.network.bridge.enable_icc=true", name)
+	must(t, "network", "create", name)
 	t.Cleanup(func() { docker(t, "", "network", "rm", name) })
 
 	cert, both := certificate(t)
@@ -108,10 +107,12 @@ func newPod(t *testing.T, more ...string) *pod {
 		t.Fatalf("the stand-in servers: %q %s", line, errs.String())
 	}
 
-	args := append([]string{"run", "-d", "--rm", "--init", "--name", name, "--hostname", "devpod",
+	// The devpod is in the stand-in's network namespace: a devpods host lets no
+	// traffic through between two containers of a bridge.
+	args := append([]string{"run", "-d", "--rm", "--init", "--name", name,
 		"--user", "10001:10001", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ipc", "private", "--cgroupns", "private",
 		"--cpus", "1", "--memory", "2048m", "--memory-swap", "2048m", "--pids-limit", "1024", "--ulimit", "core=0",
-		"--network", name, "--log-driver", "none", "--tmpfs", "/run/devpod:rw,nosuid,nodev,noexec,size=16m,mode=0711,uid=10001,gid=10001"}, more...)
+		"--network", "container:" + name + "-servers", "--log-driver", "none", "--tmpfs", "/run/devpod:rw,nosuid,nodev,noexec,size=16m,mode=0711,uid=10001,gid=10001"}, more...)
 	start := time.Now()
 	must(t, append(args, "--entrypoint", "devpod-link", image, "serve")...)
 	t.Cleanup(func() { docker(t, "", "rm", "-f", name) })

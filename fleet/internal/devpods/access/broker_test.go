@@ -283,10 +283,15 @@ func TestWhatAnOfferMayBe(t *testing.T) {
 		{{Kind: "google", Name: "work"}},
 		{{Kind: "google", Set: map[string]string{"drive": "write"}}},
 		{{Kind: "google", Set: map[string]string{"gmail": "read"}}},
+		{{Kind: "google"}},
+		{{Kind: "google", Set: map[string]string{"drive": "read", "mail": "send"}}},
 	} {
 		is(t, checkOffer(bad), ErrBad)
 	}
-	if err := checkOffer([]devpods.Offered{{Kind: "github"}, {Kind: "aws", Name: "dev", Set: map[string]string{"region": "eu-west-1"}}, {Kind: "aws", Name: "prod", Ask: true}, {Kind: "google", Set: map[string]string{"drive": "read"}}}); err != nil {
+	if err := checkOffer([]devpods.Offered{{Kind: "github"}, {Kind: "aws", Name: "dev", Set: map[string]string{"region": "eu-west-1"}}, {Kind: "aws", Name: "prod", Ask: true}, {Kind: "google", Set: map[string]string{"drive": "read", "chat": "read", "calendar": "read", "mail": "read"}}}); err != nil {
+		t.Error(err)
+	}
+	if err := checkOffer([]devpods.Offered{{Kind: "google", Set: map[string]string{"calendar": "read"}}}); err != nil { // any one alone
 		t.Fatal(err)
 	}
 }

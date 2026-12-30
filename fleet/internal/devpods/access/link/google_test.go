@@ -23,10 +23,11 @@ func googleToken(v string, in time.Duration) devpods.Answer {
 
 func TestAccess(t *testing.T) {
 	w := program(t)
-	if err := w.Offer("a", "ann", []devpods.Offered{{Kind: "github"}, {Kind: "aws", Name: "prod", Ask: true}, google}); err != nil {
+	wide := devpods.Offered{Kind: devpods.Google, Set: map[string]string{"mail": "read", "calendar": "read", "drive": "read"}}
+	if err := w.Offer("a", "ann", []devpods.Offered{{Kind: "github"}, {Kind: "aws", Name: "prod", Ask: true}, wide}); err != nil {
 		t.Fatal(err)
 	}
-	want := "github\naws prod (asks)\ngoogle drive:read\n"
+	want := "github\naws prod (asks)\ngoogle drive:read calendar:read mail:read\n"
 	var out string
 	for range 500 { // the state is on its way to the devpod
 		if _, out, _ = run("", "devpod-link", "access"); out == want {
@@ -37,7 +38,7 @@ func TestAccess(t *testing.T) {
 	if out != want {
 		t.Fatalf("%q", out)
 	}
-	if code, out, _ := run("", "devpod-link", "access", "--json"); code != 0 || out != `["github","aws prod (asks)","google drive:read"]`+"\n" {
+	if code, out, _ := run("", "devpod-link", "access", "--json"); code != 0 || out != `["github","aws prod (asks)","google drive:read calendar:read mail:read"]`+"\n" {
 		t.Fatal(code, out)
 	}
 	select {

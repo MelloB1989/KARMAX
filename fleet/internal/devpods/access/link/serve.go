@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -273,9 +274,10 @@ func (s *server) once(left <-chan struct{}, k key, own bool) (line []byte, again
 	refuse := func(why string) []byte { return access.ReplyLine(0, access.Reply{Refuse: why}) }
 	all := key{"", k.kind, k.name}
 	s.mu.Lock()
-	own = own || s.single[all]
+	alone := s.single[all] || access.Kinds[k.kind].Own // never from another chat
+	own = own || alone
 	for _, at := range []key{k, all} {
-		if h := s.held[at]; h != nil && time.Now().Before(h.Until) && (at == k || !s.single[all]) {
+		if h := s.held[at]; h != nil && time.Now().Before(h.Until) && (at == k || !alone) {
 			defer s.mu.Unlock()
 			s.uses(h, k)
 			return access.ReplyLine(0, h.Reply), false
@@ -505,6 +507,8 @@ func (s *server) take(d access.Down) {
 		for k := range s.held {
 			if k.chat != "" && !slices.Contains(d.State.Chats, k.chat) {
 				s.forget(k) // that chat has ended
+			} else if s.outdated(k, d.State.Each) {
+				s.forget(k)
 			}
 		}
 		if err := s.writeConfig(d.State.Offer); err != nil {
@@ -523,6 +527,19 @@ func (s *server) take(d access.Down) {
 	d.Values.Wipe() // nobody waits for it any more
 }
 
+// outdated says that what is held for a chat was made for another offer than it
+// has now: narrower, wider or gone. It is so for a kind that is never shared
+// alone. A chat that is not in each has no offer yet, as after a reconnect: that
+// changes nothing. s.mu is held.
+func (s *server) outdated(k key, each map[string][]int) bool {
+	if _, told := each[k.chat]; !told || !access.Kinds[k.kind].Own {
+		return false
+	}
+	return !slices.ContainsFunc(s.offers[k.chat], func(o devpods.Offered) bool {
+		return o.Kind == k.kind && o.Name == k.name && maps.Equal(o.Set, s.held[k].Set)
+	})
+}
+
 // here is a time of fleetd's by this machine's clock. s.mu is held.
 func (s *server) here(t time.Time) time.Time {
 	if t.IsZero() || s.ahead == nil {
@@ -536,6 +553,7 @@ func (s *server) here(t time.Time) time.Time {
 func (s *server) keep(k key, f *flight, reply access.Reply) {
 	now := time.Now()
 	reply.Until = s.here(reply.Until)
+	reply.Own = reply.Own || access.Kinds[k.kind].Own
 	if most := now.Add(devpods.MostHeld); reply.Until.After(most) {
 		reply.Until = most
 	}
@@ -554,7 +572,7 @@ func (s *server) keep(k key, f *flight, reply access.Reply) {
 		reply.Values.Wipe()
 		return
 	}
-	f.reply = access.Reply{Values: access.Values{}, Until: reply.Until, Own: reply.Own}
+	f.reply = access.Reply{Values: access.Values{}, Until: reply.Until, Own: reply.Own, Set: reply.Set}
 	for name, v := range reply.Values {
 		f.reply.Values[name] = slices.Clone(v)
 	}

@@ -126,7 +126,7 @@ var chatID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,99}$`)
 // Open starts a chat, or takes one up. While nobody answers it goes on trying
 // until ctx ends, and never makes two chats of one start.
 func (c *Client) Open(ctx context.Context, o Options) (*Chat, error) {
-	h := &Chat{c: c, opt: o, id: o.Chat, offer: o.Access,
+	h := &Chat{c: c, opt: o, id: o.Chat, offer: cloneOffer(o.Access),
 		asks: map[string]context.CancelFunc{}, yes: map[thing]time.Time{}, confirm: make(gate, 1), saving: make(gate, 1)}
 	if o.Chat == "" {
 		in := map[string]any{"profile": o.Profile, "id": o.ID}

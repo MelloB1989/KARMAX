@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -479,11 +480,54 @@ func TestDevpodsGoogle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
-	_, err = googleKind([]string{"made-up-sign-in", "--json", "$HOME"})(t.Context(), devpods.Offered{Kind: devpods.Google})
-	if err == nil || !strings.Contains(err.Error(), "authorized_user") {
+	_, err = googleKind([]string{"made-up-sign-in", "--json", "$HOME"})(t.Context(), devpods.Offered{Kind: devpods.Google, Set: map[string]string{"drive": "read"}})
+	if err == nil || !strings.Contains(err.Error(), "is not complete") {
 		t.Errorf("%v", err)
 	}
 	if b, _ := os.ReadFile(said); string(b) != "--json $HOME\n" {
 		t.Errorf("the command was given %q", b)
+	}
+}
+
+func TestDevpodsGoogleAlso(t *testing.T) {
+	f := &podFleet{state: devpods.State{State: devpods.None}, out: make(chan string, 9)}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	defer srv.CloseClientConnections()
+	home := t.TempDir()
+	for k, v := range map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_STATE_HOME": home, "FLEETD_URL": srv.URL, "FLEET_TOKEN": "made-up",
+		"FLEET_NAME": "", "FLEET_AGENT": "", "FLEET_AGENT_KEY": "", "FLEET_SESSION": "", "CLAUDE_CODE_SESSION_ID": "", "FLEET_CONFIG": home + "/none.yaml"} {
+		t.Setenv(k, v)
+	}
+	for _, c := range []struct{ args, want string }{
+		{"--google-also mail", "needs --google"},
+		{"--google x --google-also photos", "none of chat, calendar and mail"},
+		{"--google x --google-also mail,send", "none of chat, calendar and mail"},
+	} {
+		if err := run("devpods", append([]string{"open"}, strings.Fields(c.args)...)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.args, err)
+		}
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = old; r.Close() }()
+	over := make(chan error, 1)
+	go func() {
+		over <- run("devpods", []string{"open", "--repo", "example/shop", "--no-github", "--no-aws", "--google", "made-up-sign-in", "--google-also", "calendar,mail"})
+	}()
+	fmt.Fprintln(w, "y") // to share it
+	fmt.Fprintln(w, "hello")
+	waitText(t, f.had, `PUT /access {"access":[{"kind":"google","set":{"calendar":"read","drive":"read","mail":"read"}}]}`)
+	fmt.Fprintln(w, "/quit")
+	if err := <-over; err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if got := shared([]devpods.Offered{{Kind: devpods.Google, Set: map[string]string{"mail": "read", "drive": "read"}}}); !slices.Equal(got, []string{"google drive:read mail:read"}) {
+		t.Errorf("what the person agrees to: %v", got)
 	}
 }

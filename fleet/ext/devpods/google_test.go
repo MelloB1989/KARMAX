@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,12 +58,16 @@ func grants(scope string) func(http.ResponseWriter, *http.Request) {
 	}
 }
 
+// asked is the scope of the last request to the made-up token endpoint.
+var asked string
+
 func trades(t *testing.T) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != madeUpRefresh ||
 			r.Form.Get("client_secret") != madeUpSecret || r.Form.Get("client_id") != "made-up.apps.example.com" {
 			t.Errorf("the token endpoint got %d fields that are not the file's", len(r.Form))
 		}
+		asked = r.Form.Get("scope")
 		w.Write([]byte(`{"access_token":"made-up-access","expires_in":3599,"token_type":"Bearer"}`))
 	}
 }
@@ -98,14 +103,75 @@ func TestGoogleAsGwsSignsIn(t *testing.T) {
 	}
 }
 
+func TestGoogleServices(t *testing.T) {
+	const mail, events, calendars = "https://www.googleapis.com/auth/gmail.messages.readonly", "https://www.googleapis.com/auth/calendar.events.readonly",
+		"https://www.googleapis.com/auth/calendar.calendarlist.readonly"
+	if got := GoogleScopes(map[string]string{"mail": "read", "drive": "read"}); !slices.Equal(got, []string{readDrive, mail}) {
+		t.Error(got)
+	}
+	if got := GoogleScopes(map[string]string{"drive": "read", "photos": "read"}); got != nil {
+		t.Error("a service that is not in the table:", got)
+	}
+	for _, s := range GoogleServices {
+		for _, scope := range s.Scopes {
+			if !strings.HasPrefix(scope, "https://www.googleapis.com/auth/") || !strings.HasSuffix(scope, ".readonly") {
+				t.Errorf("%s: %s does not only read", s.Key, scope)
+			}
+		}
+	}
+	all := GoogleScopes(map[string]string{"drive": "read", "chat": "read", "calendar": "read", "mail": "read"})
+	wide := Offered{Kind: Google, Set: map[string]string{"drive": "read", "chat": "read", "calendar": "read", "mail": "read"}}
+	madeUpGoogle(t, trades(t), grants("openid "+strings.Join(all, " ")))
+	if a, err := GoogleFrom(signIn)(t.Context(), wide); err != nil || a.Values["token"] != "made-up-access" || a.Opens != nil || asked != strings.Join(all, " ") {
+		t.Fatal(a.Values, a.Opens, err, asked)
+	}
+
+	// Calendar alone: the token is asked for with its scopes alone.
+	madeUpGoogle(t, trades(t), grants(events+" "+calendars))
+	calendar := Offered{Kind: Google, Set: map[string]string{"calendar": "read"}}
+	if a, err := GoogleFrom(signIn)(t.Context(), calendar); err != nil || a.Opens != nil || asked != events+" "+calendars {
+		t.Fatal(a.Opens, err, asked)
+	}
+	// Wider than asked: nothing, with an error that a client can tell apart.
+	madeUpGoogle(t, trades(t), grants(events+" "+calendars+" "+mail))
+	var wider *GoogleTooWide
+	if a, err := GoogleFrom(signIn)(t.Context(), calendar); !errors.As(err, &wider) || !slices.Equal(wider.More, []string{mail}) || a.Values != nil {
+		t.Fatal(a.Values, err)
+	}
+	// The person did not tick chat, nor the list of calendars: the rest, and which it is.
+	madeUpGoogle(t, trades(t), grants(readDrive+" "+events+" "+mail))
+	if a, err := GoogleFrom(signIn)(t.Context(), wide); err != nil || a.Values["token"] != "made-up-access" || !slices.Equal(a.Opens, []string{"drive", "mail"}) {
+		t.Fatal(a.Opens, err)
+	}
+	madeUpGoogle(t, trades(t), grants(events))
+	if _, err := GoogleFrom(signIn)(t.Context(), calendar); err == nil || !strings.Contains(err.Error(), "all that is needed to read Google Calendar:") {
+		t.Error(err)
+	}
+	// What a client limits itself to.
+	if _, err := GoogleFrom(signIn, readDrive)(t.Context(), calendar); err == nil || !strings.Contains(err.Error(), "does not give") {
+		t.Error(err)
+	}
+	if _, err := GoogleFrom(signIn)(t.Context(), Offered{Kind: Google}); err == nil {
+		t.Error("an offer of nothing")
+	}
+	// Google's own word for a scope that the sign-in does not hold.
+	madeUpGoogle(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		w.Write([]byte(`{"error":"invalid_scope","error_description":"made-up-secret-0123456789"}`))
+	}, grants(readDrive))
+	if _, err := GoogleFrom(signIn)(t.Context(), wide); err == nil || !strings.Contains(err.Error(), "does not allow what this chat is offered") || leaks(err) {
+		t.Error(err)
+	}
+}
+
 func TestGoogleRefuses(t *testing.T) {
 	for _, c := range []struct {
 		name, scope, want string
 	}{
-		{"more scopes", readDrive + " https://www.googleapis.com/auth/drive", "opens more than drive (https://www.googleapis.com/auth/drive)"},
-		{"gmail beside", "openid " + readDrive + " https://mail.google.com/", "opens more than drive"},
-		{"no drive", "openid email profile", "does not open drive at all"},
-		{"nothing", "", "does not open drive at all"},
+		{"more scopes", readDrive + " https://www.googleapis.com/auth/drive", "more access than this chat is offered"},
+		{"gmail beside", "openid " + readDrive + " https://mail.google.com/", "more access than this chat is offered"},
+		{"no drive", "openid email profile", "all that is needed to read Google Drive:"},
+		{"nothing", "", "all that is needed to read Google Drive:"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			madeUpGoogle(t, trades(t), grants(c.scope))
@@ -211,7 +277,7 @@ func TestGoogleLogin(t *testing.T) {
 		``,
 	} {
 		_, err := GoogleFrom(func(context.Context) ([]byte, error) { given = []byte(file); return given, nil }, readDrive)(t.Context(), driveOffer)
-		if err == nil || !strings.Contains(err.Error(), "authorized_user") || leaks(err) {
+		if err == nil || !strings.Contains(err.Error(), "is not complete") || leaks(err) {
 			t.Errorf("%q: %v", file, err)
 		}
 	}
