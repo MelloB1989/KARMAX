@@ -10,9 +10,17 @@ import (
 
 // tcpOwner finds in a table of /proc/net/tcp or tcp6 the account that holds
 // the end at remote of the connection from local.
+// A table that lists no socket with an inode at all (WSL1 lists every one
+// with 0) says nothing of whose they are: ErrNoOwner. Anywhere else, a
+// connection whose end is not listed with an inode (not taken yet, or closed
+// already) is ErrNotYet, which is never proof.
 func tcpOwner(table string, local, remote netip.AddrPort) (int, error) {
+	inodes := false
 	for line := range strings.Lines(table) {
 		f := strings.Fields(line)
+		if len(f) >= 10 && strings.HasSuffix(f[0], ":") && f[9] != "0" { // a row, not the head
+			inodes = true
+		}
 		if len(f) < 10 || f[3] != "01" { // established
 			continue
 		}
@@ -22,10 +30,13 @@ func tcpOwner(table string, local, remote netip.AddrPort) (int, error) {
 		if a, ok := procAddr(f[2]); !ok || a != local {
 			continue
 		}
-		if f[9] == "0" { // no inode: not accepted, and its uid 0 is not root
-			return 0, ErrNotYet
+		if f[9] == "0" { // no inode: not accepted, or closed, and its uid 0 is not root
+			continue
 		}
 		return strconv.Atoi(f[7])
+	}
+	if !inodes {
+		return 0, ErrNoOwner
 	}
 	return 0, ErrNotYet
 }

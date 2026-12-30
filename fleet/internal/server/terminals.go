@@ -136,8 +136,8 @@ func mayTerminal(r *http.Request, ops Ops) error {
 	switch err := localProof(r); {
 	case err == nil:
 		return nil
-	case (errors.Is(err, sockowner.ErrNoOwner) || errors.Is(err, sockowner.ErrNotYet)) && set == nil:
-		return nil // as before: this system does not say whose a connection is (WSL1 lists none)
+	case errors.Is(err, sockowner.ErrNoOwner) && set == nil:
+		return nil // as before: this system does not say whose a connection is (WSL1 lists none). ErrNotYet never is proof
 	default:
 		return forbidden{err}
 	}
@@ -165,8 +165,10 @@ func localProof(r *http.Request) error {
 	}
 	uid, err := ownerOfConn(ta.AddrPort(), remote)
 	switch {
-	case errors.Is(err, sockowner.ErrNoOwner), errors.Is(err, sockowner.ErrNotYet):
+	case errors.Is(err, sockowner.ErrNoOwner):
 		return fmt.Errorf("this system does not say whose the connection is: %w", err)
+	case errors.Is(err, sockowner.ErrNotYet): // gone already, or not listed: never proof
+		return fmt.Errorf("the system lists no program at the other end of the connection (gone already?): %w", err)
 	case err != nil:
 		return fmt.Errorf("cannot tell whose the connection is: %v", err)
 	case uid != 0 && uid != ownUID():
