@@ -438,7 +438,8 @@ for d in git/*.diff; do [ -e "$d" ] && cat "$d"; done; :`
 func TestDockerAttackNothingStays(t *testing.T) {
 	eachKind(t, func(t *testing.T, r *attackRig, k dockerKind) {
 		a1, a2, _ := r.people()
-		defer r.client(a2, "ann", k, false)()
+		stop2 := sync.OnceFunc(r.client(a2, "ann", k, false))
+		defer stop2()
 		stop := r.client(a1, "ann", k, true)
 		r.handOver(a1, k)
 		// What a1 itself kept is its own (DEVPODS.md): it goes when the chat ends.
@@ -458,6 +459,7 @@ func TestDockerAttackNothingStays(t *testing.T) {
 			}
 			r.as(a1, k.use)
 			stop()
+			stop2() // while ann is there in any chat, nothing is wiped
 			time.Sleep(api.WipeAfter + 30*time.Second)
 			closed(t, "10 minutes after the last client left", r.root("ann", probe, true), before, r.value)
 		})
