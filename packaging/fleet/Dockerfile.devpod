@@ -78,10 +78,13 @@ RUN set -eux; \
 # devpod-link holds the values. Each chat is a user of its own (fleetd gives out
 # the numbers), with its home in /work: no chat can read or stop another, become
 # devpod-link or become root, as no file here gives another user's rights.
+# /work/.env is empty and root's: gws loads the first .env in its folder or
+# above it, and no chat may put one there for another.
 RUN set -eux; \
     groupadd -g 10001 devpod-link; useradd -u 10001 -g 10001 -M -d /nonexistent -s /usr/sbin/nologin devpod-link; \
     for n in $(seq 10101 10299); do echo "chat$n:x:$n:$n::/work:/bin/bash" >> /etc/passwd; echo "chat$n:x:$n:" >> /etc/group; done; \
     install -d -m 1777 /work; \
+    install -m 0444 /dev/null /work/.env; \
     find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 COPY --from=build /out/ /usr/local/bin/
 COPY packaging/fleet/devpod/git /usr/local/bin/git

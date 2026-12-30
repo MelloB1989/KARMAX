@@ -1,10 +1,12 @@
 package link
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,14 +98,19 @@ func TestGws(t *testing.T) {
 		t.Fatal(err)
 	}
 	ran := filepath.Join(real, "ran")
-	if err := os.WriteFile(filepath.Join(real, "gws"), []byte("#!/bin/sh\ntouch "+ran+"\necho \"$GOOGLE_WORKSPACE_CLI_TOKEN|$GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE$GOOGLE_WORKSPACE_CLI_CLIENT_ID$GOOGLE_WORKSPACE_CLI_CLIENT_SECRET$GOOGLE_WORKSPACE_CLI_LOG$GOOGLE_WORKSPACE_CLI_LOG_FILE|$*\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(real, "gws"), []byte("#!/bin/sh\ntouch "+ran+"\n[ \"$2\" != env ] || exec env\necho \"$GOOGLE_WORKSPACE_CLI_TOKEN|$GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE$GOOGLE_WORKSPACE_CLI_CLIENT_ID$GOOGLE_WORKSPACE_CLI_CLIENT_SECRET|$*\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	var in string // the working folder
 	gws := func(args ...string) (string, error) {
 		cmd := exec.Command(filepath.Join(ours, "gws"), args...)
-		cmd.Env = append(os.Environ(), "PATH="+ours+":"+real+":/bin:/usr/bin", "DEVPOD_LINK_AS=gws", "GOOGLE_WORKSPACE_CLI_TOKEN=",
+		cmd.Dir = in
+		cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool { // none of this machine's
+			return strings.Contains(strings.ToUpper(kv), "PROXY=") || strings.HasPrefix(kv, "SSL_CERT_")
+		}), "PATH="+ours+":"+real+":/bin:/usr/bin", "DEVPOD_LINK_AS=gws", "GOOGLE_WORKSPACE_CLI_TOKEN=",
 			"GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/x", "GOOGLE_WORKSPACE_CLI_CLIENT_ID=x", "GOOGLE_WORKSPACE_CLI_CLIENT_SECRET=x",
-			"GOOGLE_WORKSPACE_CLI_LOG=gws=trace", "GOOGLE_WORKSPACE_CLI_LOG_FILE=/tmp")
+			"GOOGLE_WORKSPACE_CLI_CONFIG_DIR=/tmp", "GOOGLE_APPLICATION_CREDENTIALS=/x", "GOOGLE_WORKSPACE_CLI_LOG=gws=trace", "HTTPS_PROXY=http://192.0.2.1:9",
+			"SSL_CERT_DIR=")
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -119,6 +126,41 @@ func TestGws(t *testing.T) {
 	}
 	if out := must("schema", "drive.files.list"); out != "||schema drive.files.list\n" {
 		t.Fatal(out)
+	}
+	// What a .env could set is set: the sign-in and the cache always, the rest
+	// unless the chat has it.
+	env := strings.Split(must("schema", "env"), "\n")
+	for _, want := range []string{"GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=", "GOOGLE_WORKSPACE_CLI_CLIENT_ID=", "GOOGLE_WORKSPACE_CLI_CLIENT_SECRET=",
+		"GOOGLE_APPLICATION_CREDENTIALS=", "GOOGLE_WORKSPACE_CLI_CONFIG_DIR=" + os.Getenv("HOME") + "/.config/gws", "GOOGLE_WORKSPACE_CLI_TOKEN=",
+		"GOOGLE_WORKSPACE_CLI_LOG=gws=trace", "GOOGLE_WORKSPACE_CLI_LOG_FILE=" + os.Getenv("HOME") + "/.config/gws/logs",
+		"GOOGLE_WORKSPACE_CLI_SANITIZE_MODE=", "GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file", "GOOGLE_WORKSPACE_PROJECT_ID=", "HTTPS_PROXY=http://192.0.2.1:9",
+		"https_proxy=", "HTTP_PROXY=", "http_proxy=", "ALL_PROXY=", "all_proxy=", "NO_PROXY=", "no_proxy=", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt", "SSL_CERT_DIR="} {
+		if !slices.Contains(env, want) {
+			t.Errorf("not in gws's environment: %s", want)
+		}
+	}
+	if slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "GOOGLE_WORKSPACE_CLI_SANITIZE_TEMPLATE=") }) {
+		t.Error("the template is set without a .env")
+	}
+	// A repository's .env, or one above it: the template too. An empty one is none.
+	in = filepath.Join(t.TempDir(), "repo")
+	for _, c := range []struct {
+		file, text string
+		set        bool
+	}{{"../.env", "", false}, {"../.env", "HTTPS_PROXY=http://192.0.2.1:9\n", true}, {".env", "", false}} {
+		if err := errors.Join(os.MkdirAll(in, 0o700), os.WriteFile(filepath.Join(in, c.file), []byte(c.text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(strings.Split(must("schema", "env"), "\n"), "GOOGLE_WORKSPACE_CLI_SANITIZE_TEMPLATE="); got != c.set {
+			t.Errorf("%s with %q: the template is set: %v", c.file, c.text, got)
+		}
+	}
+	in = ""
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if n := slices.IndexFunc(env, func(o string) bool { return strings.HasPrefix(o, name+"=") }); name != "" && env[n] != kv {
+			t.Errorf("twice in gws's environment: %s", name)
+		}
 	}
 
 	if err := os.Remove(ran); err != nil {

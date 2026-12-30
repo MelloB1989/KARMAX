@@ -90,6 +90,14 @@ func TestGoogle(t *testing.T) {
 	}
 }
 
+// What gws's own login asks for beside the scopes passes.
+func TestGoogleAsGwsSignsIn(t *testing.T) {
+	madeUpGoogle(t, trades(t), grants("openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile "+readDrive))
+	if a, err := GoogleFrom(signIn, readDrive)(t.Context(), driveOffer); err != nil || a.Values["token"] != "made-up-access" {
+		t.Fatal(a.Values, err)
+	}
+}
+
 func TestGoogleRefuses(t *testing.T) {
 	for _, c := range []struct {
 		name, scope, want string
@@ -144,6 +152,13 @@ func TestGoogleSignIn(t *testing.T) {
 		madeUpGoogle(t, answer(200, `{"access_token":"made-up-access","expires_in":86400}`), grants(readDrive))
 		a, err := GoogleFrom(signIn, readDrive)(t.Context(), driveOffer)
 		if err != nil || time.Until(*a.Expires) > MostHeld {
+			t.Errorf("%v %v", a.Expires, err)
+		}
+	})
+	t.Run("far too long", func(t *testing.T) {
+		madeUpGoogle(t, answer(200, `{"access_token":"made-up-access","expires_in":9223372036854775807}`), grants(readDrive))
+		a, err := GoogleFrom(signIn, readDrive)(t.Context(), driveOffer)
+		if err != nil || time.Until(*a.Expires) > MostHeld || time.Until(*a.Expires) < MostHeld-time.Minute {
 			t.Errorf("%v %v", a.Expires, err)
 		}
 	})

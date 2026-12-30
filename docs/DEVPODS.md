@@ -58,8 +58,11 @@ docker run -d --rm --init --name <name> --hostname devpod --user 10001:10001 --c
   `/run/devpod/chats/<user>` before anything of the chat runs, and empties the file when the chat has ended. serve knows by the
   kernel which user asks, and so which chat: no file, no access.
 - git, gh and gws ask `devpod-link` for the token, and aws for its profiles, without any set-up in the chat. `gws auth` is
-  refused: the person signs in to Google on their own computer. gws keeps its cache of Google's API descriptions in the chat's
-  home, without a token, and writes no log: the devpod takes its settings for a log and a sign-in away.
+  refused by the wrapper: the person signs in to Google on their own computer. Run directly, `/usr/bin/gws auth` has nothing of
+  the person's. gws keeps its cache of Google's API descriptions and its log in the chat's home, without a token. gws loads the
+  first `.env` in its folder or above it, which a repository may bring: the wrapper sets everything that gws reads about where
+  the token goes (proxies, certificates, its folder, its sign-in, Model Armor), so a `.env` changes none of it; what the chat
+  set itself stays, but for the sign-in. `/work/.env` is empty and root's.
 - `devpod-link access` (`--json`: a list) says what the person offers this chat, a line each, names only: `github`,
   `aws dev`, `aws prod (asks)`, `google drive:read`, or `none` when nothing is offered or no client is connected. It asks
   nobody. The brief of a chat has the model run it at the start.
