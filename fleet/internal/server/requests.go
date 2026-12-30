@@ -312,6 +312,10 @@ func askable(r ledger.Request, people []ledger.RequestPerson) []ledger.RequestPe
 	return slices.DeleteFunc(people, func(p ledger.RequestPerson) bool { return excepted(r, p.Login, p.Email) })
 }
 
+// repoTopic is the topic of a lead's request that names none, before the project's repo: contacts are asked
+// about a repo with ask_about: [code:<repo>].
+const repoTopic = "code:"
+
 // lineOf are the contacts whom a request to one of them goes to, in order: those of its role, their backup, and who
 // else is asked about its topic or kind.
 func lineOf(l []ledger.Contact, role, topic, kind string) (out []ledger.Contact) {
@@ -1806,6 +1810,26 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err != nil {
 			return nil, err
 		}
+		filled := ""
+		if _, is := leadOf(r); is && !toAdmins && strings.TrimSpace(in.Topic) == "" {
+			// A lead that names no topic asks about its project's code: those who are asked about the repo come
+			// first, before the operators. An explicit topic always wins; a project without a repo stays as it was.
+			p, err := q.db().Project(in.Project)
+			if err != nil && !errors.Is(err, ledger.ErrNoProject) {
+				return nil, err
+			}
+			if err == nil && strings.TrimSpace(p.Repo) != "" {
+				people, err := q.db().ProjectPeople(in.Project)
+				if err != nil {
+					return nil, err
+				}
+				role := strings.ToLower(strings.TrimSpace(in.To))
+				if slices.ContainsFunc(people.Contacts, func(c ledger.Contact) bool { return c.Role == role }) { // a role, not a person
+					filled = repoTopic + strings.TrimSpace(p.Repo)
+					in.Topic = filled
+				}
+			}
+		}
 		x, added, err := q.Add(in, asker)
 		if err != nil {
 			return nil, err
@@ -1819,6 +1843,9 @@ func requestRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			return nil, err
 		}
 		out.Existing = !added
+		if filled != "" {
+			out.Note = fmt.Sprintf("no --topic: it is about %s, the project's repo, so who is asked about it comes first (--topic says otherwise)", filled)
+		}
 		if toAdmins {
 			out.Note = "this fleet has no orchestrator: it is a request to the admins, and their answer comes to you as a message"
 			if len(q.Clock.Operators) > 0 {

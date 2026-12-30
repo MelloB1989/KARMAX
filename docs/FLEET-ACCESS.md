@@ -597,7 +597,9 @@ what is `urgent` passes a person's quiet hours, and an `approval` for whoever le
 Who is no contact any more reads and answers nothing of the project's.
 
 fleetd asks the first contact of the role; after `next_after` the next one: of the same role, its `_backup`, then whoever is asked about the
-topic or the kind; after `operators_after` every operator. Somebody who has no way into the
+topic or the kind; after `operators_after` every operator. A lead's request without a `topic` is about the project's repo:
+its topic is `code:<repo>`, so whoever has it in `ask_about` comes first among the role, and the lead's answer says so. An
+explicit `topic` always wins; a project without a repo asks as before. Somebody who has no way into the
 fleet, nor a chat, is passed over at once, and whoever asked is told; so they are when there is no operator to ask. Whoever is in `except` (logins or emails) is never asked, at no step: who may not decide
 it, as the author of a change its approval. With nobody else to ask, the request is refused. A deadline before anybody is
 asked is refused. At night the clock stands still, and no request goes to a chat, but for `urgent` ones: keep `urgent` for
