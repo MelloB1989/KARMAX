@@ -35,6 +35,9 @@ func (d *failing) Run(_ context.Context, argv []string, stdin io.Reader) ([]byte
 	if strings.Contains(all, "network inspect -f") {
 		return []byte("devpods0 false"), nil
 	}
+	if strings.Contains(all, "cat /run/devpod/account") {
+		return []byte("a1"), nil
+	}
 	return nil, nil
 }
 

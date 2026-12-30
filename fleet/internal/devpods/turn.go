@@ -57,6 +57,13 @@ func (m *Manager) Start(ctx context.Context, t agentchat.Turn) error {
 			return agentchat.ErrUnready
 		case 44:
 			return errors.Join(agentchat.ErrUnready, agentchat.ErrNoSession)
+		case 45: // it has no login
+			m.mu.Lock()
+			p, _ := m.room(t.Chat)
+			m.mu.Unlock()
+			if p != nil {
+				_, _ = m.startedAnew(ctx, p)
+			}
 		}
 	}
 	return err

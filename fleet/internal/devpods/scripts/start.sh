@@ -8,6 +8,7 @@ cat > prompt.part
 [ "$(wc -c < prompt.part)" -eq "$size" ] || { echo "the prompt came in part" >&2; exit 1; }
 [ ! -e "$t.started" ] || exit 0
 mv prompt.part "$t.in"
+devpod-link login get > /dev/null || exit 45
 set -- -p --output-format stream-json --verbose --include-partial-messages --tools "$tools" --permission-mode bypassPermissions \
   --disallowedTools AskUserQuestion,EnterPlanMode --setting-sources project --strict-mcp-config --mcp-config '{"mcpServers":{"fleet":{"command":"devpod-link","args":["mcp"]}}}' \
   --session-id "$new" --append-system-prompt-file "$HOME/.devpod/brief.md"

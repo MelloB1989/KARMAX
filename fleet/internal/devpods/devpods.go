@@ -118,7 +118,8 @@ type pod struct {
 	busy        bool // it is made, given another login or destroyed now
 	stop        context.CancelFunc
 	chats       map[string]*room
-	user        int // the last number given to a chat
+	user        int  // the last number given to a chat
+	anew        bool // its container was started anew: it runs without its login, its values and its masks
 
 	hasOwn bool // its person's own token was put into it
 	renew  bool // that token is another one now
@@ -177,7 +178,7 @@ func (m *Manager) Need(chat, owner string, now time.Time) (ready bool) {
 		p.chats[chat] = &room{chat: chat}
 		return false
 	}
-	if p.state != devpods.Running || p.busy || p.account == "" { // without an account it waits for another's login
+	if p.state != devpods.Running || p.busy || p.anew || p.account == "" { // without an account it waits for another's login
 		return false
 	}
 	if m.limited[p.account].After(now) { // another account's login for the next turns: those that run end on the old one
@@ -328,6 +329,17 @@ func (m *Manager) step(ctx context.Context, now time.Time) {
 				m.do(p, func() { _ = m.destroy(ctx, p) })
 			}
 			continue // what is on its way out keeps nobody waiting
+		}
+		if p.anew {
+			if p.still() && !now.Before(p.next) {
+				m.Log("devpod of %s: its container was started anew: it is destroyed", p.owner)
+				for chat := range p.chats {
+					m.why[chat] = "its devpod's machine or container was started anew"
+				}
+				p.next = now.Add(syncEvery) // when its machine does not answer
+				m.do(p, func() { _ = m.destroy(ctx, p) })
+			}
+			continue
 		}
 		m.rooms(ctx, p, dead, now)
 		m.mind(ctx, p, own, now)
@@ -582,6 +594,9 @@ func (m *Manager) login(ctx context.Context, owner, account string) error {
 func (m *Manager) relogin(ctx context.Context, p *pod, account string) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+	if anew, _ := m.startedAnew(ctx, p); anew {
+		return // a mark now would hide it
+	}
 	err := m.mark(ctx, p.owner, account) // first: adopt gives a devpod the login of the account it is marked with
 	if err == nil {
 		err = m.login(ctx, p.owner, account)
@@ -600,6 +615,22 @@ func (m *Manager) relogin(ctx context.Context, p *pod, account string) {
 	}
 }
 
+// startedAnew says that a devpod's container was stopped and started again since
+// it was made: its mark was in memory, and went with the login and all that
+// devpod-link had. The next step destroys such a one.
+func (m *Manager) startedAnew(ctx context.Context, p *pod) (bool, error) {
+	account, err := m.marked(ctx, p.owner)
+	if err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if account == "" && p.state == devpods.Running { // one that is being made has no mark yet
+		p.anew = true
+	}
+	return p.anew, nil
+}
+
 // link keeps the broker's pipe to a devpod while there is one.
 func (m *Manager) link(ctx context.Context, p *pod) {
 	ctx, stop := context.WithCancel(context.WithoutCancel(ctx))
@@ -610,7 +641,23 @@ func (m *Manager) link(ctx context.Context, p *pod) {
 	p.stop = stop
 	m.mu.Unlock()
 	go func() {
-		for ctx.Err() == nil {
+		for first := true; ctx.Err() == nil; first = false {
+			if !first { // the pipe broke: perhaps with the container
+				anew, err := m.startedAnew(ctx, p)
+				if anew {
+					return
+				}
+				if err != nil {
+					if ctx.Err() == nil {
+						m.Log("devpod of %s: its link: %v", p.owner, err)
+					}
+					select {
+					case <-ctx.Done():
+					case <-time.After(2 * time.Second):
+					}
+					continue
+				}
+			}
 			in, toPod := io.Pipe()
 			fromPod, out := io.Pipe()
 			lctx, cancel := context.WithCancel(ctx)
