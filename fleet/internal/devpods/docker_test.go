@@ -63,7 +63,7 @@ func newPodRig(t *testing.T, rooms ...accounts.Account) *podRig {
 	}
 	docker := []string{"docker"}
 	ctx := context.Background()
-	fake := "devpods-test:" + strings.ToLower(t.Name())
+	fake := "devpods-test:" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))
 	file := "FROM " + image + "\nUSER 0\nCOPY --chmod=755 claude /usr/local/bin/claude.new\nRUN rm -f /usr/local/bin/claude && mv /usr/local/bin/claude.new /usr/local/bin/claude\nUSER 10001:10001\n"
 	dir := t.TempDir()
 	for n, s := range map[string]string{"Dockerfile": file, "claude": fakeClaude} {
