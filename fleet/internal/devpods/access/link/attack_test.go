@@ -514,15 +514,12 @@ func (p *pieces) Read(b []byte) (int, error) {
 // bufio.Scanner moves the start of a line that is not whole yet to the front
 // of its buffer when more than half of it was read: the bytes at the old place
 // stay, and are cleared only when the pipe ends. So after a long pipe, a value
-// that came in two reads is still in serve's memory after the wipe. Fault F1
-// in the report; the test shows it with DEVPODS_ATTACK_FAULTS=1. The control
-// looks while the line is not whole yet, so the value must be there.
+// that came in two reads was still in serve's memory after the wipe (fault
+// F1). The control looks while the line is not whole yet, so the value must be
+// there.
 func TestAttackAttachKeepsNoPieceOfAValue(t *testing.T) {
 	for _, control := range []bool{false, true} {
 		t.Run(fmt.Sprintf("control=%v", control), func(t *testing.T) {
-			if !control && os.Getenv("DEVPODS_ATTACK_FAULTS") == "" {
-				t.Skip("fault F1 (report): set DEVPODS_ATTACK_FAULTS=1 to see it")
-			}
 			s := newServer(t.TempDir(), "/usr/local/bin/devpod-link")
 			pipe, fleetd := net.Pipe()
 			go func() { _, _ = io.Copy(io.Discard, fleetd) }()
@@ -558,6 +555,39 @@ func TestAttackAttachKeepsNoPieceOfAValue(t *testing.T) {
 			<-done
 			if stale {
 				t.Fatal("a piece of the value is still in serve's buffer after its line was wiped")
+			}
+		})
+	}
+}
+
+// A line that is too long ends the pipe, and nothing of it stays in the
+// buffer. The control looks before the pipe ends.
+func TestAttackAttachKeepsNothingOfALineTooLong(t *testing.T) {
+	for _, control := range []bool{false, true} {
+		t.Run(fmt.Sprintf("control=%v", control), func(t *testing.T) {
+			s := newServer(t.TempDir(), "/usr/local/bin/devpod-link")
+			pipe, fleetd := net.Pipe()
+			go func() { _, _ = io.Copy(io.Discard, fleetd) }()
+			p := &pieces{next: make(chan []byte), waiting: make(chan struct{})}
+			done := make(chan struct{})
+			go func() { s.attach(pipe, p); close(done) }()
+			long := `{"id":7,"values":{"token":"` + planted + strings.Repeat("x", access.MostLine)
+			<-p.waiting
+			p.next <- []byte(long[:access.MostLine/2])
+			<-p.waiting
+			if control {
+				there := found(string(p.buf))
+				close(p.next)
+				<-done
+				if !there {
+					t.Fatal("CONTROL FAILED: the start of the line is not in the buffer")
+				}
+				return
+			}
+			p.next <- []byte(long[access.MostLine/2:])
+			<-done
+			if found(string(p.buf)) {
+				t.Fatal("a piece of the value is still in serve's buffer after a line that is too long")
 			}
 		})
 	}
