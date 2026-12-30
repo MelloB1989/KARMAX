@@ -28,6 +28,8 @@ import (
 )
 
 const devpodsUse = `usage: fleetctl devpods open [--repo R] [--resume [ID]] [--profile P] [--aws PROFILE]… [--no-aws] [--no-github]
+                             [--google COMMAND]   COMMAND prints an authorized_user file: Google Drive, to read
+                             [--google-also chat,calendar,mail]   with --google: these too, to read
        fleetctl devpods ls [--json]
        fleetctl devpods end ID       your chat
        fleetctl devpods end LOGIN    a person's devpod, for admins`
@@ -120,7 +122,7 @@ var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~:/@-]{0,199}$`)
 const askWhich = "?"
 
 func devpodsOpen(args []string) error {
-	var repo, resume, profile string
+	var repo, resume, profile, google, googleAlso string
 	var aws repeated
 	var noAWS, noGitHub bool
 	args = slices.Clone(args)
@@ -136,6 +138,8 @@ func devpodsOpen(args []string) error {
 		fs.Var(&aws, "aws", "")
 		fs.BoolVar(&noAWS, "no-aws", false, "")
 		fs.BoolVar(&noGitHub, "no-github", false, "")
+		fs.StringVar(&google, "google", "", "")
+		fs.StringVar(&googleAlso, "google-also", "", "")
 	})
 	switch {
 	case err != nil:
@@ -148,6 +152,17 @@ func devpodsOpen(args []string) error {
 		return errors.New("--repo is for a new chat: say it in the one you resume")
 	case repo != "" && !repoName.MatchString(repo):
 		return fmt.Errorf("%q is no repository", repo)
+	case google != "" && len(strings.Fields(google)) == 0:
+		return errors.New("--google: which command?")
+	case googleAlso != "" && google == "":
+		return errors.New("--google-also needs --google")
+	}
+	set := map[string]string{"drive": "read"}
+	for _, key := range strings.FieldsFunc(googleAlso, func(r rune) bool { return r == ',' || r == ' ' }) {
+		set[key] = "read"
+	}
+	if devpods.GoogleScopes(set) == nil {
+		return fmt.Errorf("--google-also: %q has a service that is none of chat, calendar and mail", googleAlso)
 	}
 	c, err := newClient()
 	if err != nil {
@@ -160,6 +175,10 @@ func devpodsOpen(args []string) error {
 	t := &podTerm{c: devpodsClient(c), in: bufio.NewReader(os.Stdin), out: os.Stdout, dir: dir}
 	t.opt = devpods.Options{Chat: resume, Profile: profile, Dir: filepath.Join(dir, "devpods"),
 		Access: toShare(!noGitHub, !noAWS, aws), Confirm: t.confirm}
+	if google != "" {
+		t.opt.Access = append(t.opt.Access, devpods.Offered{Kind: devpods.Google, Set: set})
+		t.opt.Kinds = map[string]devpods.Kind{devpods.Google: googleKind(strings.Fields(google))}
+	}
 	if resume == askWhich {
 		if t.opt.Chat, err = t.which(context.Background()); err != nil {
 			return err
@@ -198,6 +217,15 @@ func toShare(github, aws bool, profiles []string) []devpods.Offered {
 		share = append(share, o)
 	}
 	return share
+}
+
+// googleKind gives a token for the services offered, to read, from the
+// authorized_user file that command prints. The command is run as it is,
+// without a shell.
+func googleKind(command []string) devpods.Kind {
+	return devpods.GoogleFrom(func(ctx context.Context) ([]byte, error) {
+		return devpods.Run(ctx, command[0], command[1:]...)
+	})
 }
 
 // podTerm is a plain chat with a devpod in a terminal: a line is a message.
@@ -263,7 +291,15 @@ const agreedFile = "devpods.json"
 
 func shared(access []devpods.Offered) (names []string) {
 	for _, o := range access {
-		names = append(names, strings.TrimSpace(o.Kind+" "+o.Name))
+		name := strings.TrimSpace(o.Kind + " " + o.Name)
+		if o.Kind == devpods.Google { // each service is a yes of its own
+			for _, sv := range devpods.GoogleServices {
+				if v, ok := o.Set[sv.Key]; ok {
+					name += " " + sv.Key + ":" + v
+				}
+			}
+		}
+		names = append(names, name)
 	}
 	return names
 }
@@ -296,7 +332,7 @@ func (t *podTerm) agree() error {
 	fmt.Fprintf(t.out, `This chat may ask this machine for: %s.
 It gets a value when a command needs it, for an hour at the most; an AWS profile only after your yes here.
 The values are in your own container, which all of your chats share and which goes with the last one. What Claude runs there can use them.
---no-github, --no-aws and --aws PROFILE change what is shared. A backup of the chat is kept in %s.
+--no-github, --no-aws, --aws PROFILE, --google COMMAND and --google-also change what is shared. A backup of the chat is kept in %s.
 Share it? [y/N] `, podText(strings.Join(want, ", ")), t.opt.Dir)
 	s, err := t.in.ReadString('\n')
 	if s = strings.ToLower(strings.TrimSpace(s)); s != "y" && s != "yes" {

@@ -234,6 +234,9 @@ func (a agentChats) profiles(c *Caller, m *agentchat.Manager, rights []profileRi
 	}
 	out := fleetapi.ChatProfiles{Profiles: []fleetapi.ChatProfile{}, IDs: true}
 	for _, name := range slices.Sorted(maps.Keys(conf.Profiles)) {
+		if conf.Profiles[name].Closed {
+			continue
+		}
 		p := fleetapi.ChatProfile{Name: name, About: conf.Profiles[name].About, Devpod: conf.Profiles[name].Devpod}
 		for _, r := range rights { // the best entry's count: entries are not summed
 			if slices.Contains(r.names, name) && r.MaxOpen() > p.Limit {
@@ -303,6 +306,9 @@ func (a agentChats) create(r *http.Request, m *agentchat.Manager, in fleetapi.Ch
 		open, ps := awake(held), a.starts(c, m, in.Profile)
 		if t := taken(ps, in.Profile, x.About(), held); t != nil && !x.Own {
 			return t
+		}
+		if m.Config().Profiles[in.Profile].Closed {
+			return c.refuses(allow.AgentsChat, fmt.Sprintf("profile %q takes no new chats", in.Profile))
 		}
 		var why error = c.refuses(allow.AgentsChat, fmt.Sprintf("profile %q is not one of theirs", in.Profile))
 		for _, p := range ps {

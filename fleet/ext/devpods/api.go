@@ -39,6 +39,10 @@ const (
 const (
 	GitHub = "github" // token
 	AWS    = "aws"    // access_key_id, secret_access_key, session_token; Expires is required
+	// token; Expires is required. It has no name: Offered.Set says what the token
+	// opens, a key of GoogleServices for each service with the value "read",
+	// one at least ({"drive": "read", "mail": "read"}).
+	Google = "google"
 )
 
 // Offer is what the person allows for this chat. What is not in it is refused
@@ -60,12 +64,13 @@ type Offered struct {
 
 // Ask is one request of a devpod's.
 type Ask struct {
-	ID    string    `json:"id"`
-	Kind  string    `json:"kind"`
-	Name  string    `json:"name,omitempty"`
-	Ask   bool      `json:"ask,omitempty"` // as offered
-	Time  time.Time `json:"time"`
-	Until time.Time `json:"until"` // no answer is taken after it
+	ID    string            `json:"id"`
+	Kind  string            `json:"kind"`
+	Name  string            `json:"name,omitempty"`
+	Ask   bool              `json:"ask,omitempty"` // as offered
+	Time  time.Time         `json:"time"`
+	Until time.Time         `json:"until"`         // no answer is taken after it
+	Set   map[string]string `json:"set,omitempty"` // as offered
 }
 
 // Answer has the values, or Refuse with the reason that the model is told.
@@ -73,6 +78,9 @@ type Answer struct {
 	Refuse  string            `json:"refuse,omitempty"`
 	Values  map[string]string `json:"values,omitempty"`
 	Expires *time.Time        `json:"expires,omitempty"`
+	// Opens, for google, is the services that the token opens when it is not all
+	// that were offered: the person did not tick the others. Names, never a value.
+	Opens []string `json:"opens,omitempty"`
 }
 
 // Over is a request that waits no more.

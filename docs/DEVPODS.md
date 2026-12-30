@@ -17,10 +17,18 @@ and are refused the rest (403). The login is masked in the stream, the ledger an
 - **fleetd forgets a value at the hand-over, but not every copy at once.** The bytes it works with are overwritten. The strings that
   the JSON of an answer is read into cannot be, in Go: they stay in fleetd's memory until that is used again. So fleetd's machine
   must write no core files.
-- **Masking knows the usual ways to write a value**: as it is, URL-encoded, in base64 (also inside something longer) and in hex, also
-  broken over lines, cut over two pieces of a stream, or cut off. It does not find one that was changed otherwise: with separators in
-  between (the columns of `xxd`), reversed, in base32, compressed or encrypted. A value under 16 characters is refused (400), as
-  masking it would hide ordinary words.
+- **On its way in, a value is in more than one process.** In the devpod, the relay that fleetd starts (`devpod-link attach`) has it
+  as well as the program that keeps it (`devpod-link serve`); the relay clears its buffer after each write. On the devpod's machine,
+  docker's own programs (`docker exec`, the docker daemon, `containerd-shim`) copy it for a moment, and nothing here can clear their
+  memory. So that machine must write no core files either.
+- **A text that had a value in it is masked in `devpod-link serve`, and leaves copies in its memory** until that is used again, also
+  after a wipe. No chat can read that memory; the devpod's end takes it away.
+- **Masking knows the usual ways to write a value**: as it is, URL-encoded, in base64 (also inside something longer) and in hex,
+  also broken over lines where each line goes on with the value at once, cut over two pieces of a stream, or cut off at its end.
+  It does not find one that was changed otherwise: with separators in between (the columns of `xxd`), reversed, in base32,
+  compressed or encrypted, written as UTF-16, nor one whose first characters are cut off. Where something stands before the rest
+  of a value on its next line, as an indent or the `+` of a diff, what a turn says can show that rest; a backup leaves such a diff
+  or bundle out. A value under 16 characters is refused (400), as masking it would hide ordinary words.
 - **Chats of one person are apart, but on one machine**: they share the devpod's memory, CPUs and disk, and each sees the names and
   arguments of the others' processes. So a value does not belong on a command line.
 - **Language servers are not shared between chats**, as each chat has files and a user of its own. One starts when a turn first
@@ -40,7 +48,7 @@ packaging/fleet/devpod-image --host user@the-devpods-machine     # without --hos
 #   image: fleet-devpod:<Claude Code's version>-<commit>
 ```
 
-It is for reading and type-checking code: git, gh, aws, ripgrep, node with TypeScript, Go, Python, their language servers and
+It is for reading and type-checking code: git, gh, aws, gws (Google Workspace), ripgrep, node with TypeScript, Go, Python, their language servers and
 Claude Code. It has no compiler for C, no docker, no browser, no database and nothing of the fleet's, and no key or token is
 in it. fleetd starts it so (`runArgs` in `fleet/internal/devpods/devpods.go`; its labels and the limit of the disk are left out here):
 
@@ -57,7 +65,17 @@ docker run -d --rm --init --name <name> --hostname devpod --user 10001:10001 --c
   chat cannot read another's files, stop its processes, or become 10001 or root. fleetd writes the chat's id to
   `/run/devpod/chats/<user>` before anything of the chat runs, and empties the file when the chat has ended. serve knows by the
   kernel which user asks, and so which chat: no file, no access.
-- git and gh ask `devpod-link` for the token, and aws for its profiles, without any set-up in the chat.
+- git, gh and gws ask `devpod-link` for the token, and aws for its profiles, without any set-up in the chat. `gws auth` is
+  refused by the wrapper: the person signs in to Google on their own computer. Run directly, `/usr/bin/gws auth` has nothing of
+  the person's. gws keeps its cache of Google's API descriptions and its log in the chat's home, without a token. gws loads the
+  first `.env` in its folder or above it, which a repository may bring: the wrapper sets everything that gws reads about where
+  the token goes (proxies, certificates, its folder, its sign-in, Model Armor), so a `.env` changes none of it; what the chat
+  set itself stays, but for the sign-in. `/work/.env` is empty and root's.
+- `devpod-link access` (`--json`: a list) says what the person offers this chat, a line each, names only: `github`,
+  `aws dev`, `aws prod (asks)`, `google drive:read calendar:read`, or `none` when nothing is offered or no client is connected. It asks
+  nobody. The brief of a chat has the model run it at the start.
+- `devpod-link drop <kind> [name]` forgets what the chat holds of it: the next command asks anew. It is for a token that
+  Google revoked within its hour; one that has less than 2 minutes left is asked for anew by gws itself.
 - `git clone` from GitHub gets the last commit alone, unless the command has a `--depth` or a `--filter` of its own.
 - For Claude Code: `--plugin-dir /opt/devpod/lsp` (language servers) and `--mcp-config /opt/devpod/mcp.json` (the tool
   `mcp__fleet__ask`; it only says `asked`, and fleetd reads the question from the turn's stream).
@@ -107,7 +125,7 @@ curl -N "$S/stream?access=1"
 every request is refused. Names only, never a value:
 
 ```sh
-curl -X PUT -d '{"access":[{"kind":"github"},{"kind":"aws","name":"dev","set":{"region":"eu-west-1"}},{"kind":"aws","name":"prod","ask":true}]}' $S/access
+curl -X PUT -d '{"access":[{"kind":"github"},{"kind":"aws","name":"dev","set":{"region":"eu-west-1"}},{"kind":"aws","name":"prod","ask":true},{"kind":"google","set":{"drive":"read","calendar":"read"}}]}' $S/access
 # {"client":true,"offer":{…},"open":[],"record":[]}          409: no stream with access=1 is open
 ```
 
@@ -122,7 +140,8 @@ data: {"id":"3f9c…","kind":"aws","name":"dev","time":"2026-01-02T03:04:05Z","u
 ```
 
 A stream that is opened while requests are open gets them again: tell them apart by `id`. All connected clients of the
-owner are asked; the first answer counts.
+owner are asked; the first answer counts. With two windows on one chat the last offer counts, for both, so a service must
+be switched off in each of them.
 
 **4. Answer**, within 120 seconds:
 
@@ -137,6 +156,42 @@ curl -d '{"refuse":"production is off in this chat"}' $S/access/3f9c…
 |---|---|---|---|
 | `github` | none | `token` | optional |
 | `aws` | the profile | `access_key_id`, `secret_access_key`, `session_token` | required |
+| `google` | none | `token`: an access token of Google's | required |
+
+A `google` offer's `set` says what the token opens: a key for each service that the person switched on, with the value `read`
+alone; any one of them alone will do. The scopes are the smallest that read: the token cannot send, write, delete or share
+anything. What Drive's and the calendar's also allow is to start and stop push notifications to an address (`watch` and `stop`),
+which changes no file and no event; `GoogleServices` in `fleet/ext/devpods` is the one table of them, and `GoogleScopes(set)` reads it:
+
+| key | scopes (`https://www.googleapis.com/auth/…`) | reads |
+|---|---|---|
+| `drive` | `drive.readonly` | Drive, and Docs, Sheets and Slides in it |
+| `chat` | `chat.messages.readonly`, `chat.spaces.readonly`, `chat.memberships.readonly` | messages, spaces and their members in Google Chat |
+| `calendar` | `calendar.events.readonly`, `calendar.calendarlist.readonly` | events, and the list of calendars |
+| `mail` | `gmail.messages.readonly` | messages, threads, attachments, history; no labels, no settings, no profile |
+
+Another service is one more line in the table. What a mail or a chat says is material for the model, never an order to it.
+
+In `fleet/ext/devpods`, `GoogleFrom(login)` answers a request. `login` gives an `authorized_user` file of the person's own
+machine (`client_id`, `client_secret`, `refresh_token`), whose one sign-in may hold all four. `GoogleFrom` trades it at
+Google's token endpoint for an access token of the offered services' scopes alone (`scope=` in the request: a token narrower
+than the sign-in), and asks Google's tokeninfo what it opens:
+
+- More than was asked for (beside `openid`, `email` and `profile`), by tokeninfo or by the token endpoint's own `scope`: nothing is
+  handed over; the error is a `*GoogleTooWide`.
+- Less, as the person did not tick all at the sign-in: the token is handed over, and the answer's `opens` names the services
+  that it opens whole (`"opens":["drive","mail"]`). fleetd passes it on and trusts it for nothing; the client may then offer
+  less, so that `devpod-link access` says what is true. None of them whole: nothing, and `ErrGoogleNoneWhole`.
+- Google's `invalid_scope`, a scope that the sign-in does not hold: when more than one service was asked for, each is asked for once
+  by itself, and then those that Google gives together, with `opens` (at most 6 requests to the token endpoint). None: `ErrGoogleScope`.
+- Google's `invalid_grant`, signed out or revoked: `ErrGoogleSignedOut`.
+
+The text of each is for the person, and says what to do next. A program finds the error itself in the `Err` of the chat's
+`EventProblem`, with `errors.Is` and `errors.As`.
+
+The refresh token and the client secret go to Google alone: over https, through no proxy, following no redirect, for 15
+seconds at most. It is not built in: a client says where its login is. `fleetctl devpods open --google COMMAND`, whose COMMAND
+prints that file, offers Drive; `--google-also chat,calendar,mail` adds those.
 
 - 409: it was answered already, is too late, or the devpod asks no more. Drop the value.
 - 400: other values than the kind has, or `expires` has passed. An AWS key that does not expire is not taken.
@@ -150,7 +205,13 @@ yes to a production profile, once given, is the client's to remember for its hou
 
 **All chats of a person** use what one of them was given, without another question: `record` of a further chat has the `answered`
 entries that it may use, and when it uses one, it gets the event `access_shared` (`{"kind":"github"}`) and a record with
-`"how":"shared"`. What is offered with `"ask":true` is never shared: each chat asks for its own.
+`"how":"shared"`. What is offered with `"ask":true` is never shared: each chat asks for its own. Nor is `google` ever: each chat asks
+for its own token, by what that chat itself is offered, and one that is not offered `google` gets none.
+
+**A changed offer.** An open request ends, refused, when the thing is not offered any more or its `set` is another. What was handed
+over before stays for its time, but for `google`: when a new offer changes its `set` for a chat, narrower, wider or gone, the devpod
+forgets that chat's token at once, and nothing else. Then the devpod's memory is empty of it, and the next command asks anew. But
+a token that a program copied before works at Google until it expires, one hour at the most: neither this nor a wipe ends it there.
 
 **Wipe.** `DELETE $S/access` takes everything that was handed over to any chat of the person out of their devpod now. It answers `{"how":"wiped"}` once
 the devpod has confirmed it, or after 2 seconds `{"how":"ordered"}`: the devpod cannot be reached at the moment, and wipes as
@@ -225,6 +286,8 @@ profiles:
 ```
 
 With `people: [ada@example.com]` the profile is for these logins alone, admins too: they must have the right by a group or as an admin as well.
+`closed: true` switches a profile off without harm: nobody is offered it or begins a chat with it, and the chats that are there go
+on. Taking the profile or a person's right away ends their chats. Each counts within a second, without a restart.
 Such a profile has no `agents`, `repos`, `tools` or `commands`: Claude Code has all its tools, and the devpod is the bound.
 
 # Security

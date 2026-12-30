@@ -33,11 +33,14 @@ func newMasks() *masks {
 	return m
 }
 
+// sum is the keyed sum of b. sha256 copies a last block that is not full into
+// memory of its own, which nobody can clear: so the block is filled here, with
+// zeros. A pattern has the length beside the sum, so two values stay apart.
 func (m *masks) sum(b []byte) [32]byte {
-	h := sha256.New()
-	h.Write(m.key[:])
-	h.Write(b)
-	return [32]byte(h.Sum(nil))
+	in := make([]byte, (len(m.key)+len(b)+sha256.BlockSize-1)/sha256.BlockSize*sha256.BlockSize)
+	copy(in[copy(in, m.key[:]):], b)
+	defer clear(in)
+	return sha256.Sum256(in)
 }
 
 // least is the shortest value that can be masked: a shorter one would hide

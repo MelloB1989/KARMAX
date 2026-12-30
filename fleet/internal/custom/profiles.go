@@ -50,6 +50,8 @@ type Profile struct {
 	// People are the only logins that may use the profile, admins too, beside
 	// the right that a group gives; everybody who has that right when it is not set.
 	People []string `yaml:"people,omitempty"`
+	// Closed takes no new chats, and nobody is offered the profile; those that are there go on.
+	Closed bool `yaml:"closed,omitempty"`
 }
 
 // For says that the profile's People leave a login in.

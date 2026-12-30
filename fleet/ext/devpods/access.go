@@ -3,6 +3,9 @@ package devpods
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,10 +15,12 @@ import (
 )
 
 // Offer changes what the person allows for this chat, from now on. What was
-// handed over before stays in the devpod for its time: see Wipe.
+// handed over before stays in the devpod for its time (see Wipe), but for
+// google: when its Set is another, or it is gone, the devpod forgets this chat's
+// token at once.
 func (h *Chat) Offer(ctx context.Context, access []Offered) error {
 	h.mu.Lock()
-	h.offer = slices.Clone(access)
+	h.offer = cloneOffer(access)
 	for t := range h.yes {
 		if _, ok := h.offered(t); !ok {
 			delete(h.yes, t)
@@ -27,6 +32,15 @@ func (h *Chat) Offer(ctx context.Context, access []Offered) error {
 		return nil // the next stream begins with it
 	}
 	return h.putOffer(ctx, false)
+}
+
+// cloneOffer is a copy that the caller's later changes do not reach.
+func cloneOffer(access []Offered) []Offered {
+	out := slices.Clone(access)
+	for i := range out {
+		out[i].Set = maps.Clone(out[i].Set)
+	}
+	return out
 }
 
 // offered is the entry for a thing, if there is one. The caller holds mu.
@@ -151,6 +165,7 @@ func (h *Chat) asked(ctx context.Context, beside *sync.WaitGroup, a Ask) {
 
 const (
 	notShared = "the person does not share this with the chat"
+	changed   = "the person changed what they share meanwhile: ask again"
 	saidNo    = "the person said no"
 	nobody    = "this needs the person's yes at their keyboard, and nobody can be asked there"
 	notHad    = "it could not be had on the person's machine; they were told why"
@@ -159,13 +174,15 @@ const (
 // answer answers one request, and says whether fleetd has an answer now.
 func (h *Chat) answer(ctx context.Context, a Ask) bool {
 	t := thing{a.Kind, a.Name}
-	ans, yes := h.values(ctx, a)
+	ans, set, yes := h.values(ctx, a)
 	if ctx.Err() != nil {
 		return false
 	}
 	h.mu.Lock()
 	if o, ok := h.offered(t); !ok && ans.Refuse == "" || o.Ask && ans.Refuse == "" && yes.IsZero() { // it was changed meanwhile
 		ans = Answer{Refuse: notShared}
+	} else if ans.Refuse == "" && !maps.Equal(o.Set, set) { // it was made for another offer
+		ans = Answer{Refuse: changed}
 	}
 	h.mu.Unlock()
 	if !yes.IsZero() && (ans.Expires == nil || ans.Expires.After(yes)) && ans.Refuse == "" {
@@ -180,11 +197,11 @@ func (h *Chat) answer(ctx context.Context, a Ask) bool {
 		case err == nil, is(err, http.StatusConflict): // or somebody else's was first, or it is too late
 			return true
 		case is(err, http.StatusBadRequest) && ans.Refuse == "":
-			h.problem(a, "the fleet did not take it: "+err.Error())
+			h.problem(a, fmt.Errorf("the fleet did not take it: %w", err))
 			ans = Answer{Refuse: notHad}
 			continue
 		case !again(err) && !is(err, http.StatusForbidden) && !is(err, http.StatusTooManyRequests):
-			h.problem(a, err.Error())
+			h.problem(a, err)
 			return false
 		}
 		// 403 is a stream that was cut: it is open again in a moment.
@@ -194,22 +211,30 @@ func (h *Chat) answer(ctx context.Context, a Ask) bool {
 	}
 }
 
-// values is the answer to a request, and until when the person's yes for it
-// holds, if it needed one. What is shared, and what needs a yes, is this
+// values is the answer to a request, the Set that it was made for, and until
+// when the person's yes for it holds, if it needed one. What is shared, and what needs a yes, is this
 // client's own list alone, whatever the request says.
-func (h *Chat) values(ctx context.Context, a Ask) (Answer, time.Time) {
+func (h *Chat) values(ctx context.Context, a Ask) (Answer, map[string]string, time.Time) {
 	t := thing{a.Kind, a.Name}
 	h.mu.Lock()
 	o, ok := h.offered(t)
 	h.mu.Unlock()
 	if !ok {
-		return Answer{Refuse: notShared}, time.Time{}
+		return Answer{Refuse: notShared}, nil, time.Time{}
+	}
+	own := o.Set
+	if a.Kind == Google && a.Set != nil { // an older fleetd does not say it
+		o.Set = maps.Clone(own)
+		maps.DeleteFunc(o.Set, func(k, v string) bool { return a.Set[k] != v })
+		if len(o.Set) == 0 {
+			return Answer{Refuse: notShared}, nil, time.Time{}
+		}
 	}
 	var yes time.Time
 	if o.Ask {
 		var refuse string
 		if yes, refuse = h.allowed(ctx, a, t); refuse != "" {
-			return Answer{Refuse: refuse}, time.Time{}
+			return Answer{Refuse: refuse}, nil, time.Time{}
 		}
 	}
 	kind := h.opt.Kinds[a.Kind]
@@ -217,17 +242,17 @@ func (h *Chat) values(ctx context.Context, a Ask) (Answer, time.Time) {
 		kind = builtIn[a.Kind]
 	}
 	if kind == nil {
-		h.problem(a, "this program does not know the kind")
-		return Answer{Refuse: notHad}, yes
+		h.problem(a, errors.New("this program does not know the kind"))
+		return Answer{Refuse: notHad}, nil, yes
 	}
 	ans, err := kind(ctx, o)
 	if err != nil {
 		if ctx.Err() == nil {
-			h.problem(a, err.Error())
+			h.problem(a, err)
 		}
-		return Answer{Refuse: notHad}, yes
+		return Answer{Refuse: notHad}, nil, yes
 	}
-	return ans, yes
+	return ans, own, yes
 }
 
 // allowed has the person's yes, from before or by asking now.
@@ -259,12 +284,14 @@ func (h *Chat) allowed(ctx context.Context, a Ask, t thing) (until time.Time, re
 	return until, ""
 }
 
-func (h *Chat) problem(a Ask, why string) {
+// problem tells the person why, and gives a program the error itself.
+func (h *Chat) problem(a Ask, why error) {
 	what := a.Kind
 	if a.Name != "" {
 		what += " " + a.Name
 	}
-	h.tell(EventProblem, Problem{"the chat asked for " + what + ": " + why})
+	b, _ := json.Marshal(Problem{"the chat asked for " + what + ": " + why.Error()}) // a string: it never fails
+	h.pass(Event{Name: EventProblem, Data: b, Err: why})
 }
 
 // oneLine is a reason as the model may read it: one line of at most 200 bytes.

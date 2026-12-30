@@ -18,6 +18,9 @@ import (
 type Event struct {
 	Name string
 	Data json.RawMessage
+	// Err, for an EventProblem of a request, is why it failed, as the Kind gave
+	// it: for errors.Is and errors.As. It is nil in every other event.
+	Err error `json:"-"`
 }
 
 // The package's own events.

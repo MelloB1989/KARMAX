@@ -49,6 +49,10 @@ type State struct {
 	Now    time.Time         `json:"now"`
 	Away   time.Time         `json:"away,omitzero"`
 	Wipe   uint64            `json:"wipe,omitempty"`
+	// Each is which of Offer each chat is offered itself, by index: what
+	// `devpod-link access` tells that chat. A chat for which nothing was said since
+	// a client connected is not in it; one that is offered nothing is.
+	Each map[string][]int `json:"each,omitempty"`
 }
 
 // Reply has the values, or why there are none.
@@ -57,6 +61,9 @@ type Reply struct {
 	Until  time.Time `json:"until,omitzero"`
 	Refuse string    `json:"refuse,omitempty"`
 	Own    bool      `json:"own,omitempty"` // for the chat that asked alone
+	// Set is that of the offer it was asked under, for a kind that is never shared:
+	// when the chat's offer has another, the program forgets the values.
+	Set map[string]string `json:"set,omitempty"`
 }
 
 // MostLine is the longest line of either side.
@@ -66,7 +73,11 @@ const MostLine = 256 << 10
 // An id of 0 is left out.
 func ReplyLine(id uint64, r Reply) []byte {
 	refuse, _ := json.Marshal(r.Refuse)
-	size := 256 + len(refuse)
+	var set []byte
+	if len(r.Set) > 0 {
+		set, _ = json.Marshal(r.Set)
+	}
+	size := 256 + len(refuse) + len(set)
 	for k, v := range r.Values {
 		size += len(k) + len(v) + 8
 	}
@@ -80,6 +91,9 @@ func ReplyLine(id uint64, r Reply) []byte {
 	}
 	if r.Refuse != "" {
 		return append(append(append(out, `"refuse":`...), refuse...), "}\n"...)
+	}
+	if set != nil {
+		out = append(append(append(out, `"set":`...), set...), ',')
 	}
 	out = r.Until.UTC().AppendFormat(append(out, `"until":"`...), time.RFC3339Nano)
 	out = append(out, `","values":{`...)
@@ -138,7 +152,8 @@ func (b *Broker) Link(ctx context.Context, owner string, stdin io.WriteCloser, s
 			}
 			writing.Lock()
 			b.mu.Lock()
-			state := &State{Client: p.away.IsZero(), Offer: p.offers(), Chats: slices.Sorted(maps.Keys(p.chats)), Now: b.now(), Away: p.away}
+			offer := p.offers()
+			state := &State{Client: p.away.IsZero(), Offer: offer, Chats: slices.Sorted(maps.Keys(p.chats)), Now: b.now(), Away: p.away, Each: p.each(offer)}
 			if p.wiped < p.wipes {
 				state.Wipe = p.wipes
 			}
@@ -161,10 +176,15 @@ func (b *Broker) Link(ctx context.Context, owner string, stdin io.WriteCloser, s
 			defer a.values.Wipe()
 			b.mu.Lock()
 			reply = Reply{Values: a.values, Until: a.until, Own: a.own}
+			if Kinds[a.Kind].Own {
+				reply.Set = a.set
+			}
 			if a.wipes != p.wipes {
 				reply = Reply{Refuse: "the person took the access back"}
 			} else if b.chats[up.Chat] == nil {
 				reply = Reply{Refuse: "the chat has ended"}
+			} else if b.chats[up.Chat].outdated(a) {
+				reply = Reply{Refuse: "the person changed what they offer of " + a.Kind + " meanwhile: ask again"}
 			}
 			b.mu.Unlock()
 		} else if r := (*Refusal)(nil); errors.As(err, &r) {
@@ -213,4 +233,25 @@ func (b *Broker) Link(ctx context.Context, owner string, stdin io.WriteCloser, s
 		return fmt.Errorf("the pipe to the devpod: %w", err)
 	}
 	return ctx.Err()
+}
+
+// each says which of offer each chat of the person is offered itself. b.mu is held.
+func (p *person) each(offer []devpods.Offered) map[string][]int {
+	at := map[[3]string]int{}
+	for i, o := range offer {
+		at[entry(o)] = i
+	}
+	each := map[string][]int{}
+	for id, c := range p.chats {
+		if c.offer == nil {
+			continue
+		}
+		each[id] = []int{}
+		for _, o := range c.offer {
+			if i, ok := at[entry(o)]; ok {
+				each[id] = append(each[id], i)
+			}
+		}
+	}
+	return each
 }

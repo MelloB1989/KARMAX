@@ -4,13 +4,14 @@
 package link
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -46,7 +47,7 @@ const (
 // request is the first line on a socket. mask is followed by the text, and
 // "login set" by the login, each until the writer closes its side.
 type request struct {
-	Op   string `json:"op"` // get, drop, mask, mask-json, login; attach, login-set
+	Op   string `json:"op"` // get, drop, offer, mask, mask-json, login; attach, login-set
 	Kind string `json:"kind,omitempty"`
 	Name string `json:"name,omitempty"`
 }
@@ -76,6 +77,8 @@ type server struct {
 	config string
 	// What is given to one chat alone, as far as an offer says so; without a chat.
 	single map[key]bool
+	// What each chat is offered itself, as fleetd said last: names, never a value.
+	offers map[string][]devpods.Offered
 }
 
 type held struct {
@@ -122,7 +125,7 @@ func (s *server) serve(ctx context.Context) error {
 	for _, l := range []struct {
 		name string
 		mode os.FileMode
-		do   func(net.Conn, *bufio.Reader, request)
+		do   func(net.Conn, io.Reader, request)
 	}{{askSocket, 0o666, s.ask}, {controlSocket, 0o600, s.control}} {
 		path := filepath.Join(s.dir, l.name)
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -145,12 +148,11 @@ func (s *server) serve(ctx context.Context) error {
 				}
 				go func() {
 					defer conn.Close()
-					r := bufio.NewReaderSize(conn, 4<<10)
-					line, err := r.ReadSlice('\n')
-					var q request
-					if err != nil || json.Unmarshal(line, &q) != nil {
+					q, r, err := readRequest(conn)
+					if err != nil {
 						return
 					}
+					defer r.wipe()
 					l.do(conn, r, q)
 				}()
 			}
@@ -167,8 +169,52 @@ func (s *server) serve(ctx context.Context) error {
 	return nil
 }
 
+// readRequest reads the line that a connection starts with. What was read past
+// it may have a value in it, and is the first that the reader gives.
+func readRequest(conn io.Reader) (request, *ahead, error) {
+	var q request
+	buf := make([]byte, 4<<10)
+	for n := 0; n < len(buf); {
+		m, err := conn.Read(buf[n:])
+		if i := bytes.IndexByte(buf[n:n+m], '\n'); i >= 0 {
+			end := n + i + 1
+			r := &ahead{conn: conn, buf: buf[end : n+m]}
+			if err := json.Unmarshal(buf[:end], &q); err != nil {
+				r.wipe()
+				return q, nil, err
+			}
+			return q, r, nil
+		}
+		n += m
+		if err != nil {
+			clear(buf)
+			return q, nil, err
+		}
+	}
+	clear(buf)
+	return q, nil, errors.New("the request is too long")
+}
+
+// ahead gives buf, which it clears as it is taken, and then what conn has.
+type ahead struct {
+	conn io.Reader
+	buf  []byte
+}
+
+func (a *ahead) Read(b []byte) (int, error) {
+	if len(a.buf) == 0 {
+		return a.conn.Read(b)
+	}
+	n := copy(b, a.buf)
+	clear(a.buf[:n])
+	a.buf = a.buf[n:]
+	return n, nil
+}
+
+func (a *ahead) wipe() { clear(a.buf) }
+
 // ask answers the commands in the devpod.
-func (s *server) ask(conn net.Conn, r *bufio.Reader, q request) {
+func (s *server) ask(conn net.Conn, r io.Reader, q request) {
 	chat := s.chatOf(conn)
 	switch q.Op {
 	case "get":
@@ -187,6 +233,14 @@ func (s *server) ask(conn net.Conn, r *bufio.Reader, q request) {
 		s.forget(key{"", q.Kind, q.Name})
 		s.mu.Unlock()
 		_, _ = fmt.Fprintln(conn, "ok") // only now may the next command ask
+	case "offer":
+		var offer []devpods.Offered
+		s.mu.Lock()
+		if chat != "" && s.pipe != nil && s.client {
+			offer = s.offers[chat]
+		}
+		s.mu.Unlock()
+		_ = json.NewEncoder(conn).Encode(offer)
 	case "login":
 		if chat == "" {
 			return
@@ -262,9 +316,10 @@ func (s *server) once(left <-chan struct{}, k key, own bool) (line []byte, again
 	refuse := func(why string) []byte { return access.ReplyLine(0, access.Reply{Refuse: why}) }
 	all := key{"", k.kind, k.name}
 	s.mu.Lock()
-	own = own || s.single[all]
+	alone := s.single[all] || access.Kinds[k.kind].Own // never from another chat
+	own = own || alone
 	for _, at := range []key{k, all} {
-		if h := s.held[at]; h != nil && time.Now().Before(h.Until) && (at == k || !s.single[all]) {
+		if h := s.held[at]; h != nil && time.Now().Before(h.Until) && (at == k || !alone) {
 			defer s.mu.Unlock()
 			s.uses(h, k)
 			return access.ReplyLine(0, h.Reply), false
@@ -343,7 +398,7 @@ func (s *server) send(up access.Up) bool {
 }
 
 // control answers serve's own user: fleetd, through docker exec.
-func (s *server) control(conn net.Conn, r *bufio.Reader, q request) {
+func (s *server) control(conn net.Conn, r io.Reader, q request) {
 	if !sameUser(conn) {
 		return
 	}
@@ -399,16 +454,18 @@ func (s *server) attach(conn net.Conn, r io.Reader) {
 	s.alone.Stop()
 	s.mu.Unlock()
 
+	// The lines are read here and not by a bufio.Scanner: it moves the start of
+	// a line to the front of its buffer and leaves the bytes at the old place.
+	// Here every byte that was read is cleared once it is no longer needed.
 	buf := make([]byte, access.MostLine)
-	lines := bufio.NewScanner(r)
-	lines.Buffer(buf, len(buf))
-	for lines.Scan() {
+	// line takes one line; false ends the pipe.
+	line := func(b []byte) bool {
 		var d access.Down
-		err := json.Unmarshal(lines.Bytes(), &d)
-		clear(lines.Bytes())
+		err := json.Unmarshal(bytes.TrimSuffix(b, []byte("\r")), &d)
+		clear(b)
 		if err != nil {
 			d.Values.Wipe()
-			break
+			return false
 		}
 		s.mu.Lock()
 		if s.pipe == conn {
@@ -417,6 +474,32 @@ func (s *server) attach(conn net.Conn, r io.Reader) {
 			d.Values.Wipe()
 		}
 		s.mu.Unlock()
+		return true
+	}
+	for n, more := 0, true; more; {
+		m, err := r.Read(buf[n:])
+		n += m
+		start := 0
+		for more {
+			i := bytes.IndexByte(buf[start:n], '\n')
+			if i < 0 {
+				break
+			}
+			more = line(buf[start : start+i])
+			start += i + 1
+		}
+		rest := copy(buf, buf[start:n])
+		clear(buf[rest:n]) // what was moved, at its old place
+		n = rest
+		switch {
+		case n == len(buf): // a line that is too long; what is read of it goes below
+			more = false
+		case err != nil:
+			if more && n > 0 { // the last line has no end
+				line(buf[:n])
+			}
+			more = false
+		}
 	}
 	clear(buf)
 
@@ -450,7 +533,14 @@ func (s *server) take(d access.Down) {
 		} else {
 			s.left(s.here(d.State.Away))
 		}
-		s.single = map[key]bool{}
+		s.single, s.offers = map[key]bool{}, map[string][]devpods.Offered{}
+		for chat, at := range d.State.Each {
+			for _, i := range at {
+				if i >= 0 && i < len(d.State.Offer) {
+					s.offers[chat] = append(s.offers[chat], d.State.Offer[i])
+				}
+			}
+		}
 		for _, o := range d.State.Offer {
 			if o.Ask {
 				s.single[key{"", o.Kind, o.Name}] = true
@@ -459,6 +549,8 @@ func (s *server) take(d access.Down) {
 		for k := range s.held {
 			if k.chat != "" && !slices.Contains(d.State.Chats, k.chat) {
 				s.forget(k) // that chat has ended
+			} else if s.outdated(k, d.State.Each) {
+				s.forget(k)
 			}
 		}
 		if err := s.writeConfig(d.State.Offer); err != nil {
@@ -477,6 +569,19 @@ func (s *server) take(d access.Down) {
 	d.Values.Wipe() // nobody waits for it any more
 }
 
+// outdated says that what is held for a chat was made for another offer than it
+// has now: narrower, wider or gone. It is so for a kind that is never shared
+// alone. A chat that is not in each has no offer yet, as after a reconnect: that
+// changes nothing. s.mu is held.
+func (s *server) outdated(k key, each map[string][]int) bool {
+	if _, told := each[k.chat]; !told || !access.Kinds[k.kind].Own {
+		return false
+	}
+	return !slices.ContainsFunc(s.offers[k.chat], func(o devpods.Offered) bool {
+		return o.Kind == k.kind && o.Name == k.name && maps.Equal(o.Set, s.held[k].Set)
+	})
+}
+
 // here is a time of fleetd's by this machine's clock. s.mu is held.
 func (s *server) here(t time.Time) time.Time {
 	if t.IsZero() || s.ahead == nil {
@@ -490,6 +595,7 @@ func (s *server) here(t time.Time) time.Time {
 func (s *server) keep(k key, f *flight, reply access.Reply) {
 	now := time.Now()
 	reply.Until = s.here(reply.Until)
+	reply.Own = reply.Own || access.Kinds[k.kind].Own
 	if most := now.Add(devpods.MostHeld); reply.Until.After(most) {
 		reply.Until = most
 	}
@@ -508,7 +614,7 @@ func (s *server) keep(k key, f *flight, reply access.Reply) {
 		reply.Values.Wipe()
 		return
 	}
-	f.reply = access.Reply{Values: access.Values{}, Until: reply.Until, Own: reply.Own}
+	f.reply = access.Reply{Values: access.Values{}, Until: reply.Until, Own: reply.Own, Set: reply.Set}
 	for name, v := range reply.Values {
 		f.reply.Values[name] = slices.Clone(v)
 	}
