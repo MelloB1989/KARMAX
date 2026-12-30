@@ -1,6 +1,7 @@
 package devpods
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -17,18 +18,37 @@ import (
 // Go runs the tests of a package by the names of their files: this one is
 // after the other docker tests.
 
-// diskHunt looks for the needles that it reads in the files that changed since
-// a time. It prints their numbers alone, and is itself in no file of docker's.
+// diskHunt looks for the needles that it reads, up to a line END, in the files
+// that changed since a time. It prints their numbers alone, and is itself in no
+// file of docker's. It stays on the disk's own filesystem, so a container's
+// merged is left out (its upper layer is looked at), and leaves out the layers
+// that are older than the test. After its time it says where it stood, and ends.
 const diskHunt = `
-import os, sys
-need = [n.encode() for n in sys.stdin.read().split()]
-since, seen = float(sys.argv[1]), 0
-for d, _, fs in os.walk("/disk"):
+import os, signal, sys
+at = "its input"
+def late(*_):
+    os.write(1, ("\nSTUCK at " + at + "\n").encode("utf-8", "replace"))
+    os._exit(3)
+signal.signal(signal.SIGALRM, late)
+signal.alarm(int(sys.argv[2]))
+need = [l.strip().encode() for l in iter(sys.stdin.readline, "END\n") if l.strip()]
+since, seen, root = float(sys.argv[1]), 0, "/disk"
+disk = os.lstat(root).st_dev
+for d, ds, fs in os.walk(root):
+    at = d
+    layers = os.path.basename(d) in ("overlay2", "snapshots")
+    keep = []
+    for x in ds:
+        try: s = os.lstat(os.path.join(d, x))
+        except OSError: continue
+        if s.st_dev == disk and not (layers and max(s.st_mtime, s.st_ctime) < since): keep.append(x)
+    ds[:] = keep
     for f in fs:
         p = os.path.join(d, f)
         try:
-            at = os.lstat(p)
-            if (at.st_mode & 0o170000) != 0o100000 or max(at.st_mtime, at.st_ctime) < since: continue
+            is_ = os.lstat(p)
+            if (is_.st_mode & 0o170000) != 0o100000 or is_.st_dev != disk or max(is_.st_mtime, is_.st_ctime) < since: continue
+            at = p
             seen += 1
             tail = b""
             with open(p, "rb") as x:
@@ -37,10 +57,10 @@ for d, _, fs in os.walk("/disk"):
                     if not b: break
                     b = tail + b
                     for i, n in enumerate(need):
-                        if n in b: print("FOUND", i, p)
+                        if n in b: print("FOUND", i, p, flush=True)
                     tail = b[-64:]
         except OSError: pass
-print("looked at", seen)
+print("looked at", seen, flush=True)
 `
 
 // onDisk hunts for values in all that docker keeps on its machine, as root. A
@@ -64,8 +84,18 @@ func (r *attackRig) onDisk(when, id string, since time.Time, what map[string]str
 	}
 	found, looked := map[int]string{}, 0
 	for _, root := range []string{strings.TrimSpace(string(b)), "/var/lib/containerd"} { // newer dockers have the layers there
-		out, err := r.pods.docker(r.soon(), strings.NewReader(strings.Join(needles, "\n")), "run", "--rm", "-i", "--privileged", "--user", "0", "--network", "none", "--log-driver", "none",
-			"--mount", "type=bind,src="+root+",dst=/disk,readonly", "--entrypoint", "python3", r.pods.Image, "-c", diskHunt, strconv.FormatInt(since.Unix(), 10))
+		// The hunt ends itself before the limit: a docker run that is killed leaves its container.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		hunter := fmt.Sprintf("devpods-test-hunt-%d", time.Now().UnixNano())
+		out, err := r.pods.docker(ctx, strings.NewReader(strings.Join(needles, "\n")+"\nEND\n"), "run", "--rm", "-i", "--name", hunter, "--privileged", "--user", "0", "--network", "none", "--log-driver", "none",
+			"--mount", "type=bind,src="+root+",dst=/disk,readonly", "--entrypoint", "python3", r.pods.Image, "-c", diskHunt, strconv.FormatInt(since.Unix(), 10), "45")
+		late := ctx.Err() != nil || strings.Contains(string(out), "STUCK at")
+		cancel()
+		if late {
+			_, _ = r.pods.docker(r.soon(), nil, "rm", "-f", hunter)
+			r.Errorf("%s: the hunt in %s did not end: %.600s %v", when, root, out, err)
+			continue
+		}
 		if err != nil {
 			r.Logf("%s: %s is not looked at: %v", when, root, err)
 			continue
