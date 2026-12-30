@@ -602,7 +602,13 @@ func chatText(text string) error {
 }
 
 // isChat is a session of Claude Code's: the desk has shells and others too.
+// A terminal is never one, though Claude Code may run in it now: the chat
+// API would type into a login shell, which only the terminal gate lets
+// anybody do (terminals.go).
 func isChat(s fleetapi.DeskSession) bool {
+	if isTerminal(s) {
+		return false
+	}
 	if s.Owner != "" || s.Command == "claude" || strings.HasPrefix(s.Command, "claude ") {
 		return true
 	}

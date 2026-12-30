@@ -254,7 +254,11 @@ func (c *Conn) carry(next http.RoundTripper) http.RoundTripper {
 	} else if here == nil && c.Fleetd {
 		here = fleetdGuard(c.Base)
 	}
-	return &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next, stop: c.stop, remote: c.remote, single: c.way != nil}
+	ts := &carrier{base: base, token: c.Token, agent: c.Agent, here: here, next: next, stop: c.stop, remote: c.remote, single: c.way != nil}
+	if c.lan == nil || base == nil {
+		return ts
+	}
+	return &lanWay{p: c.lan, base: base, tailscale: ts, creds: c.Token != "" || c.Agent != ""}
 }
 
 // over is the connections that c's requests use: its own, else t.

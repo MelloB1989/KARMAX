@@ -201,7 +201,7 @@ func (m *Many) follow(ctx context.Context, w *watched) {
 		}
 		if !cut && err != nil {
 			state, why := stateOf(err)
-			m.set(w, func(d *HostDesk) { d.State, d.Why = state, why })
+			m.set(w, func(d *HostDesk) { d.State, d.Why, d.Way = state, why, "" })
 		}
 		if answered {
 			pause = pauseFirst
@@ -232,7 +232,10 @@ func (m *Many) ask(ctx context.Context, w *watched, t http.RoundTripper) (answer
 	if st.State != StateUp {
 		return false, &heldBack{st.State, st.Why}
 	}
-	m.seen(w, func(d *HostDesk) { d.State, d.Why, d.Scope, d.Has = StateUp, m.b.lost(&w.rec), st.Scope, st.Has })
+	_ = m.b.lanContact(ctx, c, false) // the local way is a shortcut: Tailscale works without it
+	m.seen(w, func(d *HostDesk) {
+		d.State, d.Why, d.Scope, d.Has, d.Way = StateUp, m.b.lost(&w.rec), st.Scope, st.Has, c.Way()
+	})
 	since, gap := "", pollGap
 	for {
 		began := time.Now()
@@ -250,7 +253,7 @@ func (m *Many) ask(ctx context.Context, w *watched, t http.RoundTripper) (answer
 			if !same {
 				d.Desk = l
 			}
-			d.At = time.Now()
+			d.At, d.Way = time.Now(), c.Way()
 		})
 		since = l.Version
 		// A host that does not wait before it says that nothing changed is asked ever less.

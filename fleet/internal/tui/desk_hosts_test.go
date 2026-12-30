@@ -735,3 +735,17 @@ func TestAConnectionBeingMadeIsCutToo(t *testing.T) {
 		t.Fatal("it is still being made")
 	}
 }
+
+func TestTheHostsLineSaysTheWay(t *testing.T) {
+	r := newHostsRig(t, 160, 40)
+	r.h.set("box-a", func(x *hostbook.HostDesk) { x.Way = hostbook.WayLAN })
+	r.h.set("box-b", func(x *hostbook.HostDesk) {
+		x.Desk, _ = r.on["box-b"].DeskWatch(context.Background(), "")
+		x.Way = hostbook.WayTailnet
+	})
+	r.send(hostsMsg{})
+	v := r.view()
+	if !strings.Contains(v, "● here · local network") || !strings.Contains(v, "up · Tailscale") {
+		t.Fatalf("\n%s", v)
+	}
+}

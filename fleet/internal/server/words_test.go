@@ -29,6 +29,7 @@ import (
 // file: its name reaches nobody, and a session that reads it reads a file.
 var noWords = map[string]string{
 	"/v1/devices": "names",
+	"/v1/lan/key": "a device's public key",
 	"/v1/chat/sessions/{id}/messages/{message}":     "takes a message back",
 	"/v1/chat/sessions/{id}/messages/{message}/out": "takes a message out of the input box",
 	"/v1/devices/{id}":                              "names",

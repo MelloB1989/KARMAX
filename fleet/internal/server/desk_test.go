@@ -67,9 +67,11 @@ func (d *fakeDesk) End(_ context.Context, name string) error {
 }
 
 func (d *fakeDesk) Changes(_ context.Context, since string, wait time.Duration) (fleetapi.DeskList, error) {
-	d.record("changes %s %s", since, wait)
+	if since != "" || wait != 0 { // the gate's look at a session (terminals.go) is no question of the test's
+		d.record("changes %s %s", since, wait)
+	}
 	return fleetapi.DeskList{Host: "kali", Version: "v2", Workspaces: []fleetapi.DeskWorkspace{{ID: "main", Name: "Main", Layout: "tabs"}},
-		Sessions: []fleetapi.DeskSession{{Name: "api", Workspace: "main", Running: true, Status: fleetapi.StatusIdle}}}, nil
+		Sessions: []fleetapi.DeskSession{{Name: "api", Command: "claude", Workspace: "main", Running: true, Status: fleetapi.StatusIdle}}}, nil
 }
 
 func (d *fakeDesk) Update(_ context.Context, name string, u fleetapi.DeskUpdate) (fleetapi.DeskSession, error) {

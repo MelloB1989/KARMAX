@@ -39,6 +39,7 @@ type tailnetCustom struct {
 	record   func(Use)
 	queue    *ChatQueue
 	askEvery time.Duration // 0: never
+	via      string        // "" over Tailscale; wayLAN for the local network's listener (lan.go)
 	seen     func(ledger.PersonSeen)
 }
 
@@ -177,6 +178,10 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
 			return
 		}
+		if opts.via == wayLAN && d.Role != fleetapi.RoleAdmin { // no guests, no groups: the local way is admin devices' alone
+			writeErr(w, http.StatusForbidden, errors.New("refused"))
+			return
+		}
 		if own && d.Role != "" && !allow.Always(allow.Pattern(r)) { // anybody with an account here would have the tag's rights
 			writeErr(w, http.StatusForbidden, errors.New("fleetd's own machine has no rights over the tailnet: use http://127.0.0.1 with the operator's token there"))
 			return
@@ -243,7 +248,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		}
 		caller := func(d fleetapi.Device, grants []Grant) *Caller {
 			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-				Device: wh.Node, StableID: wh.StableID, Shared: wh.Shared, Groups: grants, Own: own, Named: named, Person: whoOf(r, groups, wh, d, grants)}
+				Device: wh.Node, StableID: wh.StableID, Shared: wh.Shared, Groups: grants, Own: own, Named: named, Person: whoOf(r, groups, wh, d, grants), Via: opts.via}
 			if d.Role == fleetapi.RoleGuest {
 				c.Lent = d.Agents
 			}
@@ -271,6 +276,11 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			return caller(d, grants), nil
 		})
 		st.every = opts.askEvery
+		first := wh // again may replace wh, with the same device and person
+		st.still = func() error {
+			_, err := stillThere(context.Background(), who, r.RemoteAddr, first)
+			return err
+		}
 		st.notice = func() {
 			for _, g := range groups {
 				g.now()
@@ -326,8 +336,21 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			writeErr(w, http.StatusForbidden, fmt.Errorf("%s is a tagged device: the fleet takes requests from people, not machines", wh.Node))
 			return
 		}
-		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), whoKey{}, wh)))
+		ctx := context.WithValue(r.Context(), whoKey{}, wh)
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(ctx, selfKey{}, self)))
 	}))
+}
+
+// selfKey is the request's host: fleetd's machine on the tailnet.
+type selfKey struct{}
+
+// selfID is fleetd's machine's Tailscale device id, "" when unknown.
+func selfID(r *http.Request) string {
+	h, _ := r.Context().Value(selfKey{}).(*host)
+	if h == nil {
+		return ""
+	}
+	return h.peer(r.Context()).ID
 }
 
 type whoKey struct{}

@@ -480,11 +480,13 @@ func TestOperatorsStartAndEnterSessions(t *testing.T) {
 	for _, s := range l.Sessions {
 		got[s.ID] = true
 	}
-	if !got["lead-shop"] || !got["sh-2"] || got["sh-1"] {
+	if !got["lead-shop"] || got["sh-2"] || got["sh-1"] { // a shell is a terminal, Claude Code in it or not: no group's
 		t.Errorf("listed %v", got)
 	}
-	if rec := c.do(friendIP, "POST", chats+"/sh-1/messages", `{"text":"rm"}`); rec.Code != 404 {
-		t.Errorf("a plain shell: %d", rec.Code)
+	for _, sh := range []string{"sh-1", "sh-2"} {
+		if rec := c.do(friendIP, "POST", chats+"/"+sh+"/messages", `{"text":"rm"}`); rec.Code != 404 {
+			t.Errorf("a shell, %s: %d", sh, rec.Code)
+		}
 	}
 
 	base := filepath.Base(c.root)

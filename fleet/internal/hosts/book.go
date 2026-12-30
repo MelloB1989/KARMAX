@@ -61,6 +61,8 @@ type record struct {
 	unsure bool
 	// left: the folder that it was taken over with changed hosts in an older fleetctl.
 	left bool
+	// LAN is where the host listens on its local networks, and its key.
+	LAN *lanRecord `json:"lan,omitempty"`
 }
 
 // bookFile is hosts.json.
@@ -83,10 +85,13 @@ type bookFile struct {
 type Book struct {
 	dir string
 
-	mu   sync.Mutex
-	ways map[string]*http.Transport // by host ID: its connections through ssh
-	from string                     // the session that its clients write as
-	seen tailscaleSeen
+	mu         sync.Mutex
+	ways       map[string]*http.Transport // by host ID: its connections through ssh
+	from       string                     // the session that its clients write as
+	seen       tailscaleSeen
+	lans       map[string]*lanPath  // by host ID: its local way
+	lanAsked   map[string]time.Time // by host ID: when its local network was last asked for
+	lanRegiven map[string]time.Time // by host ID: when a key it forgot was last given again
 }
 
 const (
@@ -103,7 +108,7 @@ func Open(dir string) (*Book, error) {
 		}
 		dir = d
 	}
-	b := &Book{dir: dir, ways: map[string]*http.Transport{}}
+	b := &Book{dir: dir, ways: map[string]*http.Transport{}, lans: map[string]*lanPath{}, lanAsked: map[string]time.Time{}}
 	_, err := b.read()
 	return b, err
 }
@@ -433,6 +438,9 @@ func (b *Book) Remove(id string) error {
 		return b.drop(f, h)
 	})
 	b.closeWay(id)
+	if err == nil {
+		b.dropLANKey(id)
+	}
 	return err
 }
 
