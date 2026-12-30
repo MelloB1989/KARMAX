@@ -563,23 +563,30 @@ func (f *Fleet) startBranches(repo string) []string {
 // awayFromHome reports whether branch is an agent's own and worker is on a mirror host other than that agent's.
 func (f *Fleet) awayFromHome(worker, branch string) bool {
 	s := f.mirrorOf(worker)
-	if s == nil || !f.agentBranch(branch) {
-		return false
+	return s != nil && f.agentBranch(branch) && f.branchHost(branch) != s.Host
+}
+
+// branchHost is the host of the agent whose own branch this is (agentBranch), "" for any other branch.
+func (f *Fleet) branchHost(branch string) string {
+	if !f.agentBranch(branch) {
+		return ""
 	}
 	a, _, _ := strings.Cut(strings.TrimPrefix(branch, "fleet/"), "/")
 	if _, ok := f.cfg.Agents[a]; !ok {
 		a = a[:strings.LastIndexByte(a, '-')] // agentBranch: fleet/<agent>-<slot>/
 	}
-	return f.cfg.Agents[a].Host != s.Host
+	return f.cfg.Agents[a].Host
 }
 
-// mirrorBase is mirror.Syncer's BaseOf: repoBase, but for an agent's own branch, which never goes to another host; the
-// mirror then keeps the repo's default branch, and a task on that base is refused there (handout).
-func (f *Fleet) mirrorBase(repo string) string {
-	if b := f.repoBase(repo); !f.agentBranch(b) {
-		return b
+// mirrorBase is mirror.Syncer's BaseOf for host: repoBase, but an agent's own branch only on that agent's host; on
+// any other the mirror keeps the repo's default branch, and a task on that base is refused there (handout).
+func (f *Fleet) mirrorBase(host string) func(repo string) string {
+	return func(repo string) string {
+		if b := f.repoBase(repo); !f.agentBranch(b) || f.branchHost(b) == host {
+			return b
+		}
+		return ""
 	}
-	return ""
 }
 
 // agentBranch reports whether branch is an agent's: fleet/<agent>/… or fleet/<agent>-<slot>/… of an agent

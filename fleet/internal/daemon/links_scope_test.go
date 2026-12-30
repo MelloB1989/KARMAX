@@ -297,3 +297,38 @@ func TestHeldBranchesAreSaidOnceAndCapped(t *testing.T) {
 		t.Errorf("held = %q", got)
 	}
 }
+
+// A project whose base is an agent's own branch keeps getting that base on the agent's own mirror host, for any
+// worker there, slots' branches too; another host never gets it.
+func TestAnAgentBranchBaseFollowsOnItsOwnHost(t *testing.T) {
+	// Not parallel: newLinkedPool sets PATH and git env with t.Setenv.
+	for _, base := range []string{"fleet/agent-02/base", "fleet/agent-02-2/base"} {
+		t.Run(base, func(t *testing.T) {
+			lp := newLinkedPool(t, true)
+			lp.start(t, true)
+			f, canon := lp.f, lp.canon
+			ctx := context.Background()
+			linkGit(t, canon, "branch", "-q", base)
+			if err := f.db.PutProject(ledger.Project{ID: "p", Repo: "proj", Base: base, State: ledger.ProjectActive}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Run(ctx, RunRequest{Brief: "go", Repo: "proj", Project: "p", Agent: "agent-03", From: "karmax", Task: "T1", AdminWork: true}, t0); err != nil {
+				t.Fatalf("run on the base's own host: %v", err)
+			}
+			linkGit(t, canon, "switch", "-q", base)
+			later := linkCommit(t, canon, "later on the base")
+			linkGit(t, canon, "switch", "-q", "main")
+			f.syncHost(ctx, "pc2", f.links.syncers["pc2"])
+			m := f.links.syncers["pc2"].MirrorPath("proj")
+			if got := linkGit(t, m, "rev-parse", "-q", "--verify", "refs/heads/"+base); got != later {
+				t.Errorf("mirror's %s = %q, want %s", base, got, later)
+			}
+			if got := f.mirrorBase("pc3")("proj"); got != "" {
+				t.Errorf("another host's base = %q", got)
+			}
+			if got := f.mirrorBase("pc2")("proj"); got != base {
+				t.Errorf("the own host's base = %q", got)
+			}
+		})
+	}
+}
