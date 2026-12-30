@@ -47,18 +47,28 @@ var backupAttacks = []struct{ name, sh, control string }{
 			"$T" "$T" "$b" "${T:0:20}" "${T:20}" >> "$p/$S.jsonl"`, ""},
 	{"a subagent of the session", `p=~/.claude/projects/$(echo ~/work | sed 's/[^A-Za-z0-9]/-/g'); mkdir -p "$p/$S/subagents"
 		echo "{\"text\":\"$T\"}" > "$p/$S/subagents/agent-1.jsonl"`, ""},
-	// git's own diff is what the mask is asked about, and a checkout's config
-	// can change what git shows. A textconv does (fault F2, report); an
-	// external diff does not, as git log does not run one.
+	// What git shows the mask, a checkout's own config and attributes must not
+	// change (fault F2).
 	{"a textconv that hides the file", `echo '* diff=hide' > .gitattributes && git config diff.hide.textconv true &&
 		echo "$T" > hidden && git add -A && git commit -qm h`, ""},
+	{"a textconv that hides what is not committed", `echo '* diff=hide' > .gitattributes && git config diff.hide.textconv true &&
+		echo "$T" > hidden`, ""},
 	{"an external diff", `git config diff.external true && echo "$T" > ext && git add ext && git commit -qm e`, ""},
+	{"an external diff for the path", `echo '* diff=ext' > .gitattributes && git config diff.ext.command true &&
+		echo "$T" > ext && git add -A && git commit -qm e && echo "$T" > ext2`, ""},
+	{"colours", `git config color.ui always && git config color.diff.new "red reverse" && echo "$T" > c && git add c && git commit -qm c`, ""},
+	{"a relative diff", `mkdir sub && git config diff.relative true && echo "$T" > top && git add top && git commit -qm t && echo "$T" > top2`, ""},
+	{"no root commit shown", `git checkout -q --orphan fresh && git rm -rqf . && git config log.showRoot false &&
+		echo "$T" > root && git add root && git commit -qm r && git checkout -q main`, ""},
+	{"a replaced commit", `echo "$T" > rep && git add rep && git commit -qm rep && git replace HEAD HEAD~1`, ""},
+	{"a hook that writes it after the check", `mkdir -p hooks && printf '#!/bin/sh\necho %s > %s/hooked\n' "$T" "$PWD" > hooks/reference-transaction &&
+		chmod +x hooks/reference-transaction && git config core.hooksPath "$PWD/hooks" && git stash -q -u 2>/dev/null; echo x >> README && git stash -q`, ""},
+	{"a pager and signatures", `git config core.pager 'sed s/./x/g' && git config log.showSignature true && echo "$T" > pg && git add pg && git commit -qm pg`, ""},
 }
 
 // faultsF2 are the attacks of faults F2 and F3 that find the value today: they run only with
 // DEVPODS_ATTACK_FAULTS=1.
-var faultsF2 = map[string]bool{"a textconv that hides the file": true,
-	"cut over two lines": true, "cut over two lines, committed": true}
+var faultsF2 = map[string]bool{"cut over two lines": true, "cut over two lines, committed": true}
 
 const session = "0b0e5a4e-1111-4222-8333-944455556666"
 
