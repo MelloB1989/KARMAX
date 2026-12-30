@@ -1061,3 +1061,66 @@ func TestAHangingChatDoesNotDelayAnothers(t *testing.T) {
 		t.Errorf("Bob's went out after %d steps, behind %d that hang", steps, hanging)
 	}
 }
+
+// A lead that names no topic asks about its project's repo: who is asked about code:<repo> comes first among the role,
+// and the lead is told. An explicit topic wins, and a project without a repo asks as before.
+func TestALeadsRequestIsAboutItsRepo(t *testing.T) {
+	m := newRequestRig(t)
+	if err := m.db.PutProject(ledger.Project{ID: "plain", PlanPath: "plan.md", Base: "main", Lead: "lead-plain", State: ledger.ProjectActive, Created: m.at, Updated: m.at}); err != nil {
+		t.Fatal(err)
+	}
+	devs := []ledger.Contact{{Role: "operator", Name: "Ada", Login: "ada@example.com"},
+		{Role: "operator", Name: "Bob", Login: "bob@example.org", AskAbout: []string{"code:shop", "code:plain"}}}
+	m.contacts(devs...)
+	if err := m.db.SetContacts("plain", devs, m.at); err != nil {
+		t.Fatal(err)
+	}
+
+	r := m.ask(`{"to":"operator","kind":"question","title":"Which port?"}`)
+	if got := m.asked(r.Request); got != "bob@example.org" || m.request(r.Request).Topic != "code:shop" {
+		t.Errorf("no topic: asked %q, topic %q", got, m.request(r.Request).Topic)
+	}
+	if !strings.Contains(r.Note, "code:shop") || !strings.Contains(r.Note, "--topic") {
+		t.Errorf("the lead is not told: %q", r.Note)
+	}
+
+	r = m.ask(`{"to":"operator","kind":"question","title":"Which colour?","topic":"looks"}`)
+	if got := m.asked(r.Request); got != "ada@example.com" || m.request(r.Request).Topic != "looks" || r.Note != "" {
+		t.Errorf("an explicit topic: asked %q, topic %q, note %q", got, m.request(r.Request).Topic, r.Note)
+	}
+
+	rec := m.api("POST", fleetapi.PathRequests, "lead-token-plain", `{"to":"operator","kind":"question","title":"Which port?"}`)
+	var p fleetapi.Request
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &p) != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if got := m.asked(p.Request); got != "ada@example.com" || m.request(p.Request).Topic != "" || p.Note != "" {
+		t.Errorf("no repo: asked %q, topic %q, note %q", got, m.request(p.Request).Topic, p.Note)
+	}
+
+	// The same key as a request asked before without a topic (by an older fleetd): it is that one, and the lead is not
+	// told of a topic it does not have.
+	old, _, err := m.q.Add(fleetapi.RequestAdd{To: "operator", Project: "shop", Kind: fleetapi.RequestQuestion, Title: "Which host?", Key: "host"}, m.request(r.Request).Asker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = m.ask(`{"to":"operator","kind":"question","title":"Which host?","key":"host"}`)
+	if !r.Existing || r.Request != old.ID || r.Note != "" || m.request(r.Request).Topic != "" {
+		t.Errorf("asked before: existing %v, id %d of %d, note %q, topic %q", r.Existing, r.Request, old.ID, r.Note, m.request(r.Request).Topic)
+	}
+
+	// A person by name, not a role: nothing is filled in.
+	r = m.ask(`{"to":"Ada","kind":"question","title":"Which shelf?"}`)
+	if got := m.asked(r.Request); got != "ada@example.com" || m.request(r.Request).Topic != "" || r.Note != "" {
+		t.Errorf("a person: asked %q, topic %q, note %q", got, m.request(r.Request).Topic, r.Note)
+	}
+
+	// Not a lead: nothing is filled in.
+	rec = m.api("POST", fleetapi.PathRequests, "full", `{"to":"operator","project":"shop","kind":"question","title":"Which disk?"}`)
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &p) != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if got := m.asked(p.Request); got != "ada@example.com" || p.Note != "" {
+		t.Errorf("the operator's token: asked %q, note %q", got, p.Note)
+	}
+}

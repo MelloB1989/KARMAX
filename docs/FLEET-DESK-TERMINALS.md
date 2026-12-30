@@ -66,7 +66,14 @@ asks the same gate (`internal/server/terminals.go`) when the session is a termin
 `POST /v1/desk`, `GET /v1/desk` (a terminal is left out of the list), `PATCH` and `DELETE
 /v1/desk/{name}`, `POST /v1/desk/{name}/tell`, `POST /v1/desk/paste`, `DELETE
 /v1/desk/workspaces/{id}?end=1`, `GET /v1/term/desk:{name}` (watch, type, shell) and `GET
-/v1/screens`. The chat API never counts a terminal as a chat, Claude Code in it or not.
+/v1/screens`. `GET /v1/desk/file?path=P` reads any file of fleetd's account, as a shell could, so it
+asks the gate always, of whatever session or none: no client of the desk fetches a session's
+pictures or attachments by it. The chat API never counts a terminal as a chat, Claude Code in it or not.
+
+`desk.terminals` does not cover the Files routes (`/v1/files`, `/v1/files/read`, `/preview`, `/tar`, `/put`,
+`/untar`, `/op`; [AGENT-FLEET.md](AGENT-FLEET.md)): they read and write any file of fleetd's account
+for the full token and admin devices whatever `desk.terminals` says. `host_files: {enabled: false}`
+in fleet.yaml closes them.
 
 The gate lets through:
 

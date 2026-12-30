@@ -232,3 +232,132 @@ func TestASharedVisitIsOfNoDomain(t *testing.T) {
 		t.Errorf("listed after a visit from a shared device: %+v", by["carol@example.org"])
 	}
 }
+
+// A setup card is a card and a reason of fixed lists, for the signed-in person alone; only the last one is kept, and
+// what is refused is neither kept nor said back.
+func TestASetupCardIsOfFixedWords(t *testing.T) {
+	t.Parallel()
+	m, db := newSetupRig(t, setupGroups, "")
+	post := func(ip, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return m.do(ip, "POST", fleetapi.PathSetupCard, body)
+	}
+	if rec := post(adaIP, `{"card":"github","reason":"wrong_account"}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"login":"ada@example.com"`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if rec := post(bobIP, `{"card":"tools","reason":"missing"}`); rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if rec := post(adaIP, `{"card":"claude"}`); rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	for _, body := range []string{
+		`{"card":"` + secretWords + `"}`,
+		`{"card":"github","reason":"` + secretWords + `"}`,
+		`{"card":"github","reason":"missing","token":"` + secretWords + `"}`,
+		`{"card":"github","account":"ram@example.com"}`,
+		`{"card":"/home/op/` + secretWords + `"}`,
+		`{"card":"GitHub"}`,
+		`{"card":""}`,
+		`{}`,
+		`{"card":"github"} {"card":"done"}`,
+		`not json ` + secretWords,
+		`{"card":"github","reason":"` + strings.Repeat("x", 2000) + `"}`,
+	} {
+		if rec := post(adaIP, body); rec.Code != 400 || strings.Contains(rec.Body.String(), secretWords) || strings.Contains(rec.Body.String(), "example") {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	for _, ip := range []string{sharedIP, eveIP, robotIP, outIP, friendIP} {
+		if rec := post(ip, `{"card":"done"}`); rec.Code != 403 {
+			t.Errorf("%s: %d %s", ip, rec.Code, rec.Body)
+		}
+	}
+	for token, code := range map[string]int{"full": 403, "relay": 403, "console": 403, "lead-token": 403, "": 401} {
+		if rec := do(t, m.api, "POST", fleetapi.PathSetupCard, token, `{"card":"done"}`); rec.Code != code {
+			t.Errorf("token %q: %d, want %d: %s", token, rec.Code, code, rec.Body)
+		}
+	}
+
+	cards, err := db.SetupCards()
+	if err != nil || len(cards) != 2 || cards[0].Login != "ada@example.com" || cards[0].Card != "claude" || cards[0].Reason != "" ||
+		cards[1].Login != "bob@example.org" || cards[1].Card != "tools" || cards[1].Reason != "missing" || time.Since(cards[1].At) > time.Minute {
+		t.Errorf("kept %+v %v", cards, err)
+	}
+	var got fleetapi.SetupCards
+	if rec := do(t, m.api, "GET", fleetapi.PathSetupCard, "full", ""); rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || len(got.Cards) != 2 {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+	if _, by := m.setup(); by["ada@example.com"].Card == nil || by["ada@example.com"].Card.Card != "claude" || by["bela@example.com"].Card != nil {
+		t.Errorf("people/setup: %+v", by)
+	}
+	m.codes(opIP, map[string]int{"GET /v1/setup/card": 200})
+	m.codes(ramIP, map[string]int{"GET /v1/setup/card": 200}) // people.setup
+	for _, ip := range []string{adaIP, bobIP, sharedIP, eveIP, outIP, friendIP, robotIP, evilIP} {
+		m.codes(ip, map[string]int{"GET /v1/setup/card": 403})
+	}
+	for token, code := range map[string]int{"full": 200, "relay": 403, "console": 403, "lead-token": 403, "": 401} {
+		if rec := do(t, m.api, "GET", fleetapi.PathSetupCard, token, ""); rec.Code != code {
+			t.Errorf("GET, token %q: %d, want %d: %s", token, rec.Code, code, rec.Body)
+		}
+	}
+
+	// An admin's device too, and then too many of one person's.
+	n := 0
+	for ; n < 3*setupCardsPerMinute; n++ {
+		rec := post(opIP, `{"card":"memory","reason":"waiting_browser"}`)
+		if rec.Code == 429 {
+			if rec.Header().Get("Retry-After") == "" {
+				t.Errorf("429 without Retry-After")
+			}
+			break
+		}
+		if rec.Code != 200 {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+	}
+	if n != setupCardsPerMinute {
+		t.Errorf("refused after %d, want %d", n, setupCardsPerMinute)
+	}
+	if rec := post(bobIP, `{"card":"done"}`); rec.Code != 200 {
+		t.Errorf("another person: %d %s", rec.Code, rec.Body)
+	}
+
+	// A member of a group that may not chat (tasks.view, people.setup) sends a card too, and who left the groups keeps
+	// their row: the list has everybody who ever sent one.
+	m.write(strings.Replace(strings.Replace(setupGroups, "Ada@example.com, ", "", 1), "[ram@example.com]", "[ram@example.com, ada@example.com]", 1))
+	m.g.now()
+	if rec := post(adaIP, `{"card":"google","reason":"left"}`); rec.Code != 200 {
+		t.Fatalf("a member who may not chat: %d %s", rec.Code, rec.Body)
+	}
+	if err := db.SetSetupCard(ledger.SetupCard{Login: "gone@example.net", Card: "tools", At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	got = fleetapi.SetupCards{}
+	if rec := do(t, m.api, "GET", fleetapi.PathSetupCard, "full", ""); rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	var logins []string
+	for _, c := range got.Cards {
+		logins = append(logins, c.Login)
+	}
+	if want := []string{"ada@example.com", "bob@example.org", "gone@example.net", "op@example.com"}; !slices.Equal(logins, want) || got.Cards[0].Card != "google" {
+		t.Errorf("shown %+v, want %v, ada's at google", got.Cards, want)
+	}
+}
+
+// A body is one JSON object and nothing after it.
+func TestASetupCardIsOneObject(t *testing.T) {
+	t.Parallel()
+	m, _ := newSetupRig(t, setupGroups, "")
+	for _, body := range []string{`{"card":"done"}}`, `{"card":"done"}] JUNK`, `{"card":"done"} x`, `{"card":"done"}{}`, `{"card":"done"} null`} {
+		if rec := m.do(adaIP, "POST", fleetapi.PathSetupCard, body); rec.Code != 400 {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	for _, body := range []string{`{"card":"done"}`, ` {"card":"done"} ` + "\n", `{"Card":"done"}`, `{"card":"tools","card":"done"}`} {
+		if rec := m.do(adaIP, "POST", fleetapi.PathSetupCard, body); rec.Code != 200 {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+}

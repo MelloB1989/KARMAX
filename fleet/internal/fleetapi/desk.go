@@ -34,7 +34,7 @@ const (
 	// (gzipped or not) of a folder named F, unpacked there.
 	PathDeskPaste = "/v1/desk/paste"
 	// PathDeskFile: GET ?path=P is the regular file at P on fleetd's
-	// machine, as a download.
+	// machine, as a download, for a caller that may open a terminal.
 	PathDeskFile = "/v1/desk/file"
 )
 

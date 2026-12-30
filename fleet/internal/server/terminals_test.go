@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +61,7 @@ var termRoutes_ = []termRoute{
 	{"DELETE", "/v1/desk/sh", ""},
 	{"POST", "/v1/desk/sh/tell", `{"from":"mira","text":"ls"}`},
 	{"POST", "/v1/desk/paste?session=sh&file=a.txt", "A"},
+	{"GET", "/v1/desk/file?path=/nowhere/x", ""}, // any file of the account, whatever the session
 	{"DELETE", "/v1/desk/workspaces/main?end=1", ""},
 	{"GET", "/v1/term/desk:sh?mode=type", ""},
 	{"GET", "/v1/term/desk:sh?mode=watch", ""},
@@ -449,5 +453,41 @@ func TestWhatIsATerminal(t *testing.T) {
 		if got := fleetapi.IsTerminal(cmd); got != want {
 			t.Errorf("%q: %v, want %v", cmd, got, want)
 		}
+	}
+}
+
+// GET /v1/desk/file reads any file of fleetd's account: the terminal gate, whatever the session or none. The operator's
+// own account and an admin device read it while desk.terminals is absent or true; false closes it to everybody.
+func TestADeskFileIsATerminalsRead(t *testing.T) {
+	owner(t, 1000, nil)
+	file := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(file, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := "/v1/desk/file?path=" + url.QueryEscape(file)
+	for _, set := range []*bool{nil, termOn(), termOff()} {
+		open := set == nil || *set
+		_, api, tn := termSetup(t, set)
+		if rec := local(api, "GET", path, "full", ""); (rec.Code == 200 && rec.Body.String() == "hello") != open {
+			t.Errorf("set %v, the operator's account: %d %s", set, rec.Code, rec.Body)
+		}
+		if rec := tdo(t, tn, "GET", path, opIP, "", ""); (rec.Code == 200 && rec.Body.String() == "hello") != open {
+			t.Errorf("set %v, the admin's device: %d %s", set, rec.Code, rec.Body)
+		}
+		for _, token := range []string{"relay", "console", "lead-token", sandboxKey, ""} {
+			if rec := local(api, "GET", path, token, ""); rec.Code == 200 || strings.Contains(rec.Body.String(), "hello") {
+				t.Errorf("set %v, token %q: %d %s", set, token, rec.Code, rec.Body)
+			}
+		}
+		for _, ip := range []string{ramIP, friendIP, taggedIP, outIP, evilIP} {
+			if rec := tdo(t, tn, "GET", path, ip, "", ""); rec.Code == 200 || strings.Contains(rec.Body.String(), "hello") {
+				t.Errorf("set %v, %s: %d %s", set, ip, rec.Code, rec.Body)
+			}
+		}
+	}
+	owner(t, 1001, nil)
+	_, api, _ := termSetup(t, nil)
+	if rec := local(api, "GET", path, "full", ""); rec.Code == 200 {
+		t.Errorf("the operator's token from another account: %d %s", rec.Code, rec.Body)
 	}
 }

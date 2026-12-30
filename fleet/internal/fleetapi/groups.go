@@ -18,8 +18,12 @@ type AccessUse struct {
 	Route   string    `json:"route"` // as fleetd's API index has it
 	Path    string    `json:"path"`
 	Allowed bool      `json:"allowed"`
-	Code    int       `json:"code"` // the HTTP status
+	Code    int       `json:"code"` // the HTTP status; StatusClientClosed when the caller hung up before the answer
 }
+
+// StatusClientClosed is an AccessUse's Code when the caller closed its request before the answer and the request
+// failed for that reason: nobody received an answer, and it was no failure of fleetd's.
+const StatusClientClosed = 499
 
 // AccessRight is one line of what somebody may do.
 type AccessRight struct {

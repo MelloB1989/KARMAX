@@ -247,7 +247,7 @@ func TestTheDesksRoutes(t *testing.T) {
 // downloads, each answering the desk's errors as the API does.
 func TestTheDesksWorkspaceAndPasteRoutes(t *testing.T) {
 	t.Parallel()
-	d, api, _ := deskSetup(t)
+	d, api, tn := deskSetup(t)
 	rec := do(t, api, "GET", "/v1/desk?since=abc&wait=999", "full", "")
 	var l fleetapi.DeskList
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &l) != nil || l.Version != "v2" || len(l.Workspaces) != 1 || l.Sessions[0].Workspace != "main" {
@@ -267,13 +267,16 @@ func TestTheDesksWorkspaceAndPasteRoutes(t *testing.T) {
 		{"POST", "/v1/desk/paste?session=api&file=a.tgz&kind=tar", "TAR", 200},
 		{"POST", "/v1/desk/paste?session=api", "x", 400},
 		{"POST", "/v1/desk/paste?session=api&file=x&kind=zip", "x", 400},
-		{"GET", "/v1/desk/file?path=/nowhere/x", "", 404},
+		{"GET", "/v1/desk/file?path=/nowhere/x", "", 403}, // the full token, not from the host itself: TestADeskFileIsATerminalsRead
 	} {
 		if rec := do(t, api, c.method, c.path, "full", c.body); rec.Code != c.want {
 			t.Errorf("%s %s %s: %d %s, want %d", c.method, c.path, c.body, rec.Code, rec.Body, c.want)
 		}
 	}
-	rec = do(t, api, "GET", "/v1/desk/file?path="+file, "full", "")
+	if rec := tdo(t, tn, "GET", "/v1/desk/file?path=/nowhere/x", opIP, "", ""); rec.Code != 404 {
+		t.Errorf("download of nothing: %d %s", rec.Code, rec.Body)
+	}
+	rec = tdo(t, tn, "GET", "/v1/desk/file?path="+file, opIP, "", "")
 	if rec.Code != 200 || rec.Body.String() != "hello" || !strings.Contains(rec.Header().Get("Content-Disposition"), `filename=report.txt`) {
 		t.Fatalf("download: %d %q %v", rec.Code, rec.Body, rec.Header())
 	}

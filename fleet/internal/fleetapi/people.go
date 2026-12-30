@@ -4,6 +4,7 @@ import "time"
 
 const (
 	PathPeopleSetup = "/v1/people/setup" // GET: PeopleSetup
+	PathSetupCard   = "/v1/setup/card"   // POST: SetupCard of the signed-in person; GET: SetupCards
 	// ClientHeader is how a client says its name and version: "name/version".
 	ClientHeader = "X-Client"
 )
@@ -34,6 +35,8 @@ type PersonSetup struct {
 	LastSeen  time.Time `json:"last_seen,omitzero"`
 	ChatsOpen int       `json:"chats_open"`
 	Missing   []string  `json:"missing"`
+	// Card is where they last stood in a client's setup, nil when no client said so.
+	Card *SetupCard `json:"card,omitempty"`
 }
 
 type PeopleTotals struct {
@@ -42,4 +45,23 @@ type PeopleTotals struct {
 	NoVisit  int `json:"no_visit"`
 	NoClient int `json:"no_client"`
 	NoToken  int `json:"no_token"`
+}
+
+// SetupCardNames are the cards of a client's setup that a client may report, in their order.
+var SetupCardNames = []string{"tools", "github", "claude", "google", "memory", "done"}
+
+// SetupCardReasons are why a person stopped at a card; "" is no reason.
+var SetupCardReasons = []string{"", "missing", "too_old", "wrong_account", "waiting_browser", "left"}
+
+// SetupCard is where a person stands in a client's setup. A POST gives Card and Reason; fleetd fills in Login and At.
+type SetupCard struct {
+	Login  string    `json:"login,omitempty"`
+	Card   string    `json:"card"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at,omitzero"`
+}
+
+// SetupCards is each person's last card, by login.
+type SetupCards struct {
+	Cards []SetupCard `json:"cards"`
 }

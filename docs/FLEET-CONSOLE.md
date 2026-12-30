@@ -300,7 +300,7 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `GET /v1/skills/{name}` | full, relay, console | `fleetctl skills install`, `skills sync` | that skill as a gzipped tar of its regular files under its name (links, `.git` and the install marker left out), its sum in `X-Fleet-Skill-Sum`; 404 for a name not published |
 | `POST /v1/desk/{name}/tell` | full | `fleetctl sessions tell` | send the Claude Code in session `name` (its name, or a label only one has) a message `text` from `from` (`fleetapi.DeskTell`), over Claude Code's own channel between sessions, by a relay on fleetd's machine; the session answers with `fleetctl tell <from>`; 400 without `from` or when no Claude Code in it takes messages, 404 for no such session |
 | `POST /v1/desk/paste` | full | `fleetctl tui` (Sessions) | write a file pasted, dropped or Ctrl+V'd into session `session` (the body, at most 512 MB, named `file`; `kind=tar`: a folder's tar, unpacked) on fleetd's machine, kept 7 days; answers the `path` to type |
-| `GET /v1/desk/file` | full | `fleetctl tui` (Sessions) | the regular file at `path` on fleetd's machine, as a download |
+| `GET /v1/desk/file` | full | none (no client uses it) | the regular file at `path` on fleetd's machine, as a download; asks the terminal gate ([FLEET-DESK-TERMINALS.md](FLEET-DESK-TERMINALS.md#who-gets-in)) |
 | `GET /v1/chat/profiles` | tailscale | your own client | the kinds of chat with a fleet agent the caller may start (`FLEET-CHAT-API.md`) |
 | `GET /v1/chat/folders` | tailscale | your own client | the folders `desk.create` lets the caller start a session in, by name |
 | `GET /v1/about` | tailscale | your own client | fleetd's version, and what may be attached, `files`, when it has a store (`FLEET-FILES.md`); `terminals: 1` to who may open one (`FLEET-DESK-TERMINALS.md`), `lan: 1` to an admin device when the local network is on (`FLEET-LAN.md`) |
@@ -322,6 +322,8 @@ the index written out, not a separate list. To refresh it after a route changes:
 | `POST /v1/chat/sessions/{id}/answer` | tailscale | your own client | answer the question it asks |
 | `POST /v1/chat/sessions/{id}/settings` | tailscale | your own client | switch its model or effort, from its next turn on |
 | `GET /v1/people/setup` | full, group | `fleetctl people` | a group with `people.setup`: who may chat and how far each is set up ([FLEET-ACCESS.md](FLEET-ACCESS.md#who-is-set-up)) |
+| `POST /v1/setup/card` | full, group | your own client | say where you stand in a client's setup: `{card, reason}`, of fixed lists ([FLEET-ACCESS.md](FLEET-ACCESS.md#setup-cards)) |
+| `GET /v1/setup/card` | full, group | `fleetctl people` (`SETUP`) | a group with `people.setup`: each person's last card and its time |
 | `GET /v1/claude-tokens/me` | full, group | your own client | the state of your own Claude token, never its value ([CLAUDE-TOKENS.md](CLAUDE-TOKENS.md)) |
 | `PUT /v1/claude-tokens/me` | full, group | your own client | give one, in place of the one before |
 | `GET /v1/claude-tokens` | full | `fleetctl claude-tokens` | everybody's, without values: an admin's own machine only, not the token |
