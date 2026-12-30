@@ -212,16 +212,10 @@ func deskSession(ctx context.Context, d DeskOps, name string) (fleetapi.DeskSess
 // is answered as one that is not there: its name says nothing.
 func gateSession(r *http.Request, ops Ops, d DeskOps, name string) error {
 	s, ok := deskSession(r.Context(), d, name)
-	if !ok || !isTerminal(s) {
+	if !ok {
 		return nil
 	}
-	if err := mayTerminal(r, ops); err != nil {
-		if err == errNoTerminals || isOverTailscale(err) {
-			return err
-		}
-		return notFound{fmt.Errorf("no session %q", name)}
-	}
-	return nil
+	return mayTell(r, ops, name)(s)
 }
 
 // visibleSessions is l without the terminals that r may not see. A list
@@ -350,7 +344,7 @@ func mayTell(r *http.Request, ops Ops, asked string) func(fleetapi.DeskSession) 
 			return nil
 		}
 		if err := mayTerminal(r, ops); err != nil {
-			if err == errNoTerminals {
+			if err == errNoTerminals || isOverTailscale(err) {
 				return err
 			}
 			return notFound{fmt.Errorf("no session %q", asked)}
