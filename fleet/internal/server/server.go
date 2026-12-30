@@ -126,9 +126,11 @@ type Ops interface {
 	Up(ctx context.Context, hosts []string) (string, error)
 	Down(ctx context.Context, hosts []string) (string, error)
 
-	Recall(ctx context.Context, query string, limit int) (*memory.Result, error)
-	Suggest(ctx context.Context, from, text, why string, now time.Time) (string, error)
-	KarmaxTools(ctx context.Context) ([]daemon.GatewayTool, error)
+	Recall(ctx context.Context, agent, query string, limit int) (*memory.Result, error)
+	// HostKept refuses an agent on a host whose fleet.yaml keeps the operator's memory and KARMAX's tools from it.
+	HostKept(agent string) error
+	Suggest(ctx context.Context, agent, from, text, why string, now time.Time) (string, error)
+	KarmaxTools(ctx context.Context, agent string) ([]daemon.GatewayTool, error)
 	KarmaxCall(ctx context.Context, who daemon.Requester, tool string, args map[string]any, reason string, timeout time.Duration, now time.Time) (daemon.CallReply, error)
 	AwaitApproval(ctx context.Context, who daemon.Requester, id int64) (daemon.CallReply, error)
 	Approvals(state string, limit int) ([]ledger.Approval, error)
@@ -254,6 +256,31 @@ func DrainingHandler(ops Ops, tok Tokens, orch func() *outbound.Quota) (http.Han
 	return handler(ops, tok, orch, drain), func() { once.Do(func() { close(drain) }) }
 }
 
+// goneKey holds a *bool, set by the tailnet listener for requests it records (tailnet.go): the API sets it when the
+// caller hung up and the handler failed for that reason, so the record says so and not that fleetd failed.
+type goneKey struct{}
+
+// clientLeft says that the caller of r closed its request and that err is why the handler failed: r's own context has
+// ended and err is a cancellation. A real failure is not one, nor is fleetd draining or shutting down (drain closed).
+func clientLeft(r *http.Request, err error, drain <-chan struct{}) bool {
+	if err == nil || r.Context().Err() == nil || !errors.Is(err, context.Canceled) || errors.Is(err, errDraining) || errors.Is(err, daemon.ErrStopping) {
+		return false
+	}
+	select {
+	case <-drain: // fleetd stops: whatever it cut short is not the caller's doing
+		return false
+	default:
+		return true
+	}
+}
+
+// markLeft notes on r that its caller left, for the tailnet's record.
+func markLeft(r *http.Request, err error, drain <-chan struct{}) {
+	if gone, _ := r.Context().Value(goneKey{}).(*bool); gone != nil && clientLeft(r, err, drain) {
+		*gone = true
+	}
+}
+
 // unanswered is a long poll's result that says nothing: it ran out of time
 // or was cut short. One that carries an answer is delivered even as fleetd
 // drains, since handing it over may have moved a cursor.
@@ -327,6 +354,13 @@ func answer(w http.ResponseWriter, v any, err error) {
 		if _, big := err.(tooLarge); big || errors.Is(err, filexfer.ErrTooLarge) {
 			code = http.StatusRequestEntityTooLarge
 		}
+		var ot overTailscale
+		if errors.As(err, &ot) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(fleetapi.Refusal{Error: err.Error(), Use: fleetapi.UseTailscale})
+			return
+		}
 		if rc, ok := err.(requestConflict); ok {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
@@ -393,7 +427,11 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	var index []Route
 	may := map[scope][]string{}
 	inGroups := memberRoutes(ops)
+	noFleet := isDeskOnly(ops) // deskonly.go
 	route := func(pattern string, h func(w http.ResponseWriter, r *http.Request) (any, error), allowed ...scope) {
+		if noFleet && !deskRoutesOnly[pattern] {
+			return
+		}
 		allowed = withSandboxScope(pattern, allowed)
 		tagged := slices.Contains(allowed, guest) // a guest device may ask this by its tag
 		forMember := inGroups[pattern]
@@ -461,6 +499,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 						own = h
 					}
 					v, err := long(live(asMember(forMember, own)))(w, r.WithContext(context.WithValue(r.Context(), scopeKey{}, s)))
+					markLeft(r, err, drain)
 					answer(w, v, err)
 					return
 				}
@@ -482,6 +521,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 				}
 			}
 			v, err := h(w, r.WithContext(ctx))
+			markLeft(r, err, drain)
 			answer(w, v, err)
 		})
 	}
@@ -492,7 +532,11 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"version": Version, "uptime_s": int64(time.Since(started).Seconds())})
+		out := map[string]any{"version": Version, "uptime_s": int64(time.Since(started).Seconds())}
+		if noFleet {
+			out["kind"] = "desk" // a client knows it before it sends a token
+		}
+		_ = json.NewEncoder(w).Encode(out)
 	})
 	route("GET /v1", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return index, nil
@@ -516,7 +560,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		if (s == full || s == relay || s == operator) && karmaxOff(ops) != nil {
 			out["karmax"] = "off" // fleetctl mcp offers no karmax tool then
 		}
-		if k := memoryKind(r, ops); k != "" {
+		if k := memoryKind(r, ops); k != "" && !noFleet {
 			out["memory"] = k
 		}
 		if c := callerOf(r); c != nil {
@@ -1144,6 +1188,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return l, nil
 	}, full)
 	claudeTokenRoutes(route, ops)
+	peopleRoutes(route, ops)
 	route("DELETE "+api.PathList+"/{owner}", func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		o, err := opsAs[interface {
 			EndDevpod(ctx context.Context, owner, by string) error
@@ -1320,6 +1365,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return wo.ReleaseWorktrees(r.Context(), in.Target, in.Drop, time.Now())
 	}), fullOnly...)
 	route("GET /v1/memory/recall", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := hostKept(r, ops); err != nil {
+			return nil, err
+		}
 		shared, none := sharedFor(r, ops)
 		q := r.URL.Query().Get("q")
 		limit, err := intParam(r, "limit")
@@ -1348,7 +1396,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		} else {
 			ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 			defer cancel()
-			res, err = ops.Recall(ctx, q, int(limit))
+			res, err = ops.Recall(ctx, callerAgent(r), q, int(limit))
 		}
 		if err != nil && len(own) > 0 {
 			return &memory.Result{Query: q, Namespace: memory.AskedProject, Asked: memory.AskedProject, Memories: own}, nil
@@ -1359,6 +1407,9 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 		return res, err
 	}, full, relay)
 	route("POST /v1/memory/suggest", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := hostKept(r, ops); err != nil {
+			return nil, err
+		}
 		shared, err := sharedFor(r, ops)
 		if err != nil {
 			return nil, err
@@ -1384,7 +1435,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 			}
 			return peopleMemoryOf(ops).suggest(ctx, in.From, in.Text, in.Why)
 		}
-		to, err := ops.Suggest(ctx, in.From, in.Text, in.Why, time.Now())
+		to, err := ops.Suggest(ctx, callerAgent(r), in.From, in.Text, in.Why, time.Now())
 		return map[string]any{"ok": err == nil, "to": to}, err
 	}, full, relay)
 	// Secrets: the full scope keeps and grants them; an agent reads one it is
@@ -1508,6 +1559,7 @@ func handler(ops Ops, tok Tokens, orch func() *outbound.Quota, drain <-chan stru
 	explainRoutes(route, ops)
 	boardRoute(route, ops)
 	approvalRoutes(route, long, ops)
+	lanRoutes(route, ops)
 	notifyRoutes(route, long, ops)
 	requestRoutes(route, ops)
 	extensionRoutes(route, ops, long)
@@ -1658,6 +1710,9 @@ type Caller struct {
 	Groups []Grant
 	// Person is who they are to a session they write to.
 	Person who.Person
+	// Via is the way the request came: "" over Tailscale, wayLAN over the
+	// local network by the device's own key (lan.go).
+	Via string
 	// Named is a request that called fleetd by its own address or name: a web
 	// page led to that address has another.
 	Named bool

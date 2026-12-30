@@ -14,12 +14,13 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
 func init() {
-	os.Setenv("FLEETCTL_TAILSCALE_CLI", "off")       // fail closed: no test reaches a real tailscale
-	localIP = func(netip.Addr) bool { return false } // the tests' fleetds are on loopback, and stand for others
+	os.Setenv("FLEETCTL_TAILSCALE_CLI", "off")             // fail closed: no test reaches a real tailscale
+	hosts.LocalIP = func(netip.Addr) bool { return false } // the tests' fleetds are on loopback, and stand for others
 }
 
 // fakeTailscale puts a tailscale on FLEETCTL_TAILSCALE_CLI: `switch --list`
@@ -102,9 +103,9 @@ func onA(t *testing.T) (a, b *tailnetFleetdFake, ts *switchingTailscaled) {
 }
 
 func setSwitchWait(t *testing.T, wait, poll time.Duration) {
-	w, p := switchWait, switchPoll
-	switchWait, switchPoll = wait, poll
-	t.Cleanup(func() { switchWait, switchPoll = w, p })
+	w, p := hosts.SwitchWait, hosts.SwitchPoll
+	hosts.SwitchWait, hosts.SwitchPoll = wait, poll
+	t.Cleanup(func() { hosts.SwitchWait, hosts.SwitchPoll = w, p })
 }
 
 func wantErr(t *testing.T, err error, words ...string) {
@@ -117,19 +118,19 @@ func wantErr(t *testing.T, err error, words ...string) {
 }
 
 func TestNoTestRunsTheRealTailscale(t *testing.T) {
-	if _, err := tailscaleCLI(); !errors.Is(err, tailnet.ErrNoCLI) {
+	if _, err := hosts.TailscaleCLI(); !errors.Is(err, tailnet.ErrNoCLI) {
 		t.Fatalf("tests may reach a real tailscale: %v", err)
 	}
 }
 
 func TestFindFleetByTailnetNameOrHost(t *testing.T) {
-	all := []savedFleet{{Tailnet: netA, Host: "build-a", Label: "home"}, {Tailnet: netB, Host: "runner-b", Label: "office"}, {Tailnet: netC, Host: "runner-b"}}
+	all := []hosts.Fleet{{Tailnet: netA, Host: "build-a", Label: "home"}, {Tailnet: netB, Host: "runner-b", Label: "office"}, {Tailnet: netC, Host: "runner-b"}}
 	for _, c := range []struct{ q, want, err string }{
 		{"EXAMPLE-A.TS.NET", netA, ""}, {"office", netB, ""}, {"build-a", netA, ""},
 		{"runner-b", "", `"runner-b" is several fleets (example-b.ts.net, example-c.ts.net): name its tailnet`},
 		{"nowhere", "", `no saved fleet is "nowhere": fleetctl fleets lists them`},
 	} {
-		f, err := findFleet(all, c.q)
+		f, err := hosts.FindFleet(all, c.q)
 		if f.Tailnet != c.want || (err == nil) != (c.err == "") || err != nil && err.Error() != c.err {
 			t.Errorf("findFleet(%q) = %+v, %v", c.q, f, err)
 		}
@@ -163,7 +164,7 @@ func TestFleetsUseRefusesOnAFleetHost(t *testing.T) {
 func TestFleetsUseNeedsTwoFleets(t *testing.T) {
 	laptopEnv(t)
 	wantErr(t, run("fleets", []string{"use", netB}), "no fleets saved")
-	if err := saveFleet(savedFleet{Tailnet: netA, URL: "http://192.0.2.10:7878", Host: "build-a"}); err != nil {
+	if err := hosts.SaveFleet(hosts.Fleet{Tailnet: netA, URL: "http://192.0.2.10:7878", Host: "build-a"}); err != nil {
 		t.Fatal(err)
 	}
 	wantErr(t, run("fleets", []string{"use", netB}), "only one fleet is saved (example-a.ts.net): nothing to switch to")
@@ -175,26 +176,26 @@ func TestMatchProfile(t *testing.T) {
 		{ID: "e5e5", Tailnet: netE, Account: "erin@example.com"}, {ID: "f6f6", Tailnet: netE, Account: "frank@example.com"}}
 	for _, c := range []struct {
 		name string
-		f    savedFleet
+		f    hosts.Fleet
 		want string
 		byID bool
 		err  string
 	}{
-		{"by tailnet, any case", savedFleet{Tailnet: "EXAMPLE-A.ts.net"}, "a1a1", false, ""},
-		{"by the account it was last seen on (a display name)", savedFleet{Tailnet: "org.example.com", Profile: "c3c3"}, "c3c3", true, ""},
-		{"a remembered account that is gone", savedFleet{Tailnet: netA, Profile: "zzzz"}, "a1a1", false, ""},
-		{"two accounts on one tailnet, one remembered", savedFleet{Tailnet: netE, Profile: "f6f6"}, "f6f6", true, ""},
-		{"two accounts on one tailnet", savedFleet{Tailnet: netE}, "", false, "several Tailscale accounts here are on tailnet example-e.ts.net (e5e5 erin@example.com, f6f6 frank@example.com): run tailscale switch <ID> with the one you want"},
-		{"none", savedFleet{Tailnet: netB}, "", false, "no Tailscale account here shows tailnet example-b.ts.net (it lists a1a1 example-a.ts.net, c3c3 Example Org, e5e5 example-e.ts.net, f6f6 example-e.ts.net)"},
+		{"by tailnet, any case", hosts.Fleet{Tailnet: "EXAMPLE-A.ts.net"}, "a1a1", false, ""},
+		{"by the account it was last seen on (a display name)", hosts.Fleet{Tailnet: "org.example.com", Profile: "c3c3"}, "c3c3", true, ""},
+		{"a remembered account that is gone", hosts.Fleet{Tailnet: netA, Profile: "zzzz"}, "a1a1", false, ""},
+		{"two accounts on one tailnet, one remembered", hosts.Fleet{Tailnet: netE, Profile: "f6f6"}, "f6f6", true, ""},
+		{"two accounts on one tailnet", hosts.Fleet{Tailnet: netE}, "", false, "several Tailscale accounts here are on tailnet example-e.ts.net (e5e5 erin@example.com, f6f6 frank@example.com): run tailscale switch <ID> with the one you want"},
+		{"none", hosts.Fleet{Tailnet: netB}, "", false, "no Tailscale account here shows tailnet example-b.ts.net (it lists a1a1 example-a.ts.net, c3c3 Example Org, e5e5 example-e.ts.net, f6f6 example-e.ts.net)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p, byID, err := matchProfile(ps, c.f, "tailscale")
+			p, byID, err := hosts.MatchProfile(ps, c.f, "tailscale")
 			if p.ID != c.want || byID != c.byID || (err == nil) != (c.err == "") || err != nil && !strings.HasPrefix(err.Error(), c.err) {
 				t.Fatalf("got %+v %v %v", p, byID, err)
 			}
 		})
 	}
-	if _, _, err := matchProfile(nil, savedFleet{Tailnet: netB}, "tailscale"); err == nil || !strings.Contains(err.Error(), "(it lists none)") {
+	if _, _, err := hosts.MatchProfile(nil, hosts.Fleet{Tailnet: netB}, "tailscale"); err == nil || !strings.Contains(err.Error(), "(it lists none)") {
 		t.Fatal(err)
 	}
 }
@@ -209,12 +210,12 @@ func TestFleetsUseSwitchesTailscaleAndWaitsForWhoami(t *testing.T) {
 	if got := calls(); !reflect.DeepEqual(got, []string{"switch --list --json", "switch --list", "switch b2b2"}) {
 		t.Fatalf("ran %q", got)
 	}
-	fa, _ := fleetOn(netA)
-	fb, _ := fleetOn(netB)
+	fa, _ := hosts.FleetOn(netA)
+	fb, _ := hosts.FleetOn(netB)
 	if fb.Profile != "b2b2" || fa.Profile != "a1a1" || b.count("/v1/whoami") == 0 {
 		t.Fatalf("profiles %q %q, whoami %d", fa.Profile, fb.Profile, b.count("/v1/whoami"))
 	}
-	if l, ok := lastFleet(); !ok || l.Tailnet != netB {
+	if l, ok := hosts.LastFleet(); !ok || l.Tailnet != netB {
 		t.Fatalf("last %+v", l)
 	}
 }
@@ -223,7 +224,7 @@ func TestFleetsUseShowsTheCommandWhenTheSwitchFails(t *testing.T) {
 	_, _, ts := onA(t)
 	cli, _ := fakeTailscale(t, ts, abTable, "", map[string]string{"b2b2": netB}, 1)
 	wantErr(t, run("fleets", []string{"use", netB}), "tailscale switch failed", cli+" switch b2b2")
-	if st, err := currentTailnet(false); err != nil || st.Tailnet != netA {
+	if st, err := hosts.CurrentTailnet(false); err != nil || st.Tailnet != netA {
 		t.Fatalf("on %+v %v", st, err)
 	}
 }
@@ -245,7 +246,7 @@ func TestFleetsUseGivesUpAfterTheWait(t *testing.T) {
 		b.scope = ""
 		fakeTailscale(t, ts, abTable, "", map[string]string{"b2b2": netB}, 0)
 		wantErr(t, run("fleets", []string{"use", netB}), "on tailnet example-b.ts.net, but its fleetd", "did not answer in 300ms", "403")
-		if f, _ := fleetOn(netB); f.Profile != "" {
+		if f, _ := hosts.FleetOn(netB); f.Profile != "" {
 			t.Fatalf("remembered %q before its fleetd answered", f.Profile)
 		}
 	})
@@ -253,7 +254,7 @@ func TestFleetsUseGivesUpAfterTheWait(t *testing.T) {
 
 func TestASwitchThatLandsElsewhereSaysWhere(t *testing.T) {
 	_, b, ts := onA(t)
-	if err := saveFleet(savedFleet{Tailnet: netB, URL: b.srv.URL, Host: "runner-b", Profile: "b2b2"}); err != nil {
+	if err := hosts.SaveFleet(hosts.Fleet{Tailnet: netB, URL: b.srv.URL, Host: "runner-b", Profile: "b2b2"}); err != nil {
 		t.Fatal(err)
 	}
 	fakeTailscale(t, ts, abTable, "", map[string]string{"b2b2": netC}, 0)
@@ -263,7 +264,7 @@ func TestASwitchThatLandsElsewhereSaysWhere(t *testing.T) {
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("waited %v", d)
 	}
-	if f, _ := fleetOn(netB); f.Profile != "" {
+	if f, _ := hosts.FleetOn(netB); f.Profile != "" {
 		t.Fatalf("an account that lands elsewhere is still remembered: %q", f.Profile)
 	}
 }
@@ -282,19 +283,19 @@ func TestFleetsNameLabelsAFleetAndConnectKeepsIt(t *testing.T) {
 	_, b, ts := onA(t)
 	_, calls := fakeTailscale(t, ts, abTable, "", map[string]string{"b2b2": netB}, 0)
 	out := captureStdout(t, func() error { return run("fleets", []string{"name", netB, "office"}) })
-	if f, _ := fleetOn(netB); !strings.Contains(out, "tailnet example-b.ts.net is now called office") || f.Label != "office" {
+	if f, _ := hosts.FleetOn(netB); !strings.Contains(out, "tailnet example-b.ts.net is now called office") || f.Label != "office" {
 		t.Fatalf("%q %+v", out, f)
 	}
-	if err := saveFleet(savedFleet{Tailnet: netB, URL: "http://192.0.2.21:7878", Host: "runner-b"}); err != nil {
+	if err := hosts.SaveFleet(hosts.Fleet{Tailnet: netB, URL: "http://192.0.2.21:7878", Host: "runner-b"}); err != nil {
 		t.Fatal(err)
 	}
-	if f, _ := fleetOn(netB); f.Label != "office" || f.URL != "http://192.0.2.21:7878" {
+	if f, _ := hosts.FleetOn(netB); f.Label != "office" || f.URL != "http://192.0.2.21:7878" {
 		t.Fatalf("after connect %+v", f)
 	}
 	if out := captureStdout(t, func() error { return run("fleets", nil) }); !strings.Contains(out, "office") {
 		t.Fatalf("fleets:\n%s", out)
 	}
-	if err := saveFleet(savedFleet{Tailnet: netB, URL: b.srv.URL, Host: "runner-b"}); err != nil {
+	if err := hosts.SaveFleet(hosts.Fleet{Tailnet: netB, URL: b.srv.URL, Host: "runner-b"}); err != nil {
 		t.Fatal(err)
 	}
 	captureStdout(t, func() error { return run("fleets", []string{"use", "office"}) })
@@ -302,7 +303,7 @@ func TestFleetsNameLabelsAFleetAndConnectKeepsIt(t *testing.T) {
 		t.Fatalf("ran %q", got)
 	}
 	out = captureStdout(t, func() error { return run("fleets", []string{"name", netB, ""}) })
-	if f, _ := fleetOn(netB); !strings.Contains(out, "tailnet example-b.ts.net has no name now") || f.Label != "" {
+	if f, _ := hosts.FleetOn(netB); !strings.Contains(out, "tailnet example-b.ts.net has no name now") || f.Label != "" {
 		t.Fatalf("%q %+v", out, f)
 	}
 }

@@ -241,20 +241,22 @@ func TestTwoTasksShareOneFetch(t *testing.T) {
 	}
 }
 
-// A fetch that hangs is cut at the limit.
+// A fetch that hangs is cut at the limit. The limit bounds the reading of the base branch before the fetch too
+// (a third of it, look): 2s leaves that read time enough on a loaded machine, so only the fetch hangs.
 func TestAFetchThatHangsIsCut(t *testing.T) {
 	t.Parallel()
+	const limit = 2 * time.Second
 	r := newFreshRig(t)
 	r.set(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
-	r.f.fresh.limit, r.f.fresh.hold = 100*time.Millisecond, time.Nanosecond
+	r.f.fresh.limit, r.f.fresh.hold = limit, time.Nanosecond
 	start := time.Now()
 	if err := r.run(context.Background(), "agent-02", "T1"); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 20*time.Second {
-		t.Errorf("a hanging fetch kept the task %s", d)
+	if d := time.Since(start); d < limit || d > 20*time.Second {
+		t.Errorf("a hanging fetch kept the task %s, want it cut at %s", d, limit)
 	}
-	if got := relays(r.boxes["agent-02"]); len(got) != 1 || !strings.Contains(got[0], "no answer in 100ms") {
+	if got := relays(r.boxes["agent-02"]); len(got) != 1 || !strings.Contains(got[0], "no answer in "+limit.String()) {
 		t.Errorf("brief = %q", got)
 	}
 }
@@ -638,7 +640,7 @@ func TestNoTaskGoesOutWithoutALine(t *testing.T) {
 			inGit(r, "remote.origin.url", func(context.Context) (string, error) { return "", errors.New("sandbox is down") })
 		}, "sandbox is down"},
 		"reading it hangs": {func(t *testing.T, r *freshRig) {
-			r.f.cfg.Sync.Source, r.f.fresh.limit = "", 300*time.Millisecond
+			r.f.cfg.Sync.Source, r.f.fresh.limit = "", 3*time.Second // a third of it reads the base branch first: time enough on a loaded machine
 			inGit(r, "remote.origin.url", func(ctx context.Context) (string, error) { <-ctx.Done(); return "", ctx.Err() })
 		}, "deadline exceeded"},
 		"a panic while reading": {func(t *testing.T, r *freshRig) {

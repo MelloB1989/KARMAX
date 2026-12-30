@@ -41,19 +41,37 @@ func TestATokenInTheEnvironmentNeverFallsBackToTheEnvFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cl.token != c.want || cl.base != c.url {
-				t.Fatalf("token %q base %q, want %q %q", cl.token, cl.base, c.want, c.url)
+			if cl.Token != c.want || cl.Base != c.url {
+				t.Fatalf("token %q base %q, want %q %q", cl.Token, cl.Base, c.want, c.url)
 			}
 		})
 	}
 	// With neither set, a fleet host's fleetctl takes the env file's.
 	os.Unsetenv("FLEET_TOKEN")
 	os.Unsetenv("FLEET_TOKEN_FILE")
-	if cl, err := newClient(); err != nil || cl.token != "the-full-token" {
+	if cl, err := newClient(); err != nil || cl.Token != "the-full-token" {
 		t.Fatalf("the fleet host's own: %+v %v", cl, err)
 	}
 	t.Setenv("FLEET_TOKEN_FILE", filepath.Join(dir, "gone"))
 	if _, err := newClient(); err == nil {
 		t.Fatal("a token file that is not there")
+	}
+}
+
+// Only an address from fleet.yaml is asked who holds its port; FLEETD_URL's is used as it is.
+func TestTheAddressFromFleetYAMLIsMarkedAsSuch(t *testing.T) {
+	dir := t.TempDir()
+	putFile(t, filepath.Join(dir, "fleet.yaml"), "home: /home/op\nimage: img:2\nstate_dir: "+dir+"\nenv_file: "+dir+"/env\nlisten: 127.0.0.1:7878\n"+
+		"hosts:\n  h1: {exec: [docker]}\norchestrator: {host: h1, native: true}\nagents:\n  agent-01: {host: h1, token_env: T1}\n", 0o600)
+	t.Setenv("FLEET_CONFIG", filepath.Join(dir, "fleet.yaml"))
+	for _, k := range []string{"FLEET_AGENT_KEY", "FLEET_SANDBOX_KEY"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("FLEET_TOKEN", "made-up-token")
+	for _, u := range []string{"", "http://127.0.0.1:7878"} {
+		t.Setenv("FLEETD_URL", u)
+		if c, err := newClient(); err != nil || c.Base != "http://127.0.0.1:7878" || c.Fleetd != (u == "") {
+			t.Errorf("FLEETD_URL=%q: %+v, %v", u, c, err)
+		}
 	}
 }

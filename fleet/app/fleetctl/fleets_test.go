@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 const (
@@ -15,7 +17,7 @@ const (
 
 // No test copies the machine's real operator token.
 func init() {
-	legacyTokenFile = func() string { return filepath.Join(os.TempDir(), "fleetctl-tests-none", "operator.token") }
+	hosts.LegacyTokenFile = func() string { return filepath.Join(os.TempDir(), "fleetctl-tests-none", "operator.token") }
 }
 
 // twoFleets is laptopEnv with HOME inside it and fleets A and B saved at urlA and urlB.
@@ -23,8 +25,8 @@ func twoFleets(t *testing.T, urlA, urlB string) string {
 	t.Helper()
 	dir := laptopEnv(t)
 	t.Setenv("HOME", dir)
-	for _, f := range []savedFleet{{Tailnet: netA, URL: urlA, Host: "build-a"}, {Tailnet: netB, URL: urlB, Host: "runner-b"}} {
-		if err := saveFleet(f); err != nil {
+	for _, f := range []hosts.Fleet{{Tailnet: netA, URL: urlA, Host: "build-a"}, {Tailnet: netB, URL: urlB, Host: "runner-b"}} {
+		if err := hosts.SaveFleet(f); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -44,16 +46,16 @@ func putFile(t *testing.T, p, s string, mode os.FileMode) {
 	}
 }
 
-// legacyFiles writes the single files an older fleetctl kept, and points legacyTokenFile at its token.
+// legacyFiles writes the single files an older fleetctl kept, and points hosts.LegacyTokenFile at its token.
 func legacyFiles(t *testing.T, dir string) {
 	t.Helper()
-	putFile(t, filepath.Join(dir, "cfg", deskUIFile), `{"active":"ws-a"}`, 0o600)
-	putFile(t, filepath.Join(dir, "cfg", filesUIFile), `{"shown":"~"}`, 0o600)
+	putFile(t, filepath.Join(dir, "cfg", hosts.DeskUIFile), `{"active":"ws-a"}`, 0o600)
+	putFile(t, filepath.Join(dir, "cfg", hosts.FilesUIFile), `{"shown":"~"}`, 0o600)
 	tok := filepath.Join(dir, ".karmax", "fleet", "operator.token")
 	putFile(t, tok, "op-legacy\n", 0o600)
-	old := legacyTokenFile
-	legacyTokenFile = func() string { return tok }
-	t.Cleanup(func() { legacyTokenFile = old })
+	old := hosts.LegacyTokenFile
+	hosts.LegacyTokenFile = func() string { return tok }
+	t.Cleanup(func() { hosts.LegacyTokenFile = old })
 }
 
 func writeServer(t *testing.T, dir, u string) {
@@ -69,7 +71,7 @@ func readOr(p string) string {
 
 func fileOf(t *testing.T, tailnet, name string) string {
 	t.Helper()
-	p, err := fleetFile(tailnet, name)
+	p, err := hosts.FleetFile(tailnet, name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +80,7 @@ func fileOf(t *testing.T, tailnet, name string) string {
 
 func migrate(t *testing.T) {
 	t.Helper()
-	if err := migrateSingleFiles(); err != nil {
+	if err := hosts.MigrateSingleFiles(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -87,7 +89,7 @@ func migrate(t *testing.T) {
 func noneOf(t *testing.T, tailnets ...string) {
 	t.Helper()
 	for _, tn := range tailnets {
-		for _, n := range []string{deskUIFile, filesUIFile, tokenFile} {
+		for _, n := range []string{hosts.DeskUIFile, hosts.FilesUIFile, hosts.TokenFile} {
 			if got := readOr(fileOf(t, tn, n)); got != "" {
 				t.Fatalf("%s got %s %q", tn, n, got)
 			}
@@ -97,13 +99,13 @@ func noneOf(t *testing.T, tailnets ...string) {
 
 func TestFleetKeyIsOneSafePathElement(t *testing.T) {
 	for in, want := range map[string]string{netA: netA, "alice@example.com": "alice@example.com", "Example_Org": "Example_Org"} {
-		if got := fleetKey(in); got != want {
+		if got := hosts.FleetKey(in); got != want {
 			t.Errorf("fleetKey(%q) = %q, want %q", in, got, want)
 		}
 	}
 	seen := map[string]string{}
 	for _, in := range []string{"Example Org", "a/b", "a_b", "../x", "..", ".", "", `a\b`, "a:b", netA} {
-		k := fleetKey(in)
+		k := hosts.FleetKey(in)
 		if k == "" || k == "." || k == ".." || strings.ContainsAny(k, `/\:`) || filepath.Base(k) != k {
 			t.Errorf("fleetKey(%q) = %q: not one safe element", in, k)
 		}
@@ -112,16 +114,16 @@ func TestFleetKeyIsOneSafePathElement(t *testing.T) {
 		}
 		seen[k] = in
 	}
-	if k := fleetKey("Example Org"); !strings.HasPrefix(k, "Example_Org-") || len(k) != len("Example_Org-")+8 {
+	if k := hosts.FleetKey("Example Org"); !strings.HasPrefix(k, "Example_Org-") || len(k) != len("Example_Org-")+8 {
 		t.Errorf("a changed name keeps its letters and gains 8 hex: %q", k)
 	}
 }
 
 func TestEachFleetHasItsOwnFiles(t *testing.T) {
 	cfg := filepath.Join(laptopEnv(t), "cfg")
-	dA, fA := statePaths(netA)
-	dB, _ := statePaths(netB)
-	d0, f0 := statePaths("")
+	dA, fA := hosts.StatePaths(netA)
+	dB, _ := hosts.StatePaths(netB)
+	d0, f0 := hosts.StatePaths("")
 	for got, want := range map[string]string{
 		dA: filepath.Join(cfg, "fleets", netA, "desk-ui.json"), fA: filepath.Join(cfg, "fleets", netA, "files-ui.json"),
 		dB: filepath.Join(cfg, "fleets", netB, "desk-ui.json"),
@@ -138,14 +140,14 @@ func TestTheSingleFilesGoToTheServersFleet(t *testing.T) {
 	legacyFiles(t, dir)
 	writeServer(t, dir, "http://192.0.2.10:7878")
 	migrate(t)
-	if readOr(fileOf(t, netA, deskUIFile)) != `{"active":"ws-a"}` || readOr(fileOf(t, netA, filesUIFile)) != `{"shown":"~"}` || readOr(fileOf(t, netA, tokenFile)) != "op-legacy\n" {
+	if readOr(fileOf(t, netA, hosts.DeskUIFile)) != `{"active":"ws-a"}` || readOr(fileOf(t, netA, hosts.FilesUIFile)) != `{"shown":"~"}` || readOr(fileOf(t, netA, hosts.TokenFile)) != "op-legacy\n" {
 		t.Fatal("A did not get the single files")
 	}
-	if fi, err := os.Stat(fileOf(t, netA, tokenFile)); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(fileOf(t, netA, hosts.TokenFile)); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("A's token %v %v", fi, err)
 	}
 	noneOf(t, netB)
-	if readOr(filepath.Join(dir, "cfg", deskUIFile)) == "" {
+	if readOr(filepath.Join(dir, "cfg", hosts.DeskUIFile)) == "" {
 		t.Fatal("the single files were moved, not copied (an older fleetctl still reads them)")
 	}
 }
@@ -153,11 +155,11 @@ func TestTheSingleFilesGoToTheServersFleet(t *testing.T) {
 func TestTheSingleFilesGoToTheOnlyFleet(t *testing.T) {
 	dir := laptopEnv(t)
 	legacyFiles(t, dir)
-	if err := saveFleet(savedFleet{Tailnet: netA, URL: "http://192.0.2.10:7878", Host: "build-a"}); err != nil {
+	if err := hosts.SaveFleet(hosts.Fleet{Tailnet: netA, URL: "http://192.0.2.10:7878", Host: "build-a"}); err != nil {
 		t.Fatal(err)
 	}
 	migrate(t)
-	if got := readOr(fileOf(t, netA, tokenFile)); got != "op-legacy\n" {
+	if got := readOr(fileOf(t, netA, hosts.TokenFile)); got != "op-legacy\n" {
 		t.Fatalf("A's token %q", got)
 	}
 }
@@ -189,15 +191,15 @@ func TestConnectingElsewhereFirstLeavesTheFilesWithTheOldServer(t *testing.T) {
 	b := newTailnetFleetd(t, "office", "full")
 	newSwitchingTailscaled(t, map[string][]fakePeer{netB: {{name: "runner-b", ip: "127.0.0.1"}}}, netB)
 	captureStdout(t, func() error { return run("connect", []string{b.srv.URL}) })
-	if err := saveFleet(savedFleet{Tailnet: netA, URL: "http://192.0.2.10:7878", Host: "build-a"}); err != nil {
+	if err := hosts.SaveFleet(hosts.Fleet{Tailnet: netA, URL: "http://192.0.2.10:7878", Host: "build-a"}); err != nil {
 		t.Fatal(err)
 	}
 	migrate(t)
-	if got := readOr(fileOf(t, netA, tokenFile)); got != "op-legacy\n" {
+	if got := readOr(fileOf(t, netA, hosts.TokenFile)); got != "op-legacy\n" {
 		t.Fatalf("A's token %q", got)
 	}
 	noneOf(t, netB)
-	if l, ok := lastFleet(); !ok || l.Tailnet != netB {
+	if l, ok := hosts.LastFleet(); !ok || l.Tailnet != netB {
 		t.Fatalf("last %+v", l)
 	}
 }
@@ -206,20 +208,20 @@ func TestTheSingleFilesMoveOnce(t *testing.T) {
 	dir := twoFleets(t, "http://192.0.2.10:7878", "http://192.0.2.20:7878")
 	legacyFiles(t, dir)
 	writeServer(t, dir, "http://192.0.2.10:7878")
-	fd, err := fleetDir(netA)
+	fd, err := hosts.FleetDir(netA)
 	if err != nil {
 		t.Fatal(err)
 	}
-	putFile(t, filepath.Join(fd, deskUIFile), `{"active":"ws-kept"}`, 0o600)
+	putFile(t, filepath.Join(fd, hosts.DeskUIFile), `{"active":"ws-kept"}`, 0o600)
 	migrate(t)
-	if d, tok := readOr(filepath.Join(fd, deskUIFile)), readOr(filepath.Join(fd, tokenFile)); d != `{"active":"ws-kept"}` || tok != "op-legacy\n" {
+	if d, tok := readOr(filepath.Join(fd, hosts.DeskUIFile)), readOr(filepath.Join(fd, hosts.TokenFile)); d != `{"active":"ws-kept"}` || tok != "op-legacy\n" {
 		t.Fatalf("desk %q token %q", d, tok)
 	}
-	if err := os.Remove(filepath.Join(fd, tokenFile)); err != nil {
+	if err := os.Remove(filepath.Join(fd, hosts.TokenFile)); err != nil {
 		t.Fatal(err)
 	}
 	migrate(t)
-	if tok := readOr(filepath.Join(fd, tokenFile)); tok != "" {
+	if tok := readOr(filepath.Join(fd, hosts.TokenFile)); tok != "" {
 		t.Fatalf("a token taken away came back: %q", tok)
 	}
 }
@@ -228,12 +230,12 @@ func TestNoTailscaleUsesTheLastFleet(t *testing.T) {
 	a, b := newTailnetFleetd(t, "home", "full"), newTailnetFleetd(t, "office", "full")
 	dir := twoFleets(t, a.srv.URL, b.srv.URL)
 	writeServer(t, dir, a.srv.URL)
-	saveLast(netB)
-	if c, err := newClient(); err != nil || c.base != b.srv.URL || c.tailnet != netB {
+	hosts.SaveLast(netB)
+	if c, err := newClient(); err != nil || c.Base != b.srv.URL || c.Tailnet != netB {
 		t.Fatalf("the last fleet: %+v %v", c, err)
 	}
-	saveLast("")
-	if c, err := newClient(); err != nil || c.base != a.srv.URL || c.tailnet != netA {
+	hosts.SaveLast("")
+	if c, err := newClient(); err != nil || c.Base != a.srv.URL || c.Tailnet != netA {
 		t.Fatalf("the server's fleet: %+v %v", c, err)
 	}
 }
@@ -244,7 +246,7 @@ func TestACommandOnATailnetRemembersItsFleet(t *testing.T) {
 	if _, err := newClient(); err != nil {
 		t.Fatal(err)
 	}
-	if l, ok := lastFleet(); !ok || l.Tailnet != netA {
+	if l, ok := hosts.LastFleet(); !ok || l.Tailnet != netA {
 		t.Fatalf("last %+v", l)
 	}
 }

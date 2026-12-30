@@ -19,6 +19,7 @@ import (
 
 	files "github.com/MelloB1989/karmax/fleet/internal/attach"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // The files that people attached to what they wrote to this session
@@ -47,11 +48,11 @@ func filesCmd(args []string) error {
 
 // filesClient asks fleetd as the session this runs in: an agent's by its
 // container's key, a session of the desk by the key fleetd laid in its user's home.
-func filesClient() (*client, map[string]string, error) {
+func filesClient() (*hosts.Conn, map[string]string, error) {
 	name := os.Getenv("FLEET_DESK_SESSION")
 	if name == "" || os.Getenv("FLEET_AGENT_KEY") != "" {
 		c, err := newClient()
-		if err == nil && c.agent == "" {
+		if err == nil && c.Agent == "" {
 			err = errors.New("this is no session of the fleet: files ls and files get run inside the one that was sent the files")
 		}
 		return c, nil, err
@@ -73,7 +74,7 @@ func filesClient() (*client, map[string]string, error) {
 	if err := json.Unmarshal(b, &k); err != nil || k.URL == "" || k.Key == "" {
 		return nil, nil, errors.New("this session's key file is not whole: fleetd writes a new one with the next file")
 	}
-	return &client{base: strings.TrimRight(k.URL, "/")}, map[string]string{fleetapi.FileSessionHeader: name + " " + k.Key}, nil
+	return hosts.LinkConn(strings.TrimRight(k.URL, "/")), map[string]string{fleetapi.FileSessionHeader: name + " " + k.Key}, nil
 }
 
 func filesAsk(path string, out any) error {
@@ -83,7 +84,7 @@ func filesAsk(path string, out any) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	resp, err := c.open(ctx, http.MethodGet, path, nil, hdr)
+	resp, err := c.Open(ctx, http.MethodGet, path, nil, hdr)
 	if err != nil {
 		return err
 	}

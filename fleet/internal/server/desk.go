@@ -105,28 +105,58 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		var l fleetapi.DeskList
 		if lines == 0 { // a window's list: shared, and waited on
-			return d.Changes(r.Context(), r.URL.Query().Get("since"), time.Duration(min(wait, fleetapi.DeskMaxWait))*time.Second)
+			l, err = d.Changes(r.Context(), r.URL.Query().Get("since"), time.Duration(min(wait, fleetapi.DeskMaxWait))*time.Second)
+		} else {
+			l, err = d.List(r.Context(), int(min(lines, maxLines)))
 		}
-		return d.List(r.Context(), int(min(lines, maxLines)))
+		if err != nil {
+			return nil, err
+		}
+		return visibleSessions(r, ops, l) // a caller without the right does not see a terminal at all
 	})
 	handle("POST "+fleetapi.PathDesk, func(r *http.Request) (any, error) {
 		var in fleetapi.DeskCreate
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
-		return d.Create(r.Context(), in)
+		cmd := strings.TrimSpace(in.Command)
+		// What the gate judged is what runs.
+		in.Command = cmd
+		if !fleetapi.IsTerminal(cmd) || cmd == "" { // "" is Claude Code, the desk's default
+			return d.Create(r.Context(), in)
+		}
+		if err := mayTerminal(r, ops); err != nil {
+			return nil, err
+		}
+		s, err := d.Create(r.Context(), in)
+		if err == nil {
+			recordTerminal(r, ops, term.Event{Worker: fleetapi.DeskWorker(s.Name), Phase: "open"})
+			firstFrom(r, ops)
+		}
+		return s, err
 	})
 	handle("PATCH "+fleetapi.PathDesk+"/{name}", func(r *http.Request) (any, error) {
 		var in fleetapi.DeskUpdate
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
+		if err := gateSession(r, ops, d, r.PathValue("name")); err != nil {
+			return nil, err
+		}
 		return d.Update(r.Context(), r.PathValue("name"), in)
 	})
 	handle("DELETE "+fleetapi.PathDesk+"/{name}", func(r *http.Request) (any, error) {
+		if err := gateSession(r, ops, d, r.PathValue("name")); err != nil {
+			return nil, err
+		}
+		s, _ := deskSession(r.Context(), d, r.PathValue("name"))
 		if err := d.End(r.Context(), r.PathValue("name")); err != nil {
 			return nil, err
+		}
+		if isTerminal(s) {
+			recordTerminal(r, ops, term.Event{Worker: fleetapi.DeskWorker(s.Name), Phase: "close", How: "ended"})
 		}
 		deskMemoryOf(ops).ended(r.PathValue("name"))
 		queueOf(ops).forget(r.PathValue("name"))
@@ -151,7 +181,7 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if w, err := opsAs[writes](ops); err == nil && strings.TrimSpace(in.Text) != "" {
 			in.Text = w.Writer(r.Context(), in.From, time.Now()) + "\n" + who.Quote(in.Text)
 		}
-		if err := d.Tell(r.Context(), r.PathValue("name"), in.From, in.Text); err != nil {
+		if err := tellGated(r, ops, d, r.PathValue("name"), in.From, in.Text); err != nil { // the gate, of the session it finds
 			return nil, err
 		}
 		out.OK = true
@@ -179,6 +209,19 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		return d.UpdateWorkspace(r.Context(), r.PathValue("id"), in)
 	})
 	handle("DELETE "+fleetapi.PathDeskWorkspaces+"/{id}", func(r *http.Request) (any, error) {
+		if r.URL.Query().Get("end") == "1" { // it ends the sessions in it, so each asks
+			l, err := d.Changes(r.Context(), "", 0)
+			if err != nil {
+				return nil, err
+			}
+			for _, s := range l.Sessions {
+				if s.Workspace == r.PathValue("id") {
+					if err := gateSession(r, ops, d, s.Name); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
 		if err := d.DeleteWorkspace(r.Context(), r.PathValue("id"), r.URL.Query().Get("end") == "1"); err != nil {
 			return nil, err
 		}
@@ -201,9 +244,17 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if r.ContentLength > fleetapi.DeskMaxPaste {
 			return nil, tooLarge{fmt.Errorf("paste: %d MB is more than %d MB", r.ContentLength>>20, fleetapi.DeskMaxPaste>>20)}
 		}
+		if err := gateSession(r, ops, d, session); err != nil {
+			return nil, err
+		}
 		return d.Paste(r.Context(), session, file, tarred, r.Body)
 	})
 	handleW("GET "+fleetapi.PathDeskFile, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		// Any file of fleetd's account is what a terminal reads too: the same gate. No client of the desk
+		// fetches a session's pictures or attachments here, so nothing is let through without it.
+		if err := mayTerminal(r, ops); err != nil {
+			return nil, err
+		}
 		f, fi, err := d.File(r.URL.Query().Get("path"))
 		if err != nil {
 			return nil, err
@@ -243,6 +294,10 @@ func deskErr(err error) error {
 		return conflict{err}
 	case errors.Is(err, desk.ErrTooLarge):
 		return tooLarge{err}
+	case errors.Is(err, desk.ErrNotTaking): // of a desk that types (desk.Manager.Types), as the next
+		return conflict{err}
+	case errors.Is(err, desk.ErrUnsure): // never a 503: fleetctl asks again after one, and it would be there twice
+		return namedConflict{err, "unsure"}
 	}
 	return err
 }

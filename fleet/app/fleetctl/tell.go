@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
@@ -44,8 +45,8 @@ func tellCmd(args []string) error {
 		return sendThread(c, fleetapi.ThreadSend{From: from, To: to, Kind: kind, Text: text, ReplyTo: replyTo})
 	}
 	said, err := tellKind(c, from, to, kind, text, outboxDir(), time.Sleep)
-	var se *statusError
-	if errors.As(err, &se) && os.Getenv("FLEET_AGENT") != "" && strings.Contains(se.msg, "no agent named") {
+	var se *hosts.StatusError
+	if errors.As(err, &se) && os.Getenv("FLEET_AGENT") != "" && strings.Contains(se.Msg, "no agent named") {
 		// Not an agent: a plan task of the sender's project, which only threads resolve.
 		return sendThread(c, fleetapi.ThreadSend{From: from, To: to, Kind: kind, Text: text})
 	}
@@ -57,11 +58,11 @@ func tellCmd(args []string) error {
 }
 
 // sendThread posts a message between agents and prints its id, which a reply names with --reply-to.
-func sendThread(c *client, m fleetapi.ThreadSend) error {
+func sendThread(c *hosts.Conn, m fleetapi.ThreadSend) error {
 	var out struct {
 		ID int64 `json:"id"`
 	}
-	if err := c.do("POST", fleetapi.PathThreads, m, &out); err != nil {
+	if err := c.Do("POST", fleetapi.PathThreads, m, &out); err != nil {
 		return err
 	}
 	fmt.Printf("ok #%d\n", out.ID)
@@ -116,24 +117,24 @@ type sendReply struct {
 // rebooting) after a few tries, and there is an outbox, the message is queued
 // there and fleetd delivers it on its next look at the container: a report is
 // never lost to a restart.
-func tell(c *client, from, to, text, outbox string, sleep func(time.Duration)) (string, error) {
+func tell(c *hosts.Conn, from, to, text, outbox string, sleep func(time.Duration)) (string, error) {
 	return tellKind(c, from, to, "", text, outbox, sleep)
 }
 
 // tellKind is tell of a message of a kind (question, progress; "" is a report).
-func tellKind(c *client, from, to, kind, text, outbox string, sleep func(time.Duration)) (string, error) {
+func tellKind(c *hosts.Conn, from, to, kind, text, outbox string, sleep func(time.Duration)) (string, error) {
 	body := map[string]string{"from": from, "to": to, "text": text}
 	if kind != "" {
 		body["kind"] = kind
 	}
 	var rep sendReply
-	err := c.do("POST", "/v1/tell", body, &rep)
+	err := c.Do("POST", "/v1/tell", body, &rep)
 	for _, d := range tellBackoff {
 		if err == nil || !retryable(err) {
 			break
 		}
 		sleep(d)
-		err = c.do("POST", "/v1/tell", body, &rep)
+		err = c.Do("POST", "/v1/tell", body, &rep)
 	}
 	if err == nil {
 		if rep.Queued {

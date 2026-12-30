@@ -116,10 +116,10 @@ func TestFleetctlSendsTheAgentsKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = c.do("GET", "/v1/status", nil, nil)
+	_ = c.Do("GET", "/v1/status", nil, nil)
 	t.Setenv("FLEET_AGENT_KEY", "")
 	c, _ = newClient()
-	_ = c.do("GET", "/v1/status", nil, nil)
+	_ = c.Do("GET", "/v1/status", nil, nil)
 	if len(got) != 2 || got[0] != "agent-03:2:k3" || got[1] != "" {
 		t.Fatalf("headers = %q", got)
 	}

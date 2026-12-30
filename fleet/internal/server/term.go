@@ -58,6 +58,31 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err := maySee(r, ops, subject{Screen: worker}); err != nil {
 			return nil, err
 		}
+		record := ops.RecordTerm
+		var via func([]byte) error // a caller who may not use terminals: their keys, round the tmux client
+		if name, isDesk := fleetapi.DeskName(worker); isDesk && deskOf(ops) != nil {
+			if err := gateSession(r, ops, deskOf(ops), name); err != nil { // a terminal: the gate (terminals.go)
+				return nil, err
+			}
+			if s, ok := deskSession(r.Context(), deskOf(ops), name); ok && !isTerminal(s) && mayTerminal(r, ops) != nil {
+				ctx, cancel, send, err := whileNoTerminal(r.Context(), r, ops, deskOf(ops), name, mode == fleetapi.TermType)
+				if err != nil {
+					return nil, forbidden{err}
+				}
+				defer cancel(nil)
+				via, r = send, r.WithContext(ctx)
+			} else if isTerminal(s) {
+				release, err := terminalsOf(ops).t.held(terminalDevice(r))
+				if err != nil {
+					return nil, err
+				}
+				defer release()
+				record = func(ev term.Event) { recordTerminal(r, ops, ev) }
+				ctx, cancel := whileTerminal(r.Context(), r, ops)
+				defer cancel()
+				r = r.WithContext(ctx)
+			}
+		}
 		tg, ok := terminal(ops, worker)
 		if !ok {
 			return nil, notFound{fmt.Errorf("no agent named %q", worker)}
@@ -99,14 +124,28 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		ctx, cancel := whileSeen(r.Context(), r, ops, subject{Screen: worker})
 		defer cancel()
 		started := time.Now()
-		ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
-		res := runTerm(ctx, conn, tg, mode, cols, rows, lease, typist(r, ops, worker))
+		record(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
+		typed := typist(r, ops, worker)
+		if via != nil { // the gate first, then who typed, then the pane
+			send := via
+			via = func(b []byte) error {
+				if err := send(b); err != nil {
+					return err
+				}
+				if typed != nil {
+					typed(b)
+				}
+				return nil
+			}
+			typed = nil
+		}
+		res := runTerm(ctx, conn, tg, mode, cols, rows, lease, typed, via)
 		if res.Released { // an admin took the keyboard: the holder watches on
 			conn.Frame(fleetapi.TermFrame{Type: fleetapi.FrameReleased, Worker: worker, Mode: fleetapi.TermWatch, Holder: locks.Holder(worker)})
-			ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: "released"})
+			record(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: "released"})
 			started, mode = time.Now(), fleetapi.TermWatch
-			ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
-			res = runTerm(ctx, conn, tg, mode, cols, rows, nil, nil)
+			record(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "start"})
+			res = runTerm(ctx, conn, tg, mode, cols, rows, nil, nil, nil)
 		}
 		why := how(res)
 		if over := ended(ctx); over != nil {
@@ -116,7 +155,7 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 			}
 			conn.Frame(fleetapi.TermFrame{Type: fleetapi.FrameError, Worker: worker, Mode: mode, Error: over.Error()})
 		}
-		ops.RecordTerm(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: why})
+		record(term.Event{Who: who, Worker: worker, Mode: mode, Phase: "end", Seconds: int64(time.Since(started).Seconds()), How: why})
 		return streamed{}, nil
 	}), and(fullOnly, guest)...)
 }
@@ -124,10 +163,16 @@ func termRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 // runTerm runs one session of mode on tg until it ends, and leaves the
 // worker as it found it: what the killed exec left in the container ended,
 // and the window back at its size after a typist.
-func runTerm(ctx context.Context, conn *term.Conn, tg term.Target, mode fleetapi.TermMode, cols, rows int, lease *term.Lease, typed func([]byte)) term.Result {
+//
+// via, when set, takes a typist's keys in place of the tmux client, which is
+// then attached read-only (term.ReadOnlyTypeArgv).
+func runTerm(ctx context.Context, conn *term.Conn, tg term.Target, mode fleetapi.TermMode, cols, rows int, lease *term.Lease, typed func([]byte), via func([]byte) error) term.Result {
 	id := newTermID()
 	s := &term.Session{Argv: term.Argv(tg, mode, id), Cols: cols, Rows: rows, Input: mode != fleetapi.TermWatch, Typed: typed,
 		Hello: fleetapi.TermFrame{Type: fleetapi.FrameHello, Worker: tg.Worker, Mode: mode}}
+	if via != nil { // only ever for a desk session in type mode (whileNoTerminal)
+		s.Argv, s.Keys = term.ReadOnlyTypeArgv(tg, id), via
+	}
 	var sizer *windowSizer
 	if mode == fleetapi.TermWatch {
 		s.Idle = watchIdle

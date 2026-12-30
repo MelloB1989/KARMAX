@@ -29,6 +29,9 @@ type NotifyRegister struct {
 	Token    string `json:"token"`    // Expo's push token
 	Platform string `json:"platform"` // ios, android
 	Version  string `json:"version,omitempty"`
+	// Mark, 1 to 64 letters or digits, is the phone's for this fleetd: every push to the device carries it as data.mark,
+	// so that a phone with several hosts can tell which one sent it. It gives no right.
+	Mark string `json:"mark,omitempty"`
 }
 
 // NotifyForget is a push token that nobody is to be told at any more.
@@ -43,6 +46,7 @@ type NotifyDevice struct {
 	Version  string    `json:"version,omitempty"`
 	Added    time.Time `json:"added"`
 	Seen     time.Time `json:"seen"`
+	Mark     string    `json:"mark,omitempty"` // the registration's answer alone repeats it: this fleetd puts it in pushes
 }
 
 // Inbox is the caller's notifications of the last 30 days, the newest first.

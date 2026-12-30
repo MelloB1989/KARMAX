@@ -29,6 +29,7 @@ import (
 // file: its name reaches nobody, and a session that reads it reads a file.
 var noWords = map[string]string{
 	"/v1/devices": "names",
+	"/v1/lan/key": "a device's public key",
 	"/v1/chat/sessions/{id}/messages/{message}":     "takes a message back",
 	"/v1/chat/sessions/{id}/messages/{message}/out": "takes a message out of the input box",
 	"/v1/devices/{id}":                              "names",
@@ -79,6 +80,7 @@ var noWords = map[string]string{
 	"/v1/chat/sessions/{id}/backup":                 "file",
 	"/v1/devpods/{owner}":                           "nothing",
 	"/v1/claude-tokens/me":                          "a token's owner alone, and an admin a reported address: the daemon's TestAClaudeTokenIsKeptAndNeverSaid",
+	"/v1/setup/card":                                "a card and a reason of fixed lists, anything else refused: TestASetupCardIsOfFixedWords",
 	"/v1/claude-tokens/{login}":                     "nothing",
 	"/v1/claude-tokens/{login}/agent":               "nothing",
 	"/v1/chat/sessions/{id}/stop":                   "takes no body",

@@ -36,12 +36,15 @@ func gatewayRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 		if err := karmaxOff(ops); err != nil {
 			return nil, err
 		}
+		if err := hostKept(r, ops); err != nil {
+			return nil, err
+		}
 		if err := operatorWork(r, ops); err != nil {
 			return nil, err
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 		defer cancel()
-		return ops.KarmaxTools(ctx)
+		return ops.KarmaxTools(ctx, callerAgent(r))
 	}, gateway...)
 	route("POST /v1/karmax/call", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		if err := karmaxOff(ops); err != nil {
@@ -63,6 +66,9 @@ func gatewayRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 			if timeout, err = time.ParseDuration(in.Timeout); err != nil || timeout <= 0 {
 				return nil, badRequest{fmt.Errorf("timeout %q: want a duration like 30m", in.Timeout)}
 			}
+		}
+		if err := hostKept(r, ops); err != nil {
+			return nil, err
 		}
 		who, err := requester(r, ops, in.From)
 		if err != nil {
@@ -133,6 +139,25 @@ func gatewayRoutes(route func(string, func(http.ResponseWriter, *http.Request) (
 	route("POST /v1/approvals/{id}/callback", approvalCallback(ops, newCallbackLimit()), callback)
 }
 
+// callerAgent is the agent an agent's request (scope relay or sandbox) proved it is from; "" for every other caller,
+// whatever name it gives: the operator, a desk session, another device or the orchestrator.
+func callerAgent(r *http.Request) string {
+	if s := scopeOf(r); s != relay && s != sandbox {
+		return ""
+	}
+	name, _ := verifiedAgent(r)
+	return name
+}
+
+// hostKept refuses an agent on a host that keeps the operator's memory and KARMAX's tools from its agents
+// (daemon.HostKept), before any other check, so that no route of memory serves it.
+func hostKept(r *http.Request, ops Ops) error {
+	if a := callerAgent(r); a != "" {
+		return ops.HostKept(a)
+	}
+	return nil
+}
+
 // requester is who calls the gateway, after operatorWork lets them: an agent
 // by its verified name, on its current task by the ledger — never a name or
 // task from the request — or a full-scope caller by the name it gives.
@@ -142,7 +167,7 @@ func requester(r *http.Request, ops Ops, from string) (daemon.Requester, error) 
 	}
 	if scopeOf(r) == relay {
 		name, _ := verifiedAgent(r)
-		return daemon.Requester{Name: name, Task: agentTask(ops, name), Watched: func() (bool, error) {
+		return daemon.Requester{Name: name, Agent: name, Task: agentTask(ops, name), Watched: func() (bool, error) {
 			t, err := watchedTask(r, ops) // leadmemory.go
 			return t != nil, err
 		}}, nil

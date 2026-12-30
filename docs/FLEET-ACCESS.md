@@ -127,6 +127,7 @@ With `access:` (sessions on fleetd's host, with the group's `dirs`, `sessions`, 
 | `notify.send` | `POST /v1/notifications/send`: a message to a person's inbox and phone, under the sender's name | `groups` (whose members they may write to), `day` (messages in 24 hours, one per receiver; 20 unless set) |
 | `agents.watch` | `GET /v1/agents/{slot}/chat`, `/messages`, `/stream`: watch these agents at their work, read only | **`agents`**, `projects`, `detail`: all or words (`all`) |
 | `agents.steer` | `POST /v1/agents/{slot}/chat/messages`, `/answer`: write to these agents about their open task | **`agents`**, `projects` |
+| `people.setup` | `GET /v1/people/setup`: [who is set up](#who-is-set-up), and who is missing | |
 | `files.get` | `GET` and `HEAD` of a folder of `files:` | **`files`** |
 
 Everybody in a group may ask `GET /v1/whoami`; `?detail=1` adds each right with its line and limits.
@@ -430,7 +431,52 @@ A right that is lost while the agent works ends the work within about ten second
 
 Each request made with a group's rights is an event in fleetd's ledger: login, device, API, route, path, status, allowed or
 refused. What was said is never in it. A read, a refusal or a request over the rate is noted once a minute for each login. A route
-that groups cannot be given is noted as `(closed)`.
+that groups cannot be given is noted as `(closed)`. A request whose caller hung up before the answer, and that ended for that
+reason, is noted with status 499 and shown by `fleetctl access log` as `caller left`: nobody received an answer, and it is no
+failure of fleetd's. A real failure stays a 500, also when the caller leaves after it; what fleetd cuts short when it stops keeps
+its own status.
+
+## Who is set up
+
+`fleetctl people` (`--json`, or `GET /v1/people/setup`) lists everybody who may chat, those with something missing first. It is for
+admins, the operator's token, and a group with `people.setup`; anybody else gets a 403.
+
+```
+WHO               MISSING        CLIENT      TOKEN   SETUP                  LAST FETCH                        LAST SEEN         CHATS  GROUPS
+bela@example.com  visit, client  -           -       -                      never                             never             0      staff
+asha@example.com  -              tool/1.4.0  ok      done 2026-12-30 09:20  2026-12-30 09:12 tool/install.sh  2026-12-30 11:40  2      staff
+2 people: 1 set up, 1 with something missing (1 never came, 1 without a client version, 0 without a good token)
+```
+
+- **Who is listed:** the people of each group that can start a chat or write to one: its `logins`, and of its `domain` and `devices`
+  those who have a device on the tailnet that fleetd's machine sees, or who came before. An admin in no such group is not listed.
+- **`MISSING`:** `visit`, they never came; `client`, no client said its version; `token`, their Claude token is `needed`, `refused`
+  or `ended` ([CLAUDE-TOKENS.md](CLAUDE-TOKENS.md)). A token's value is never shown, and `TOKEN` is `-` when the fleet asks for none.
+- A client says what it is with the header `X-Client: name/version`, on any request. It is optional: a client that does not send
+  it works as before, and its person is listed with `client` missing. The word is the client's own; no right depends on it.
+- fleetd keeps one row per login: the last request it let through, the client, and the last file fetched from a folder of `files:`.
+  It writes at most once a minute for each, after the request. What is asked from fleetd's own machine does not count.
+  A person is of no `domain` until a visit comes from a device of fleetd's own tailnet, as at the door: a visit from a device
+  shared from another tailnet, or a row an older fleetd wrote, lists them only where their `logins` or a device of theirs puts
+  them. A write the ledger refuses is tried again a minute later.
+- **`SETUP`:** the last card of a client's setup the person reached, why they stopped there, and when ([setup cards](#setup-cards)).
+- **Before you go back to a fleetd without this,** take `people.setup` out of every group in `customize.yaml`. The older fleetd does
+  not know the right, so the whole file is wrong for it, and with no last good one no group has any right after its start.
+  `fleetd -check`, run with the binary that is to be started, tells beforehand.
+
+### Setup cards
+
+A client that walks a person through its setup says where they stand: `POST /v1/setup/card` with `{"card": "github", "reason":
+"wrong_account"}`, over the tailnet from a device of theirs. It is the signed-in person's own: the login is the tailnet's, never the
+body's. Everybody in a group may send it, and an admin; not a shared device, a tagged one, or a token.
+
+- `card` is one of `tools`, `github`, `claude`, `google`, `memory`, `done`; `reason` is one of `missing`, `too_old`,
+  `wrong_account`, `waiting_browser`, `left`, or empty. Anything else, or any other field, is a 400 that does not repeat what was
+  sent. No free text, token, account, address or path is ever kept or logged.
+- Only the last card of each person is kept, with its time. `fleetctl people` shows it in `SETUP`; `GET /v1/setup/card` lists
+  the last card of everybody who ever sent one, for the same people as may read `GET /v1/people/setup`; the row of who left
+  stays, with its time.
+- At most 30 a minute of one person; then a 429 with `Retry-After`.
 
 ## Approvals
 
@@ -555,7 +601,9 @@ what is `urgent` passes a person's quiet hours, and an `approval` for whoever le
 Who is no contact any more reads and answers nothing of the project's.
 
 fleetd asks the first contact of the role; after `next_after` the next one: of the same role, its `_backup`, then whoever is asked about the
-topic or the kind; after `operators_after` every operator. Somebody who has no way into the
+topic or the kind; after `operators_after` every operator. A lead's request without a `topic` is about the project's repo:
+its topic is `code:<repo>`, so whoever has it in `ask_about` comes first among the role, and the lead's answer says so. An
+explicit `topic` always wins; a project without a repo asks as before. Somebody who has no way into the
 fleet, nor a chat, is passed over at once, and whoever asked is told; so they are when there is no operator to ask. Whoever is in `except` (logins or emails) is never asked, at no step: who may not decide
 it, as the author of a change its approval. With nobody else to ask, the request is refused. A deadline before anybody is
 asked is refused. At night the clock stands still, and no request goes to a chat, but for `urgent` ones: keep `urgent` for

@@ -173,7 +173,7 @@ func needs(s fleetapi.DeskSession) string {
 }
 
 func (d *deskTab) View(c *Ctx, w, h int) string {
-	d.w, d.h, d.viewedAt, d.leads = w, h, c.Now, c.Leads
+	d.w, d.h, d.viewedAt, d.leads, d.hosts, d.alone, d.prog = w, h, c.Now, c.Leads, c.Hosts, c.DeskOnly, c.program()
 	if w <= 0 || h <= 0 {
 		return ""
 	}
@@ -197,7 +197,7 @@ func (d *deskTab) View(c *Ctx, w, h int) string {
 		}
 	}
 	if d.list == nil {
-		msg := th.Muted.Render("connecting to fleetd…")
+		msg := th.Muted.Render("connecting to " + d.connectingTo() + "…")
 		if d.err != "" {
 			msg = th.Danger.Render("✕ ") + th.Muted.Render(d.err)
 		}
@@ -266,13 +266,29 @@ func (d *deskTab) drawSidebar(c *Ctx, put func(x, y, w int, s string), side box)
 	if d.list != nil && d.list.Host != "" && w > bw+3 {
 		host = ansi.Truncate(d.list.Host, w-bw-2, "…")
 	}
+	if d.hosts.several() {
+		host = fmt.Sprintf("%d hosts", len(d.hosts.list))
+	}
 	put(x, 0, w, brand+strings.Repeat(" ", max(0, w-bw-1-lipgloss.Width(host)))+th.Muted.Render(host))
 	hints := []string{"⏎ type", "^] out", "n new", "s shell", "W workspace", "l layout", "r rename", "m move", "x end", "u news", "! notices"}
+	if d.hosts.several() {
+		hints = slices.Insert(hints, 1, "F host", "/ find")
+	}
 	if d.mode == typeMode {
 		hints = []string{"^] step out", "^V paste file/image", "⌘B sidebar", "⌘U news"}
 	}
 	foot := hintRows(th, w-1, 2, hints...)
 	limit := side.h - len(foot) - 1
+	drawFoot := func() {
+		for i, l := range foot {
+			put(x+1, side.h-len(foot)+i, w-1, l)
+		}
+	}
+	if d.hosts.several() {
+		d.drawHosts(c, put, side, side.h-3)
+		drawFoot()
+		return
+	}
 	y := 2
 	rows := d.rows()
 	ri := 0
@@ -378,9 +394,7 @@ func (d *deskTab) drawSidebar(c *Ctx, put func(x, y, w int, s string), side box)
 		d.hits = append(d.hits, hit{b: box{x, start, w, y - start}, ws: ws.ID})
 		y++ // a row between cards
 	}
-	for i, l := range foot {
-		put(x+1, side.h-len(foot)+i, w-1, l)
-	}
+	drawFoot()
 }
 
 func wsIndex(wss []fleetapi.DeskWorkspace, id string) int {
@@ -523,7 +537,7 @@ func (d *deskTab) drawHead(c *Ctx, put func(x, y, w int, s string), b box) {
 			where += " · " + s.Branch
 		}
 	}
-	segs := []seg{{s: " ▰ ", fg: th.Amber}, {s: ws.Name, fg: th.Text, bold: true}}
+	segs := []seg{{s: " ▰ ", fg: th.Amber}, {s: d.onHost(ws.Name), fg: th.Text, bold: true}}
 	if p := d.leads[d.focused()]; p != "" {
 		segs = append(segs, seg{s: "   " + projBadge + "lead of " + p, fg: th.Cyan, bold: true})
 	}
@@ -743,14 +757,20 @@ func (d *deskTab) footer(c *Ctx, w int) string {
 		return line(w, nil, seg{s: " ✓ ", fg: th.Green}, seg{s: oneLine(d.toast.Text), fg: th.Text})
 	}
 	if d.err != "" && d.list != nil {
-		return line(w, nil, seg{s: " ▲ fleetd: " + d.err, fg: th.Alert}, seg{s: " · showing the last desk", fg: th.Dim})
+		return line(w, nil, seg{s: " ▲ " + d.connectingTo() + ": " + d.err, fg: th.Alert}, seg{s: " · showing the last desk", fg: th.Dim})
 	}
 	if d.mode == typeMode {
 		return " " + hintsFit(th, w-1, "typing in "+shownNameOf(d, d.focused()), "Ctrl-] step out", "Ctrl+V paste a file or image",
 			"⌘B sidebar", "⌘1–9 workspace", "⌘U what needs you")
 	}
 	hints := []string{"↑↓ choose", "⏎ type", "u what needs you", "! notices", "n new", "s shell here", "W workspace", "l layout",
-		"z zoom", "r rename", "m move", "x end", "b sidebar", "1–9 fleetctl's tabs"}
+		"z zoom", "r rename", "m move", "x end", "b sidebar"}
+	if !d.alone {
+		hints = append(hints, "1–9 fleetctl's tabs")
+	}
+	if d.hosts.several() {
+		hints = slices.Concat(d.hostsFoot(), []string{"F host"}, hints)
+	}
 	if p := d.leadHere(); p != "" {
 		hints = slices.Insert(hints, 2, "P project "+p)
 	}
@@ -800,6 +820,8 @@ func (d *deskTab) card(c *Ctx, w int) []string {
 		return d.pick.view(d, th, min(w-4, 56))
 	case d.panel != nil:
 		return d.panel.view(d, c, min(w-4, 96))
+	case d.search != nil:
+		return d.search.view(d, c, min(w-4, 84))
 	case d.confirm != nil:
 		return confirmCard(th, d.confirm, cw)
 	}
@@ -850,7 +872,7 @@ func (d *deskTab) Cursor() *tea.Cursor {
 // WindowTitle says who needs the operator.
 func (d *deskTab) WindowTitle() string {
 	if n := d.waitingCount(); n > 0 {
-		return fmt.Sprintf("◆ %d need you · fleetctl", n)
+		return fmt.Sprintf("◆ %d need you · %s", n, cmpStr(d.prog, "fleetctl"))
 	}
 	return ""
 }
@@ -868,12 +890,15 @@ func (p *noticePanel) key(d *deskTab, k string) tea.Cmd {
 		p.hi = min(max(0, len(d.notices)-1), p.hi+1)
 	case "c":
 		d.notices, d.unread = nil, map[string]string{}
+		if d.hosts != nil {
+			d.hosts.unread = map[string]map[string]string{}
+		}
 		d.panel = nil
 		return toastCmd("notices cleared", false)
 	case "enter":
 		d.panel = nil
 		if p.hi < len(d.notices) {
-			d.goTo(d.notices[p.hi].session)
+			return d.toNotice(d.notices[p.hi])
 		}
 	}
 	return nil
@@ -891,10 +916,9 @@ func (p *noticePanel) view(d *deskTab, c *Ctx, w int) []string {
 	top := keepInView(0, p.hi, len(d.notices), rows)
 	for i := top; i < top+rows && i < len(d.notices); i++ {
 		n := d.notices[i]
-		s, ok := d.session(n.session)
-		name := n.session
-		if ok {
-			name = shownName(s)
+		name := d.noticeName(n)
+		if d.hosts.several() {
+			name = d.hosts.nameOf(cmpStr(n.host, d.hosts.here)) + "/" + name
 		}
 		fg, mark := th.Text, "  "
 		if i == p.hi {
@@ -905,7 +929,7 @@ func (p *noticePanel) view(d *deskTab, c *Ctx, w int) []string {
 			kind = "◆"
 		}
 		lines = append(lines, line(in, nil, seg{s: mark, fg: th.Amber}, seg{s: Since(c.Now, n.at) + " ", fg: th.Dim},
-			seg{s: kind + " ", fg: th.Amber}, seg{s: name, fg: fg, bold: i == p.hi}, seg{s: " · " + d.wsName(n.ws) + "  ", fg: th.Dim},
+			seg{s: kind + " ", fg: th.Amber}, seg{s: name, fg: fg, bold: i == p.hi}, seg{s: " · " + d.noticeWs(n) + "  ", fg: th.Dim},
 			seg{s: n.text, fg: fg}))
 	}
 	lines = append(lines, "", hintsFit(th, in, "⏎ go there", "↑↓ choose", "c clear", "esc close"))

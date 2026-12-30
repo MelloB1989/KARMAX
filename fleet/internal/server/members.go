@@ -83,6 +83,8 @@ func memberRoutes(ops Ops) map[string]memberHandler {
 		"GET /v1/projects/{id}":                          m.project,
 		"GET /v1/projects/{id}/time":                     m.projectTime,
 		"GET " + fleetapi.PathBoard:                      m.board,
+		"GET " + fleetapi.PathPeopleSetup:                m.peopleSetup,
+		"GET " + fleetapi.PathSetupCard:                  m.setupCards,
 		"POST " + fleetapi.PathNotifySend:                notifierOf(ops).message,
 		"GET " + fleetapi.PathApprovalBoard:              m.approvals.board,
 		"GET " + fleetapi.PathApprovals + "{id}/detail":  m.approvals.detail,

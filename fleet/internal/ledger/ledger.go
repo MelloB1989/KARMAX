@@ -99,7 +99,7 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // one writer; fleetd is the only process that writes
-	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema + buildHostsSchema + leadMailSchema + leadIdleSchema + alertTriesSchema + heldAsksSchema + workTimeSchema + devpodsSchema + remindersSchema + claudeTokensSchema); err != nil {
+	if _, err := db.Exec(schema + secretsSchema + accessSchema + cleanupSchema + projectsSchema + jobsSchema + snapshotsSchema + mergesSchema + repoTrustSchema + worktreesSchema + leadArchiveSchema + questionAlertsSchema + chatsSchema + notificationsSchema + filesSchema + queueSchema + answersSchema + standingSchema + projectNotesSchema + requestsSchema + assistantSchema + buildHostsSchema + leadMailSchema + leadIdleSchema + alertTriesSchema + heldAsksSchema + workTimeSchema + devpodsSchema + remindersSchema + claudeTokensSchema + peopleSchema + setupCardsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ledger schema: %w", err)
 	}
@@ -217,6 +217,8 @@ func migrate(db *sql.DB) error {
 		{"requests", "reminded", "INTEGER NOT NULL DEFAULT 0"},
 		{"requests", "holds", "TEXT NOT NULL DEFAULT ''"},
 		{"requests", "production", "INTEGER NOT NULL DEFAULT 0"},
+		{"people_seen", "shared", "INTEGER NOT NULL DEFAULT 1"}, // a row of an older fleetd is shared until a visit from the own tailnet says otherwise
+		{"notify_devices", "mark", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, a := range adds {
 		var n int

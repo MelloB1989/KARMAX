@@ -56,14 +56,17 @@ func (m *Manager) look(p pane, r record) (line, shown string, root int, ok bool)
 		switch {
 		case len(argv) == 0:
 			return "", "", 0, false
-		case m.wrapper(argv): // the line it was started with still runs
-			return r.current(), cliOf(r.current()), p.pid, true
+		case m.wrapper(argv): // the line it was started with still runs, whatever ran in front of it meanwhile
+			return r.started(), cliOf(r.started()), p.pid, true
 		case isShellName(argv[0]):
 			return runShell, runShell, p.pid, true
 		}
 	}
 	argv := cmdline(fg)
 	if len(argv) == 0 {
+		if m.holdsCommand(p.pid) { // a job that took the foreground and has gone, leaving its group named: the line runs
+			return r.started(), cliOf(r.started()), p.pid, true
+		}
 		return "", "", 0, false
 	}
 	argv = program(argv)
@@ -274,6 +277,11 @@ func (m *Manager) heldID(cli string, root int) string {
 func (m *Manager) follow(r *record, p *pane) bool {
 	line, shown, root, ok := m.look(*p, *r)
 	if !ok {
+		// Not seen for a moment (a child between fork and exec, or just ended): what was seen last stands,
+		// not the kept line it is leaving, or a Claude Code that has gone would show again, with its note.
+		if pd, seen := m.pending[r.Name]; seen {
+			p.line = pd.line
+		}
 		return false
 	}
 	p.line, p.shown = line, shown

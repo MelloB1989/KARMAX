@@ -41,6 +41,8 @@ var ErrRefused = errors.New("refused")
 // current task, or a full-scope caller by the name it gives.
 type Requester struct {
 	Name, Task string
+	// Agent is the worker the request proved it is from, "" for any caller who is no agent: hostKept asks it.
+	Agent string
 	// Watched says whether somebody who is no operator can watch the task now, so that only what fleet.yaml names is
 	// open (watched_tools); nil is nobody. It is asked again after a wait.
 	Watched func() (bool, error)
@@ -93,6 +95,24 @@ func (f *Fleet) KarmaxOff() error {
 	return fmt.Errorf("%w: KARMAX's tools are switched off in this fleet", ErrRefused)
 }
 
+// hostKept is why an agent gets neither the operator's memory nor KARMAX's tools, nil when it may: it runs on a host
+// whose fleet.yaml says karmax: false, whoever gave its task. "" is a caller who is no agent (the operator, a desk
+// session, another device, the orchestrator), which this never refuses.
+func (f *Fleet) hostKept(agent string) error {
+	if agent == "" {
+		return nil
+	}
+	name, _ := config.SplitWorker(agent) // any slot of it, one fleet.yaml does not list too
+	a, ok := f.cfg.Agents[name]
+	if !ok || f.cfg.KarmaxOn(a.Host) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s runs on %s, where fleet.yaml's hosts.%s.karmax is false: the operator's memory and KARMAX's tools are not for its agents", ErrRefused, agent, a.Host, a.Host)
+}
+
+// HostKept is hostKept for the API: memory's other routes ask it before their own checks.
+func (f *Fleet) HostKept(agent string) error { return f.hostKept(agent) }
+
 func (f *Fleet) gateway() (Gateway, error) {
 	if err := f.KarmaxOff(); err != nil {
 		return nil, err
@@ -103,9 +123,12 @@ func (f *Fleet) gateway() (Gateway, error) {
 	return f.Karmax, nil
 }
 
-// KarmaxTools is every KARMAX tool the gateway lets through, with its class;
-// denied tools are left out.
-func (f *Fleet) KarmaxTools(ctx context.Context) ([]GatewayTool, error) {
+// KarmaxTools is every KARMAX tool the gateway lets through to agent ("" for a caller who is no agent), with its
+// class; denied tools are left out.
+func (f *Fleet) KarmaxTools(ctx context.Context, agent string) ([]GatewayTool, error) {
+	if err := f.hostKept(agent); err != nil {
+		return nil, err
+	}
 	g, err := f.gateway()
 	if err != nil {
 		return nil, err
@@ -129,6 +152,9 @@ func (f *Fleet) KarmaxTools(ctx context.Context) ([]GatewayTool, error) {
 // for her decision (AwaitApproval). A denied tool is refused, with nothing
 // filed.
 func (f *Fleet) KarmaxCall(ctx context.Context, who Requester, tool string, args map[string]any, reason string, timeout time.Duration, now time.Time) (CallReply, error) {
+	if err := f.hostKept(who.Agent); err != nil {
+		return CallReply{}, err
+	}
 	g, err := f.gateway()
 	if err != nil {
 		return CallReply{}, err
@@ -263,6 +289,9 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 	if err := f.mayCall(who, a.Tool); err != nil { // asked for before anybody could watch
 		return CallReply{}, err
 	}
+	if err := f.keptApproval(who, a); err != nil { // filed before its host's karmax became false
+		return CallReply{}, err
+	}
 	every := f.waitEvery
 	for {
 		if a.State == ledger.Pending && !time.Now().Before(a.Expires) {
@@ -280,6 +309,9 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 				return reply, fmt.Errorf("%w: approval %d was approved after its wait ended; ask again", ErrRefused, id)
 			}
 			if err := f.mayCall(who, a.Tool); err != nil { // somebody may have begun to watch during the wait
+				return CallReply{}, err
+			}
+			if err := f.keptApproval(who, a); err != nil {
 				return CallReply{}, err
 			}
 			f.calls.Store(id, true) // before the mark, so that nobody finds one without the other
@@ -327,6 +359,21 @@ func (f *Fleet) AwaitApproval(ctx context.Context, who Requester, id int64) (Cal
 	}
 }
 
+// keptApproval refuses a KARMAX approval whose agent's host now keeps KARMAX's tools from it (hostKept), and ends a
+// pending or approved one as denied by fleetd with the reason, so that it never runs.
+func (f *Fleet) keptApproval(who Requester, a ledger.Approval) error {
+	err := f.hostKept(cmp.Or(who.Agent, a.Agent))
+	if err == nil {
+		return nil
+	}
+	if a.State == ledger.Pending || a.State == ledger.Approved {
+		if _, merr := f.db.MoveApproval(a.ID, a.State, ledger.Denied, fleetdAgent, strings.TrimPrefix(err.Error(), ErrRefused.Error()+": "), time.Now()); merr != nil {
+			f.Log("approval %d: %v", a.ID, merr)
+		}
+	}
+	return err
+}
+
 func refusal(a ledger.Approval) error {
 	switch a.State {
 	case ledger.Denied:
@@ -349,8 +396,25 @@ func (f *Fleet) approval(id int64) (ledger.Approval, error) {
 	return f.noted([]ledger.Approval{a})[0], err
 }
 
-// expire moves every request past its time to expired, each one an event.
+// EndKeptApprovals ends, as denied by fleetd with the reason, every pending KARMAX approval of an agent whose host now
+// keeps KARMAX's tools from it (hostKept), so that nobody is asked about one that could never run. fleetd runs it at
+// its start, and expire with every listing.
+func (f *Fleet) EndKeptApprovals() {
+	l, err := f.db.ApprovalsOf(ledger.ApprovalKarmax, ledger.Pending)
+	if err != nil {
+		f.Log("ledger: approvals of kept hosts: %v", err)
+		return
+	}
+	for _, a := range l {
+		if f.keptApproval(Requester{Agent: a.Agent}, a) != nil {
+			f.Log("approval %d of %s ended: its host keeps KARMAX's tools from it", a.ID, a.Agent)
+		}
+	}
+}
+
+// expire moves every request past its time to expired, each one an event, and ends those of kept hosts.
 func (f *Fleet) expire(now time.Time) {
+	f.EndKeptApprovals()
 	gone, err := f.db.ExpireApprovals(now)
 	if err != nil {
 		f.Log("ledger: expire approvals: %v", err)

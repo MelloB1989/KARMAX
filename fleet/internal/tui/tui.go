@@ -18,7 +18,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -65,6 +64,17 @@ type Options struct {
 	Fleet       func() string
 	FleetNotice func() string
 	Fleets      Fleets // the followed fleet and the others; nil when it follows none
+	// Hosts is the saved hosts, for the desk over several of them; Client is
+	// the one of Hosts.Current(). nil, or one host: the desk names no host.
+	Hosts Hosts
+	// HostPlace is what of a host lies on this machine; asked when the desk
+	// goes to another host.
+	HostPlace func(id string) HostPlace
+	// DeskOnly shows the desk and nothing else, on hosts that have no fleet:
+	// no snapshot is waited for, and there are no tabs.
+	DeskOnly bool
+	// Program is what the screens call this program; fleetctl when "".
+	Program string
 	// Name is the followed fleet's own name, as custom.CleanName leaves it,
 	// asked at the start and at each change of fleet; nil: KARMAX.
 	Name func() string
@@ -94,6 +104,14 @@ type Fleets interface {
 	List() []FleetChoice         // nil where switching is not allowed; read on each use
 	// Switch returns once tailnet's fleet answers whoami, or why not (with the command to run).
 	Switch(ctx context.Context, tailnet string) error
+	// Held is the tailnet this machine went to while the followed fleet, of
+	// another, is still shown; "" when none is. The channel closes when that
+	// changes. Nothing is sent meanwhile.
+	Held() (tailnet string, turned <-chan struct{})
+	// Follow leaves the shown fleet for that of the held tailnet.
+	Follow(ctx context.Context, tailnet string)
+	// Alone: the last change of fleet was no person's wish.
+	Alone() bool
 }
 
 // FleetBinder is a Client that follows the tailnet: OnFleet is one for the
@@ -101,7 +119,7 @@ type Fleets interface {
 type FleetBinder interface{ OnFleet() fleetapi.Client }
 
 // ErrFleetChanged is a call cut off by a change of fleet.
-var ErrFleetChanged = errors.New("the fleet changed: this answer was for the one before")
+var ErrFleetChanged = fleetapi.ErrFleetChanged
 
 // FleetChangedMsg: the followed fleet is another one now.
 type FleetChangedMsg struct{}
@@ -134,6 +152,17 @@ type Ctx struct {
 	FleetCtx context.Context
 	FleetGen int
 	Name     string // the followed fleet's own name; "" is KARMAX
+	// Hosts is the saved hosts; nil without them.
+	Hosts *deskHosts
+	// DeskOnly: there is the desk and nothing else, for the Options say so or
+	// the live host has no fleet.
+	DeskOnly bool
+	Program  string // the Options'
+}
+
+// program is the program's own name.
+func (c *Ctx) program() string {
+	return cmpStr(c.Program, "fleetctl")
 }
 
 // name is what the TUI calls the fleet.

@@ -1165,7 +1165,24 @@ whom the operator gave `approvals.decide` for them (FLEET-ACCESS.md, Approvals):
   fleet only, while Tailscale is on its tailnet; there
   `FLEET_OPERATOR_TOKEN` is sent only to the tailnet
   `FLEET_OPERATOR_TOKEN_TAILNET` names, and the single file is read on a
-  fleet host alone). fleetd compares the hash in
+  fleet host alone). The token goes only to the device that was saved: its
+  address comes from Tailscale, and another device under the same name gets
+  no token until you run `fleetctl hosts add <address>` for it. A short name
+  means the device that Tailscale itself calls so on this tailnet, never one
+  that only calls itself so. A token given in the environment together with
+  `FLEETD_URL` goes to that address as it is, and to no other: not to a saved
+  host's, a link's or a redirect's. A saved host
+  on this machine, by its loopback or its tailnet address, gets a token only
+  over a connection whose other end is your own account's or root's, or that of
+  the account you named with `fleetctl hosts add <address> --account <user>`;
+  where the system does not say (Windows), it gets none. The same holds for
+  fleetctl on the fleet host itself: there the owner of `fleet.yaml` may run
+  fleetd as well, if nobody else can write that file or its folder (on Linux
+  the owner's private group may, with only the owner in it). While no interface
+  of the machine has the `listen` address, as with Tailscale down, no token is
+  sent there; for a fleetd on another machine set `FLEETD_URL`. A
+  host over ssh is whatever listens on its loopback port there: save one only
+  on a machine whose users you trust. fleetd compares the hash in
   constant time, and refuses one that is another fleet token's. A plain
   `FLEET_OPERATOR_TOKEN` left in fleetd's env file is no longer read (fleetd
   warns at start): replace it with its hash.
@@ -1483,7 +1500,13 @@ desk:
   socket: fleet-desk     # its tmux server: tmux -L fleet-desk, never your default one
   question_alert: 5m     # a session's question open this long: one notification; 0 is never
   # enabled: false       # on by default
+  # terminals: false     # a login shell through the API: absent as before, false never, true also over the local network
 ```
+
+A session whose command is not plainly Claude Code is a **terminal** (a login shell of fleetd's account,
+or `bash`, or `claude; bash`): only an admin device and the operator's own account on the host open,
+list, watch, type into or end one, and `desk.terminals` closes them all. See
+[FLEET-DESK-TERMINALS.md](FLEET-DESK-TERMINALS.md).
 
 - **Launch.** A directory (`~` expanded, relative ones under home; it must exist), a name (from the
   directory's name when empty, made of letters, digits, `-` and `_`, and made unique with `-2`, `-3`…) and
@@ -1580,7 +1603,7 @@ desk:
   body, at most 512 MB; `kind=tar` a folder's tar, unpacked: directories and regular files only, each
   inside it) to `desk-paste/<day>/<random>/<F>` in fleetd's state directory, and answers its path: typed
   into Claude Code, an image's path becomes `[Image #N]`. Pastes are kept 7 days. `GET /v1/desk/file?path=P`
-  is a file the other way, as a download.
+  is a file the other way, as a download, for those whom the terminal gate lets in ([FLEET-DESK-TERMINALS.md](FLEET-DESK-TERMINALS.md#who-gets-in)).
 - **Ending.** `DELETE /v1/desk/<name>` kills the tmux session and forgets it; the rest close up the order.
 - **Listing.** `GET /v1/desk?lines=N`: the workspaces and the sessions in order, running or not, attached
   clients, each session's Claude Code status (`working`, `waiting` when it asks you something, `idle`,
@@ -1611,6 +1634,16 @@ the desk and say something to it, without a terminal:
     fleetctl sessions [--json]                       # each session: workspace, state, directory @branch, what it is working on, what it waits for
     fleetctl sessions peek <name> [--lines 40]       # its screen now, as text
     fleetctl sessions tell <name> "<text>" [--from NAME]
+
+With several hosts saved (`fleetctl hosts`), `sessions ls`, `peek` and `tell` are over all of them, and a session is
+`<host>/<session>`; `sessions new`, `attach`, `stop` and `archive` are there too. `F` in the TUI lists the hosts, and
+`fleetctl desk` opens the sessions alone. A host without agents shows the Sessions tab only. See
+[FLEETDESK.md](FLEETDESK.md). With one host, or on a machine with a `fleet.yaml` or `FLEETD_URL`, all is as above.
+
+With one host saved for each tailnet, the TUI goes along when this machine's tailnet changes, as long as only a list is
+on the screen; it says where it is, and no key acts until `⏎`. While a session, a form, a question or `F` is open it
+stays: it says once that the host is gone, sends nothing, and goes on by itself when the first tailnet is back. Only `F`
+leaves the host.
 
 "What it is working on" is Claude Code's own summary of the conversation (the
 pane's title); "needs" is the last thing its hooks said it waits for, and is
@@ -1996,6 +2029,25 @@ The 3/5 split is a starting point — change `fleet.yaml`, nothing else.
 
 `gc.auto=0` in the image's gitconfig; `git gc` runs from a Kali cron, so eight agents never gc one
 `.git` at once.
+
+**A host with its own copies of the code** (`link: ssh`, `code: mirror`; [FLEET-REMOTE-HOSTS.md](FLEET-REMOTE-HOSTS.md))
+is trusted less than fleetd's own machine:
+
+- **Repos:** only a repo directly in the code directory goes there; a task on a nested name (`team/app`)
+  is refused, naming the flat repo when one exists. `sync.repos`, when set, is an allow-list for every
+  mirror host: a run, follow-up, plan task, sync round or restart never sends a repo it does not list, and
+  the refusal names `sync.repos`. Unset, every repo a task names goes. A task without a repo is not affected.
+- **Branches:** by default origin's branches go (the agent sees them as `origin/<branch>` after a plain
+  `git fetch`, and its own local branches stay as they are), and a local branch of the shared clone that
+  is on no remote does not. `sync.branches` (patterns: `release-*`, `team/**`) limits which go and lets a
+  local one go. The repo's base and the branches open tasks start from (`fleetctl run --branch B`) always
+  go; a named base whose local branch diverged from origin's goes beside it as `base/<branch>`, and the
+  brief says so. Agents' `fleet/<agent>/…` branches never go to another host.
+- **Memory and tools:** `hosts.<name>.karmax: false` keeps the operator's memory and KARMAX's tools from
+  every agent on that host, whoever gave its task (the operator, the orchestrator or a guest): fleetd
+  refuses them `memory recall`, `memory suggest`, `karmax tools` and `karmax call` (403), memory's notes
+  do not go beside their briefs, and their brief leaves those parts out. The operator, desk sessions, other
+  devices and the orchestrator keep them. An agent moved to another host has that host's rule.
 
 ## Sandbox agents — lent to guests
 

@@ -4,6 +4,8 @@
 package mirror
 
 import (
+	"path"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -26,6 +28,7 @@ const (
 	heads    = "refs/heads/"
 	agentPfx = "refs/heads/fleet/"
 	origin   = "refs/remotes/origin/"
+	remotes  = "refs/remotes/"
 	tags     = "refs/tags/"
 )
 
@@ -51,16 +54,64 @@ func isFleetRef(r string) bool {
 	return strings.HasPrefix(r, snapPfx) || strings.HasPrefix(r, rescuePfx)
 }
 
-// Outgoing is what canonical sends a mirror: each branch (the fresher of the
-// local branch and origin's), tags, and fleetd's own refs of the tasks
-// ownsTask (nil: none) names. Agents' fleet/* branches never go out.
-func Outgoing(canon map[string]string, anc Ancestor, ownsTask func(string) bool) map[string]string {
+// Scope is which of canonical's branches go to a mirror.
+type Scope struct {
+	// Patterns are sync.branches: path.Match patterns on a branch name, or "<prefix>/**". Empty is every branch that
+	// is on a remote.
+	Patterns []string
+	// Named always go, whatever their prefix or the patterns: the repo's base and the branches open tasks start from.
+	Named []string
+}
+
+// takes reports whether a branch that is not named goes: never a fleet/* one; else by the patterns, or, with none,
+// when some remote has it.
+func (sc Scope) takes(n string, onRemote bool) bool {
+	switch {
+	case strings.HasPrefix(n, "fleet/"):
+		return false
+	case len(sc.Patterns) == 0:
+		return onRemote
+	}
+	return slices.ContainsFunc(sc.Patterns, func(p string) bool { return Matches(p, n) })
+}
+
+// Matches reports whether a pattern of sync.branches takes branch n.
+func Matches(pattern, n string) bool {
+	if pre, ok := strings.CutSuffix(pattern, "/**"); ok {
+		return strings.HasPrefix(n, pre+"/")
+	}
+	ok, _ := path.Match(pattern, n)
+	return ok
+}
+
+func (sc Scope) named() map[string]bool {
+	named := map[string]bool{}
+	for _, n := range sc.Named {
+		named[n] = n != ""
+	}
+	return named
+}
+
+// Aside is the name a named local branch that diverged from origin's goes under beside origin's.
+func Aside(n string) string { return "base/" + n }
+
+// Outgoing is what canonical sends a mirror: tags, fleetd's own refs of the tasks ownsTask (nil: none) names, and the
+// branches sc lets go. A branch goes as the fresher of the local branch and origin's, origin's when they diverged; a
+// named one that diverged goes as origin's and, under Aside, as the local one too, unless a branch of that name goes.
+// A local branch on no remote goes only when named or matched; a fleet/* branch only when named.
+func Outgoing(canon map[string]string, anc Ancestor, ownsTask func(string) bool, sc Scope) map[string]string {
 	out := map[string]string{}
 	names := map[string]bool{}
+	remote := map[string]bool{} // branches some remote has
 	for r, sha := range canon {
 		switch {
 		case strings.HasPrefix(r, origin):
 			names[strings.TrimPrefix(r, origin)] = true
+			remote[strings.TrimPrefix(r, origin)] = true
+		case strings.HasPrefix(r, remotes):
+			if _, n, ok := strings.Cut(strings.TrimPrefix(r, remotes), "/"); ok {
+				remote[n] = true
+			}
 		case strings.HasPrefix(r, heads):
 			names[strings.TrimPrefix(r, heads)] = true
 		case strings.HasPrefix(r, tags):
@@ -71,8 +122,10 @@ func Outgoing(canon map[string]string, anc Ancestor, ownsTask func(string) bool)
 			}
 		}
 	}
+	named := sc.named()
+	var aside []string
 	for n := range names {
-		if n == "HEAD" || strings.HasPrefix(n, "fleet/") {
+		if n == "HEAD" || !named[n] && !sc.takes(n, remote[n]) {
 			continue
 		}
 		l, lok := canon[heads+n]
@@ -82,17 +135,63 @@ func Outgoing(canon map[string]string, anc Ancestor, ownsTask func(string) bool)
 			out[heads+n] = l
 		default:
 			out[heads+n] = o
+			if named[n] && lok && !anc(l, o) {
+				aside = append(aside, n)
+			}
+		}
+	}
+	for _, n := range aside {
+		if a := Aside(n); !names[a] {
+			out[heads+a] = canon[heads+n]
 		}
 	}
 	return out
 }
 
+// Held are canonical's local branches that stay home only because no remote has them: not named, not matched by a
+// pattern, and no agent's fleet/* branch. Sorted.
+func Held(canon map[string]string, sc Scope) []string {
+	remote := map[string]bool{}
+	for r := range canon {
+		if rest, ok := strings.CutPrefix(r, remotes); ok {
+			if _, n, ok := strings.Cut(rest, "/"); ok {
+				remote[n] = true
+			}
+		}
+	}
+	named := sc.named()
+	var out []string
+	for r := range canon {
+		n, ok := strings.CutPrefix(r, heads)
+		if !ok || remote[n] || named[n] || strings.HasPrefix(n, "fleet/") || sc.takes(n, false) {
+			continue
+		}
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Diverged are the named branches whose local branch and origin's each have commits the other lacks, sorted.
+func Diverged(canon map[string]string, anc Ancestor, names []string) []string {
+	var out []string
+	for _, n := range names {
+		l, lok := canon[heads+n]
+		o, ook := canon[origin+n]
+		if n != "" && lok && ook && l != o && !anc(o, l) && !anc(l, o) && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // PlanPush is how a mirror catches up with canonical. A branch moves only by
 // fast-forward; a tag or one of fleetd's own refs is only created.
-func PlanPush(canon, mirror map[string]string, anc Ancestor, ownsTask func(string) bool) ([]Update, []Skip) {
+func PlanPush(canon, mirror map[string]string, anc Ancestor, ownsTask func(string) bool, sc Scope) ([]Update, []Skip) {
 	var ups []Update
 	var skips []Skip
-	out := Outgoing(canon, anc, ownsTask)
+	out := Outgoing(canon, anc, ownsTask, sc)
 	for _, r := range sorted(out) {
 		want := out[r]
 		have, ok := mirror[r]

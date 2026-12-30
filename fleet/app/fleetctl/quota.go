@@ -15,6 +15,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 )
 
@@ -144,11 +145,11 @@ func agentHolds(rows []daemon.Row) []agentHold {
 	return out
 }
 
-func statusRows(c *client) ([]daemon.Row, error) {
+func statusRows(c *hosts.Conn) ([]daemon.Row, error) {
 	var out struct {
 		Agents []daemon.Row `json:"agents"`
 	}
-	err := c.do("GET", "/v1/status", nil, &out)
+	err := c.Do("GET", "/v1/status", nil, &out)
 	return out.Agents, err
 }
 
@@ -227,12 +228,12 @@ func printQuotaWait(w io.Writer, r quotaWaitResult, names []string, timeout time
 // back now. It returns when one of them is free, or, with all, when every
 // one is. It reads the roster every poll; fleetd restarting is a line on
 // errOut and the next poll.
-func waitQuota(ctx context.Context, c *client, names []string, all bool, timeout, poll time.Duration, errOut io.Writer, sleep func(context.Context, time.Duration) error) (quotaWaitResult, error) {
+func waitQuota(ctx context.Context, c *hosts.Conn, names []string, all bool, timeout, poll time.Duration, errOut io.Writer, sleep func(context.Context, time.Duration) error) (quotaWaitResult, error) {
 	deadline := time.Now().Add(timeout)
 	var notice restartNotice
 	read := func() ([]agentHold, error) {
 		for {
-			c.timeout = 30 * time.Second
+			c.Timeout = 30 * time.Second
 			rows, err := statusRows(c)
 			if err == nil {
 				return agentHolds(rows), nil
@@ -342,7 +343,7 @@ func refreshQuota() error {
 	if err != nil {
 		return err
 	}
-	c.timeout = time.Minute // every account is asked
+	c.Timeout = time.Minute // every account is asked
 	var out json.RawMessage
-	return c.do("POST", fleetapi.PathQuotaRefresh, struct{}{}, &out)
+	return c.Do("POST", fleetapi.PathQuotaRefresh, struct{}{}, &out)
 }

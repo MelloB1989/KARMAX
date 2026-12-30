@@ -183,21 +183,40 @@ func localAPI(t *config.Tailnet) *tailnet.Local {
 // tailnetSelf asks tailscaled for this machine's own names: the tailnet listener's, else the one that is found, as
 // another listener can be reached by those names too.
 func tailnetSelf(cfg *config.Config) func(context.Context) (tailnet.Peer, error) {
+	status := tailnetStatus(cfg)
+	return func(ctx context.Context) (tailnet.Peer, error) {
+		s, err := status(ctx, false)
+		if err != nil {
+			return tailnet.Peer{}, err
+		}
+		return s.Self, nil
+	}
+}
+
+// tailnetPeople asks the same tailscaled who has a device on the tailnet.
+func tailnetPeople(cfg *config.Config) func(context.Context) ([]tailnet.Who, error) {
+	status := tailnetStatus(cfg)
+	return func(ctx context.Context) ([]tailnet.Who, error) {
+		s, err := status(ctx, true)
+		if err != nil {
+			return nil, err
+		}
+		return s.People(), nil
+	}
+}
+
+func tailnetStatus(cfg *config.Config) func(ctx context.Context, peers bool) (*tailnet.Status, error) {
 	find := tailnet.Find
 	if cfg.Tailnet != nil {
 		lapi := localAPI(cfg.Tailnet)
 		find = func() (tailnet.Statuser, error) { return lapi, nil }
 	}
-	return func(ctx context.Context) (tailnet.Peer, error) {
+	return func(ctx context.Context, peers bool) (*tailnet.Status, error) {
 		ts, err := find()
 		if err != nil {
-			return tailnet.Peer{}, err
+			return nil, err
 		}
-		s, err := ts.Status(ctx, false)
-		if err != nil {
-			return tailnet.Peer{}, err
-		}
-		return s.Self, nil
+		return ts.Status(ctx, peers)
 	}
 }
 
@@ -401,7 +420,8 @@ func run(cfgPath string, once bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	context.AfterFunc(ctx, f.StopJobs)
-	f.StartLinks(ctx) // hosts with link: ssh, before anything serves or ticks
+	f.StartLinks(ctx)    // hosts with link: ssh, before anything serves or ticks
+	f.EndKeptApprovals() // a write filed before its host's karmax became false is never asked about
 	if once {
 		tick(ctx)
 		f.Settle() // the passes the tick started end before the ledger closes
@@ -428,7 +448,8 @@ func run(cfgPath string, once bool) error {
 			return (&agent.Agent{Name: "desk", C: target.Container{}, User: user}).Relay(ctx, to, from, text)
 		}
 		dk.AtHost = f.AtHost
-		ops = server.WithDesk(f, dk)
+		// The gate of terminals (desk.terminals): a desk session that is not plainly Claude Code.
+		ops = server.WithTerminals(server.WithDesk(f, dk), cfg.Desk.Terminals)
 		f.SetLeadDesk(dk) // project leads run on the desk
 	}
 	if cfg.Skills.On() {
@@ -492,6 +513,7 @@ func run(cfgPath string, once bool) error {
 				}
 				return c.Fits(fits)
 			},
+			Tailnet: tailnetPeople(cfg),
 			Tell: func(text string) {
 				if notify != nil {
 					go func() {
@@ -638,6 +660,14 @@ func run(cfgPath string, once bool) error {
 	if rights != nil {
 		rights.Started(conf.RepoRights, err == nil)
 	}
+	// The local network (lan.listen): off when absent, refused with its reason when unsafe.
+	local, lerr := localNet(cfg, net.InterfaceAddrs)
+	if lerr != nil {
+		log.Printf("local network: not started: %v", lerr)
+	}
+	if local != nil {
+		ops = server.WithLocalNet(ops, local)
+	}
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
 	self := tailnetSelf(cfg)
 	names := server.NewNames(cfg, self)
@@ -686,8 +716,25 @@ func run(cfgPath string, once bool) error {
 			c, err := custom.Load(customFile(cfgPath))
 			return c.Client, err
 		}
-		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self), server.WithLog(f.AccessUsed), server.WithQueue(queue)), "tailnet api",
+		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self), server.WithLog(f.AccessUsed), server.WithSeen(f.PersonSeen), server.WithQueue(queue)), "tailnet api",
 			net.ListenConfig{Control: tailnetBind(t.Socket)})
+		if local != nil {
+			// The same API for the same devices, each by its key; no install and no group here.
+			s := newServer(local.Handler(api, f, t, server.WithHost(self), server.WithLog(f.AccessUsed), server.WithSeen(f.PersonSeen)))
+			s.BaseContext = func(net.Listener) context.Context { return server.OnListener(context.Background(), "lan") }
+			servers = append(servers, s)
+			go func() {
+				ln, err := net.Listen("tcp", local.Listen)
+				if err != nil {
+					log.Printf("local network: %v", err) // the rest serves on
+					return
+				}
+				log.Printf("local network listening on %s", local.Listen)
+				if err := s.Serve(local.Listener(ln)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					log.Printf("local network: %v", err)
+				}
+			}()
+		}
 		go queue.Run(ctx)
 	}
 
@@ -752,6 +799,7 @@ func run(cfgPath string, once bool) error {
 			}
 			cancel()
 			<-alerts
+			f.KeepPeople()
 			f.Shutdown()                 // the plans and snapshots passes, cancelled and waited for before the ledger closes
 			f.StopLinks(5 * time.Second) // the masters began closing with ctx; a host frees the forwards at once
 			log.Printf("stopped")

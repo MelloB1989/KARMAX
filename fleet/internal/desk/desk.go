@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -115,6 +116,8 @@ type Manager struct {
 	// written by fleetd; "" runs Claude Code without them. Notes is where
 	// the hooks leave their notes; "" is desk-notes beside State.
 	HookScript, HookSettings, Notes string
+	// noShell is fleet.yaml's desk.terminals: false (NoTerminals, kind.go).
+	noShell atomic.Bool
 	// AtHost is who works at this machine itself (customize.yaml's people: host); nil: nobody is known.
 	AtHost        func() who.Person
 	whoMu, saidMu sync.Mutex
@@ -125,6 +128,8 @@ type Manager struct {
 	Relay func(ctx context.Context, to, from, text string) error
 	// RelayAs is Relay for a session of another OS user, sent as that user: their sessions are theirs to reach.
 	RelayAs func(ctx context.Context, user, to, from, text string) error
+	// Types makes Tell type the message, as its person's own words (Say): no relay, no model, and no word of who sent it.
+	Types bool
 	// Told, when set, is called with each message that Tell sends to a session,
 	// right before it goes: the session's hook can ask about it at once.
 	Told func(session, text string)
@@ -216,6 +221,9 @@ type record struct {
 	Run   string `json:"run,omitempty"`
 	RunID string `json:"run_session,omitempty"`
 	Cwd   string `json:"cwd,omitempty"`
+	// Line is the line its pane's wrapper was started with: its command, or what a restart brought back
+	// (kind.go). While the wrapper holds the pane, that runs, whatever Run says.
+	Line string `json:"line,omitempty"`
 	// Env is its own environment, on top of the desk's: names and paths, never a secret's value.
 	Env []string `json:"env,omitempty"`
 	// User is the OS user its command runs as, through sudo; "" is the desk's own.
@@ -438,6 +446,8 @@ func (m *Manager) restore(ctx context.Context, r *record) error {
 	if m.hookFile[r.User] == "" && r.Owner == "" && r.User != "" && isClaude(r.Command) {
 		m.keepHooks(r.User, m.userHooks(r.User))
 	}
+	m.backToCommand(r)
+	r.Line = r.current()
 	return m.started(ctx, r.Name, dir, r.Env, m.paneArgv(*r, true))
 }
 
@@ -531,6 +541,7 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 		}
 	}
 	m.st.owned(r)
+	r.Line = r.Command
 	if err := m.started(ctx, r.Name, r.Dir, r.Env, m.paneArgv(r, false)); err != nil {
 		return fleetapi.DeskSession{}, err
 	}
@@ -694,6 +705,8 @@ func (m *Manager) list(ctx context.Context, lines int) (fleetapi.DeskList, error
 			if s.Run = cleanLabel(p.shown); s.Run == "" {
 				s.Run = cleanLabel(cliOf(line))
 			}
+			// Claude Code that ended leaves a terminal.
+			m.paneKind(&s, r, p)
 			if p.claude || isClaude(line) { // notes are Claude Code's: none once it has gone
 				n, at, over := m.note(r.Name)
 				s.Note = standing(n, at, p)
@@ -719,10 +732,19 @@ func (m *Manager) list(ctx context.Context, lines int) (fleetapi.DeskList, error
 	return out, nil
 }
 
+// kindOf is a session's kind by its command (fleetapi.IsTerminal): the same
+// for a session started today and one kept in desk.json from before.
+func kindOf(command string) string {
+	if fleetapi.IsTerminal(command) {
+		return fleetapi.DeskKindTerminal
+	}
+	return ""
+}
+
 func (r record) view() fleetapi.DeskSession {
 	return fleetapi.DeskSession{Name: r.Name, Dir: r.Dir, Command: r.Command, Order: r.Order, Created: r.Created,
 		Claude: r.Claude, Restored: r.Restored, Error: r.Error, Workspace: r.Workspace, Label: r.Label,
-		User: r.User, Owner: r.Owner, OwnerDevice: r.Device, Groups: r.Groups}
+		User: r.User, Owner: r.Owner, OwnerDevice: r.Device, Groups: r.Groups, Kind: r.kind()}
 }
 
 // Tell delivers text to the Claude Code running in a session, as a message
@@ -731,10 +753,24 @@ func (r record) view() fleetapi.DeskSession {
 // answers `from` when it chooses to. A session is named by its name or, when
 // only one has it, its label.
 func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
+	return m.tell(ctx, name, from, text, nil)
+}
+
+// TellIf is Tell, with may asked of the very session the name or label
+// finds, as it is at that moment, before anything reaches it: an error ends
+// it there. A message that is typed asks it again right before the paste.
+func (m *Manager) TellIf(ctx context.Context, name, from, text string, may func(fleetapi.DeskSession) error) error {
+	if may == nil {
+		return invalidf("no gate given")
+	}
+	return m.tell(ctx, name, from, text, may)
+}
+
+func (m *Manager) tell(ctx context.Context, name, from, text string, may func(fleetapi.DeskSession) error) error {
 	if strings.TrimSpace(text) == "" {
 		return invalidf("nothing to tell %s", name)
 	}
-	if m.Relay == nil {
+	if m.Relay == nil && !m.Types {
 		return invalidf("this fleetd cannot message sessions")
 	}
 	m.readFiles(ctx, name)
@@ -750,6 +786,11 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 			found = append(found, r)
 		}
 	}
+	var refused error
+	if may != nil && err == nil && len(found) == 1 { // the session found, under the same lock that found it
+		p, up := live[found[0].Name]
+		refused = may(m.viewNow(found[0], p, up))
+	}
 	m.mu.Unlock()
 	switch {
 	case err != nil:
@@ -758,12 +799,22 @@ func (m *Manager) Tell(ctx context.Context, name, from, text string) error {
 		return missingf("no session named %s", name)
 	case len(found) > 1:
 		return invalidf("%d sessions are labelled %s: name one of them", len(found), name)
+	case refused != nil:
+		return refused
 	}
 	r := found[0]
 	p, up := live[r.Name]
+	var again func() error // right before a paste: the pane may have changed since
+	if may != nil {
+		again = func() error { return may(m.viewNow(r, p, up)) }
+	}
 	switch {
 	case !up:
 		return invalidf("%s is not running", r.Name)
+	case m.Types && r.Command == runShell && !p.claude: // Say would wait for a Claude Code that is not coming
+		return fmt.Errorf("%w: %s is a shell", ErrNotTaking, r.Name)
+	case m.Types:
+		return m.Say(ctx, r.Name, text, again)
 	case p.peer == "":
 		return invalidf("no Claude Code in %s is taking messages (it is a shell, or still starting)", r.Name)
 	}

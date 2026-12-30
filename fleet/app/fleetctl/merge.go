@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 // mergePoll is how often a running merge is looked at again.
@@ -48,7 +49,7 @@ func mergeCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	api := &apiClient{c: c}
+	api := &hosts.API{C: c}
 	m, err := api.Merge(context.Background(), r)
 	if err != nil {
 		return err
@@ -84,15 +85,15 @@ func mergeCancel(args []string) error {
 		return err
 	}
 	var m fleetapi.Merge
-	if err := c.do("POST", fleetapi.PathMerges+"/cancel", r, &m); err != nil {
+	if err := c.Do("POST", fleetapi.PathMerges+"/cancel", r, &m); err != nil {
 		return err
 	}
 	return mergeTable(os.Stdout, []fleetapi.Merge{m}, time.Now())
 }
 
-func mergeByID(c *client, project string, id int64) (*fleetapi.Merge, error) {
+func mergeByID(c *hosts.Conn, project string, id int64) (*fleetapi.Merge, error) {
 	var ms []fleetapi.Merge
-	if err := c.do("GET", fleetapi.PathMerges+"?project="+url.QueryEscape(project), nil, &ms); err != nil {
+	if err := c.Do("GET", fleetapi.PathMerges+"?project="+url.QueryEscape(project), nil, &ms); err != nil {
 		return nil, err
 	}
 	for i := range ms {
@@ -122,7 +123,7 @@ func mergeList(args []string) error {
 		q.Set("open", "1")
 	}
 	var ms []fleetapi.Merge
-	if err := c.do("GET", fleetapi.PathMerges+"?"+q.Encode(), nil, &ms); err != nil {
+	if err := c.Do("GET", fleetapi.PathMerges+"?"+q.Encode(), nil, &ms); err != nil {
 		return err
 	}
 	if asJSON {

@@ -18,9 +18,11 @@ type standing struct {
 	changed func() <-chan struct{}  // the fleet's: closed when anyone's rights change
 	again   func() (*Caller, error) // who the caller is now, nil for a lead; an error when what the request rests on is gone
 
-	notice func() // when set, has what changed since be told to changed now, for a right about to be used
+	notice func()       // when set, has what changed since be told to changed now, for a right about to be used
+	still  func() error // when set, asks Tailscale again whether the device is still there and the same person's (a terminal's, terminals.go)
 
 	readFor, readEvery time.Duration // how long rights that cannot be read are tried again, and how often
+	every              time.Duration // follow reads the rights this often though nobody's changed; 0 does not
 
 	look   sync.Mutex // held for a read of the rights, which may be slow; mu is not
 	unread time.Time  // since when they cannot be read; look guards it
@@ -95,7 +97,10 @@ func (st *standing) now() error {
 // allow: it says so (isUnreadable). It reads them again only when somebody's
 // have changed since they were last read. After readFor of failures the
 // rights count as gone, but an admin's: its streams stay, and it is tried on.
-func (st *standing) read() error {
+func (st *standing) read() error { return st.readAgain(false) }
+
+// readAgain is read; due reads them though nobody's changed.
+func (st *standing) readAgain(due bool) error {
 	if st == nil {
 		return nil
 	}
@@ -107,12 +112,16 @@ func (st *standing) read() error {
 	if lost != nil {
 		return lost
 	}
+	moved := false
 	select {
 	case <-next:
+		moved = true
+		next = st.changed()
 	default:
-		return nil
+		if !due {
+			return nil
+		}
 	}
-	next = st.changed()
 	c, err := st.again()
 	switch {
 	case isUnreadable(err):
@@ -133,8 +142,10 @@ func (st *standing) read() error {
 	}
 	st.unread = time.Time{}
 	st.c, st.next = c, next
-	close(st.renewed)
-	st.renewed = make(chan struct{})
+	if moved {
+		close(st.renewed)
+		st.renewed = make(chan struct{})
+	}
 	return nil
 }
 
@@ -146,27 +157,36 @@ func (st *standing) follow(ctx context.Context) (context.Context, context.Cancel
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	go func() {
+		var tick <-chan time.Time
+		if st.every > 0 {
+			t := time.NewTicker(st.every)
+			defer t.Stop()
+			tick = t.C
+		}
 		for {
 			st.mu.Lock()
 			next := st.next
 			st.mu.Unlock()
+			due := false
 			select {
 			case <-ctx.Done():
 				return
 			case <-next:
-				err := st.read()
-				if isUnreadable(err) {
-					select {
-					case <-ctx.Done():
-						return
-					case <-time.After(st.readEvery):
-					}
-					continue
-				}
-				if err != nil {
-					cancel(err)
+			case <-tick:
+				due = true
+			}
+			err := st.readAgain(due)
+			if isUnreadable(err) {
+				select {
+				case <-ctx.Done():
 					return
+				case <-time.After(st.readEvery):
 				}
+				continue
+			}
+			if err != nil {
+				cancel(err)
+				return
 			}
 		}
 	}()

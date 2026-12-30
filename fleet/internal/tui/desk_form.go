@@ -25,6 +25,9 @@ type (
 	deskMadeMsg struct {
 		s   *fleetapi.DeskSession
 		err error
+		gen int // the FleetGen it was asked under
+		// host is where it was made, "" while there is one host only.
+		host string
 	}
 	// dirsTickMsg is a pause in typing the directory: n is its edit count.
 	dirsTickMsg struct{ n int }
@@ -32,6 +35,7 @@ type (
 		n    int
 		dirs []string
 		err  error
+		gen  int
 	}
 )
 
@@ -167,6 +171,7 @@ const (
 	launchCustom // only when Custom… is chosen
 	launchBranch // a worktree of the directory's repository (worktrunk)
 	launchName
+	launchHost // over several hosts, and the first then
 )
 
 // chip is a command offered: its label, a short one, and the command sent ("" is Claude Code's default).
@@ -222,6 +227,7 @@ type launchForm struct {
 	err                       string // the launch's failure
 	busy                      bool   // the launch is out
 	recents                   []string
+	host                      string // over several hosts: where the session is made
 }
 
 // isCustom: Custom… is chosen.
@@ -271,10 +277,14 @@ func (f *launchForm) ghost() {
 }
 
 func (f *launchForm) fields() []int {
+	fs := []int{launchDir, launchCmd, launchBranch, launchName}
 	if f.isCustom() {
-		return []int{launchDir, launchCmd, launchCustom, launchBranch, launchName}
+		fs = []int{launchDir, launchCmd, launchCustom, launchBranch, launchName}
 	}
-	return []int{launchDir, launchCmd, launchBranch, launchName}
+	if f.host != "" {
+		fs = append([]int{launchHost}, fs...)
+	}
+	return fs
 }
 
 // next is the field after this one (by), wrapping.
@@ -317,17 +327,33 @@ func (d *deskTab) formKey(m tea.KeyPressMsg, c *Ctx) tea.Cmd {
 		return f.focus(f.next(-1))
 	}
 	switch f.field {
+	case launchHost:
+		hs := d.formHosts()
+		i := slices.Index(hs, f.host)
+		switch k {
+		case "left":
+			return d.formHost(hs[max(0, i-1)], c)
+		case "right", "space":
+			return d.formHost(hs[min(len(hs)-1, i+1)], c)
+		case "tab", "down":
+			return f.focus(f.next(1))
+		case "up":
+			return f.focus(f.next(-1))
+		}
+		return nil
 	case launchDir:
 		switch k {
 		case "tab":
 			if !f.prefilled && f.accept() {
-				return f.lookup(c)
+				return f.lookup(d.formClient(c), c.FleetGen)
 			}
 			return f.focus(f.next(1))
 		case "up", "ctrl+p":
 			if f.hi > 0 {
 				f.hi, f.moved, f.prefilled = f.hi-1, true, false
 				f.ghost()
+			} else if f.host != "" {
+				return f.focus(launchHost)
 			}
 			return nil
 		case "down", "ctrl+n":
@@ -433,8 +459,8 @@ func (f *launchForm) accept() bool {
 }
 
 // lookup asks fleetd for the directories that match what is typed.
-func (f *launchForm) lookup(c *Ctx) tea.Cmd {
-	cl, n, prefix := c.Client, f.n, f.dir.Value()
+func (f *launchForm) lookup(cl fleetapi.Client, gen int) tea.Cmd {
+	n, prefix := f.n, f.dir.Value()
 	if cl == nil {
 		return nil
 	}
@@ -443,7 +469,7 @@ func (f *launchForm) lookup(c *Ctx) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		defer cancel()
 		dirs, err := cl.DeskDirs(ctx, prefix)
-		return dirsMsg{n: n, dirs: dirs, err: err}
+		return dirsMsg{n: n, dirs: dirs, err: err, gen: gen}
 	}
 }
 
@@ -528,9 +554,18 @@ func (d *deskTab) launch(c *Ctx) tea.Cmd {
 		}
 	}
 	req := fleetapi.DeskCreate{Name: strings.TrimSpace(f.name.Value()), Dir: dir, Command: command, Workspace: d.active, Branch: f.branchName()}
+	host := f.host
+	cl, gen := d.formClient(c), c.FleetGen
+	if host != d.here() {
+		req.Workspace = "" // the ids are this host's: over there it is the first
+		if _, no := d.farClient(host); no != nil || cl == nil {
+			f.err = d.hosts.nameOf(host) + " is not up"
+			return nil
+		}
+	}
 	f.busy, f.err = true, ""
-	cl := c.Client
-	wait := callTimeout
+	d.opening++
+	server, wait := d.server(), callTimeout
 	if req.Branch != "" { // worktrunk makes the worktree first, running the repository's hooks
 		wait = worktreeWait
 	}
@@ -539,9 +574,9 @@ func (d *deskTab) launch(c *Ctx) tea.Cmd {
 		defer cancel()
 		s, err := cl.DeskCreate(ctx, req)
 		if err == nil && s == nil {
-			err = errors.New("fleetd made no session")
+			err = errors.New(server + " made no session")
 		}
-		return deskMadeMsg{s: s, err: err}
+		return deskMadeMsg{s: s, err: err, gen: gen, host: host}
 	}
 }
 
@@ -563,8 +598,20 @@ func (d *deskTab) formView(c *Ctx, w, h int) []string {
 		return th.Muted.Render(Fit("  "+s, lw))
 	}
 	rows := min(deskSuggests, max(1, h-17))
+	if f.host != "" {
+		rows = min(deskSuggests, max(1, h-18))
+	}
+	host, where := d.host(), "in "+d.wsName(d.active)+" · on "+d.host()
+	if f.host != "" && f.host != d.here() {
+		host = d.hosts.nameOf(f.host)
+		where = "on " + host
+	}
 	f.dir.SetWidth(fw - 1)
-	lines := []string{"", label(launchDir, "Directory") + fieldView(f.dir.View(), fw)}
+	lines := []string{""}
+	if f.host != "" {
+		lines = append(lines, label(launchHost, "Host")+d.hostField(th, fw))
+	}
+	lines = append(lines, label(launchDir, "Directory")+fieldView(f.dir.View(), fw))
 	lines = append(lines, f.offersView(th, rows, lw, fw)...)
 	lines = append(lines, "", label(launchCmd, "Command")+f.chipsView(th, fw))
 	switch {
@@ -580,9 +627,9 @@ func (d *deskTab) formView(c *Ctx, w, h int) []string {
 	lines = append(lines, label(launchBranch, "Branch")+fieldView(f.branch.View(), fw))
 	f.name.Placeholder = "from the directory"
 	if b := f.branchName(); b != "" {
-		f.name.Placeholder = autoName(strings.ReplaceAll(b, "/", "-"), d.sessions())
+		f.name.Placeholder = autoName(strings.ReplaceAll(b, "/", "-"), d.sessionsOf(f.host))
 	} else if dir := f.target(); dir != "" {
-		f.name.Placeholder = autoName(dir, d.sessions())
+		f.name.Placeholder = autoName(dir, d.sessionsOf(f.host))
 	}
 	f.name.SetWidth(fw - 1)
 	lines = append(lines, "", label(launchName, "Name")+fieldView(f.name.View(), fw), "")
@@ -595,9 +642,9 @@ func (d *deskTab) formView(c *Ctx, w, h int) []string {
 	case f.err != "":
 		lines = append(lines, th.Danger.Render("✕ ")+lipgloss.NewStyle().Foreground(th.Text).Render(oneLine(f.err)))
 	case f.branchName() != "":
-		lines = append(lines, th.Muted.Render("in a worktree of its own (worktrunk), in tmux on "+d.host()))
+		lines = append(lines, th.Muted.Render("in a worktree of its own (worktrunk), in tmux on "+host))
 	default:
-		lines = append(lines, th.Muted.Render("in tmux on "+d.host()+" · a reboot brings back what ran last"))
+		lines = append(lines, th.Muted.Render("in tmux on "+host+" · a reboot brings back what ran last"))
 	}
 	tab := "next"
 	if f.field == launchDir && !f.prefilled && f.hi < len(f.sugg) {
@@ -609,7 +656,7 @@ func (d *deskTab) formView(c *Ctx, w, h int) []string {
 		foot = hint(th, keyIs("⏎", "launch"))
 	}
 	lines = append(lines, foot)
-	return deskCard(th.Amber, th.Title.Render("New session"), th.Muted.Render("in "+d.wsName(d.active)+" · on "+d.host()), lines, cw)
+	return deskCard(th.Amber, th.Title.Render("New session"), th.Muted.Render(where), lines, cw)
 }
 
 // branchName is the branch typed, if any.

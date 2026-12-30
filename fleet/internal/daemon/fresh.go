@@ -538,7 +538,7 @@ func (f *Fleet) unreachable(ctx context.Context, worker string, b *baseAt) strin
 	if s == nil || b.sha == "" {
 		return ""
 	}
-	if strings.HasPrefix(b.base, "fleet/") {
+	if f.agentBranch(b.base) {
 		if tip, err := f.commitOf(ctx, f.repoDir(b.repo), "refs/fleet/checkouts/"+s.Host+"/heads/"+b.base); err == nil {
 			if _, err := f.git(ctx, f.repoDir(b.repo), "merge-base", "--is-ancestor", b.sha, tip); err == nil {
 				return "" // one of that host's own agents made it
@@ -552,11 +552,61 @@ func (f *Fleet) unreachable(ctx context.Context, worker string, b *baseAt) strin
 	return ""
 }
 
-// startBranches is mirror.Syncer's Named: the branches of repo that open tasks go on with.
+// startBranches is mirror.Syncer's Named: the branches of repo that open tasks go on with, but for an agent's own
+// fleet/<agent>/ branches, which never go to another host. Any other fleet/ branch (origin's fleet/session/…) goes.
 func (f *Fleet) startBranches(repo string) []string {
 	bs, err := f.db.StartBranches(repo)
 	f.logErr("the branches of tasks on "+repo, err)
-	return bs
+	return slices.DeleteFunc(bs, f.agentBranch)
+}
+
+// awayFromHome reports whether branch is an agent's own and worker is on a mirror host other than that agent's.
+func (f *Fleet) awayFromHome(worker, branch string) bool {
+	s := f.mirrorOf(worker)
+	return s != nil && f.agentBranch(branch) && f.branchHost(branch) != s.Host
+}
+
+// branchHost is the host of the agent whose own branch this is (agentBranch), "" for any other branch.
+func (f *Fleet) branchHost(branch string) string {
+	if !f.agentBranch(branch) {
+		return ""
+	}
+	a, _, _ := strings.Cut(strings.TrimPrefix(branch, "fleet/"), "/")
+	if _, ok := f.cfg.Agents[a]; !ok {
+		a = a[:strings.LastIndexByte(a, '-')] // agentBranch: fleet/<agent>-<slot>/
+	}
+	return f.cfg.Agents[a].Host
+}
+
+// mirrorBase is mirror.Syncer's BaseOf for host: repoBase, but an agent's own branch only on that agent's host; on
+// any other the mirror keeps the repo's default branch, and a task on that base is refused there (handout).
+func (f *Fleet) mirrorBase(host string) func(repo string) string {
+	return func(repo string) string {
+		if b := f.repoBase(repo); !f.agentBranch(b) || f.branchHost(b) == host {
+			return b
+		}
+		return ""
+	}
+}
+
+// agentBranch reports whether branch is an agent's: fleet/<agent>/… or fleet/<agent>-<slot>/… of an agent
+// fleet.yaml lists.
+func (f *Fleet) agentBranch(branch string) bool {
+	rest, ok := strings.CutPrefix(branch, "fleet/")
+	a, _, sub := strings.Cut(rest, "/")
+	if !ok || !sub {
+		return false
+	}
+	if _, ok := f.cfg.Agents[a]; ok {
+		return true
+	}
+	if i := strings.LastIndexByte(a, '-'); i > 0 {
+		if _, err := strconv.Atoi(a[i+1:]); err == nil {
+			_, ok := f.cfg.Agents[a[:i]]
+			return ok
+		}
+	}
+	return false
 }
 
 // fromSource is mirror.Syncer's FromSource: what fleetd's clone has from the repo's source.
@@ -862,6 +912,10 @@ func (f *Fleet) handout(ctx context.Context, worker, repo, project, task, from s
 	}
 	off := ""           // why the task does not start from its branch
 	var base, b *baseAt // b is what the task starts from: its branch, else the base
+	if given, _ := f.baseGiven(repo, project); f.awayFromHome(worker, given) {
+		return "", fmt.Errorf("%w: the base of %s's project on %s is %s, an agent's own branch, which does not go to %s's host; name an agent on the branch's own host, or push it under another name and make that the base",
+			ErrBadInput, task, repo, given, worker)
+	}
 	if from != fleetdAgent && !f.Sandbox(worker) {
 		base, b, err = f.freshStart(ctx, repo, project, branch)
 		if errors.Is(err, errNoBranch) && !must {

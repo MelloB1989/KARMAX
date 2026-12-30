@@ -3,6 +3,7 @@ package tailnet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +21,7 @@ const statusJSON = `{"BackendState":"Running",
 	"User":{"11":{"ID":11,"LoginName":"ram@example.com"},"12":{"ID":12,"LoginName":"sam@example.com"}},
 	"Peer":{
 		"nodekey:b":{"HostName":"runner-1","DNSName":"runner-1.tail1234.ts.net.","TailscaleIPs":["fd7a:115c:a1e0::4","100.64.0.4"],"Online":false,"Relay":"fra","UserID":12},
-		"nodekey:a":{"HostName":"build-1","DNSName":"build-1.tail1234.ts.net.","TailscaleIPs":["100.64.0.3"],"Online":true,"CurAddr":"192.168.1.20:41641","Relay":"fra","UserID":11},
+		"nodekey:a":{"ID":"nTEST1CNTRL","HostName":"build-1","DNSName":"build-1.tail1234.ts.net.","TailscaleIPs":["100.64.0.3"],"Online":true,"CurAddr":"192.168.1.20:41641","Relay":"fra","UserID":11},
 		"nodekey:c":{"HostName":"ci-1","DNSName":"ci-1.tail1234.ts.net.","TailscaleIPs":["100.64.0.5"],"Online":true,"UserID":12,"Tags":["tag:server"]}}}`
 
 func TestStatusReadsTheTailnetAndItsPeers(t *testing.T) {
@@ -54,6 +55,9 @@ func TestStatusReadsTheTailnetAndItsPeers(t *testing.T) {
 	if len(s.Peers) != 3 || s.Peers[0].Name() != "build-1" || s.Peers[1].Name() != "ci-1" || s.Peers[2].Name() != "runner-1" {
 		t.Fatalf("peers %+v", s.Peers)
 	}
+	if s.Peers[0].ID != "nTEST1CNTRL" || s.Peers[1].ID != "" {
+		t.Fatalf("device IDs %q %q", s.Peers[0].ID, s.Peers[1].ID)
+	}
 	// Yours, and tagged, are trusted; another person's is not.
 	if s.Self.Login != "ram@example.com" || s.Peers[0].Login != "ram@example.com" || s.Peers[1].Login != "" || s.Peers[2].Login != "sam@example.com" {
 		t.Fatalf("logins %q %q %q %q", s.Self.Login, s.Peers[0].Login, s.Peers[1].Login, s.Peers[2].Login)
@@ -61,16 +65,35 @@ func TestStatusReadsTheTailnetAndItsPeers(t *testing.T) {
 	if !s.Trusted(s.Peers[0]) || !s.Trusted(s.Peers[1]) || s.Trusted(s.Peers[2]) {
 		t.Fatal("trust: want build-1 and ci-1, not runner-1")
 	}
+	s.Peers = append(s.Peers, Peer{ID: "nCAROL", DNSName: "carol.tail9999.ts.net", Login: "carol@example.org"})
+	var people []string
+	for _, w := range s.People() { // ci-1 is tagged, carol's is shared from another tailnet
+		people = append(people, fmt.Sprint(w.Login, w.Shared))
+	}
+	if got := strings.Join(people, " "); got != "ram@example.comfalse ram@example.comfalse sam@example.comfalse carol@example.orgtrue" {
+		t.Errorf("people: %s", got)
+	}
 	if ip, _ := s.Peers[2].IPv4(); ip != netip.MustParseAddr("100.64.0.4") {
 		t.Fatalf("runner-1's IPv4 %v", ip)
 	}
-	for _, host := range []string{"100.64.0.3", "build-1", "build-1.tail1234.ts.net", "BUILD-1.tail1234.ts.net."} {
-		if p, ok := s.Find(host); !ok || p.Name() != "build-1" {
-			t.Errorf("Find(%q) = %v %v", host, p.Name(), ok)
+	for _, host := range []string{"100.64.0.3", "build-1", "build-1.", "build-1.tail1234.ts.net", "BUILD-1.tail1234.ts.net."} {
+		if p, ok := s.Device(host); !ok || p.Name() != "build-1" {
+			t.Errorf("Device(%q) = %v %v", host, p.Name(), ok)
 		}
 	}
-	if _, ok := s.Find("100.64.0.9"); ok {
-		t.Error("found a stranger")
+	s.Self.HostName = "build-1"
+	s.Peers = append(s.Peers, Peer{HostName: "build-1", DNSName: "build-1-1.tail1234.ts.net"}, Peer{HostName: "x", DNSName: "build-1.tail9.ts.net"})
+	if p, ok := s.Device("build-1"); !ok || p.ID != "nTEST1CNTRL" || len(s.Alike("Build-1")) != 2 {
+		t.Errorf("Device(build-1) = %+v %v, alike %+v", p, ok, s.Alike("Build-1"))
+	}
+	if p, ok := s.Device("LAPTOP"); !ok || p.DNSName != s.Self.DNSName {
+		t.Errorf("Device(LAPTOP) = %+v %v", p, ok)
+	}
+	s.Peers = append(s.Peers, Peer{DNSName: "build-1.tail1234.ts.net"})
+	for _, host := range []string{"100.64.0.9", "x", "", "build-1", "ci-1.example.com"} {
+		if p, ok := s.Device(host); ok {
+			t.Errorf("Device(%q) = %+v", host, p)
+		}
 	}
 }
 

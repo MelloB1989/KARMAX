@@ -74,11 +74,13 @@ type linkState struct {
 	last    time.Time
 	seen    map[string]map[string]bool // host → repos its tasks named, kept in LinksFile
 	synced  map[string]time.Time
-	syncErr map[string]map[string]string // host → repo → why its last sync failed
-	skipped map[string]string            // host, repo, ref → why the last sync back left it
-	booting map[string]bool              // host/repo first pushes under way
-	backs   map[string]*backWant         // worker and task → what is still to come back
-	told    map[string]bool              // tasks whose failed sync back was reported
+	syncErr map[string]map[string]string   // host → repo → why its last sync failed
+	skipped map[string]string              // host, repo, ref → why the last sync back left it
+	booting map[string]bool                // host/repo first pushes under way
+	backs   map[string]*backWant           // worker and task → what is still to come back
+	told    map[string]bool                // tasks whose failed sync back was reported
+	held    map[string]map[string][]string // host → repo → local branches on no remote that did not go
+	heldLog map[string]bool                // host/repo/branch already said so in the log
 }
 
 // StartLinks starts the ssh link to every host with link: ssh. fleetd calls
@@ -141,7 +143,7 @@ func (f *Fleet) initLinks(ctx context.Context) {
 		ssh := f.cfg.Hosts[h].SSH
 		l.syncers[h] = &mirror.Syncer{Host: h, Code: f.cfg.Code, RemoteCode: f.cfg.Code, MirrorDir: ssh.MirrorDir,
 			CodeUser: ssh.CodeUser, AgentUser: ssh.AgentUser, Remote: sp, Box: f.gitBoxOn(h),
-			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h), BaseOf: f.repoBase, FromSource: f.fromSource, Named: f.startBranches, Life: ctx}
+			Owns: f.ownsBranch(h), OwnsTask: f.ownsTask(h), TaskOf: f.branchTask(h), BaseOf: f.mirrorBase(h), FromSource: f.fromSource, Named: f.startBranches, Branches: f.cfg.Sync.Branches, Life: ctx}
 		if lk, ok := l.set.Link(h); ok {
 			lk.Verify = f.checkUsers(l.syncers[h])
 		}
@@ -261,6 +263,28 @@ func syncable(repo string) bool {
 	return repo != "" && !strings.ContainsAny(repo, `/\`) && repo != "." && repo != ".."
 }
 
+// hostRefuses is why repo may not go to worker's host (ErrBadInput), nil when it may: a task without a repo, a host
+// that shares fleetd's code, or a repo directly in the code directory that sync.repos lists, when it lists any.
+func (f *Fleet) hostRefuses(worker, repo string) error {
+	host := f.worker(worker).Host
+	if repo == "" || !f.cfg.Hosts[host].Mirror() {
+		return nil
+	}
+	if !syncable(repo) {
+		why := fmt.Sprintf("repo %q cannot go to %s, a host with its own copy of the code: only a repo directly in the code directory goes there", repo, host)
+		if flat := filepath.Base(strings.ReplaceAll(repo, `\`, "/")); syncable(flat) && f.cfg.Sync.Mirrored(flat) {
+			if _, err := os.Stat(filepath.Join(f.repoDir(flat), ".git")); err == nil {
+				why += "; name it " + flat
+			}
+		}
+		return fmt.Errorf("%w: %s", ErrBadInput, why)
+	}
+	if !f.cfg.Sync.Mirrored(repo) {
+		return fmt.Errorf("%w: repo %q is not in fleet.yaml's sync.repos, so it never goes to %s, a host with its own copy of the code", ErrBadInput, repo, host)
+	}
+	return nil
+}
+
 // syncOut brings the worker's host's mirror of repo up to canonical before it
 // is handed a brief, trying three times. A repo the host never had holds the
 // run (*MirrorNotReady) while its first push runs in the background; any
@@ -274,8 +298,11 @@ func (f *Fleet) syncOut(ctx context.Context, worker, repo string) (string, error
 }
 
 func (f *Fleet) syncOutNote(ctx context.Context, worker, repo string) (string, error) {
+	if err := f.hostRefuses(worker, repo); err != nil {
+		return "", err
+	}
 	s := f.mirrorOf(worker)
-	if s == nil || !syncable(repo) {
+	if s == nil || repo == "" {
 		return "", nil
 	}
 	f.remember(s.Host, repo)
@@ -546,6 +573,9 @@ func (f *Fleet) repos(host string) []string {
 
 // remember keeps a repo a host's task named, across restarts.
 func (f *Fleet) remember(host, repo string) {
+	if !syncable(repo) || !f.cfg.Sync.Mirrored(repo) {
+		return
+	}
 	f.links.mu.Lock()
 	defer f.links.mu.Unlock()
 	if f.links.seen[host][repo] {
@@ -626,6 +656,9 @@ func (f *Fleet) syncedAll(host, way string, outs map[string]mirror.Outcome) {
 		for _, n := range append(o.Notes, o.Warnings...) {
 			f.Log("sync %s %s %s: %s", way, host, repo, n)
 		}
+		if o.Err == nil && o.Base != "" && way != "back" { // a push that ran: Base is set
+			f.noteHeld(host, repo, o.Held)
+		}
 		if o.Err != nil {
 			why := o.Err.Error()
 			var be *mirror.BoxError
@@ -652,6 +685,29 @@ func (f *Fleet) syncedAll(host, way string, outs map[string]mirror.Outcome) {
 		f.links.syncErr[host][repo] = way + ": " + o.Err.Error()
 	}
 }
+
+// noteHeld keeps which local branches of repo stayed home from host because no remote has them, for the link view,
+// and says each in the log once.
+func (f *Fleet) noteHeld(host, repo string, held []string) {
+	f.links.mu.Lock()
+	defer f.links.mu.Unlock()
+	if f.links.held == nil {
+		f.links.held, f.links.heldLog = map[string]map[string][]string{}, map[string]bool{}
+	}
+	if f.links.held[host] == nil {
+		f.links.held[host] = map[string][]string{}
+	}
+	f.links.held[host][repo] = held
+	for _, b := range held {
+		if k := host + "/" + repo + "/" + b; !f.links.heldLog[k] {
+			f.links.heldLog[k] = true
+			f.Log("sync out %s %s: local branch %s is on no remote: not sent; name it as a task's base or add it to sync.branches", host, repo, b)
+		}
+	}
+}
+
+// maxHeldShown is how many held branches the link view lists; HeldMore counts the rest.
+const maxHeldShown = 20
 
 // failAll is every repo failed for one reason.
 func failAll(repos []string, err error) map[string]mirror.Outcome {
@@ -738,7 +794,18 @@ func (f *Fleet) linkView(host string) *fleetapi.HostLink {
 	for r, e := range f.links.syncErr[host] {
 		errs = append(errs, r+": "+e)
 	}
+	var held []string
+	for r, bs := range f.links.held[host] {
+		for _, b := range bs {
+			held = append(held, r+": "+b)
+		}
+	}
 	f.links.mu.Unlock()
+	sort.Strings(held)
+	if len(held) > maxHeldShown {
+		v.HeldMore, held = len(held)-maxHeldShown, held[:maxHeldShown]
+	}
+	v.Held = held
 	sort.Strings(errs)
 	v.SyncErr = strings.Join(errs, "; ")
 	return v

@@ -34,7 +34,7 @@ const (
 	// (gzipped or not) of a folder named F, unpacked there.
 	PathDeskPaste = "/v1/desk/paste"
 	// PathDeskFile: GET ?path=P is the regular file at P on fleetd's
-	// machine, as a download.
+	// machine, as a download, for a caller that may open a terminal.
 	PathDeskFile = "/v1/desk/file"
 )
 
@@ -129,6 +129,9 @@ type DeskSession struct {
 	// OwnerDevice and Groups are the device and the groups Owner started it from and by, for fleetd alone.
 	OwnerDevice string   `json:"-"`
 	Groups      []string `json:"-"`
+	// Kind is DeskKindTerminal for a session that is not plainly Claude Code
+	// (IsTerminal of its Command), "" for Claude Code.
+	Kind string `json:"kind,omitempty"`
 	// Run is what has its terminal now, in a word ("claude", "agy", RunShell): what a restart brings back.
 	Run string `json:"run,omitempty"`
 	// Unseen: tmux did not answer, so whether it runs is not known (Error says why).
@@ -200,8 +203,9 @@ type DeskCreate struct {
 	Workspace string `json:"workspace,omitempty"`
 	Label     string `json:"label,omitempty"`
 	Branch    string `json:"branch,omitempty"`
-	// Env is the session's own environment (K=V), set by fleetd for a project's lead; never a secret's value.
-	Env []string `json:"env,omitempty"`
+	// Env is the session's own environment (K=V), set by fleetd for a project's lead, never a request: it
+	// reaches the pane before claude runs (PATH, LD_PRELOAD). Never a secret's value.
+	Env []string `json:"-"`
 	// User runs the command as this OS user (sudo -n -u); fleetd sets it for a lead, never a request.
 	User string `json:"-"`
 	// Owner is the login a session is started for; the chat API sets it, never a request.
@@ -249,4 +253,87 @@ type DeskWorkspaceUpdate struct {
 type DeskPasted struct {
 	Path string `json:"path"`
 	Size int64  `json:"size"`
+}
+
+// DeskKindTerminal is DeskSession.Kind of a terminal: a login shell of
+// fleetd's account, or any command that is not plainly Claude Code.
+const DeskKindTerminal = "terminal"
+
+// IsTerminal says that a desk session started with command is a terminal:
+// everything but a plain Claude Code conversation ("claude", "claude
+// --model opus", "claude --resume <id>"). Only the flags of claudeFlags
+// count, each with one plain word as its value where it takes one. A sign
+// that a shell reads ("claude; bash", "claude $(id)", a line break, a
+// quote), a sub-command or prompt ("claude doctor", "claude mcp …", "claude
+// -p hi"), a flag that ends at once ("--version", "--help") or that names a
+// file or program of the caller's ("--settings", "--mcp-config",
+// "--plugin-dir", "--add-dir") makes it one, as does any other program.
+// It is the one decision; the desk and the API both ask it, of a session's
+// command and of what runs in its pane now (DeskSession.Run).
+func IsTerminal(command string) bool {
+	words := strings.Split(command, " ")
+	if words[0] != "claude" {
+		return true
+	}
+	for i := 1; i < len(words); i++ {
+		w := words[i]
+		if w == "" || !plainWord(w) {
+			return true
+		}
+		flag, value, joined := strings.Cut(w, "=")
+		takes, known := claudeFlags[flag]
+		switch {
+		case !known, joined && (takes == flagAlone || value == ""):
+			return true
+		case joined, takes == flagAlone:
+		case i+1 < len(words) && words[i+1] != "" && !strings.HasPrefix(words[i+1], "-"):
+			i++ // its value; plainWord is asked of it next round otherwise
+			if !plainWord(words[i]) {
+				return true
+			}
+		case takes == flagNeeds:
+			return true
+		}
+	}
+	return false
+}
+
+// IsTerminalRun says that a session whose pane runs run now (DeskSession.Run:
+// RunShell, a program's name, or its line) is a terminal: anything but
+// Claude Code, whatever its command was. Claude Code's own flags (the desk's
+// settings, a persona) do not count here: its command was judged.
+func IsTerminalRun(run string) bool {
+	w, _, _ := strings.Cut(run, " ")
+	return run != "" && w != "claude"
+}
+
+// How a flag of claudeFlags takes a value.
+const (
+	flagAlone = iota // none
+	flagNeeds        // the next word, or after =
+	flagMay          // an optional one (--resume alone picks a conversation)
+)
+
+// claudeFlags is the flags of a plain Claude Code conversation: the ones the
+// desk, the chat API, project leads and the launch form start it with.
+var claudeFlags = map[string]int{
+	"--model": flagNeeds, "--fallback-model": flagNeeds, "--effort": flagNeeds,
+	"--resume": flagMay, "-r": flagMay, "--session-id": flagNeeds, "--continue": flagAlone, "-c": flagAlone,
+	"--fork-session": flagAlone, "--name": flagNeeds, "--permission-mode": flagNeeds,
+	"--dangerously-skip-permissions": flagAlone, "--verbose": flagAlone,
+	"--disallowedTools": flagNeeds, "--disallowed-tools": flagNeeds,
+	"--allowedTools": flagNeeds, "--allowed-tools": flagNeeds,
+}
+
+// plainWord is a word or flag that no shell reads anything into.
+func plainWord(w string) bool {
+	for _, c := range w {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.ContainsRune("-_.,:=@/+%", c):
+		default:
+			return false
+		}
+	}
+	return true
 }

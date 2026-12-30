@@ -24,7 +24,7 @@ import (
 	"unicode"
 
 	"github.com/MelloB1989/karmax/fleet/ext/devpods"
-	"github.com/MelloB1989/karmax/fleet/internal/identity"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 )
 
 const devpodsUse = `usage: fleetctl devpods open [--repo R] [--resume [ID]] [--profile P] [--aws PROFILE]… [--no-aws] [--no-github]
@@ -109,15 +109,8 @@ func devpodsLs(args []string) error {
 	})
 }
 
-func devpodsClient(c *client) *devpods.Client {
-	h := http.Header{}
-	if c.token != "" {
-		h.Set("Authorization", "Bearer "+c.token)
-	}
-	if c.agent != "" {
-		h.Set(identity.Header, c.agent)
-	}
-	return &devpods.Client{Base: c.base, Header: h}
+func devpodsClient(c *hosts.Conn) *devpods.Client {
+	return &devpods.Client{Base: c.Base, HTTP: c.AgentHTTP()}
 }
 
 // repoName is an owner/name or an address: it goes into a sentence to the model.
@@ -160,7 +153,7 @@ func devpodsOpen(args []string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := fleetDir(cmp.Or(c.tailnet, c.base))
+	dir, err := hosts.FleetDir(cmp.Or(c.Tailnet, c.Base))
 	if err != nil {
 		return err
 	}
@@ -324,7 +317,7 @@ Share it? [y/N] `, podText(strings.Join(want, ", ")), t.opt.Dir)
 	if err := os.MkdirAll(t.dir, 0o700); err != nil {
 		return err
 	}
-	return writeWhole(file, b, 0o600)
+	return hosts.WriteWhole(file, b, 0o600)
 }
 
 func (t *podTerm) run(repo string) error {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/MelloB1989/karmax/fleet/internal/filexfer"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/skills"
 )
 
@@ -74,7 +75,7 @@ func skillsCmd(args []string) error {
 		return err
 	}
 	var l fleetapi.SkillList
-	if err := c.do("GET", fleetapi.PathSkills, nil, &l); err != nil {
+	if err := c.Do("GET", fleetapi.PathSkills, nil, &l); err != nil {
 		return err
 	}
 	switch sub {
@@ -150,7 +151,7 @@ func printSkills(w io.Writer, list []skills.Skill, dir string) {
 // someone else's) is kept beside it, under .replaced, so nothing written by
 // hand is lost. force is accepted for older scripts; replacing is the
 // default.
-func installSkills(c *client, list []skills.Skill, want []string, dir string, force bool, out io.Writer) error {
+func installSkills(c *hosts.Conn, list []skills.Skill, want []string, dir string, force bool, out io.Writer) error {
 	by := map[string]skills.Skill{}
 	for _, s := range list {
 		by[s.Name] = s
@@ -198,10 +199,10 @@ func installSkills(c *client, list []skills.Skill, want []string, dir string, fo
 
 // fetchSkill downloads one skill beside its place and swaps it in whole: a
 // Claude Code reading the directory never sees half of one.
-func fetchSkill(c *client, s skills.Skill, dir string) error {
+func fetchSkill(c *hosts.Conn, s skills.Skill, dir string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	resp, err := c.open(ctx, "GET", fleetapi.PathSkills+"/"+url.PathEscape(s.Name), nil, nil)
+	resp, err := c.Open(ctx, "GET", fleetapi.PathSkills+"/"+url.PathEscape(s.Name), nil, nil)
 	if err != nil {
 		return err
 	}
@@ -309,7 +310,7 @@ func libCmd(args []string) error {
 	switch {
 	case sub == "ls" && len(pos) == 0:
 		var list []skills.Skill
-		if err := c.do("GET", path, nil, &list); err != nil {
+		if err := c.Do("GET", path, nil, &list); err != nil {
 			return err
 		}
 		printLib(os.Stdout, project, list)
@@ -325,7 +326,7 @@ func libCmd(args []string) error {
 		if !skills.Name.MatchString(pos[0]) {
 			return fmt.Errorf("%q is not a skill's name", pos[0])
 		}
-		if err := c.do("DELETE", path+"/"+url.PathEscape(pos[0]), nil, nil); err != nil {
+		if err := c.Do("DELETE", path+"/"+url.PathEscape(pos[0]), nil, nil); err != nil {
 			return err
 		}
 		fmt.Printf("removed %s from %s's library\n", pos[0], project)
@@ -349,7 +350,7 @@ func printLib(w io.Writer, project string, list []skills.Skill) {
 
 // libAdd packs the skill at src, named as its directory, and sends it to
 // fleetd, which swaps it in for one of that name.
-func libAdd(c *client, path, src string) (skills.Skill, error) {
+func libAdd(c *hosts.Conn, path, src string) (skills.Skill, error) {
 	src, err := filepath.Abs(src)
 	if err != nil {
 		return skills.Skill{}, err
@@ -364,7 +365,7 @@ func libAdd(c *client, path, src string) (skills.Skill, error) {
 	defer pr.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	resp, err := c.open(ctx, "POST", path, pr, map[string]string{"Content-Type": "application/gzip"})
+	resp, err := c.Open(ctx, "POST", path, pr, map[string]string{"Content-Type": "application/gzip"})
 	if err != nil {
 		return skills.Skill{}, err
 	}

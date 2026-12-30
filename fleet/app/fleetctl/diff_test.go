@@ -14,6 +14,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/hosts"
 	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/server"
 )
@@ -105,7 +106,7 @@ func TestTheTUIClientAsksTheDiffAndTimelineRoutes(t *testing.T) {
 	f := &fakeFleetd{reply: map[string]string{"/v1/diff": mustJSON(t, sampleDiff()), "/v1/diff/timeline": mustJSON(t, tl)}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
-	a := &apiClient{c: &client{base: srv.URL}}
+	a := &hosts.API{C: &hosts.Conn{Base: srv.URL}}
 	d, err := a.Diff(context.Background(), fleetapi.DiffQuery{Task: "T1", Commit: "abcdef0"})
 	if err != nil || len(d.Files) != 3 || !d.Truncated {
 		t.Fatalf("diff %+v, %v", d, err)

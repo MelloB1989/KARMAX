@@ -11,21 +11,36 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MelloB1989/karmax/fleet/internal/daemon"
 	"github.com/MelloB1989/karmax/fleet/internal/memory"
 )
 
 // The fake fleet's agents (fake.Status): agent-02 works on T1, the
 // operator's; agent-03 on T-ram, a tailnet member's; agent-05 has no task.
 
-func (f *fake) Recall(ctx context.Context, q string, limit int) (*memory.Result, error) {
+// HostKept refuses f.kept, as on a host whose fleet.yaml says karmax: false.
+func (f *fake) HostKept(agent string) error {
+	if agent != "" && agent == f.kept {
+		return daemon.ErrRefused
+	}
+	return nil
+}
+
+func (f *fake) Recall(ctx context.Context, agent, q string, limit int) (*memory.Result, error) {
 	f.calls = append(f.calls, fmt.Sprintf("recall %q %d", q, limit))
+	if agent != "" && agent == f.kept {
+		return nil, daemon.ErrRefused
+	}
 	if f.mem != nil {
 		return f.mem.Recall(ctx, q, limit)
 	}
 	return &memory.Result{Query: q, Memories: []memory.Memory{{Path: "people/ram.md", Content: "Ram runs the build host."}}}, nil
 }
 
-func (f *fake) Suggest(_ context.Context, from, text, why string, _ time.Time) (string, error) {
+func (f *fake) Suggest(_ context.Context, agent, from, text, why string, _ time.Time) (string, error) {
+	if agent != "" && agent == f.kept {
+		return "", daemon.ErrRefused
+	}
 	f.calls = append(f.calls, "suggest "+from+" "+text+" / "+why)
 	return "karmax", nil
 }
@@ -153,5 +168,31 @@ func TestTheGitloomKeyNeverLeavesFleetd(t *testing.T) {
 	}
 	if len(seen) != 2 || seen[0] != "GET /v1/retrieve Bearer "+key {
 		t.Fatalf("gitloom saw %q", seen)
+	}
+}
+
+// An agent on a host whose fleet.yaml says karmax: false gets neither memory nor KARMAX's tools, on the operator's
+// task or a member's, and the host's rule is asked before anything else; the operator's own calls go on.
+func TestAnAgentOnAKeptHostGetsNoMemoryNorTools(t *testing.T) {
+	t.Parallel()
+	for _, kept := range []string{"agent-02", "agent-03"} { // T1, the operator's; T-ram, a member's
+		f, h := setup(t)
+		f.kept = kept
+		for _, r := range []struct{ method, path, body string }{
+			{"GET", "/v1/memory/recall?q=ram", ""},
+			{"POST", "/v1/memory/suggest", `{"text":"a fact"}`},
+			{"GET", "/v1/karmax/tools", ""},
+			{"POST", "/v1/karmax/call", `{"tool":"whatsapp.read","args":{}}`},
+		} {
+			if rec := agentDo(t, h, r.method, r.path, kept, r.body); rec.Code != 403 || !strings.Contains(rec.Body.String(), daemon.ErrRefused.Error()) {
+				t.Errorf("%s %s as %s: %d %s", r.method, r.path, kept, rec.Code, rec.Body)
+			}
+			if rec := do(t, h, r.method, r.path, "full", r.body); rec.Code != 200 {
+				t.Errorf("%s %s as the operator: %d %s", r.method, r.path, rec.Code, rec.Body)
+			}
+		}
+		if n := strings.Count(strings.Join(f.calls, "|"), "agent-0"); n != 0 {
+			t.Errorf("a kept agent's call reached the fleet: %q", f.calls)
+		}
 	}
 }

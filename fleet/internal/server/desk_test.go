@@ -67,9 +67,11 @@ func (d *fakeDesk) End(_ context.Context, name string) error {
 }
 
 func (d *fakeDesk) Changes(_ context.Context, since string, wait time.Duration) (fleetapi.DeskList, error) {
-	d.record("changes %s %s", since, wait)
+	if since != "" || wait != 0 { // the gate's look at a session (terminals.go) is no question of the test's
+		d.record("changes %s %s", since, wait)
+	}
 	return fleetapi.DeskList{Host: "kali", Version: "v2", Workspaces: []fleetapi.DeskWorkspace{{ID: "main", Name: "Main", Layout: "tabs"}},
-		Sessions: []fleetapi.DeskSession{{Name: "api", Workspace: "main", Running: true, Status: fleetapi.StatusIdle}}}, nil
+		Sessions: []fleetapi.DeskSession{{Name: "api", Command: "claude", Workspace: "main", Running: true, Status: fleetapi.StatusIdle}}}, nil
 }
 
 func (d *fakeDesk) Update(_ context.Context, name string, u fleetapi.DeskUpdate) (fleetapi.DeskSession, error) {
@@ -245,7 +247,7 @@ func TestTheDesksRoutes(t *testing.T) {
 // downloads, each answering the desk's errors as the API does.
 func TestTheDesksWorkspaceAndPasteRoutes(t *testing.T) {
 	t.Parallel()
-	d, api, _ := deskSetup(t)
+	d, api, tn := deskSetup(t)
 	rec := do(t, api, "GET", "/v1/desk?since=abc&wait=999", "full", "")
 	var l fleetapi.DeskList
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &l) != nil || l.Version != "v2" || len(l.Workspaces) != 1 || l.Sessions[0].Workspace != "main" {
@@ -265,13 +267,16 @@ func TestTheDesksWorkspaceAndPasteRoutes(t *testing.T) {
 		{"POST", "/v1/desk/paste?session=api&file=a.tgz&kind=tar", "TAR", 200},
 		{"POST", "/v1/desk/paste?session=api", "x", 400},
 		{"POST", "/v1/desk/paste?session=api&file=x&kind=zip", "x", 400},
-		{"GET", "/v1/desk/file?path=/nowhere/x", "", 404},
+		{"GET", "/v1/desk/file?path=/nowhere/x", "", 403}, // the full token, not from the host itself: TestADeskFileIsATerminalsRead
 	} {
 		if rec := do(t, api, c.method, c.path, "full", c.body); rec.Code != c.want {
 			t.Errorf("%s %s %s: %d %s, want %d", c.method, c.path, c.body, rec.Code, rec.Body, c.want)
 		}
 	}
-	rec = do(t, api, "GET", "/v1/desk/file?path="+file, "full", "")
+	if rec := tdo(t, tn, "GET", "/v1/desk/file?path=/nowhere/x", opIP, "", ""); rec.Code != 404 {
+		t.Errorf("download of nothing: %d %s", rec.Code, rec.Body)
+	}
+	rec = tdo(t, tn, "GET", "/v1/desk/file?path="+file, opIP, "", "")
 	if rec.Code != 200 || rec.Body.String() != "hello" || !strings.Contains(rec.Header().Get("Content-Disposition"), `filename=report.txt`) {
 		t.Fatalf("download: %d %q %v", rec.Code, rec.Body, rec.Header())
 	}
@@ -569,5 +574,25 @@ func TestTheOperatorsSessionsAskTheOrchestrator(t *testing.T) {
 	}
 	if len(f.calls) != 1 {
 		t.Fatalf("refused callers reached the fleet: %v", f.calls)
+	}
+}
+
+// What a desk that types says of a message that did not go, and of one that
+// may have: neither is a code that fleetctl asks again after.
+func TestAToldMessageThatDidNotGoIsAConflict(t *testing.T) {
+	t.Parallel()
+	for _, k := range []struct {
+		err  error
+		code string
+	}{
+		{fmt.Errorf("%w: a dialog is up", desk.ErrNotTaking), ""},
+		{fmt.Errorf("%w (its Enter was not seen)", desk.ErrUnsure), "unsure"},
+	} {
+		rec := httptest.NewRecorder()
+		answer(rec, nil, deskErr(k.err))
+		var got struct{ Error, Code string }
+		if rec.Code != 409 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Error != k.err.Error() || got.Code != k.code {
+			t.Errorf("%v: %d %s", k.err, rec.Code, rec.Body)
+		}
 	}
 }

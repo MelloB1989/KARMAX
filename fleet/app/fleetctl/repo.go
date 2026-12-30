@@ -40,14 +40,14 @@ func repoCmd(args []string) error {
 			return err
 		}
 		var shown fleetapi.RepoConfig
-		if err := c.do("GET", fleetapi.PathRepoConfig+"?repo="+url.QueryEscape(pos[0]), nil, &shown); err != nil {
+		if err := c.Do("GET", fleetapi.PathRepoConfig+"?repo="+url.QueryEscape(pos[0]), nil, &shown); err != nil {
 			return err
 		}
 		if err := confirmTrust(pos[0], shown, os.Stdin, os.Stderr); err != nil {
 			return err
 		}
 		var st fleetapi.RepoState
-		if err := c.do("POST", fleetapi.PathRepoTrust, fleetapi.RepoTrustRequest{Repo: pos[0], From: "operator", Digest: shown.Digest}, &st); err != nil {
+		if err := c.Do("POST", fleetapi.PathRepoTrust, fleetapi.RepoTrustRequest{Repo: pos[0], From: "operator", Digest: shown.Digest}, &st); err != nil {
 			return err
 		}
 		fmt.Printf("%s: %s\n", st.Name, st.State)
@@ -63,7 +63,7 @@ func repoCmd(args []string) error {
 			return err
 		}
 		var out []fleetapi.RepoState
-		if err := c.do("GET", fleetapi.PathRepos, nil, &out); err != nil {
+		if err := c.Do("GET", fleetapi.PathRepos, nil, &out); err != nil {
 			return err
 		}
 		if asJSON {

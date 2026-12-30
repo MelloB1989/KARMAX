@@ -20,6 +20,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/custom"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
+	"github.com/MelloB1989/karmax/fleet/internal/ledger"
 	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
@@ -32,16 +33,52 @@ type WhoIs interface {
 type TailnetOption func(*tailnetCustom)
 
 type tailnetCustom struct {
-	client []func() (custom.Client, error)
-	groups []*Groups
-	self   func(context.Context) (tailnet.Peer, error)
-	record func(Use)
-	queue  *ChatQueue
+	client   []func() (custom.Client, error)
+	groups   []*Groups
+	self     func(context.Context) (tailnet.Peer, error)
+	record   func(Use)
+	queue    *ChatQueue
+	askEvery time.Duration // 0: never
+	via      string        // "" over Tailscale; wayLAN for the local network's listener (lan.go)
+	seen     func(ledger.PersonSeen)
 }
 
 // WithLog has every request made with a group's rights recorded, allowed or refused.
 func WithLog(record func(Use)) TailnetOption {
 	return func(c *tailnetCustom) { c.record = record }
+}
+
+// WithAskAgain asks who is behind an open request's address again, every so
+// often: what is open ends when the device there is another person's or has
+// got a tag. Without it an open request keeps the identity it began with.
+func WithAskAgain(every time.Duration) TailnetOption {
+	return func(c *tailnetCustom) { c.askEvery = every }
+}
+
+// whoIsNow is a WhoIs that remembers answers, and can be asked past them.
+type whoIsNow interface {
+	WhoIsNow(ctx context.Context, addr string) (tailnet.Who, error)
+}
+
+// stillThere is who has addr now, when that is still the device and the
+// person of was. While tailscaled does not answer, was counts.
+func stillThere(ctx context.Context, who WhoIs, addr string, was tailnet.Who) (tailnet.Who, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ask := who.WhoIs
+	if n, ok := who.(whoIsNow); ok {
+		ask = n.WhoIsNow
+	}
+	is, err := ask(ctx, addr)
+	switch {
+	case errors.Is(err, tailnet.ErrNotPeer):
+		return was, errors.New("this device is not on the tailnet any more")
+	case err != nil:
+		return was, nil
+	case is.StableID != was.StableID || is.Login != was.Login:
+		return was, errors.New("this device is another person's now, or has a tag: connect again")
+	}
+	return is, nil
 }
 
 // WithClient answers GET /install.yaml with what f returns, asked per
@@ -141,16 +178,20 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("fleetd cannot read its access list: %v", err))
 			return
 		}
+		if opts.via == wayLAN && d.Role != fleetapi.RoleAdmin { // no guests, no groups: the local way is admin devices' alone
+			writeErr(w, http.StatusForbidden, errors.New("refused"))
+			return
+		}
 		if own && d.Role != "" && !allow.Always(allow.Pattern(r)) { // anybody with an account here would have the tag's rights
 			writeErr(w, http.StatusForbidden, errors.New("fleetd's own machine has no rights over the tailnet: use http://127.0.0.1 with the operator's token there"))
 			return
 		}
 		pattern := allow.Pattern(r)
 		named := chatPath(r) || self.named(r) // a page of another name has no group's rights
-		var folder, served string             // of customize.yaml's files:, that the path is in
+		var folder, served, file string       // of customize.yaml's files:, that the path is in
 		if groups != nil {
 			var f custom.Folder
-			folder, f, _, _ = opts.groups[0].folderAt(r.URL.Path)
+			folder, f, file, _ = opts.groups[0].folderAt(r.URL.Path)
 			served = "GET " + f.Path
 		}
 		// lets is the groups that count for this request, and the role they give a device with no tag.
@@ -165,6 +206,7 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			return grants, len(grants) > 0 && (chatPath(r) || allow.Always(pattern) || allow.Own(pattern) || (&Caller{Groups: grants}).given(pattern))
 		}
 		inAny := len(grantsOf(groups, wh)) > 0
+		gone := false // the caller hung up, and that is why it failed (markLeft)
 		grants, member := lets()
 		if inAny && d.Role != fleetapi.RoleAdmin && !allow.Always(pattern) {
 			use := Use{Login: wh.Login, Device: wh.Node, API: cmp.Or(strings.Join(allow.For(pattern), " or "), "one's own"), Route: cmp.Or(pattern, "(closed)"), Path: clip(r.URL.Path)}
@@ -176,11 +218,14 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 					use.API = api
 				}
 			}
-			r = r.WithContext(context.WithValue(r.Context(), usedKey{}, &use.API))
+			r = r.WithContext(context.WithValue(context.WithValue(r.Context(), usedKey{}, &use.API), goneKey{}, &gone))
 			cw := &coded{ResponseWriter: w}
 			w = cw
 			defer func() {
 				use.Code = cw.code
+				if gone && cw.code == http.StatusInternalServerError { // the 500 of a cancellation that nobody received
+					use.Code = fleetapi.StatusClientClosed
+				}
 				use.Allowed = cw.code != http.StatusForbidden && cw.code != http.StatusNotFound && cw.code != http.StatusTooManyRequests
 				used.note(use, time.Now())
 			}()
@@ -207,13 +252,20 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 		}
 		caller := func(d fleetapi.Device, grants []Grant) *Caller {
 			c := &Caller{Login: wh.Login, Name: wh.Name, Role: string(d.Role), MaxOpen: cfg.GuestOpen,
-				Device: wh.Node, StableID: wh.StableID, Shared: wh.Shared, Groups: grants, Own: own, Named: named, Person: whoOf(r, groups, wh, d, grants)}
+				Device: wh.Node, StableID: wh.StableID, Shared: wh.Shared, Groups: grants, Own: own, Named: named, Person: whoOf(r, groups, wh, d, grants), Via: opts.via}
 			if d.Role == fleetapi.RoleGuest {
 				c.Lent = d.Agents
 			}
 			return c
 		}
 		st := newStanding(caller(d, grants), changed, devices.RightsChanged, func() (*Caller, error) {
+			if opts.askEvery > 0 { // not r's context: a queued message is asked for after its request
+				is, err := stillThere(context.Background(), who, r.RemoteAddr, wh)
+				if err != nil {
+					return nil, err
+				}
+				wh = is
+			}
 			d, err := devices.ResolveDevice(wh, time.Now())
 			grants, member := lets()
 			if err == nil && d.Role == "" && member {
@@ -227,21 +279,46 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			}
 			return caller(d, grants), nil
 		})
+		st.every = opts.askEvery
+		first := wh // again may replace wh, with the same device and person
+		st.still = func() error {
+			_, err := stillThere(context.Background(), who, r.RemoteAddr, first)
+			return err
+		}
 		st.notice = func() {
 			for _, g := range groups {
 				g.now()
 			}
 		}
 		r = r.WithContext(context.WithValue(r.Context(), standingKey{}, st))
+		came := func(file string) {
+			if opts.seen == nil || own || crossSite(r) { // fleetd's own machine is nobody's in particular
+				return
+			}
+			p := ledger.PersonSeen{Login: wh.Login, Seen: time.Now(), Client: clientOf(r.Header.Get(fleetapi.ClientHeader)), Shared: wh.Shared}
+			if file != "" {
+				p.File, p.Fetched = file, p.Seen
+			}
+			opts.seen(p)
+		}
 		if folder != "" && caller(d, grants).getsFiles(folder) {
 			if crossSite(r) {
 				writeErr(w, http.StatusForbidden, errors.New("a request from a web page: fleetd takes none"))
 				return
 			}
-			v, err := live(opts.groups[0].serveFolder(baseURL(r, cfg)))(w, r)
-			answer(w, v, err)
+			cw := &coded{ResponseWriter: w}
+			v, err := live(opts.groups[0].serveFolder(baseURL(r, cfg)))(cw, r)
+			markLeft(r, err, nil)
+			answer(cw, v, err)
+			if file = cmp.Or(file, "install.sh"); r.Method != http.MethodGet || cw.code >= 400 {
+				file = ""
+			} else {
+				file = clip(folder + "/" + file)
+			}
+			came(file)
 			return
 		}
+		came("")
 		api.ServeHTTP(w, r)
 	}))
 	return recovered(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -264,8 +341,21 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			writeErr(w, http.StatusForbidden, fmt.Errorf("%s is a tagged device: the fleet takes requests from people, not machines", wh.Node))
 			return
 		}
-		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), whoKey{}, wh)))
+		ctx := context.WithValue(r.Context(), whoKey{}, wh)
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(ctx, selfKey{}, self)))
 	}))
+}
+
+// selfKey is the request's host: fleetd's machine on the tailnet.
+type selfKey struct{}
+
+// selfID is fleetd's machine's Tailscale device id, "" when unknown.
+func selfID(r *http.Request) string {
+	h, _ := r.Context().Value(selfKey{}).(*host)
+	if h == nil {
+		return ""
+	}
+	return h.peer(r.Context()).ID
 }
 
 type whoKey struct{}

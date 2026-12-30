@@ -68,6 +68,10 @@ type Groups struct {
 	// CheckUser, when set, is why no session may run as an OS user. A group has
 	// no rights until its user passed, and none once it does not.
 	CheckUser func(ctx context.Context, user string) error
+	// Tailnet, when set, is who has a device on the tailnet that fleetd's machine sees: the people of a group's domain.
+	Tailnet func(ctx context.Context) ([]tailnet.Who, error)
+	// Shut, when set, says that a device has no group's rights, whoever is signed in on it.
+	Shut func(w tailnet.Who) bool
 
 	mu      sync.Mutex
 	seen    bool
@@ -538,7 +542,7 @@ func isIn(gr custom.Group, login, device string) bool {
 // device's StableID; never by a device's name. A device shared from another
 // tailnet is of no domain: that tailnet's admins, not this one's, say whose it is.
 func (g *Groups) Of(w tailnet.Who) []Grant {
-	if g == nil || w.Login == "" {
+	if g == nil || w.Login == "" || g.Shut != nil && g.Shut(w) {
 		return nil
 	}
 	var out []Grant
