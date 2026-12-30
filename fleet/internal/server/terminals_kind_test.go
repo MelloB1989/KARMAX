@@ -140,7 +140,7 @@ func TestTellByLabelIsGated(t *testing.T) {
 
 // A Claude Code session whose shell holds it now (Run shell), or any other program, is a terminal to the gate.
 func TestClaudeSessionAtItsShellIsATerminal(t *testing.T) {
-	for _, run := range []string{fleetapi.RunShell, "vim", "agy"} {
+	for _, run := range []string{fleetapi.RunShell} { // a program in front of Claude Code is the desk's to judge (Kind)
 		if s := (fleetapi.DeskSession{Name: "api", Command: "claude", Running: true, Run: run}); !isTerminal(s) {
 			t.Errorf("Run %q: no terminal", run)
 		}

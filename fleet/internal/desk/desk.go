@@ -221,6 +221,9 @@ type record struct {
 	Run   string `json:"run,omitempty"`
 	RunID string `json:"run_session,omitempty"`
 	Cwd   string `json:"cwd,omitempty"`
+	// Line is the line its pane's wrapper was started with: its command, or what a restart brought back
+	// (kind.go). While the wrapper holds the pane, that runs, whatever Run says.
+	Line string `json:"line,omitempty"`
 	// Env is its own environment, on top of the desk's: names and paths, never a secret's value.
 	Env []string `json:"env,omitempty"`
 	// User is the OS user its command runs as, through sudo; "" is the desk's own.
@@ -444,6 +447,7 @@ func (m *Manager) restore(ctx context.Context, r *record) error {
 		m.keepHooks(r.User, m.userHooks(r.User))
 	}
 	m.backToCommand(r)
+	r.Line = r.current()
 	return m.started(ctx, r.Name, dir, r.Env, m.paneArgv(*r, true))
 }
 
@@ -537,6 +541,7 @@ func (m *Manager) Create(ctx context.Context, c fleetapi.DeskCreate) (fleetapi.D
 		}
 	}
 	m.st.owned(r)
+	r.Line = r.Command
 	if err := m.started(ctx, r.Name, r.Dir, r.Env, m.paneArgv(r, false)); err != nil {
 		return fleetapi.DeskSession{}, err
 	}
@@ -701,7 +706,7 @@ func (m *Manager) list(ctx context.Context, lines int) (fleetapi.DeskList, error
 				s.Run = cleanLabel(cliOf(line))
 			}
 			// Claude Code that ended leaves a terminal.
-			m.paneKind(&s, p)
+			m.paneKind(&s, r, p)
 			if p.claude || isClaude(line) { // notes are Claude Code's: none once it has gone
 				n, at, over := m.note(r.Name)
 				s.Note = standing(n, at, p)

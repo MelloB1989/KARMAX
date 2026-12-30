@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 )
@@ -47,12 +48,35 @@ func (m *Manager) leftCommand(pid int) bool {
 	return len(argv) > 0 && !m.wrapper(argv)
 }
 
-// paneKind makes s, of a running session whose pane is p, a terminal once
-// its command has ended and the shell after it holds the pane.
-func (m *Manager) paneKind(s *fleetapi.DeskSession, p pane) {
-	if s.Kind == "" && (fleetapi.IsTerminalRun(s.Run) || m.leftCommand(p.pid)) {
+// started is the line r's pane's wrapper runs: Line, kept at its start. A
+// record from before Line was kept: what a restart would run (its Run may be
+// stale, which errs to a terminal, until the next start).
+func (r record) started() string {
+	return cmp.Or(r.Line, r.current())
+}
+
+// paneKind is s's kind, of a running session r whose pane is p, by what
+// holds the pane now rather than what was recorded (Run, which only follows
+// after Settle and may be stale): while the wrapper holds the pane, the kind
+// is its command's, whatever runs in front of it; once the wrapper has left
+// (the shell after the command, or what replaced it), a terminal.
+func (m *Manager) paneKind(s *fleetapi.DeskSession, r record, p pane) {
+	switch {
+	case m.leftCommand(p.pid):
 		s.Kind = fleetapi.DeskKindTerminal
+	case m.holdsCommand(p.pid):
+		s.Kind = kindOf(r.Command)
 	}
+}
+
+// holdsCommand says that the pane whose own process is pid still runs the
+// line paneArgv started it with (the wrapper).
+func (m *Manager) holdsCommand(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	argv := cmdline(pid)
+	return len(argv) > 0 && m.wrapper(argv)
 }
 
 // viewNow is r as the list shows it, with what its pane p runs now.
@@ -65,7 +89,7 @@ func (m *Manager) viewNow(r record, p pane, up bool) fleetapi.DeskSession {
 	if s.Run = cleanLabel(p.shown); s.Run == "" {
 		s.Run = cleanLabel(cliOf(cmp.Or(p.line, r.current())))
 	}
-	m.paneKind(&s, p)
+	m.paneKind(&s, r, p)
 	return s
 }
 
@@ -92,13 +116,15 @@ func (m *Manager) backToCommand(r *record) bool {
 	return true
 }
 
-// ClaudeHolds is, for a caller who may not use terminals, a check that
-// session name is still the Claude Code it was started as: nil while its
-// pane runs its line, ErrTerminalNow once the shell after it holds the pane
-// (or the pane is gone). It reads the pane's own process only, no tmux, so
-// it may be asked before every key such a caller sends. A session that is a
-// terminal already is ErrTerminalNow at once.
-func (m *Manager) ClaudeHolds(ctx context.Context, name string) (func() error, error) {
+// ErrOtherPanes is a Claude Code session with another window or pane than
+// its own: a caller who may not use terminals is refused it, since what they
+// would see and type into may be no Claude Code.
+var ErrOtherPanes = errors.New("the session has another window or pane than its Claude Code's")
+
+// claudePane is the one pane of session name, while it runs the Claude Code
+// it was started as: its id and its process. ErrTerminalNow when it is a
+// terminal, ErrOtherPanes when it has another window or pane.
+func (m *Manager) claudePane(ctx context.Context, name string) (id string, pid int, err error) {
 	m.mu.Lock()
 	m.loadAll()
 	i := m.find(name)
@@ -109,23 +135,85 @@ func (m *Manager) ClaudeHolds(ctx context.Context, name string) (func() error, e
 	m.mu.Unlock()
 	switch {
 	case i < 0:
-		return nil, missingf("no session named %s", name)
-	case r.kind() != "":
-		return nil, ErrTerminalNow
+		return "", 0, missingf("no session named %s", name)
+	case kindOf(r.Command) != "":
+		return "", 0, ErrTerminalNow
 	}
-	out, err := m.tmux(ctx, "display-message", "-p", "-t", "="+name+":", "#{pane_pid}")
+	out, err := m.tmux(ctx, "display-message", "-p", "-t", "="+name+":", "#{pane_id} #{pane_pid} #{session_windows} #{window_panes}")
+	if err != nil {
+		return "", 0, err
+	}
+	f := strings.Fields(string(out))
+	if len(f) != 4 || !strings.HasPrefix(f[0], "%") {
+		return "", 0, missingf("%s has no pane", name)
+	}
+	if pid, err = strconv.Atoi(f[1]); err != nil || pid <= 0 {
+		return "", 0, missingf("%s has no pane", name)
+	}
+	if f[2] != "1" || f[3] != "1" {
+		return "", 0, ErrOtherPanes
+	}
+	if !m.holdsCommand(pid) {
+		return "", 0, ErrTerminalNow
+	}
+	return f[0], pid, nil
+}
+
+// ClaudeHolds is, for a caller who may not use terminals, a check that
+// session name is still the Claude Code it was started as: nil while its
+// one pane runs its line, ErrTerminalNow once the shell after it holds the
+// pane (or the pane is gone). It reads the pane's own process only, no tmux,
+// so it may be asked before every key such a caller sends. A session that is
+// a terminal already, or has another window or pane, is refused at once.
+func (m *Manager) ClaudeHolds(ctx context.Context, name string) (func() error, error) {
+	_, pid, err := m.claudePane(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil || pid <= 0 {
-		return nil, missingf("%s has no pane", name)
-	}
-	check := func() error {
-		if argv := cmdline(pid); len(argv) == 0 || !m.wrapper(argv) {
+	return func() error {
+		if !m.holdsCommand(pid) {
 			return ErrTerminalNow
 		}
 		return nil
+	}, nil
+}
+
+// ClaudeKeys is how a caller who may not use terminals types into session
+// name: never through a tmux client of theirs (whose prefix key, command
+// prompt, menus and mouse are tmux's own), but each write, in order, as
+// literal bytes into the one pane that was checked, by its id (send-keys
+// -H), after ClaudeHolds' check. A write that finds the session with
+// another window or pane, or no longer Claude Code, is ErrOtherPanes or
+// ErrTerminalNow, and the caller is cut off; the bytes of such a write went
+// to the checked pane, which still ran Claude Code a moment before.
+func (m *Manager) ClaudeKeys(ctx context.Context, name string) (func([]byte) error, error) {
+	id, pid, err := m.claudePane(ctx, name)
+	if err != nil {
+		return nil, err
 	}
-	return check, check()
+	var mu sync.Mutex
+	return func(b []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if !m.holdsCommand(pid) {
+			return ErrTerminalNow
+		}
+		for len(b) > 0 {
+			n := min(len(b), 4096)
+			args := make([]string, 0, n+12)
+			args = append(args, "display-message", "-p", "-t", id, "#{session_name} #{session_windows} #{window_panes}", ";", "send-keys", "-H", "-t", id)
+			for _, c := range b[:n] {
+				args = append(args, strconv.FormatUint(uint64(c)|0x100, 16)[1:])
+			}
+			out, err := m.tmux(ctx, args...)
+			if err != nil {
+				return err
+			}
+			if f := strings.Fields(string(out)); len(f) != 3 || f[0] != name || f[1] != "1" || f[2] != "1" {
+				return ErrOtherPanes
+			}
+			b = b[n:]
+		}
+		return nil
+	}, nil
 }

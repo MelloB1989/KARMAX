@@ -57,8 +57,13 @@ func TestTheTablesOfConnections(t *testing.T) {
 		if uid, err := tcpOwner(head+six, local, remote); err != nil || uid != 1002 {
 			t.Errorf("tcp6: %d, %v", uid, err)
 		}
-		for _, s := range []string{"", head + own + lis, head + new} {
+		for _, s := range []string{head + own + lis, head + lis + new} { // not taken yet, or gone already
 			if uid, err := tcpOwner(s, local, remote); !errors.Is(err, ErrNotYet) {
+				t.Errorf("%q: %d, %v", s, uid, err)
+			}
+		}
+		for _, s := range []string{"", head, head + new} { // no socket with an inode at all: WSL1
+			if uid, err := tcpOwner(s, local, remote); !errors.Is(err, ErrNoOwner) {
 				t.Errorf("%q: %d, %v", s, uid, err)
 			}
 		}

@@ -12,11 +12,12 @@ other word after `claude`) and every flag that names a file or program of the ca
 (`--settings`, `--mcp-config`, `--plugin-dir`, `--add-dir`). Sessions kept in `desk.json` from
 before are judged by the same function. A session's `kind` in the API is `"terminal"` for one.
 
-A Claude Code session is a terminal too while something else runs in its pane: once its Claude Code
-has ended (`/exit`), the shell after it, or what was typed there. The desk sees it at once (the
-pane's own process is no longer the line it started with) and `run` says what runs (`shell`, `vim`):
-the gate counts `run` as well as the command. Back in Claude Code (a restart of the session brings
-it back), it is Claude Code again.
+A Claude Code session is a terminal too once its Claude Code has ended (`/exit`): the shell after
+it, or what was typed there, holds the pane. The desk sees it at once (the pane's own process is no
+longer the line it started with). While that line still holds the pane, the session is Claude Code,
+whatever Claude Code runs in front of itself for a while (an editor, a job); `run` then says what runs,
+and nothing recorded of it outlasts it. Back in Claude Code (a restart of the session brings it
+back), it is Claude Code again.
 
 ### When Claude Code ends
 
@@ -26,6 +27,15 @@ it back), it is Claude Code again.
   into Claude Code) is cut as soon as the desk shows the change, and for such a caller the pane is
   looked at right before each write: once Claude Code's line no longer holds the pane, no more of
   their keys go to it. A caller with the right is asked nothing more.
+
+A caller without the right to terminals who types into a Claude Code session never has a tmux
+client of their own to type into: theirs is attached read-only (it sizes the window as a typist's
+does), and each of their writes goes, in order and after the look at the pane, as literal bytes into
+the session's one pane by its id (`tmux send-keys -H`). tmux's prefix key, its command prompt, a new
+window and a split are therefore bytes for Claude Code, not tmux's; the mouse (no menu, no
+scrolling), focus events and the terminal's answers to the client's questions are dropped. A session with
+another window or pane than its Claude Code's is refused them, and cut off when one appears. A
+caller with the right keeps the real client.
 - `desk.terminals: false`: a Claude Code session started from then on has no shell after Claude Code.
   Its pane says that Claude Code ended and waits, reading no keys; end the session, or start a new
   one. A restart brings Claude Code back, also in a session that was left at its shell before the
@@ -66,8 +76,9 @@ The gate lets through:
 - on the host itself, on the `api` listener: the full token (the operator's or the orchestrator's)
   only when the system says that the other end of the connection belongs to fleetd's own account or
   root (`internal/sockowner`, the proof that fleetctl asks before it sends a token, turned round).
-  Where the system cannot say (Windows, or WSL1, which lists no connection), `absent` stays as
-  before and `true` or `false` refuse.
+  Where the system cannot say (Windows, or WSL1, whose table lists no socket with an owner),
+  `absent` stays as before and `true` or `false` refuse. A connection the system does not list with
+  an owner, though it lists others (not taken yet, or closed already), is never proof: refused.
 
 Lead tokens, agent and sandbox keys, the console, guests and people in groups are refused; no entry of
 customize.yaml can give this right. A request from a web page (`Origin`, or `Sec-Fetch-Site` other
@@ -98,8 +109,8 @@ the admins' devices (its key is the device's, so it comes once).
 - Keys that a caller without the right sent the moment before Claude Code ended may still reach the
   shell after it: the pane is looked at before each write, but tmux hands the keys on a moment later,
   and Claude Code may end in between. With `false` there is no shell to reach.
-- Claude Code may hand its terminal to a program for a while (an editor): the session is then a
-  terminal to the gate, and such a connection of a caller without the right is cut.
+- What Claude Code runs in front of itself (an editor, an interactive shell it starts) gets the keys
+  of whoever may type into Claude Code, as Claude Code itself could run it.
 - A lead that runs under the operator's own OS account has a shell of that account anyway. Only an
   OS user of its own (`leads.user`) stops that.
 - A process under fleetd's own account passes the proof on the host: it is that account.
