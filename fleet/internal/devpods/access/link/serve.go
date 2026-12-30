@@ -5,6 +5,7 @@ package link
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -409,16 +410,18 @@ func (s *server) attach(conn net.Conn, r io.Reader) {
 	s.alone.Stop()
 	s.mu.Unlock()
 
+	// The lines are read here and not by a bufio.Scanner: it moves the start of
+	// a line to the front of its buffer and leaves the bytes at the old place.
+	// Here every byte that was read is cleared once it is no longer needed.
 	buf := make([]byte, access.MostLine)
-	lines := bufio.NewScanner(r)
-	lines.Buffer(buf, len(buf))
-	for lines.Scan() {
+	// line takes one line; false ends the pipe.
+	line := func(b []byte) bool {
 		var d access.Down
-		err := json.Unmarshal(lines.Bytes(), &d)
-		clear(lines.Bytes())
+		err := json.Unmarshal(bytes.TrimSuffix(b, []byte("\r")), &d)
+		clear(b)
 		if err != nil {
 			d.Values.Wipe()
-			break
+			return false
 		}
 		s.mu.Lock()
 		if s.pipe == conn {
@@ -427,6 +430,32 @@ func (s *server) attach(conn net.Conn, r io.Reader) {
 			d.Values.Wipe()
 		}
 		s.mu.Unlock()
+		return true
+	}
+	for n, more := 0, true; more; {
+		m, err := r.Read(buf[n:])
+		n += m
+		start := 0
+		for more {
+			i := bytes.IndexByte(buf[start:n], '\n')
+			if i < 0 {
+				break
+			}
+			more = line(buf[start : start+i])
+			start += i + 1
+		}
+		rest := copy(buf, buf[start:n])
+		clear(buf[rest:n]) // what was moved, at its old place
+		n = rest
+		switch {
+		case n == len(buf): // a line that is too long; what is read of it goes below
+			more = false
+		case err != nil:
+			if more && n > 0 { // the last line has no end
+				line(buf[:n])
+			}
+			more = false
+		}
 	}
 	clear(buf)
 

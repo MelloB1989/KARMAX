@@ -14,6 +14,9 @@ masked() {
   [ $r = 0 ] || [ $r = 3 ] || { echo "the mask failed: $r" >&2; exit 9; }
   return $r
 }
+# clean FILE: a diff or a log has no value in it, also without the + or - or
+# space at the start of each line, which breaks a value that is over lines.
+clean() { masked "$1" /dev/null && masked <(cut -c2- "$1") /dev/null; }
 [ -f "$p/$session.jsonl" ] || { echo "there is no such session" >&2; exit 1; }
 masked "$p/$session.jsonl" "$o/session.jsonl" || [ $? = 3 ]
 while IFS= read -r -d '' f; do # what its subagents wrote
@@ -27,6 +30,16 @@ left='[]' git='[]' n=0
 if [ -e "$work/RESTORE.md" ] && [ -e "$kept/left.json" ]; then left=$(jq -c . "$kept/left.json"); fi
 leave() { left=$(jq -c --arg p "$1" --arg w "$2" '. + [{path: $p, why: $w}]' <<< "$left"); }
 export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
+# What git shows the mask must be what the backup carries, whatever a checkout's
+# own config says: no hooks, no fsmonitor, no replaced objects, no pager, no
+# signatures. A textconv, an external diff, colours and a relative diff are
+# turned off at each diff below; settings given here win over the checkout's.
+export GIT_NO_REPLACE_OBJECTS=1 GIT_PAGER=cat PAGER=cat GIT_CONFIG_COUNT=4 \
+  GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null \
+  GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false \
+  GIT_CONFIG_KEY_2=log.showSignature GIT_CONFIG_VALUE_2=false \
+  GIT_CONFIG_KEY_3=diff.relative GIT_CONFIG_VALUE_3=false
+plain=(--no-textconv --no-ext-diff --no-color --no-relative)
 declare -A first # a repo's own folder → its first checkout: the others are worktrees of that one
 while IFS= read -r -d '' g; do
   r=${g%/.git}; at=${r#"$work"}; at=${at#/}; at=${at:-.}
@@ -46,9 +59,9 @@ while IFS= read -r -d '' g; do
   if [ -n "$(git rev-list -n 1 "${refs[@]}" --not "${not[@]}")" ]; then
     # A bundle is compressed, so the mask is asked about what is in it.
     # -m: what a merge or a stash changed itself is not shown without it.
-    if ! git log -p -m --binary --text --format=raw "${refs[@]}" --not --remotes > "$o/log"; then
+    if ! git log -p -m --root --binary --text "${plain[@]}" --format=raw "${refs[@]}" --not --remotes > "$o/log"; then
       leave "$at" "its unpushed commits could not be read"
-    elif masked "$o/log" /dev/null; then
+    elif clean "$o/log"; then
       git bundle create -q "$o/git/$n.bundle" "${refs[@]}" --not --remotes || leave "$at" "its commits could not be bundled"
     else leave "$at" "its unpushed commits have a value in them that was handed over"; fi
   fi
@@ -56,9 +69,10 @@ while IFS= read -r -d '' g; do
   : > "$o/diff"; : > "$o/text"
   cp "$(git rev-parse --git-path index)" "$o/index"
   if GIT_INDEX_FILE=$o/index git add -A . 2>/dev/null &&
-    GIT_INDEX_FILE=$o/index git diff --cached --binary HEAD > "$o/diff" && GIT_INDEX_FILE=$o/index git diff --cached --text HEAD > "$o/text"; then
+    GIT_INDEX_FILE=$o/index git diff --cached --binary "${plain[@]}" HEAD > "$o/diff" &&
+    GIT_INDEX_FILE=$o/index git diff --cached --text "${plain[@]}" HEAD > "$o/text"; then
     if [ -s "$o/diff" ]; then
-      if masked "$o/text" /dev/null; then cp "$o/diff" "$o/git/$n.diff"
+      if clean "$o/text"; then cp "$o/diff" "$o/git/$n.diff"
       else leave "$at" "what is not committed has a value in it that was handed over"; fi
     fi
   else leave "$at" "what is not committed could not be read"; fi
@@ -72,7 +86,7 @@ for e in "$kept"/*.entry; do
   n=$((n + 1)); at=$(jq -r .path "$e")
   for x in bundle diff; do
     [ -e "$kept/$k.$x" ] || continue
-    if masked "$kept/$k.$x" /dev/null; then cp "$kept/$k.$x" "$o/git/$n.$x"
+    if clean "$kept/$k.$x"; then cp "$kept/$k.$x" "$o/git/$n.$x"
     else leave "$at" "its $x from the last backup has a value in it that was handed over"; fi
   done
   git=$(jq -c --arg n "$n" --slurpfile e "$e" '. + [$e[0] + {n: $n}]' <<< "$git")

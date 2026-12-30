@@ -252,6 +252,9 @@ func (c command) git(op string) error {
 		k, v, _ := strings.Cut(lines.Text(), "=")
 		asked[k] = v
 	}
+	if err := lines.Err(); err != nil { // a request read in part is none
+		return err
+	}
 	if asked["protocol"] != "https" || !slices.Contains([]string{"github.com", "gist.github.com"}, asked["host"]) {
 		return nil
 	}
