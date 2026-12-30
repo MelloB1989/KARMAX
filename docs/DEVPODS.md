@@ -17,12 +17,16 @@ and are refused the rest (403). The login is masked in the stream, the ledger an
 - **fleetd forgets a value at the hand-over, but not every copy at once.** The bytes it works with are overwritten. The strings that
   the JSON of an answer is read into cannot be, in Go: they stay in fleetd's memory until that is used again. So fleetd's machine
   must write no core files.
-- **Masking knows the usual ways to write a value**: as it is, URL-encoded, in base64 (also inside something longer) and in hex, also
-  broken over lines where each line goes on with the value at once, cut over two pieces of a stream, or cut off at its end. It does
-  not find one that was changed otherwise: with separators in between (the columns of `xxd`), reversed, in base32, compressed or
-  encrypted, nor one whose first characters are cut off. Where something stands before the rest of a value on its next line, as an
-  indent or the `+` of a diff, what a turn says can show that rest; a backup leaves such a diff or bundle out. A value under 16
-  characters is refused (400), as masking it would hide ordinary words.
+- **On its way in, a value is in more than one process.** In the devpod, the relay that fleetd starts (`devpod-link attach`) has it
+  as well as the program that keeps it (`devpod-link serve`); the relay clears its buffer after each write. On the devpod's machine,
+  docker's own programs (`docker exec`, the docker daemon, `containerd-shim`) copy it for a moment, and nothing here can clear their
+  memory. So that machine must write no core files either.
+- **Masking knows the usual ways to write a value**: as it is, URL-encoded, in base64 (also inside something longer) and in hex,
+  also broken over lines where each line goes on with the value at once, cut over two pieces of a stream, or cut off at its end.
+  It does not find one that was changed otherwise: with separators in between (the columns of `xxd`), reversed, in base32,
+  compressed or encrypted, written as UTF-16, nor one whose first characters are cut off. Where something stands before the rest
+  of a value on its next line, as an indent or the `+` of a diff, what a turn says can show that rest; a backup leaves such a diff
+  or bundle out. A value under 16 characters is refused (400), as masking it would hide ordinary words.
 - **Chats of one person are apart, but on one machine**: they share the devpod's memory, CPUs and disk, and each sees the names and
   arguments of the others' processes. So a value does not belong on a command line.
 - **Language servers are not shared between chats**, as each chat has files and a user of its own. One starts when a turn first

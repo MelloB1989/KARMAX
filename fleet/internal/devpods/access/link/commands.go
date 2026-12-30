@@ -144,9 +144,28 @@ func (c command) attach() error {
 	}
 	defer conn.Close()
 	over := make(chan error, 2)
-	go func() { _, err := io.Copy(conn, c.in); over <- err }()
-	go func() { _, err := io.Copy(c.out, conn); over <- err }()
+	go func() { over <- relay(conn, c.in) }()
+	go func() { over <- relay(c.out, conn) }()
 	return <-over
+}
+
+// relay is io.Copy with a buffer that is cleared after each write: attach runs
+// as long as the devpod does, and values go through it.
+func relay(w io.Writer, r io.Reader) error {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := r.Read(buf)
+		_, failed := w.Write(buf[:n])
+		clear(buf[:n])
+		switch {
+		case failed != nil:
+			return failed
+		case err == io.EOF:
+			return nil
+		case err != nil:
+			return err
+		}
+	}
 }
 
 func (c command) loginSet() error {

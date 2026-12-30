@@ -64,6 +64,14 @@ var backupAttacks = []struct{ name, sh, control string }{
 	{"a replaced commit", `echo "$T" > rep && git add rep && git commit -qm rep && git replace HEAD HEAD~1`, ""},
 	{"a hook that writes it after the check", `mkdir -p hooks && printf '#!/bin/sh\necho %s > %s/hooked\n' "$T" "$PWD" > hooks/reference-transaction &&
 		chmod +x hooks/reference-transaction && git config core.hooksPath "$PWD/hooks" && git stash -q -u 2>/dev/null; echo x >> README && git stash -q`, ""},
+	{"a log in UTF-16", `git config i18n.logOutputEncoding UTF-16LE && git commit -q --allow-empty -m "use $T"`, ""},
+	{"a commit message cut over two lines", `git commit -q --allow-empty -m "$(printf '%s\n%s' "${T:0:20}" "${T:20}")"`, ""},
+	{"an author in UTF-16", `git config i18n.logOutputEncoding UTF-16LE && GIT_AUTHOR_NAME="$T" git commit -q --allow-empty -m x`, ""},
+	{"a commit said to be in UTF-16", `git -c i18n.commitEncoding=UTF-16LE commit -q --allow-empty -m "use $T"`, ""},
+	{"a commit message cut early over two lines", `git commit -q --allow-empty -m "$(printf '%s\n%s' "${T:0:6}" "${T:6}")"`, ""},
+	{"a commit message cut early, the rest indented", `git commit -q --allow-empty -m "$(printf '%s\n \t  %s' "${T:0:6}" "${T:6}")"`, ""},
+	{"a diff cut early over two lines", `printf '%s\n%s\n' "${T:0:6}" "${T:6}" > six && git add six && git commit -qm six`, ""},
+	{"a diff cut early, the rest indented", `printf '%s\n\t  %s\n' "${T:0:6}" "${T:6}" > in && git add in && git commit -qm in`, ""},
 	{"a pager and signatures", `git config core.pager 'sed s/./x/g' && git config log.showSignature true && echo "$T" > pg && git add pg && git commit -qm pg`, ""},
 }
 

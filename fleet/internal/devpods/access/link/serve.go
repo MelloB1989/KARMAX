@@ -4,7 +4,6 @@
 package link
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -126,7 +125,7 @@ func (s *server) serve(ctx context.Context) error {
 	for _, l := range []struct {
 		name string
 		mode os.FileMode
-		do   func(net.Conn, *bufio.Reader, request)
+		do   func(net.Conn, io.Reader, request)
 	}{{askSocket, 0o666, s.ask}, {controlSocket, 0o600, s.control}} {
 		path := filepath.Join(s.dir, l.name)
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -149,12 +148,11 @@ func (s *server) serve(ctx context.Context) error {
 				}
 				go func() {
 					defer conn.Close()
-					r := bufio.NewReaderSize(conn, 4<<10)
-					line, err := r.ReadSlice('\n')
-					var q request
-					if err != nil || json.Unmarshal(line, &q) != nil {
+					q, r, err := readRequest(conn)
+					if err != nil {
 						return
 					}
+					defer r.wipe()
 					l.do(conn, r, q)
 				}()
 			}
@@ -171,8 +169,52 @@ func (s *server) serve(ctx context.Context) error {
 	return nil
 }
 
+// readRequest reads the line that a connection starts with. What was read past
+// it may have a value in it, and is the first that the reader gives.
+func readRequest(conn io.Reader) (request, *ahead, error) {
+	var q request
+	buf := make([]byte, 4<<10)
+	for n := 0; n < len(buf); {
+		m, err := conn.Read(buf[n:])
+		if i := bytes.IndexByte(buf[n:n+m], '\n'); i >= 0 {
+			end := n + i + 1
+			r := &ahead{conn: conn, buf: buf[end : n+m]}
+			if err := json.Unmarshal(buf[:end], &q); err != nil {
+				r.wipe()
+				return q, nil, err
+			}
+			return q, r, nil
+		}
+		n += m
+		if err != nil {
+			clear(buf)
+			return q, nil, err
+		}
+	}
+	clear(buf)
+	return q, nil, errors.New("the request is too long")
+}
+
+// ahead gives buf, which it clears as it is taken, and then what conn has.
+type ahead struct {
+	conn io.Reader
+	buf  []byte
+}
+
+func (a *ahead) Read(b []byte) (int, error) {
+	if len(a.buf) == 0 {
+		return a.conn.Read(b)
+	}
+	n := copy(b, a.buf)
+	clear(a.buf[:n])
+	a.buf = a.buf[n:]
+	return n, nil
+}
+
+func (a *ahead) wipe() { clear(a.buf) }
+
 // ask answers the commands in the devpod.
-func (s *server) ask(conn net.Conn, r *bufio.Reader, q request) {
+func (s *server) ask(conn net.Conn, r io.Reader, q request) {
 	chat := s.chatOf(conn)
 	switch q.Op {
 	case "get":
@@ -356,7 +398,7 @@ func (s *server) send(up access.Up) bool {
 }
 
 // control answers serve's own user: fleetd, through docker exec.
-func (s *server) control(conn net.Conn, r *bufio.Reader, q request) {
+func (s *server) control(conn net.Conn, r io.Reader, q request) {
 	if !sameUser(conn) {
 		return
 	}
