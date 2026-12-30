@@ -172,14 +172,16 @@ func TestOnlyTheOperatorsOwnAccountOpensATerminal(t *testing.T) {
 // Windows and other systems that do not say whose a connection is: absent
 // stays as before, true gives no local token.
 func TestASystemThatCannotTellKeepsTheOldWayOnlyWhenAbsent(t *testing.T) {
-	owner(t, 0, sockowner.ErrNoOwner)
-	for _, c := range []struct {
-		set *bool
-		ok  bool
-	}{{nil, true}, {termOn(), false}, {termOff(), false}} {
-		_, api, _ := termSetup(t, c.set)
-		if rec := local(api, "DELETE", "/v1/desk/sh", "full", ""); refusedTerm(rec) == c.ok {
-			t.Errorf("set %v: %d %s", c.set, rec.Code, rec.Body)
+	for _, why := range []error{sockowner.ErrNoOwner, sockowner.ErrNotYet} { // ErrNotYet: WSL1 lists no connection
+		owner(t, 0, why)
+		for _, c := range []struct {
+			set *bool
+			ok  bool
+		}{{nil, true}, {termOn(), false}, {termOff(), false}} {
+			_, api, _ := termSetup(t, c.set)
+			if rec := local(api, "DELETE", "/v1/desk/sh", "full", ""); refusedTerm(rec) == c.ok {
+				t.Errorf("%v, set %v: %d %s", why, c.set, rec.Code, rec.Body)
+			}
 		}
 	}
 }

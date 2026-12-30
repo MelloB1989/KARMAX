@@ -116,7 +116,7 @@ func mayTerminal(r *http.Request, ops Ops) error {
 		case c.StableID == "":
 			return forbidden{errors.New("Tailscale does not name this device")}
 		case c.Via == wayLAN && (set == nil || !*set):
-			return forbidden{errors.New("terminals over the local network are off (fleet.yaml desk.terminals: true opens them)")}
+			return overTailscale{errors.New("terminals over the local network are off (fleet.yaml desk.terminals: true opens them); ask over Tailscale")}
 		}
 		return nil
 	}
@@ -132,8 +132,8 @@ func mayTerminal(r *http.Request, ops Ops) error {
 	switch err := localProof(r); {
 	case err == nil:
 		return nil
-	case errors.Is(err, sockowner.ErrNoOwner) && set == nil:
-		return nil // as before: this system does not say whose a connection is
+	case (errors.Is(err, sockowner.ErrNoOwner) || errors.Is(err, sockowner.ErrNotYet)) && set == nil:
+		return nil // as before: this system does not say whose a connection is (WSL1 lists none)
 	default:
 		return forbidden{err}
 	}
@@ -161,7 +161,7 @@ func localProof(r *http.Request) error {
 	}
 	uid, err := ownerOfConn(ta.AddrPort(), remote)
 	switch {
-	case errors.Is(err, sockowner.ErrNoOwner):
+	case errors.Is(err, sockowner.ErrNoOwner), errors.Is(err, sockowner.ErrNotYet):
 		return fmt.Errorf("this system does not say whose the connection is: %w", err)
 	case err != nil:
 		return fmt.Errorf("cannot tell whose the connection is: %v", err)
@@ -212,7 +212,7 @@ func gateSession(r *http.Request, ops Ops, d DeskOps, name string) error {
 		return nil
 	}
 	if err := mayTerminal(r, ops); err != nil {
-		if err == errNoTerminals {
+		if err == errNoTerminals || isOverTailscale(err) {
 			return err
 		}
 		return notFound{fmt.Errorf("no session %q", name)}
@@ -220,14 +220,29 @@ func gateSession(r *http.Request, ops Ops, d DeskOps, name string) error {
 	return nil
 }
 
-// visibleSessions is l without the terminals that r may not see.
-func visibleSessions(r *http.Request, ops Ops, l fleetapi.DeskList) fleetapi.DeskList {
-	if !slices.ContainsFunc(l.Sessions, isTerminal) || mayTerminal(r, ops) == nil {
-		return l
+// visibleSessions is l without the terminals that r may not see. A list
+// that lacks them only because it was asked over the local network is
+// refused with overTailscale instead: over Tailscale it is whole.
+func visibleSessions(r *http.Request, ops Ops, l fleetapi.DeskList) (fleetapi.DeskList, error) {
+	if !slices.ContainsFunc(l.Sessions, isTerminal) {
+		return l, nil
+	}
+	switch err := mayTerminal(r, ops); {
+	case err == nil:
+		return l, nil
+	case isOverTailscale(err):
+		return fleetapi.DeskList{}, err
 	}
 	l.Sessions = slices.DeleteFunc(slices.Clone(l.Sessions), isTerminal)
-	return l
+	return l, nil
 }
+
+// overTailscale is a refusal of the local network that Tailscale would not
+// give: the answer is 403 with "use": "tailscale" (fleetapi.UseTailscale),
+// and nothing was done, so a client sends the same request over Tailscale.
+type overTailscale struct{ error }
+
+func isOverTailscale(err error) bool { var o overTailscale; return errors.As(err, &o) }
 
 // held takes one of a device's open terminals; release gives it back.
 func (t *terminals) held(device string) (release func(), err error) {

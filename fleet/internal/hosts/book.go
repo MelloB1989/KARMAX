@@ -85,12 +85,13 @@ type bookFile struct {
 type Book struct {
 	dir string
 
-	mu       sync.Mutex
-	ways     map[string]*http.Transport // by host ID: its connections through ssh
-	from     string                     // the session that its clients write as
-	seen     tailscaleSeen
-	lans     map[string]*lanPath  // by host ID: its local way
-	lanAsked map[string]time.Time // by host ID: when its local network was last asked for
+	mu         sync.Mutex
+	ways       map[string]*http.Transport // by host ID: its connections through ssh
+	from       string                     // the session that its clients write as
+	seen       tailscaleSeen
+	lans       map[string]*lanPath  // by host ID: its local way
+	lanAsked   map[string]time.Time // by host ID: when its local network was last asked for
+	lanRegiven map[string]time.Time // by host ID: when a key it forgot was last given again
 }
 
 const (
@@ -437,6 +438,9 @@ func (b *Book) Remove(id string) error {
 		return b.drop(f, h)
 	})
 	b.closeWay(id)
+	if err == nil {
+		b.dropLANKey(id)
+	}
 	return err
 }
 

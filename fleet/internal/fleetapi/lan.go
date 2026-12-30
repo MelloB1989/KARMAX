@@ -35,3 +35,15 @@ type LANKey struct {
 type LANKeyGiven struct {
 	Key string `json:"key"`
 }
+
+// Refusal is an error answer that says what a client may do about it.
+type Refusal struct {
+	Error string `json:"error"`
+	// Use is UseTailscale on a 403 of the local network that Tailscale would
+	// not give (a terminal while desk.terminals is not true): nothing was
+	// done, so the same request goes again over Tailscale.
+	Use string `json:"use,omitempty"`
+}
+
+// UseTailscale is Refusal.Use: ask the same over Tailscale.
+const UseTailscale = "tailscale"

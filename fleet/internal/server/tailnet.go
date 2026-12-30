@@ -336,8 +336,21 @@ func Tailnet(api http.Handler, who WhoIs, devices Devices, cfg *config.Tailnet, 
 			writeErr(w, http.StatusForbidden, fmt.Errorf("%s is a tagged device: the fleet takes requests from people, not machines", wh.Node))
 			return
 		}
-		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), whoKey{}, wh)))
+		ctx := context.WithValue(r.Context(), whoKey{}, wh)
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(ctx, selfKey{}, self)))
 	}))
+}
+
+// selfKey is the request's host: fleetd's machine on the tailnet.
+type selfKey struct{}
+
+// selfID is fleetd's machine's Tailscale device id, "" when unknown.
+func selfID(r *http.Request) string {
+	h, _ := r.Context().Value(selfKey{}).(*host)
+	if h == nil {
+		return ""
+	}
+	return h.peer(r.Context()).ID
 }
 
 type whoKey struct{}

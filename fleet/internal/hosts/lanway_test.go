@@ -23,12 +23,13 @@ import (
 // lanBox is a host's local listener on loopback: TLS 1.3 with its own key,
 // taking only the device keys it knows.
 type lanBox struct {
-	addr  string
-	keyID string
-	known sync.Map // device KeyIDs
-	open  atomic.Bool
-	mu    sync.Mutex
-	reqs  []*http.Request
+	device string // the Tailscale device id it names itself by (GET /v1/about)
+	addr   string
+	keyID  string
+	known  sync.Map // device KeyIDs
+	open   atomic.Bool
+	mu     sync.Mutex
+	reqs   []*http.Request
 }
 
 // served is how many requests came, besides the checks of a pick or a probe.
@@ -37,7 +38,7 @@ func (l *lanBox) served() int {
 	defer l.mu.Unlock()
 	n := 0
 	for _, r := range l.reqs {
-		if r.URL.Path != "/v1/whoami" && r.URL.Path != "/v1" {
+		if r.URL.Path != "/v1/whoami" && r.URL.Path != "/v1" && r.URL.Path != fleetapi.PathAbout {
 			n++
 		}
 	}
@@ -67,7 +68,7 @@ func newLANBox(t *testing.T, h http.HandlerFunc) *lanBox {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &lanBox{}
+	l := &lanBox{device: "n1"}
 	l.open.Store(true)
 	if l.keyID, err = lan.KeyID(&key.PublicKey); err != nil {
 		t.Fatal(err)
@@ -83,10 +84,15 @@ func newLANBox(t *testing.T, h http.HandlerFunc) *lanBox {
 	known := func(id string) bool { _, ok := l.known.Load(id); return ok && l.open.Load() }
 	ln := lan.NewListener(inner, lan.ServerTLS(cert, known), lan.Limits{})
 	l.addr = ln.Addr().String()
+	lanTestAddr(t, l.addr)
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		l.mu.Lock()
 		l.reqs = append(l.reqs, r.Clone(r.Context()))
 		l.mu.Unlock()
+		if r.URL.Path == fleetapi.PathAbout { // which host this is, as the pick asks
+			_ = json.NewEncoder(w).Encode(fleetapi.About{Version: "1", Device: l.device})
+			return
+		}
 		if h != nil {
 			h(w, r)
 			return
@@ -199,7 +205,7 @@ func TestLANIsPreferredAndItsKeyIsKeptBesideTheHosts(t *testing.T) {
 	fixedNet(t, &network)
 	l := newLANBox(t, nil)
 	lt := newLANTailnet(t, func() string { return l.keyID }, func() []string { return []string{l.addr} }, l)
-	fi, err := os.Stat(filepath.Join(lt.b.dir, lan.KeyFile))
+	fi, err := os.Stat(filepath.Join(lt.b.lanKeyDir(lt.id), lan.KeyFile))
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("key file: %v %v", fi, err)
 	}
@@ -383,4 +389,19 @@ func TestLANOffTakesTheKeyOut(t *testing.T) {
 	if h, _ := lt.b.saved(lt.id); !h.LAN.Off {
 		t.Fatal("turned on again by itself")
 	}
+}
+
+// lanTestAddrs are loopback addresses that the tests' hosts listen on, which
+// a pick may dial as if they were private ones.
+var lanTestAddrs sync.Map
+
+// lanTestAddr lets a pick dial addr, a test's host on loopback.
+func lanTestAddr(t *testing.T, addr string) {
+	t.Helper()
+	lanTestAddrs.Store(addr, true)
+	t.Cleanup(func() { lanTestAddrs.Delete(addr) })
+}
+
+func init() {
+	lanAddrOK = func(a string) bool { _, ok := lanTestAddrs.Load(a); return ok || privateV4(a) }
 }

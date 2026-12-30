@@ -25,6 +25,7 @@ import (
 	"github.com/MelloB1989/karmax/fleet/internal/config"
 	"github.com/MelloB1989/karmax/fleet/internal/fleetapi"
 	"github.com/MelloB1989/karmax/fleet/internal/lan"
+	"github.com/MelloB1989/karmax/fleet/internal/tailnet"
 )
 
 // lanRig is fleetd with the local network on 127.0.0.1, and the tailnet beside it.
@@ -80,7 +81,8 @@ func newLANRig(t *testing.T, terminals *bool) *lanRig {
 	g.devices = tagDevices(t)
 	cfg := &config.Tailnet{Listen: "100.64.0.1:7878", GuestOpen: 2, Dist: t.TempDir()}
 	g.tn = Tailnet(api, tailnetWho, g.devices, cfg)
-	srv := &http.Server{Handler: g.ln.Handler(counted, g.devices, cfg), ReadHeaderTimeout: 5 * time.Second}
+	self := WithHost(func(context.Context) (tailnet.Peer, error) { return tailnet.Peer{ID: "nSELF"}, nil })
+	srv := &http.Server{Handler: g.ln.Handler(counted, g.devices, cfg, self), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(g.ln.Listener(elsewhere{inner})) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return g
@@ -314,12 +316,27 @@ func TestATerminalOverTheLocalNetworkNeedsTrue(t *testing.T) {
 		if code := g.give(opIP, b64); code != 200 {
 			t.Fatal(code)
 		}
-		code, body, err := g.do(g.client(k, g.ln.keyID), "DELETE", "/v1/desk/sh", "")
-		if err != nil || (code == 200) != c.ok {
-			t.Errorf("terminals %v: %d %s %v", c.set, code, body, err)
+		// Absent: Tailscale would take it, so the refusal says to ask there; false: no way would.
+		useTS := c.set == nil
+		for _, r := range []struct{ m, p, body string }{
+			{"DELETE", "/v1/desk/sh", ""}, {"POST", "/v1/desk", `{"dir":"/home/op/code","command":"bash"}`},
+			{"PATCH", "/v1/desk/sh", `{"label":"x"}`}, {"POST", "/v1/desk/sh/tell", `{"from":"mira","text":"ls"}`},
+			{"POST", "/v1/desk/paste?session=sh&file=a.txt", "A"}, {"GET", "/v1/desk?lines=5", ""}, {"GET", "/v1/term/desk:sh?mode=type", ""},
+		} {
+			code, body, err := g.do(g.client(k, g.ln.keyID), r.m, r.p, r.body)
+			passed := code < 300 || code == 404 && strings.Contains(body, "no agent") // the fake desk has no tmux behind it
+			if r.m == "GET" && r.p == "/v1/desk?lines=5" && code == 200 {
+				passed = strings.Contains(body, `"sh"`) // a list without the terminal: refused for it
+				if !c.ok && !useTS && !passed {
+					continue // false: the list leaves it out on every way
+				}
+			}
+			if err != nil || passed != c.ok || !c.ok && (code == 403 && strings.Contains(body, `"use":"tailscale"`)) != useTS {
+				t.Errorf("terminals %v: %s %s: %d %s %v", c.set, r.m, r.p, code, body, err)
+			}
 		}
 		_, about, _ := g.do(g.client(k, g.ln.keyID), "GET", fleetapi.PathAbout, "")
-		if strings.Contains(about, `"terminals":1`) != c.ok || strings.Contains(about, `"lan"`) {
+		if strings.Contains(about, `"terminals":1`) != c.ok || strings.Contains(about, `"lan"`) || !strings.Contains(about, `"device":"nSELF"`) {
 			t.Errorf("about over the local network, %v: %s", c.set, about)
 		}
 	}

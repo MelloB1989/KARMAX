@@ -114,7 +114,7 @@ func deskRoutes(route func(string, func(http.ResponseWriter, *http.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		return visibleSessions(r, ops, l), nil // a caller without the right does not see a terminal at all
+		return visibleSessions(r, ops, l) // a caller without the right does not see a terminal at all
 	})
 	handle("POST "+fleetapi.PathDesk, func(r *http.Request) (any, error) {
 		var in fleetapi.DeskCreate

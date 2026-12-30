@@ -44,6 +44,38 @@ Over the local network fleetd refuses `/v1/lan*`, changes of access, the install
 downloads of builds. Terminals go over it only with `desk.terminals: true`
 ([FLEET-DESK-TERMINALS.md](FLEET-DESK-TERMINALS.md)).
 
+Over the local network `GET /v1/about` also has `"device"`: fleetd's own Tailscale device id, so
+that a client takes an address only when the host there is the saved host as Tailscale names it.
+
+### A refusal that Tailscale would not give
+
+Where the local way is refused but Tailscale would take the same request (a terminal while
+`desk.terminals` is absent), the answer is `403` with a field that a client reads:
+
+```json
+{"error": "terminals over the local network are off (fleet.yaml desk.terminals: true opens them); ask over Tailscale", "use": "tailscale"}
+```
+
+Nothing was done. The client sends the same request once more over Tailscale, a `POST` and a body
+too. The answer comes before the body is read (`Expect: 100-continue`), so even a paste can go
+again. A `403` without `"use": "tailscale"` is the host's last word.
+
+## fleetctl
+
+- fleetctl has **one device key per saved host** (`lan-keys/<host>/lan-key.pem`, 0600, beside the
+  saved hosts). A host knows only its own key. If one saved host names another's address and key,
+  the other host does not know the key it is shown and breaks off the handshake. fleetctl also does not
+  save a host key that another saved host already holds. It takes an address only when the host
+  there names itself (`GET /v1/about` `device`) as Tailscale named the saved host.
+- It dials only private IPv4 addresses (10/8, 172.16/12, 192.168/16), whatever the host names: no
+  loopback, link-local, multicast or public address.
+- An address that goes silent is dropped after 10 seconds without an answer (a long poll's wait
+  besides), and the next request picks again. A read then goes over Tailscale. A write that may have
+  arrived fails and is not sent again. Each write to the connection must go within 15 seconds, so a
+  paste to a silent address ends then. TCP keep-alive is 15 seconds.
+- A key the host has forgotten (it proves its key and refuses this one) is given in again at
+  the next contact over Tailscale, at most once in 10 minutes.
+
 ## The listener
 
 TLS 1.3 only, a client certificate is required, and its key must be given in: anything else breaks
@@ -56,4 +88,9 @@ certificate names the host.
 ## Limits
 
 - A process under fleetd's own account can read fleetd's key file.
+- A device shared in, tagged or taken away is cut on the local network within 30 seconds, the
+  most that fleetd waits before it asks Tailscale again (the spec allows it). Until then it may
+  start a session.
+- An older fleetctl rewrites the saved hosts without the `lan` record. After that, `fleetctl hosts
+  lan <host> off` is forgotten, and the next contact gives the key in again.
 - A host without Tailscale has no trusted first exchange yet (pairing by QR code is a later step).

@@ -17,7 +17,7 @@ desk:
 
 | `desk.terminals` | Tailscale (admin device) | The host itself (operator's token) | Local network (C3) |
 |---|---|---|---|
-| absent | yes | yes, with the proof of the account | no |
+| absent | yes | yes, with the proof of the account | no: `403` with `"use": "tailscale"`, so the client asks over Tailscale ([FLEET-LAN.md](FLEET-LAN.md)) |
 | `false` | no | no | no |
 | `true` | yes | yes, with the proof of the account | yes, by the device's own key |
 
@@ -38,7 +38,8 @@ The gate lets through:
 - on the host itself, on the `api` listener: the full token (the operator's or the orchestrator's)
   only when the system says that the other end of the connection belongs to fleetd's own account or
   root (`internal/sockowner`, the proof that fleetctl asks before it sends a token, turned round).
-  Where the system cannot say (Windows), `absent` stays as before and `true` or `false` refuse.
+  Where the system cannot say (Windows, or WSL1, which lists no connection), `absent` stays as
+  before and `true` or `false` refuse.
 
 Lead tokens, agent and sandbox keys, the console, guests and people in groups are refused; no entry of
 customize.yaml can give this right. A request from a web page (`Origin`, or `Sec-Fetch-Site` other

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -12,13 +13,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,7 +56,37 @@ var (
 	lanRenew = 10 * time.Minute
 	// lanIfaces is this machine's interface addresses (tests replace it).
 	lanIfaces = net.InterfaceAddrs
+	// lanHeaders is how long the host has to answer a request once it is sent
+	// (and a long poll its wait besides): then the address is dropped, a read
+	// goes over Tailscale, and a write that may have arrived fails.
+	lanHeaders = knob(10 * time.Second)
+	// lanStall is how long one write to the local address may take.
+	lanStall = knob(15 * time.Second)
+	// lanKeepAlive is the TCP keep-alive of the local connections.
+	lanKeepAlive = 15 * time.Second
+	// lanContinue is how long a request with a body waits for the host's go
+	// before it sends the body anyway.
+	lanContinue = knob(2 * time.Second)
+	// lanRegive is how often a key that the host forgot is given in again.
+	lanRegive = 10 * time.Minute
+	// lanAddrOK says that an address the host names may be dialled: a private
+	// IPv4 address, as fleetd listens on no other (tests add theirs).
+	lanAddrOK = privateV4
 )
+
+// lanKnob is a duration that tests change while connections of an earlier test may still read it.
+type lanKnob struct{ v atomic.Int64 }
+
+func knob(d time.Duration) *lanKnob { k := &lanKnob{}; k.v.Store(int64(d)); return k }
+
+func (k *lanKnob) get() time.Duration  { return time.Duration(k.v.Load()) }
+func (k *lanKnob) set(d time.Duration) { k.v.Store(int64(d)) }
+
+// privateV4 is an address of 10/8, 172.16/12 or 192.168/16 with a port.
+func privateV4(a string) bool {
+	ap, err := netip.ParseAddrPort(a)
+	return err == nil && ap.Port() != 0 && ap.Addr().Is4() && ap.Addr().IsPrivate()
+}
 
 // lanRecord is what a saved host keeps of its local network.
 type lanRecord struct {
@@ -62,6 +96,8 @@ type lanRecord struct {
 	Given string `json:"given,omitempty"`
 	// Off: the person turned the local way off for this host.
 	Off bool `json:"off,omitempty"`
+	// device is the saved host's Tailscale device id, for a pick to check.
+	device string
 }
 
 // usable: there is a key and an address to try.
@@ -69,13 +105,32 @@ func (l *lanRecord) usable() bool {
 	return l != nil && !l.Off && l.Key != "" && len(l.Addrs) > 0
 }
 
-// lanKey is this machine's local network key, kept beside the saved hosts.
-func (b *Book) lanKey() (*ecdsa.PrivateKey, error) {
-	if err := os.MkdirAll(b.dir, 0o755); err != nil {
+// lanKeyDir is the folder of the key that this machine shows to the saved
+// host id, beside the saved hosts: one key per host, so that a host knows only
+// its own, and a host that names another's address and key gets a handshake
+// that the other breaks off.
+func (b *Book) lanKeyDir(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return filepath.Join(b.dir, lanKeysDir, hex.EncodeToString(sum[:8]))
+}
+
+// lanKeysDir holds a folder per saved host, each with its lan-key.pem.
+const lanKeysDir = "lan-keys"
+
+// lanKey is this machine's local network key for the saved host id.
+func (b *Book) lanKey(id string) (*ecdsa.PrivateKey, error) {
+	dir := b.lanKeyDir(id)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return nil, err
 	}
-	return lan.LoadKey(b.dir)
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	return lan.LoadKey(dir)
 }
+
+// dropLANKey removes the key of a host that is no longer saved.
+func (b *Book) dropLANKey(id string) { _ = os.RemoveAll(b.lanKeyDir(id)) }
 
 // lanFor is h's local way, shared by every Conn to h; nil for a host off the tailnets.
 func (b *Book) lanFor(h *record) *lanPath {
@@ -142,14 +197,14 @@ func (p *lanPath) choose(ctx context.Context) (string, *http.Transport) {
 		p.drop("")
 		return "", nil
 	}
-	key, err := p.b.lanKey()
-	if err != nil {
-		return "", nil
+	key, err := p.b.lanKey(p.id)
+	if err != nil || h.Device == "" {
+		return "", nil // no key, or no word of Tailscale's to check the host's own against
 	}
-	rec := lanRecord{Key: h.LAN.Key, Addrs: slices.Clone(h.LAN.Addrs)}
+	rec := lanRecord{Key: h.LAN.Key, Addrs: slices.Clone(h.LAN.Addrs), device: h.Device}
 	now := netNow()
 	p.mu.Lock()
-	same := p.rec.Key == rec.Key && slices.Equal(p.rec.Addrs, rec.Addrs) && p.key != nil && p.key.Equal(key) && p.net == now
+	same := p.rec.Key == rec.Key && p.rec.device == rec.device && slices.Equal(p.rec.Addrs, rec.Addrs) && p.key != nil && p.key.Equal(key) && p.net == now
 	switch {
 	case same && !p.picked.IsZero() && p.at != "":
 		at, tr := p.at, p.tr
@@ -166,7 +221,10 @@ func (p *lanPath) choose(ctx context.Context) (string, *http.Transport) {
 	p.mu.Unlock()
 	pctx, cancel := context.WithTimeout(ctx, lanPickWait)
 	defer cancel()
-	at, tr := pick(pctx, rec, key)
+	at, tr, forgot := pick(pctx, rec, key)
+	if forgot {
+		p.b.lanForgotten(p.id)
+	}
 	if ctx.Err() != nil {
 		if tr != nil {
 			tr.CloseIdleConnections()
@@ -179,7 +237,10 @@ func (p *lanPath) choose(ctx context.Context) (string, *http.Transport) {
 func (p *lanPath) pickAgain(rec lanRecord, key *ecdsa.PrivateKey, network string) {
 	ctx, cancel := context.WithTimeout(context.Background(), lanPickWait)
 	defer cancel()
-	at, tr := pick(ctx, rec, key)
+	at, tr, forgot := pick(ctx, rec, key)
+	if forgot {
+		p.b.lanForgotten(p.id)
+	}
 	p.set(rec, key, network, at, tr)
 }
 
@@ -213,12 +274,13 @@ func (p *lanPath) drop(at string) {
 }
 
 // pick tries every address at once; the first where the host proves rec.Key
-// and answers wins, with its connections. A certificate with another key
-// ends the handshake before anything is sent. The host refuses a device key it
-// does not know only after the client's side of the TLS 1.3 handshake is done,
-// so a request without credentials (GET /v1/whoami) shows that it took this one:
-// any HTTP answer does.
-func pick(ctx context.Context, rec lanRecord, key *ecdsa.PrivateKey) (string, *http.Transport) {
+// and names itself as Tailscale does (GET /v1/about's device, rec.device)
+// wins, with its connections. A certificate with another key ends the
+// handshake before anything is sent. The host refuses a device key it does
+// not know only after the client's side of the TLS 1.3 handshake is done, so
+// that answer shows that it took this one. forgot: an address proved the host's
+// key and then refused this machine's (the host has forgotten it).
+func pick(ctx context.Context, rec lanRecord, key *ecdsa.PrivateKey) (at string, tr *http.Transport, forgot bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type win struct {
@@ -226,21 +288,35 @@ func pick(ctx context.Context, rec lanRecord, key *ecdsa.PrivateKey) (string, *h
 		tr *http.Transport
 	}
 	won := make(chan win, len(rec.Addrs))
+	var refusedKey atomic.Bool
 	var wg sync.WaitGroup
 	for _, a := range rec.Addrs {
+		if !lanAddrOK(a) {
+			continue
+		}
 		wg.Go(func() {
 			tr := lanTransport(key, rec.Key)
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+a+"/v1/whoami", nil)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+a+fleetapi.PathAbout, nil)
 			if err != nil {
 				return
 			}
 			resp, err := tr.RoundTrip(req)
 			if err != nil {
+				if strings.Contains(err.Error(), "remote error: tls:") { // our side checked the host's key; it refused ours
+					refusedKey.Store(true)
+				}
 				tr.CloseIdleConnections()
 				return
 			}
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxSmall))
+			var about struct {
+				Device string `json:"device"`
+			}
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxSmall))
 			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &about) != nil || about.Device == "" || about.Device != rec.device {
+				tr.CloseIdleConnections() // not the saved host as Tailscale names it
+				return
+			}
 			won <- win{a, tr}
 		})
 	}
@@ -261,7 +337,7 @@ func pick(ctx context.Context, rec lanRecord, key *ecdsa.PrivateKey) (string, *h
 			}
 		}
 	}()
-	return first.at, first.tr
+	return first.at, first.tr, first.at == "" && refusedKey.Load()
 }
 
 // dialLAN is a TLS connection to addr that proved hostKey.
@@ -270,16 +346,25 @@ func dialLAN(ctx context.Context, addr string, key *ecdsa.PrivateKey, hostKey st
 	if err != nil {
 		return nil, err
 	}
-	raw, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", addr)
+	raw, err := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: lanKeepAlive}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	c := tls.Client(raw, conf)
+	c := tls.Client(stallConn{raw}, conf)
 	if err := c.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
 		return nil, err
 	}
 	return c, nil
+}
+
+// stallConn is a connection whose each write must go within lanStall: a
+// local address that went silent ends a paste there, not minutes later.
+type stallConn struct{ net.Conn }
+
+func (s stallConn) Write(p []byte) (int, error) {
+	_ = s.SetWriteDeadline(time.Now().Add(lanStall.get()))
+	return s.Conn.Write(p)
 }
 
 // lanTransport is the connections of the local way: TLS that proves hostKey
@@ -291,6 +376,7 @@ func lanTransport(key *ecdsa.PrivateKey, hostKey string) *http.Transport {
 			return dialLAN(ctx, addr, key, hostKey)
 		},
 		MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10,
+		ExpectContinueTimeout: lanContinue.get(), // a refusal comes before the body is sent, so the body can go over Tailscale
 	}
 }
 
@@ -327,8 +413,18 @@ func (w *lanWay) RoundTrip(req *http.Request) (*http.Response, error) {
 	if at == "" || tr == nil {
 		return w.tailscale.RoundTrip(req)
 	}
-	var wrote atomic.Bool
-	ctx := httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{WroteHeaders: func() { wrote.Store(true) }})
+	// The host has lanHeaders to answer once the request is out: an address
+	// that went silent is dropped then, not after the caller's whole timeout.
+	ctx, cancel := context.WithCancelCause(req.Context())
+	var wrote, late atomic.Bool
+	var timer atomic.Pointer[time.Timer]
+	wait := lanHeaders.get() + time.Duration(waitParam(req))*time.Second
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteHeaders: func() { wrote.Store(true) },
+		WroteRequest: func(httptrace.WroteRequestInfo) {
+			timer.Store(time.AfterFunc(wait, func() { late.Store(true); cancel(errLANSilent) }))
+		},
+	})
 	out := req.Clone(ctx)
 	u := *req.URL
 	u.Scheme, u.Host, u.User = "https", at, nil
@@ -336,35 +432,133 @@ func (w *lanWay) RoundTrip(req *http.Request) (*http.Response, error) {
 	for _, h := range []string{"Authorization", "Proxy-Authorization", "Cookie", identity.Header} {
 		out.Header.Del(h)
 	}
+	var body *countedBody
+	if req.Body != nil && req.Body != http.NoBody {
+		body = &countedBody{r: req.Body}
+		out.Body = body
+		out.Header.Set("Expect", "100-continue") // a refusal comes before the body goes
+	}
+	stop := func() {
+		if t := timer.Load(); t != nil {
+			t.Stop()
+		}
+	}
 	resp, err := tr.RoundTrip(out)
 	if err != nil {
+		stop()
+		cancel(nil)
 		if req.Context().Err() != nil {
 			return nil, err
 		}
 		w.p.drop(at) // the next request picks anew
+		if late.Load() {
+			err = errLANSilent
+		}
 		read := req.Method == http.MethodGet || req.Method == http.MethodHead
 		if wrote.Load() && !read {
+			if body != nil {
+				_ = body.r.Close()
+			}
 			return nil, fmt.Errorf("the local network failed half way through the request, which is not sent again: %w", err)
 		}
-		again := req.Clone(req.Context())
-		if req.Body != nil && req.Body != http.NoBody {
-			if req.GetBody == nil {
-				return nil, fmt.Errorf("the local network failed, and the request cannot be sent again: %w", err)
-			}
-			body, gerr := req.GetBody()
-			if gerr != nil {
-				return nil, gerr
-			}
-			again.Body = body
-		}
-		return w.tailscale.RoundTrip(again)
+		return w.again(req, body, err)
+	}
+	stop()
+	if resp.StatusCode == http.StatusForbidden && overTailscale(resp) {
+		cancel(nil)
+		return w.again(req, body, errors.New("the host does this over Tailscale only"))
+	}
+	if body != nil {
+		_ = body.r.Close()
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Header.Get("Location") != "" {
 		_ = resp.Body.Close()
+		cancel(nil)
 		return nil, errors.New("it answered with a redirect over the local network, which is not followed")
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols { // a websocket's body is its connection, kept as it is
+		resp.Body = &lanBody{ReadCloser: resp.Body, end: func() { cancel(nil) }}
 	}
 	resp.Request = req
 	return resp, nil
+}
+
+// errLANSilent: the local address took the request and said nothing in time.
+var errLANSilent = errors.New("the host's local address did not answer in time")
+
+// again sends req over Tailscale after the local way did not take it: with
+// its body anew (GetBody), or the one it had when the local way read none of it.
+func (w *lanWay) again(req *http.Request, body *countedBody, why error) (*http.Response, error) {
+	again := req.Clone(req.Context())
+	if body != nil {
+		switch {
+		case req.GetBody != nil:
+			b, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			again.Body = b
+		case body.n.Load() == 0:
+			again.Body = body.r
+		default:
+			return nil, fmt.Errorf("the local network did not take the request, and it cannot be sent again: %w", why)
+		}
+	}
+	return w.tailscale.RoundTrip(again)
+}
+
+// overTailscale reads a 403 of the local way: true when the host says the same
+// request goes over Tailscale (fleetapi.Refusal.Use), nothing having been done.
+// resp's body is closed then; else put back as it was.
+func overTailscale(resp *http.Response) bool {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSmall))
+	var r fleetapi.Refusal
+	if err == nil && json.Unmarshal(raw, &r) == nil && r.Use == fleetapi.UseTailscale {
+		_ = resp.Body.Close()
+		return true
+	}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(raw), resp.Body), resp.Body}
+	return false
+}
+
+// waitParam is a long poll's wait=<seconds>, 0 when none.
+func waitParam(req *http.Request) int {
+	n, err := strconv.Atoi(req.URL.Query().Get("wait"))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return min(n, 300)
+}
+
+// countedBody is a request's body that says how much of it was read, and
+// that the local way does not close: Tailscale may still send it.
+type countedBody struct {
+	r io.ReadCloser
+	n atomic.Int64
+}
+
+func (c *countedBody) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+func (c *countedBody) Close() error { return nil }
+
+// lanBody calls end once its reader is closed.
+type lanBody struct {
+	io.ReadCloser
+	end  func()
+	once sync.Once
+}
+
+func (e *lanBody) Close() error {
+	err := e.ReadCloser.Close()
+	e.once.Do(e.end)
+	return err
 }
 
 // CloseIdleConnections closes both ways' idle connections.
@@ -434,7 +628,7 @@ func (b *Book) lanContact(ctx context.Context, c *Conn, force bool) error {
 			return nil
 		})
 	}
-	key, err := b.lanKey()
+	key, err := b.lanKey(c.id)
 	if err != nil {
 		return err
 	}
@@ -481,6 +675,29 @@ func (b *Book) lanContact(ctx context.Context, c *Conn, force bool) error {
 	})
 }
 
+// lanForgotten: the host proved its key and refused this machine's, so it
+// has forgotten it. It is given in again at the next contact over Tailscale,
+// at most once in lanRegive.
+func (b *Book) lanForgotten(id string) {
+	b.mu.Lock()
+	if b.lanRegiven == nil {
+		b.lanRegiven = map[string]time.Time{}
+	}
+	if time.Since(b.lanRegiven[id]) < lanRegive {
+		b.mu.Unlock()
+		return
+	}
+	b.lanRegiven[id] = time.Now()
+	delete(b.lanAsked, id) // the next contact asks at once
+	b.mu.Unlock()
+	_ = b.setLAN(id, func(l *lanRecord) *lanRecord {
+		if l != nil {
+			l.Given = ""
+		}
+		return l
+	})
+}
+
 // soundLAN is info's addresses, when it is an answer this fleetctl knows.
 func soundLAN(info fleetapi.LANInfo) ([]string, error) {
 	if info.Version != fleetapi.LANVersion {
@@ -492,8 +709,8 @@ func soundLAN(info fleetapi.LANInfo) ([]string, error) {
 	var addrs []string
 	for _, a := range info.Addrs {
 		ap, err := netip.ParseAddrPort(a)
-		if err != nil || ap.Port() == 0 || !ap.Addr().IsValid() || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
-			continue // only an address: a name would be another's word for where it is
+		if err != nil || !lanAddrOK(a) {
+			continue // only a private IPv4 address, as fleetd listens on: no name, loopback, link-local, multicast or public one
 		}
 		if len(addrs) < 16 && !slices.Contains(addrs, ap.String()) {
 			addrs = append(addrs, ap.String())
@@ -515,7 +732,15 @@ func (b *Book) setLAN(id string, do func(l *lanRecord) *lanRecord) error {
 			c.Addrs = slices.Clone(c.Addrs)
 			was = &c
 		}
-		h.LAN = do(was)
+		now := do(was)
+		if now != nil && now.Key != "" {
+			for i := range f.Hosts {
+				if o := &f.Hosts[i]; o.ID != id && o.LAN != nil && strings.EqualFold(o.LAN.Key, now.Key) {
+					return fmt.Errorf("%s names the local key of %s as its own: its local way is not used", h.Name, o.Name)
+				}
+			}
+		}
+		h.LAN = now
 		return nil
 	})
 }

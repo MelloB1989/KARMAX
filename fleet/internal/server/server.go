@@ -327,6 +327,13 @@ func answer(w http.ResponseWriter, v any, err error) {
 		if _, big := err.(tooLarge); big || errors.Is(err, filexfer.ErrTooLarge) {
 			code = http.StatusRequestEntityTooLarge
 		}
+		var ot overTailscale
+		if errors.As(err, &ot) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(fleetapi.Refusal{Error: err.Error(), Use: fleetapi.UseTailscale})
+			return
+		}
 		if rc, ok := err.(requestConflict); ok {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
