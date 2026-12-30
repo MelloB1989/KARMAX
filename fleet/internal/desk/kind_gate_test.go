@@ -211,3 +211,43 @@ func TestKindRestartAtItsShell(t *testing.T) {
 		})
 	}
 }
+
+// fakeClaudeBody makes the test desk's claude run body (sh), after writing its session file.
+func fakeClaudeBody(t *testing.T, d *testDesk, body string) {
+	t.Helper()
+	fake := filepath.Join(t.TempDir(), "claude")
+	cdir := filepath.Join(d.home, ".claude")
+	os.WriteFile(fake, []byte(`#!/bin/sh
+mkdir -p '`+cdir+`/sessions'
+printf '{"pid":%d,"sessionId":"","cwd":"%s","status":"idle","kind":"interactive","name":"x"}\n' $$ "$PWD" > '`+cdir+`/sessions/'$$.json
+`+body+"\n"), 0o755)
+	d.Claude = fake
+}
+
+// A job-control program in Claude Code's tree that takes the foreground for a while (an interactive shell of
+// Claude Code's own) leaves nothing behind: while the wrapper holds the pane the kind is the command's, and once
+// the job has ended neither the list nor ClaudeHolds says terminal, though the record followed the job (Run).
+func TestKindAForegroundJobOfClaudeLeavesNoTerminal(t *testing.T) {
+	d := newTestDesk(t)
+	d.Settle = 100 * time.Millisecond
+	fakeClaudeBody(t, d, `sleep 1; bash --norc -i -c 'sleep 2' </dev/tty >/dev/tty 2>&1; exec sleep 600`)
+	s := d.create(fleetapi.DeskCreate{Dir: filepath.Join(d.home, "code", "api"), Command: "claude"})
+	followed := false
+	for i := 0; i < 35; i++ {
+		if k := d.session(s.Name).Kind; k != "" {
+			t.Fatalf("while the job runs in front of Claude Code: kind %q", k)
+		}
+		followed = followed || d.record(s.Name).Run == runShell
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !followed {
+		t.Fatal("the job was never seen: the test shows nothing")
+	}
+	eventually(t, "the record back at Claude Code", func() bool { return d.record(s.Name).Run != runShell })
+	if now := d.session(s.Name); now.Kind != "" {
+		t.Errorf("after the job: %+v", now)
+	}
+	if holds, err := d.ClaudeHolds(context.Background(), s.Name); err != nil || holds() != nil {
+		t.Errorf("ClaudeHolds after the job: %v", err)
+	}
+}
