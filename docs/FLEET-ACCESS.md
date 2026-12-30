@@ -439,9 +439,9 @@ that groups cannot be given is noted as `(closed)`.
 admins, the operator's token, and a group with `people.setup`; anybody else gets a 403.
 
 ```
-WHO               MISSING        CLIENT      TOKEN   LAST FETCH                        LAST SEEN         CHATS  GROUPS
-bela@example.com  visit, client  -           -       never                             never             0      staff
-asha@example.com  -              tool/1.4.0  ok      2026-12-30 09:12 tool/install.sh  2026-12-30 11:40  2      staff
+WHO               MISSING        CLIENT      TOKEN   SETUP                  LAST FETCH                        LAST SEEN         CHATS  GROUPS
+bela@example.com  visit, client  -           -       -                      never                             never             0      staff
+asha@example.com  -              tool/1.4.0  ok      done 2026-12-30 09:20  2026-12-30 09:12 tool/install.sh  2026-12-30 11:40  2      staff
 2 people: 1 set up, 1 with something missing (1 never came, 1 without a client version, 0 without a good token)
 ```
 
@@ -456,9 +456,23 @@ asha@example.com  -              tool/1.4.0  ok      2026-12-30 09:12 tool/insta
   A person is of no `domain` until a visit comes from a device of fleetd's own tailnet, as at the door: a visit from a device
   shared from another tailnet, or a row an older fleetd wrote, lists them only where their `logins` or a device of theirs puts
   them. A write the ledger refuses is tried again a minute later.
+- **`SETUP`:** the last card of a client's setup the person reached, why they stopped there, and when ([setup cards](#setup-cards)).
 - **Before you go back to a fleetd without this,** take `people.setup` out of every group in `customize.yaml`. The older fleetd does
   not know the right, so the whole file is wrong for it, and with no last good one no group has any right after its start.
   `fleetd -check`, run with the binary that is to be started, tells beforehand.
+
+### Setup cards
+
+A client that walks a person through its setup says where they stand: `POST /v1/setup/card` with `{"card": "github", "reason":
+"wrong_account"}`, over the tailnet from a device of theirs. It is the signed-in person's own: the login is the tailnet's, never the
+body's. Everybody in a group may send it, and an admin; not a shared device, a tagged one, or a token.
+
+- `card` is one of `tools`, `github`, `claude`, `google`, `memory`, `done`; `reason` is one of `missing`, `too_old`,
+  `wrong_account`, `waiting_browser`, `left`, or empty. Anything else, or any other field, is a 400 that does not repeat what was
+  sent. No free text, token, account, address or path is ever kept or logged.
+- Only the last card of each person is kept, with its time. `fleetctl people` shows it in `SETUP`; `GET /v1/setup/card` lists
+  everybody's, for the same people as `GET /v1/people/setup`.
+- At most 30 a minute of one person; then a 429 with `Retry-After`.
 
 ## Approvals
 

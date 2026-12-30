@@ -68,3 +68,45 @@ func (db *DB) PeopleSeen() ([]PersonSeen, error) {
 	}
 	return out, rows.Err()
 }
+
+// setupCardsSchema: the last card of a client's setup that each person reached, and why they stopped there.
+const setupCardsSchema = `
+CREATE TABLE IF NOT EXISTS setup_cards (
+  login TEXT PRIMARY KEY, card TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL);
+`
+
+// SetupCard is where a person stands in a client's setup: a card's name and a reason, both of fixed lists.
+type SetupCard struct {
+	Login  string
+	Card   string
+	Reason string
+	At     time.Time
+}
+
+// SetSetupCard keeps a person's last card, in place of the one before.
+func (db *DB) SetSetupCard(c SetupCard) error {
+	_, err := db.sql.Exec(`INSERT INTO setup_cards(login, card, reason, at) VALUES(?,?,?,?)
+	ON CONFLICT(login) DO UPDATE SET card=excluded.card, reason=excluded.reason, at=excluded.at`,
+		loginKey(c.Login), c.Card, c.Reason, nanos(c.At))
+	return err
+}
+
+// SetupCards is each person's last card, by login.
+func (db *DB) SetupCards() ([]SetupCard, error) {
+	rows, err := db.sql.Query(`SELECT login, card, reason, at FROM setup_cards ORDER BY login`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SetupCard
+	for rows.Next() {
+		var c SetupCard
+		var at int64
+		if err := rows.Scan(&c.Login, &c.Card, &c.Reason, &at); err != nil {
+			return nil, err
+		}
+		c.At = fromNanos(at)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}

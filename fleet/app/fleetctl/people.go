@@ -39,13 +39,21 @@ func printPeople(out io.Writer, p fleetapi.PeopleSetup, zone *time.Location) err
 		return t.In(zone).Format("2006-01-02 15:04")
 	}
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "WHO\tMISSING\tCLIENT\tTOKEN\tLAST FETCH\tLAST SEEN\tCHATS\tGROUPS")
+	fmt.Fprintln(w, "WHO\tMISSING\tCLIENT\tTOKEN\tSETUP\tLAST FETCH\tLAST SEEN\tCHATS\tGROUPS")
 	for _, x := range p.People {
 		fetch := at(x.LastFetch)
 		if x.LastFile != "" {
 			fetch += " " + x.LastFile
 		}
-		fmt.Fprintln(w, strings.Join([]string{x.Login, dash(strings.Join(x.Missing, ", ")), dash(x.Client), dash(x.Token),
+		card := "-"
+		if c := x.Card; c != nil {
+			card = c.Card
+			if c.Reason != "" {
+				card += ": " + c.Reason
+			}
+			card += " " + at(c.At)
+		}
+		fmt.Fprintln(w, strings.Join([]string{x.Login, dash(strings.Join(x.Missing, ", ")), dash(x.Client), dash(x.Token), card,
 			fetch, at(x.LastSeen), strconv.Itoa(x.ChatsOpen), strings.Join(x.Groups, ", ")}, "\t"))
 	}
 	if err := w.Flush(); err != nil {

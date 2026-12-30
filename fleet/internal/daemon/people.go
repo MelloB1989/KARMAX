@@ -131,3 +131,9 @@ func (f *Fleet) PeopleSeen() ([]ledger.PersonSeen, error) {
 	slices.SortFunc(out, func(a, b ledger.PersonSeen) int { return strings.Compare(a.Login, b.Login) })
 	return out, nil
 }
+
+// SetSetupCard keeps where a person stands in a client's setup, in place of the one before.
+func (f *Fleet) SetSetupCard(c ledger.SetupCard) error { return f.db.SetSetupCard(c) }
+
+// SetupCards is each person's last card of a client's setup, by login.
+func (f *Fleet) SetupCards() ([]ledger.SetupCard, error) { return f.db.SetupCards() }

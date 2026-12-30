@@ -186,7 +186,7 @@ var Table = []API{
 	{Name: AgentsSteer, Named: true, About: "write to the named agents about their open task, beside agents.watch: who has it makes an agent do things with the agent's rights",
 		Routes: with([]string{"POST " + watched + "/messages", "POST " + watched + "/answer"}, filesAttach), Limits: []string{Agents, ProjectN}, Needs: []string{Agents}},
 	{Name: PeopleSetup, About: "who may chat and how far each is set up: login, groups, client version, the state of their Claude token, when they last came",
-		Routes: []string{"GET /v1/people/setup"}},
+		Routes: []string{"GET /v1/people/setup", "GET /v1/setup/card"}},
 	{Name: FilesGet, About: "download from a folder of files:", Limits: []string{Files}, Needs: []string{Files}},
 }
 
@@ -200,13 +200,13 @@ const (
 // Always says a route's pattern is one of those.
 func Always(pattern string) bool { return pattern == Whoami || pattern == Extensions }
 
-// Own says a route's pattern is about the caller's own notifications or their own Claude token: everybody in a group may ask it, within the
+// Own says a route's pattern is about the caller's own notifications, their own Claude token or their own setup card: everybody in a group may ask it, within the
 // limits of a member's requests.
 func Own(pattern string) bool { return slices.Contains(own, pattern) }
 
 var own = []string{"GET /v1/devices", "POST /v1/devices", "DELETE /v1/devices", "DELETE /v1/devices/{id}", "GET /v1/notifications", "POST /v1/notifications/read",
 	"GET /v1/notifications/settings", "PUT /v1/notifications/settings", "GET /v1/requests", "GET /v1/requests/{id}", "POST /v1/requests/{id}/answer",
-	"GET /v1/claude-tokens/me", "PUT /v1/claude-tokens/me"}
+	"GET /v1/claude-tokens/me", "PUT /v1/claude-tokens/me", "POST /v1/setup/card"}
 
 // Add puts an extension's APIs into the table. It is for a program's start
 // alone, before anything reads the table.

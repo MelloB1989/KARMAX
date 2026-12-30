@@ -180,3 +180,27 @@ INSERT INTO people_seen(login, seen, client, file, fetched) VALUES('before@examp
 		}
 	}
 }
+
+// Only a person's last card is kept, under their login in lower case.
+func TestSetupCards(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "fleet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	at := time.Unix(1790000000, 0).UTC()
+	for _, c := range []SetupCard{
+		{Login: "Ada@Example.com", Card: "github", Reason: "wrong_account", At: at},
+		{Login: "bob@example.org", Card: "tools", Reason: "missing", At: at},
+		{Login: "ada@example.com", Card: "done", At: at.Add(time.Hour)},
+	} {
+		if err := db.SetSetupCard(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := db.SetupCards()
+	want := []SetupCard{{Login: "ada@example.com", Card: "done", At: at.Add(time.Hour)}, {Login: "bob@example.org", Card: "tools", Reason: "missing", At: at}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v %v", got, err)
+	}
+}
