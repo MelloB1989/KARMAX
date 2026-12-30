@@ -259,6 +259,8 @@ func (n *Notifier) shows(ctx context.Context, c *Caller, l []ledger.Notification
 			ok, err = n.showsQuestion(c, x.Key, now)
 		case kind == fleetapi.NotifyAnswer:
 			ok, err = n.showsAnswer(c, x.Key)
+		case kind == fleetapi.NotifyChange && isTerminalNotice(x.Key):
+			ok = ofAdmin(c)
 		case kind == fleetapi.NotifyChange:
 			if strings.HasPrefix(x.Key, queueKeys) || strings.HasPrefix(x.Key, hungKeys) { // of their own message, and it names nothing
 				ok = true

@@ -447,7 +447,8 @@ func run(cfgPath string, once bool) error {
 			return (&agent.Agent{Name: "desk", C: target.Container{}, User: user}).Relay(ctx, to, from, text)
 		}
 		dk.AtHost = f.AtHost
-		ops = server.WithDesk(f, dk)
+		// The gate of terminals (desk.terminals): a desk session that is not plainly Claude Code.
+		ops = server.WithTerminals(server.WithDesk(f, dk), cfg.Desk.Terminals)
 		f.SetLeadDesk(dk) // project leads run on the desk
 	}
 	if cfg.Skills.On() {
@@ -658,6 +659,14 @@ func run(cfgPath string, once bool) error {
 	if rights != nil {
 		rights.Started(conf.RepoRights, err == nil)
 	}
+	// The local network (lan.listen): off when absent, refused with its reason when unsafe.
+	local, lerr := localNet(cfg, net.InterfaceAddrs)
+	if lerr != nil {
+		log.Printf("local network: not started: %v", lerr)
+	}
+	if local != nil {
+		ops = server.WithLocalNet(ops, local)
+	}
 	api, drain := server.DrainingHandler(ops, tokens, orchQuota.Load)
 	self := tailnetSelf(cfg)
 	names := server.NewNames(cfg, self)
@@ -708,6 +717,23 @@ func run(cfgPath string, once bool) error {
 		}
 		serve(t.Listen, server.Tailnet(api, lapi, f, t, server.WithClient(client), server.WithGroups(groups), server.WithHost(self), server.WithLog(f.AccessUsed), server.WithSeen(f.PersonSeen), server.WithQueue(queue)), "tailnet api",
 			net.ListenConfig{Control: tailnetBind(t.Socket)})
+		if local != nil {
+			// The same API for the same devices, each by its key; no install and no group here.
+			s := newServer(local.Handler(api, f, t, server.WithHost(self), server.WithLog(f.AccessUsed), server.WithSeen(f.PersonSeen)))
+			s.BaseContext = func(net.Listener) context.Context { return server.OnListener(context.Background(), "lan") }
+			servers = append(servers, s)
+			go func() {
+				ln, err := net.Listen("tcp", local.Listen)
+				if err != nil {
+					log.Printf("local network: %v", err) // the rest serves on
+					return
+				}
+				log.Printf("local network listening on %s", local.Listen)
+				if err := s.Serve(local.Listener(ln)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					log.Printf("local network: %v", err)
+				}
+			}()
+		}
 		go queue.Run(ctx)
 	}
 

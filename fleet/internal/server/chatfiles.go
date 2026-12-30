@@ -529,6 +529,15 @@ func chatFileRoutes(route func(string, func(http.ResponseWriter, *http.Request) 
 		if x.m != nil {
 			out.Files = x.m.Limits()
 		}
+		if deskOf(x.ops) != nil && mayTerminal(r, x.ops) == nil {
+			out.Terminals = 1
+		}
+		if _, err := tailscaleAdmin(r); err == nil && localNetOf(x.ops) != nil {
+			out.LAN = 1
+		}
+		if c := callerOf(r); c != nil && c.Via == wayLAN && c.Role == string(fleetapi.RoleAdmin) {
+			out.Device = selfID(r) // which host this is, as Tailscale names it: the device checks it before it uses the address
+		}
 		return out, nil
 	}), tailscale)
 }
